@@ -18,6 +18,9 @@ FolderCase {
     function initTestCase() {
         verify(win.store.isReady, win.store.bootError)
         win.store.finishOnboarding()
+        const coldDrawer = findChild(win.contentItem, "eqDrawer")
+        verify(!!coldDrawer)
+        compare(coldDrawer.item, null, "The mixer is not instantiated at cold start")
         verify(win.store.setSetting("reducedMotion", true))
         win.width = 960
         win.height = 620

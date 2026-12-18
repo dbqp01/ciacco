@@ -127,7 +127,7 @@ public:
     {
         bool ok = false;
         const int port = qEnvironmentVariableIntValue(peer ? "CIACCO_TEST_UNIFIED_PEER_PORT"
-                                                         : "CIACCO_TEST_NATIVE_SOURCE_PORT", &ok);
+                                                         : "CIACCO_TEST_UNIFIED_PRIMARY_PORT", &ok);
         if (!m_profiles.isValid() || m_run < 1 || !ok || port < 1 || port > 65535)
             return {};
         const QDir dir(m_profiles.filePath(QString::number(m_run)
@@ -143,11 +143,42 @@ public:
             {QStringLiteral("defaultEnabled"), false},
             {QStringLiteral("allowLocalhost"), true},
             {QStringLiteral("endpoint"), QStringLiteral("http://127.0.0.1:%1").arg(port)},
-            {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("home"), QStringLiteral("search"), QStringLiteral("stream")}},
+            {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("home"), QStringLiteral("search"), QStringLiteral("stream"), QStringLiteral("download")}},
             {QStringLiteral("configSchema"), QJsonArray{QJsonObject{
                 {QStringLiteral("key"), QStringLiteral("baseUrl")},
                 {QStringLiteral("label"), QStringLiteral("Local test service")},
                 {QStringLiteral("type"), QStringLiteral("url")}}}},
+        };
+        const QByteArray bytes = QJsonDocument(spec).toJson(QJsonDocument::Compact);
+        QFile file(dir.filePath(QStringLiteral("manifest.json")));
+        if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+            || file.write(bytes) != bytes.size() || !file.flush())
+            return {};
+        return dir.path();
+    }
+
+    // Search-only peer on the same delayed unified loopback server, so this
+    // test never consumes the peer's server-wide /v1/home counter.
+    Q_INVOKABLE QString createSearchPeerFixture() const
+    {
+        bool ok = false;
+        const int port = qEnvironmentVariableIntValue("CIACCO_TEST_UNIFIED_PEER_PORT", &ok);
+        if (!m_profiles.isValid() || m_run < 1 || !ok || port < 1 || port > 65535)
+            return {};
+        const QDir dir(m_profiles.filePath(QString::number(m_run)
+                         + QStringLiteral("/search-peer")));
+        if (!dir.mkpath(QStringLiteral(".")))
+            return {};
+        const QJsonObject spec {
+            {QStringLiteral("id"), QStringLiteral("fixture-rio-search")},
+            {QStringLiteral("name"), QStringLiteral("Catálogo Río")},
+            {QStringLiteral("version"), QStringLiteral("1")},
+            {QStringLiteral("apiVersion"), 1},
+            {QStringLiteral("runtime"), QStringLiteral("http")},
+            {QStringLiteral("defaultEnabled"), false},
+            {QStringLiteral("allowLocalhost"), true},
+            {QStringLiteral("endpoint"), QStringLiteral("http://127.0.0.1:%1").arg(port)},
+            {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("search"), QStringLiteral("stream")}},
         };
         const QByteArray bytes = QJsonDocument(spec).toJson(QJsonDocument::Compact);
         QFile file(dir.filePath(QStringLiteral("manifest.json")));
@@ -392,8 +423,13 @@ public slots:
         audio.close();
         m_silentWav = audio.fileName();
 
+        const bool jamLab = qEnvironmentVariableIntValue("CIACCO_TEST_JAM_LAB") == 1;
         auto *bridge = new CoreBridge(root.path(), root.filePath(QStringLiteral("Playlists")),
-                                      false, false, false, true, engine);
+                                      false, jamLab, false, true, engine);
+        bridge->setJamLabRequested(jamLab);
+        // UI integration fixtures stay offline even when a test exercises the
+        // real bridge; automatic lyric lookup would otherwise reach LRCLIB.
+        bridge->patchSettings({ { QStringLiteral("downloadLyricsOnline"), false } });
         auto *shell = new ShellController(root.path(), false, engine);
         shell->setCoreBridge(bridge);
         qmlRegisterType<SynesthesiaPass>("Ciacco.Desktop", 5, 0, "SynesthesiaPass");

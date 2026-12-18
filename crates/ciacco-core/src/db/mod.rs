@@ -20,11 +20,11 @@ use crate::db::indexer::IndexedTrackData;
 use crate::db::playlists::default_playlists_dir;
 use crate::db::schema::{
     canonicalize_clean, initialize_database, is_path_under_folder, parse_delimited, safe_path,
-    trim_trailing_path_separators, PER_TRACK_ART_PREFIX,
+    trim_trailing_path_separators, COVER_ART_ID_PREFIX, PER_TRACK_ART_PREFIX,
 };
 use crate::models::{
     Album, AppSettings, Artist, CustomPlaylist, EqSettings, Folder, Genre, LibrarySnapshot,
-    Playlist, SimilarTrack, SyncTrackStats, Track, TrackAnalysis,
+    Playlist, RemoteLibraryTrack, SimilarTrack, SyncTrackStats, Track, TrackAnalysis,
 };
 
 pub use crate::db::indexer::Indexer;
@@ -76,6 +76,9 @@ pub struct PluginTrackMapRow {
     pub album: String,
     pub duration_ms: u64,
     pub artwork_url: Option<String>,
+    pub mime_type: String,
+    pub bitrate: u32,
+    pub lossless: bool,
     pub updated_at: i64,
 }
 
@@ -723,8 +726,20 @@ impl Database {
         lrc: &str,
         source: &str,
     ) -> DbResult<()> {
-        let conn = self.lock_conn()?;
-        conn.execute(
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS LyricsPrevious (
+            AudioHash TEXT PRIMARY KEY, Lrc TEXT NOT NULL, Source TEXT NOT NULL
+        );",
+        )?;
+        tx.execute(
+            "INSERT INTO LyricsPrevious (AudioHash, Lrc, Source)
+             SELECT AudioHash, Lrc, Source FROM Lyrics WHERE AudioHash = ?1 AND Lrc <> ?2
+             ON CONFLICT(AudioHash) DO UPDATE SET Lrc = excluded.Lrc, Source = excluded.Source",
+            params![audio_hash, lrc],
+        )?;
+        tx.execute(
             "INSERT INTO Lyrics (AudioHash, TrackPath, Lrc, Source, UpdatedAt)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(AudioHash) DO UPDATE SET
@@ -733,6 +748,108 @@ impl Database {
                  Source = excluded.Source,
                  UpdatedAt = excluded.UpdatedAt",
             params![audio_hash, safe_path(track_path), lrc, source, now_millis()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn get_previous_app_lyrics(&self, audio_hash: &str) -> DbResult<Option<StoredLyrics>> {
+        let conn = self.lock_conn()?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS LyricsPrevious (
+                AudioHash TEXT PRIMARY KEY, Lrc TEXT NOT NULL, Source TEXT NOT NULL
+            );",
+        )?;
+        Ok(conn
+            .query_row(
+                "SELECT Lrc, Source FROM LyricsPrevious WHERE AudioHash = ?1",
+                params![audio_hash],
+                |row| {
+                    Ok(StoredLyrics {
+                        lrc: col_string(row, 0)?,
+                        source: col_string(row, 1)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Swaps the active lyric with its last saved version so a mistaken
+    /// automatic replacement can be undone without touching audio files.
+    pub fn restore_previous_app_lyrics(
+        &self,
+        audio_hash: &str,
+        track_path: &str,
+    ) -> DbResult<Option<StoredLyrics>> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS LyricsPrevious (
+                AudioHash TEXT PRIMARY KEY, Lrc TEXT NOT NULL, Source TEXT NOT NULL
+            );",
+        )?;
+        let previous = tx
+            .query_row(
+                "SELECT Lrc, Source FROM LyricsPrevious WHERE AudioHash = ?1",
+                params![audio_hash],
+                |row| {
+                    Ok(StoredLyrics {
+                        lrc: col_string(row, 0)?,
+                        source: col_string(row, 1)?,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(previous) = previous else {
+            tx.commit()?;
+            return Ok(None);
+        };
+        if let Some(current) = tx
+            .query_row(
+                "SELECT Lrc, Source FROM Lyrics WHERE AudioHash = ?1",
+                params![audio_hash],
+                |row| {
+                    Ok(StoredLyrics {
+                        lrc: col_string(row, 0)?,
+                        source: col_string(row, 1)?,
+                    })
+                },
+            )
+            .optional()?
+        {
+            tx.execute(
+                "INSERT INTO LyricsPrevious (AudioHash, Lrc, Source)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(AudioHash) DO UPDATE SET
+                     Lrc = excluded.Lrc, Source = excluded.Source",
+                params![audio_hash, current.lrc, current.source],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO Lyrics (AudioHash, TrackPath, Lrc, Source, UpdatedAt)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(AudioHash) DO UPDATE SET
+                 TrackPath = excluded.TrackPath,
+                 Lrc = excluded.Lrc,
+                 Source = excluded.Source,
+                 UpdatedAt = excluded.UpdatedAt",
+            params![
+                audio_hash,
+                safe_path(track_path),
+                previous.lrc,
+                previous.source,
+                now_millis()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(Some(previous))
+    }
+
+    pub fn delete_app_lyrics(&self, audio_hash: &str) -> DbResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM Lyrics WHERE AudioHash = ?1",
+            params![audio_hash],
         )?;
         Ok(())
     }
@@ -1104,7 +1221,8 @@ impl Database {
         }
         let conn = self.lock_conn()?;
         conn.query_row(
-            "SELECT PluginUri, LocalTrackID, Title, Artist, Album, DurationMs, ArtworkUrl, UpdatedAt
+            "SELECT PluginUri, LocalTrackID, Title, Artist, Album, DurationMs, ArtworkUrl, UpdatedAt,
+                    MimeType, Bitrate, Lossless
              FROM PluginTrackMap WHERE PluginUri = ?1",
             params![uri],
             |row| {
@@ -1117,6 +1235,9 @@ impl Database {
                     duration_ms: col_u64(row, 5)?,
                     artwork_url: col_opt_string(row, 6)?,
                     updated_at: col_i64(row, 7)?,
+                    mime_type: col_string(row, 8)?,
+                    bitrate: col_u32(row, 9)?,
+                    lossless: col_bool(row, 10)?,
                 })
             },
         )
@@ -1136,8 +1257,9 @@ impl Database {
         };
         self.lock_conn()?.execute(
             "INSERT INTO PluginTrackMap
-                (PluginUri, LocalTrackID, Title, Artist, Album, DurationMs, ArtworkUrl, UpdatedAt)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                (PluginUri, LocalTrackID, Title, Artist, Album, DurationMs, ArtworkUrl, UpdatedAt,
+                 MimeType, Bitrate, Lossless)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(PluginUri) DO UPDATE SET
                  LocalTrackID = excluded.LocalTrackID,
                  Title = excluded.Title,
@@ -1145,7 +1267,10 @@ impl Database {
                  Album = excluded.Album,
                  DurationMs = excluded.DurationMs,
                  ArtworkUrl = excluded.ArtworkUrl,
-                 UpdatedAt = excluded.UpdatedAt",
+                 UpdatedAt = excluded.UpdatedAt,
+                 MimeType = excluded.MimeType,
+                 Bitrate = excluded.Bitrate,
+                 Lossless = excluded.Lossless",
             params![
                 uri,
                 row.local_track_id,
@@ -1155,9 +1280,77 @@ impl Database {
                 row.duration_ms as i64,
                 row.artwork_url,
                 updated_at,
+                row.mime_type,
+                row.bitrate as i64,
+                row.lossless,
             ],
         )?;
         Ok(())
+    }
+
+    pub fn get_plugin_track_map_remote(&self) -> DbResult<Vec<RemoteLibraryTrack>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT m.PluginUri, m.Title, m.Artist, m.Album, m.DurationMs, m.ArtworkUrl,
+                    m.MimeType, m.Bitrate, m.Lossless
+             FROM PluginTrackMap m
+             LEFT JOIN Track t ON t.TrackID = m.LocalTrackID
+             WHERE m.LocalTrackID IS NULL OR t.TrackID IS NULL
+             ORDER BY m.UpdatedAt DESC, m.Title COLLATE NOCASE ASC
+             LIMIT 10000",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    col_string(row, 0)?,
+                    col_string(row, 1)?,
+                    col_string(row, 2)?,
+                    col_string(row, 3)?,
+                    col_u64(row, 4)?,
+                    col_opt_string(row, 5)?,
+                    col_string(row, 6)?,
+                    col_u32(row, 7)?,
+                    col_bool(row, 8)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows
+            .into_iter()
+            .filter_map(
+                |(
+                    plugin_uri,
+                    title,
+                    artist,
+                    album,
+                    duration_ms,
+                    artwork_url,
+                    mime_type,
+                    bitrate,
+                    lossless,
+                )| {
+                    let (plugin_id, remote_id) = crate::plugins::parse_plugin_uri(&plugin_uri)?;
+                    let artists = artist
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(ToOwned::to_owned)
+                        .collect();
+                    Some(RemoteLibraryTrack {
+                        plugin_id: plugin_id.to_string(),
+                        remote_id: remote_id.to_string(),
+                        plugin_uri,
+                        title,
+                        artists,
+                        album,
+                        duration_ms,
+                        artwork_url,
+                        mime_type,
+                        bitrate,
+                        lossless,
+                    })
+                },
+            )
+            .collect())
     }
 
     fn get_eq_json(&self, sql: &str, key: &str) -> DbResult<Option<EqSettings>> {
@@ -1186,6 +1379,9 @@ impl Database {
     }
 
     fn map_track_row(&self, row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
+        let path = col_string(row, 1)?;
+        let bit_rate = col_u32(row, 15)?;
+        let mime_type = col_string(row, 18)?;
         let raw_artists = col_opt_string(row, 4)?;
         let raw_album_artists = col_opt_string(row, 6)?;
         let raw_genres = col_opt_string(row, 8)?;
@@ -1193,7 +1389,7 @@ impl Database {
 
         Ok(Track {
             id: col_i64(row, 0)?,
-            path: col_string(row, 1)?,
+            path: path.clone(),
             file_name: col_string(row, 2)?,
             title: col_string(row, 3)?,
             artists: parse_delimited(raw_artists.as_deref()),
@@ -1207,10 +1403,10 @@ impl Database {
             disc_count: col_u32(row, 12)?,
             duration_ms: col_u64(row, 13)?,
             year: col_u32(row, 14)?,
-            bit_rate: col_u32(row, 15)?,
+            bit_rate,
             sample_rate: col_u32(row, 16)?,
             file_size: col_u64(row, 17)?,
-            mime_type: col_string(row, 18)?,
+            mime_type: mime_type.clone(),
             rating: col_i32(row, 19)?,
             love: col_i32(row, 20)?,
             play_count: col_i32(row, 21)?,
@@ -1219,6 +1415,8 @@ impl Database {
             date_last_played: col_i64(row, 24)?,
             has_lyrics: col_bool(row, 25)?,
             artwork_id: self.resolve_cover_art_path(raw_artwork_id.as_deref()),
+            artwork_url: None,
+            lossless: is_lossless_audio(&mime_type, &path, bit_rate),
             replay_gain_track_gain: col_opt_f64(row, 27)?,
             replay_gain_track_peak: col_opt_f64(row, 28)?,
             replay_gain_album_gain: col_opt_f64(row, 29)?,
@@ -1571,6 +1769,7 @@ impl Database {
         let folders = self.get_folders()?;
         let playlists = self.get_playlists()?;
         let custom_playlists = self.get_custom_playlists()?;
+        let remote_tracks = self.get_plugin_track_map_remote()?;
         Ok(LibrarySnapshot {
             folders,
             tracks,
@@ -1580,6 +1779,7 @@ impl Database {
             playlists,
             custom_playlists,
             mood_track_count: self.count_mood_tracks()?,
+            remote_tracks,
         })
     }
 
@@ -1937,18 +2137,24 @@ impl Database {
         let rows = {
             let conn = self.lock_conn()?;
             let mut stmt = conn.prepare(
-                "SELECT COALESCE(AlbumKey, ''), ArtworkID FROM AlbumArtwork WHERE ArtworkID IS NOT NULL AND ArtworkID != ''",
+                "SELECT COALESCE(AlbumKey, ''), ArtworkID, COALESCE(IsManuallySet, 0) FROM AlbumArtwork WHERE ArtworkID IS NOT NULL AND ArtworkID != ''",
             )?;
             let rows = stmt
-                .query_map([], |row| Ok((col_string(row, 0)?, col_string(row, 1)?)))?
+                .query_map([], |row| {
+                    Ok((col_string(row, 0)?, col_string(row, 1)?, col_i64(row, 2)?))
+                })?
                 .collect::<Result<Vec<_>, _>>()?;
             rows
         };
         let cover_dir = self.cover_art_dir();
         let mut keys = HashSet::new();
-        for (key, artwork_id) in rows {
+        for (key, artwork_id, manual) in rows {
             check_scan()?;
             if !key.is_empty()
+                && (manual != 0
+                    || artwork_id
+                        .to_ascii_lowercase()
+                        .starts_with(&format!("{COVER_ART_ID_PREFIX}-")))
                 && cover_dir
                     .join(cover_art_filename(&artwork_id))
                     .metadata()
@@ -2496,6 +2702,34 @@ fn similarity_score(
         }
         _ => (0.7 * metadata + 0.3 * usage).clamp(0.0, 1.0),
     }
+}
+
+fn is_lossless_audio(mime_type: &str, path: &str, bit_rate: u32) -> bool {
+    let mime = mime_type.trim().to_ascii_lowercase();
+    if matches!(
+        mime.as_str(),
+        "audio/flac"
+            | "audio/x-flac"
+            | "audio/wav"
+            | "audio/x-wav"
+            | "audio/aiff"
+            | "audio/x-aiff"
+            | "audio/alac"
+            | "audio/x-ape"
+            | "audio/wavpack"
+    ) {
+        return true;
+    }
+    let lower = path.to_ascii_lowercase();
+    [
+        "flac", "wav", "wave", "aif", "aiff", "alac", "ape", "wv", "dsf", "dff",
+    ]
+    .iter()
+    .any(|ext| {
+        lower
+            .rsplit_once('.')
+            .is_some_and(|(_, actual)| actual == *ext)
+    }) || bit_rate >= 700
 }
 
 fn col_i64(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<i64> {

@@ -17,6 +17,7 @@ Item {
     property bool current: false
     property bool albumTrack: false
     property string providerLabel: ""
+    property string badge: ""
     readonly property alias action: primary
     signal activated(var item, string mediaKind, Item origin)
     signal download(var item)
@@ -157,6 +158,26 @@ Item {
         anchors.rightMargin: entry.track ? 10 : primary.visible ? 38 : 12
         anchors.verticalCenter: parent.verticalCenter
         spacing: 8
+        Rectangle {
+            visible: !!entry.badge && (!entry.tile || entry.width >= 300)
+            anchors.verticalCenter: parent.verticalCenter
+            width: badgeText.implicitWidth + 14
+            height: 20
+            radius: 10
+            color: Theme.navActive
+            border.width: 1
+            border.color: Theme.navActiveBorder
+            Text {
+                id: badgeText
+                anchors.centerIn: parent
+                text: entry.badge
+                textFormat: Text.PlainText
+                color: Theme.text
+                font.family: Theme.font
+                font.pixelSize: 10
+                font.weight: 600
+            }
+        }
         Text {
             visible: !!entry.duration && (!entry.tile || entry.width >= 265)
             anchors.verticalCenter: parent.verticalCenter

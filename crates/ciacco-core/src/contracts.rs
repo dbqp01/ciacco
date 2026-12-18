@@ -150,6 +150,16 @@ pub struct QueueItem {
     pub album: String,
     pub duration_ms: u64,
     pub artwork_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artwork_url: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mime_type: String,
+    #[serde(default)]
+    pub bit_rate: u32,
+    #[serde(default)]
+    pub sample_rate: u32,
+    #[serde(default)]
+    pub lossless: bool,
 }
 
 impl From<&Track> for QueueItem {
@@ -163,6 +173,11 @@ impl From<&Track> for QueueItem {
             album: track.album_title.clone(),
             duration_ms: track.duration_ms,
             artwork_id: track.artwork_id.clone(),
+            artwork_url: track.artwork_url.clone(),
+            mime_type: track.mime_type.clone(),
+            bit_rate: track.bit_rate,
+            sample_rate: track.sample_rate,
+            lossless: track.lossless,
         }
     }
 }
@@ -192,6 +207,10 @@ pub struct PlayerSnapshot {
     pub artist: String,
     pub album: String,
     pub artwork_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artwork_url: Option<String>,
+    #[serde(default)]
+    pub lossless: bool,
     pub playing: bool,
     pub paused: bool,
     pub position_ms: u64,
@@ -203,6 +222,12 @@ pub struct PlayerSnapshot {
     pub sleep_timer_remaining_sec: Option<u64>,
     pub queue_index: usize,
     pub queue_len: usize,
+    /// Real stream format reported by the provider for the current remote track;
+    /// local files keep their codec/rate in `Track` instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_bitrate: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_mime: Option<String>,
 }
 
 /// Replaces the equalizer profile of one output device. `device: None` (or an
@@ -230,6 +255,7 @@ pub struct SettingsPatch {
     pub replaygain_mode: Option<ReplayGainMode>,
     pub loudness_compensation: Option<bool>,
     pub sync_enabled: Option<bool>,
+    pub internet_enabled: Option<bool>,
     pub eq_enabled: Option<bool>,
     /// Replaces the default EQ profile shared by devices without their own.
     pub equalizer: Option<EqSettings>,
@@ -274,6 +300,9 @@ pub enum CoreEvent {
         state: String,
         progress: f32,
     },
+    MediaControlAction(String),
+    /// A list transition could not start one row; it was skipped and the queue
+    /// order is untouched. Manual selections surface the error instead.
     /// Failed remote occurrence; the queue order remains intact.
     PlaybackWarning {
         track_id: i64,
@@ -282,7 +311,6 @@ pub enum CoreEvent {
         title: String,
         skipped: bool,
     },
-    MediaControlAction(String),
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

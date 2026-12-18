@@ -15,10 +15,30 @@ use thiserror::Error;
 
 use crate::integrations::artist_info::ArtistInfoCache;
 use crate::integrations::autoeq::AutoEqStore;
-use crate::models::{AccentPalette, ArtistInfo, AutoEqModel, AutoEqProfile, LyricsResult, Track};
+use crate::models::{
+    AccentPalette, ArtistInfo, AutoEqModel, AutoEqProfile, LyricsCandidate, LyricsResult, Track,
+};
+use crate::network::InternetAccess;
 
 #[cfg(target_os = "windows")]
-pub use local_align::{align_track_local, request_cancel};
+pub use local_align::{align_track_local, align_track_local_detached, request_cancel};
+
+/// Propagates this profile's permission to a model task. Inference with files
+/// already on disk does not take a lease; only the downloader does.
+pub async fn with_internet_access<T>(
+    internet: &InternetAccess,
+    task: impl std::future::Future<Output = T>,
+) -> T {
+    #[cfg(target_os = "windows")]
+    {
+        local_align::with_internet(internet.clone(), task).await
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = internet;
+        task.await
+    }
+}
 
 #[cfg(not(target_os = "windows"))]
 #[allow(clippy::too_many_arguments)]
@@ -29,6 +49,20 @@ pub async fn align_track_local(
     _lyrics_text: String,
     _lyrics_lines: Vec<crate::models::LyricsLine>,
     _save_lrc: bool,
+    _plan: crate::models::LocalSyncPlan,
+    _repair: bool,
+    _selected_whisper_model: &str,
+) -> Result<LyricsResult, String> {
+    Err("Local lyric alignment is only available on Windows".into())
+}
+
+#[cfg(not(target_os = "windows"))]
+#[allow(clippy::too_many_arguments)]
+pub async fn align_track_local_detached(
+    _app_data: &Path,
+    _track: Track,
+    _lyrics_text: String,
+    _lyrics_lines: Vec<crate::models::LyricsLine>,
     _plan: crate::models::LocalSyncPlan,
     _repair: bool,
     _selected_whisper_model: &str,
@@ -82,12 +116,13 @@ pub(crate) async fn json_body<T: DeserializeOwned>(resp: reqwest::Response) -> O
 
 pub struct Integrations {
     http: reqwest::Client,
+    internet: InternetAccess,
     artist_cache: ArtistInfoCache,
     autoeq: AutoEqStore,
 }
 
 impl Integrations {
-    pub fn with_app_data_dir(app_data_dir: &Path) -> Self {
+    pub fn with_app_data_dir(app_data_dir: &Path, internet: InternetAccess) -> Self {
         // Fixed API endpoints never redirect; refusing redirects also keeps the
         // query (title/artist) from being bounced to another host.
         let http = reqwest::Client::builder()
@@ -99,6 +134,7 @@ impl Integrations {
         artist_cache.spawn_portrait_sweep();
         Self {
             http,
+            internet,
             artist_cache,
             autoeq: AutoEqStore::in_app_data_dir(app_data_dir),
         }
@@ -112,7 +148,19 @@ impl Integrations {
         save_lrc: bool,
         force: bool,
     ) -> IntegrationsResult<LyricsResult> {
-        lyrics::get_lyrics(&self.http, track, db, allow_online, save_lrc, force).await
+        if allow_online {
+            if let Ok(lease) = self.internet.lease() {
+                if let Ok(result) = lease
+                    .run(lyrics::get_lyrics(
+                        &self.http, track, db, true, save_lrc, force,
+                    ))
+                    .await
+                {
+                    return result;
+                }
+            }
+        }
+        lyrics::get_lyrics(&self.http, track, db, false, false, force).await
     }
 
     /// `refresh_days`: 0 forces a refetch, `None` uses the monthly default.
@@ -121,16 +169,47 @@ impl Integrations {
         artist_name: &str,
         refresh_days: Option<u32>,
     ) -> IntegrationsResult<ArtistInfo> {
-        artist_info::get_artist_info(&self.http, &self.artist_cache, artist_name, refresh_days)
+        if let Ok(lease) = self.internet.lease() {
+            if let Ok(result) = lease
+                .run(artist_info::get_artist_info(
+                    &self.http,
+                    &self.artist_cache,
+                    artist_name,
+                    refresh_days,
+                ))
+                .await
+            {
+                return result;
+            }
+        }
+        Ok(self.artist_cache.offline(artist_name))
+    }
+
+    pub async fn compare_lyrics(&self, track: &Track) -> IntegrationsResult<Vec<LyricsCandidate>> {
+        self.internet
+            .lease()
+            .map_err(offline)?
+            .run(lyrics::compare_lrclib(&self.http, track))
             .await
+            .map_err(offline)?
     }
 
     pub async fn search_autoeq_models(&self, query: &str) -> IntegrationsResult<Vec<AutoEqModel>> {
-        self.autoeq.search(&self.http, query).await
+        self.internet
+            .lease()
+            .map_err(offline)?
+            .run(self.autoeq.search(&self.http, query))
+            .await
+            .map_err(offline)?
     }
 
     pub async fn get_autoeq_profile(&self, model_path: &str) -> IntegrationsResult<AutoEqProfile> {
-        self.autoeq.profile(&self.http, model_path).await
+        self.internet
+            .lease()
+            .map_err(offline)?
+            .run(self.autoeq.profile(&self.http, model_path))
+            .await
+            .map_err(offline)?
     }
 
     pub fn extract_accent_palette(
@@ -139,4 +218,8 @@ impl Integrations {
     ) -> IntegrationsResult<Option<AccentPalette>> {
         accent::extract_accent_palette(artwork_path)
     }
+}
+
+fn offline(error: crate::contracts::CoreError) -> IntegrationsError {
+    IntegrationsError::Message(error.to_string())
 }

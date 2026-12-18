@@ -366,6 +366,8 @@ FolderCase {
             verify(nested.x + nested.width <= play.x)
             verify(play.x + play.width <= shuffle.x)
             verify(shuffle.x + shuffle.width <= play.parent.width)
+            verify(shuffle.mapToItem(win.contentItem, 0, 0).y >= Theme.titlebarHeight,
+                   "The native window controls must not cover Shuffle")
         }
         checkTargets()
         capture("folders-tree")

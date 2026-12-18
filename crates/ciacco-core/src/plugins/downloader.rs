@@ -1,5 +1,6 @@
 //! Offline track downloader for plugin streams (`JobManager` + `lofty` + `Indexer`).
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -8,10 +9,13 @@ use std::sync::{mpsc, OnceLock};
 use std::time::Duration;
 
 use lofty::config::WriteOptions;
+use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::prelude::*;
 use lofty::probe::Probe;
 use lofty::tag::Tag;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE, LOCATION};
+use reqwest::header::{
+    HeaderMap, HeaderName, HeaderValue, CONTENT_RANGE, CONTENT_TYPE, LOCATION, RANGE,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::audio::http_source::{infer_extension_hint, HttpStreamOptions};
@@ -19,15 +23,21 @@ use crate::contracts::{CoreError, CoreResult};
 use crate::db::schema::canonicalize_clean;
 use crate::db::{Database, Indexer, PluginTrackMapRow};
 use crate::jobs::{CancelToken, JobManager};
+use crate::network::InternetLease;
 
-use super::manifest::is_safe_stream_url;
+use super::manifest::{is_safe_stream_url, is_url_allowed};
 use super::{format_plugin_uri, plugin_runtime, PluginCapability, PluginManager, PluginTrack};
 
 const CHUNK_READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bounded Range size for downloads. Some CDNs throttle plain GETs or
+/// open-ended ranges to a few KB/s but serve bounded chunks at full speed.
+const RANGE_CHUNK_BYTES: u64 = 1024 * 1024;
 /// A single track download is capped so a hostile or broken host cannot fill
 /// the disk.
 const MAX_DOWNLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
+const MAX_ARTWORK_BYTES: usize = 8 * 1024 * 1024;
+const ARTWORK_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 static DOWNLOAD_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 static PART_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -56,9 +66,30 @@ pub struct DownloadResult {
     pub job_id: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumDownloadResult {
+    pub plugin_id: String,
+    pub remote_id: String,
+    pub album_title: String,
+    pub requested: usize,
+    pub downloaded: usize,
+    pub reused: usize,
+    pub failed: usize,
+    pub cancelled: bool,
+    pub job_id: Option<String>,
+    pub errors: Vec<String>,
+}
+
 enum StreamEvent {
     Progress(f32),
-    Done(CoreResult<(PathBuf, u64)>),
+    Done(CoreResult<(PathBuf, u64, Option<DownloadedArtwork>)>),
+}
+
+#[derive(Clone)]
+struct DownloadedArtwork {
+    bytes: Vec<u8>,
+    mime: String,
 }
 
 /// Downloads a remote plugin track to `<downloads_dir>/<plugin_id>/<artist>/<album>/<title>.<ext>`,
@@ -104,6 +135,15 @@ pub fn download_plugin_track(
     // Download is an independent grant. The provider's stream resolution
     // transport can also be used for this operation without granting playback.
     let allow_localhost = operation.manifest.allow_localhost;
+    let allowed_domains = operation.manifest.allowed_domains.clone();
+    let mut artwork_url = track.artwork_url.clone();
+    let configured_base_url = operation.configured_base_url();
+    super::catalog_artwork_for(
+        &operation.manifest,
+        configured_base_url.as_deref(),
+        &mut artwork_url,
+    );
+    let internet = operation.internet.clone();
     let resolved = operation
         .into_provider()?
         .resolve_stream(remote_id, quality)?;
@@ -150,13 +190,16 @@ pub fn download_plugin_track(
         target_dir,
         file_stem,
         allow_localhost,
+        artwork_url.clone(),
+        allowed_domains,
+        internet,
         cancel,
         jobs,
         &job_id,
         label,
     );
 
-    let (dest_path, bytes_written) = match download_outcome {
+    let (dest_path, bytes_written, artwork) = match download_outcome {
         Ok(res) => res,
         Err(err) => {
             if err.to_string().contains("cancelled") {
@@ -171,7 +214,13 @@ pub fn download_plugin_track(
     // Every error past this point must end the job: a Running job is never
     // evicted and keeps the UI stuck on a download that already failed.
     let finalized = (|| -> CoreResult<(String, Option<i64>)> {
-        write_basic_tags(&dest_path, track);
+        let tagged = write_basic_tags(&dest_path, track, artwork.as_ref());
+        if !tagged {
+            if let Some(artwork) = artwork.as_ref() {
+                write_folder_cover(&dest_path, artwork);
+            }
+            write_metadata_sidecar(&dest_path, track);
+        }
 
         fs::create_dir_all(downloads_dir)?;
         db.add_folder(&downloads_dir.to_string_lossy())
@@ -200,7 +249,10 @@ pub fn download_plugin_track(
             artist: track.artists.join(", "),
             album: track.album.clone(),
             duration_ms: track.duration_ms,
-            artwork_url: track.artwork_url.clone(),
+            artwork_url,
+            mime_type: track.mime_type.clone().unwrap_or_default(),
+            bitrate: track.bitrate.unwrap_or(0),
+            lossless: track.lossless.unwrap_or(false),
             updated_at: 0,
         })
         .map_err(CoreError::from)?;
@@ -227,6 +279,123 @@ pub fn download_plugin_track(
     })
 }
 
+/// Downloads every track of a provider album sequentially under one visible job.
+/// Existing offline copies are reused, duplicate ids in a malformed response are
+/// ignored, and one failed track does not discard the others.
+#[allow(clippy::too_many_arguments)]
+pub fn download_plugin_album(
+    plugins: &PluginManager,
+    db: &Database,
+    indexer: &Indexer,
+    jobs: &JobManager,
+    downloads_dir: &Path,
+    plugin_id: &str,
+    remote_id: &str,
+    quality: Option<&str>,
+) -> CoreResult<AlbumDownloadResult> {
+    let remote_id = remote_id.trim();
+    if remote_id.is_empty() {
+        return Err(CoreError::InvalidArgument("remoteId de álbum vacío".into()));
+    }
+    plugins.check_capability(plugin_id, PluginCapability::Search)?;
+    plugins.check_capability(plugin_id, PluginCapability::Download)?;
+    let detail = plugins.get_album(plugin_id, remote_id)?;
+    let album_title = if detail.album.title.trim().is_empty() {
+        remote_id.to_string()
+    } else {
+        detail.album.title.trim().to_string()
+    };
+    let mut seen = HashSet::new();
+    let tracks: Vec<PluginTrack> = detail
+        .tracks
+        .into_iter()
+        .filter(|track| seen.insert(track.remote_id.trim().to_string()))
+        .collect();
+    if tracks.is_empty() {
+        return Err(CoreError::InvalidArgument(
+            "El álbum no tiene pistas descargables".into(),
+        ));
+    }
+
+    let (job_id, cancel) = jobs.create("plugin_album_download", None, None);
+    jobs.start(&job_id);
+    let total = tracks.len();
+    jobs.progress(&job_id, 0.0, &format!("Guardando {album_title}…"));
+
+    let mut downloaded = 0usize;
+    let mut reused = 0usize;
+    let mut failed = 0usize;
+    let mut cancelled = false;
+    let mut errors = Vec::new();
+
+    for (index, track) in tracks.iter().enumerate() {
+        if cancel.is_cancelled() {
+            cancelled = true;
+            break;
+        }
+        let label = if track.title.trim().is_empty() {
+            track.remote_id.as_str()
+        } else {
+            track.title.trim()
+        };
+        jobs.progress(
+            &job_id,
+            index as f32 / total as f32,
+            &format!("Guardando {}/{}: {label}", index + 1, total),
+        );
+        match download_plugin_track(
+            plugins,
+            db,
+            indexer,
+            jobs,
+            downloads_dir,
+            plugin_id,
+            track,
+            quality,
+        ) {
+            Ok(result) if result.reused_existing => reused += 1,
+            Ok(_) => downloaded += 1,
+            Err(err) => {
+                failed += 1;
+                errors.push(format!("{label}: {err}"));
+            }
+        }
+    }
+
+    if cancelled {
+        jobs.cancel(&job_id);
+    } else if downloaded + reused == 0 {
+        let summary = errors
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "No se pudo guardar ninguna pista del álbum".into());
+        jobs.fail(&job_id, &summary);
+        return Err(CoreError::Internal(format!(
+            "No se pudo guardar el álbum: {summary}"
+        )));
+    } else {
+        jobs.progress(
+            &job_id,
+            1.0,
+            &format!("Álbum guardado ({}/{})", downloaded + reused, total),
+        );
+        jobs.complete(&job_id);
+    }
+
+    Ok(AlbumDownloadResult {
+        plugin_id: plugin_id.to_string(),
+        remote_id: remote_id.to_string(),
+        album_title,
+        requested: total,
+        downloaded,
+        reused,
+        failed,
+        cancelled,
+        job_id: Some(job_id),
+        errors,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_stream_download(
     url: String,
@@ -235,11 +404,14 @@ fn run_stream_download(
     target_dir: PathBuf,
     file_stem: String,
     allow_localhost: bool,
+    artwork_url: Option<String>,
+    allowed_domains: Vec<String>,
+    internet: InternetLease,
     cancel: CancelToken,
     jobs: &JobManager,
     job_id: &str,
     label: &str,
-) -> CoreResult<(PathBuf, u64)> {
+) -> CoreResult<(PathBuf, u64, Option<DownloadedArtwork>)> {
     let rt = plugin_runtime()?;
     let (tx, rx) = mpsc::channel::<StreamEvent>();
     rt.handle().spawn(async move {
@@ -250,6 +422,9 @@ fn run_stream_download(
             &target_dir,
             &file_stem,
             allow_localhost,
+            artwork_url,
+            allowed_domains,
+            internet,
             &cancel,
             &tx,
         )
@@ -279,23 +454,260 @@ async fn stream_to_disk(
     target_dir: &Path,
     file_stem: &str,
     allow_localhost: bool,
+    artwork_url: Option<String>,
+    allowed_domains: Vec<String>,
+    internet: InternetLease,
     cancel: &CancelToken,
     tx: &mpsc::Sender<StreamEvent>,
-) -> CoreResult<(PathBuf, u64)> {
+) -> CoreResult<(PathBuf, u64, Option<DownloadedArtwork>)> {
     let client = download_http_client()?;
     let mut current = reqwest::Url::parse(url)
         .map_err(|err| CoreError::InvalidArgument(format!("Invalid stream URL: {err}")))?;
-    let mut resp = None;
+    // Ask for one bounded chunk first; origins that ignore Range answer 200 and
+    // stay on the plain sequential streaming path.
+    let first_resp = internet
+        .run(send_download_request(
+            client,
+            &mut current,
+            &headers,
+            Some((0, RANGE_CHUNK_BYTES - 1)),
+            allow_localhost,
+        ))
+        .await??;
+    let status = first_resp.status();
+    let mut expected_total: Option<u64> = None;
+    let total_len = if status == reqwest::StatusCode::PARTIAL_CONTENT {
+        let (start, _end, total) = first_resp
+            .headers()
+            .get(CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_content_range)
+            .ok_or_else(|| {
+                CoreError::Internal("Download returned an invalid Content-Range header".into())
+            })?;
+        if start != 0 {
+            return Err(CoreError::Internal(
+                "Download Content-Range did not start at byte 0".into(),
+            ));
+        }
+        let total = total.ok_or_else(|| {
+            CoreError::Internal("Download Content-Range has no total length".into())
+        })?;
+        if total > MAX_DOWNLOAD_BYTES {
+            return Err(CoreError::InvalidArgument(
+                "Download exceeds the 2 GiB limit".into(),
+            ));
+        }
+        expected_total = Some(total);
+        Some(total)
+    } else if status.is_success() {
+        let len = first_resp.content_length();
+        if len.is_some_and(|len| len > MAX_DOWNLOAD_BYTES) {
+            return Err(CoreError::InvalidArgument(
+                "Download exceeds the 2 GiB limit".into(),
+            ));
+        }
+        len
+    } else {
+        return Err(CoreError::Internal(format!(
+            "Download returned HTTP {}",
+            status.as_u16()
+        )));
+    };
+    let content_type = first_resp
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(ToOwned::to_owned);
+    let ext = infer_extension_hint(
+        current.as_str(),
+        &HttpStreamOptions {
+            headers: Vec::new(),
+            mime_hint,
+            extension_hint: None,
+            internet: None,
+        },
+        content_type.as_deref(),
+    )
+    .unwrap_or_else(|| "audio".to_string());
+
+    fs::create_dir_all(target_dir)?;
+    let dest = unique_dest_path(target_dir, file_stem, &ext);
+    // Unique per attempt: two concurrent downloads of the same track must not
+    // interleave writes into one `.part` file.
+    let part = dest.with_extension(format!(
+        "{ext}.{}.{}.part",
+        std::process::id(),
+        PART_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+
+    let outcome = internet
+        .run(write_download(
+            client,
+            current,
+            &headers,
+            allow_localhost,
+            first_resp,
+            total_len,
+            expected_total,
+            &part,
+            cancel,
+            tx,
+        ))
+        .await
+        .and_then(|result| result);
+    let written = match outcome {
+        Ok(written) => written,
+        Err(err) => {
+            let _ = fs::remove_file(&part);
+            return Err(err);
+        }
+    };
+
+    fs::rename(&part, &dest)?;
+    let artwork = match artwork_url.as_deref() {
+        Some(url) => {
+            fetch_plugin_artwork(client, &internet, url, &allowed_domains, allow_localhost).await
+        }
+        None => None,
+    };
+    Ok((dest, written, artwork))
+}
+
+fn is_allowed_download_artwork(
+    raw_url: &str,
+    allowed_domains: &[String],
+    allow_localhost: bool,
+) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw_url) else {
+        return false;
+    };
+    let loopback_http = allow_localhost
+        && url.scheme() == "http"
+        && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
+    if !(url.scheme() == "https" || loopback_http)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || url.query_pairs().any(|(key, _)| {
+            !matches!(
+                key.as_ref(),
+                "w" | "h"
+                    | "width"
+                    | "height"
+                    | "size"
+                    | "quality"
+                    | "fit"
+                    | "format"
+                    | "crop"
+                    | "v"
+            )
+        })
+    {
+        return false;
+    }
+    is_url_allowed(raw_url, allowed_domains, allow_localhost)
+}
+
+fn normalize_artwork_image(bytes: Vec<u8>, mime: &str) -> Option<DownloadedArtwork> {
+    let base = mime.split(';').next()?.trim().to_ascii_lowercase();
+    match base.as_str() {
+        "image/jpeg" | "image/jpg" => Some(DownloadedArtwork {
+            bytes,
+            mime: "image/jpeg".into(),
+        }),
+        "image/png" => Some(DownloadedArtwork {
+            bytes,
+            mime: "image/png".into(),
+        }),
+        _ if base.starts_with("image/") => {
+            let image = image::load_from_memory(&bytes).ok()?;
+            let mut encoded = std::io::Cursor::new(Vec::new());
+            image
+                .write_to(&mut encoded, image::ImageFormat::Jpeg)
+                .ok()?;
+            Some(DownloadedArtwork {
+                bytes: encoded.into_inner(),
+                mime: "image/jpeg".into(),
+            })
+        }
+        _ => None,
+    }
+}
+
+async fn fetch_plugin_artwork(
+    client: &reqwest::Client,
+    internet: &InternetLease,
+    url: &str,
+    allowed_domains: &[String],
+    allow_localhost: bool,
+) -> Option<DownloadedArtwork> {
+    if !is_allowed_download_artwork(url, allowed_domains, allow_localhost) {
+        return None;
+    }
+    let request = async {
+        let response = client
+            .get(url)
+            .header(
+                reqwest::header::ACCEPT,
+                "image/jpeg,image/png;q=0.95,image/webp;q=0.8,image/*;q=0.5",
+            )
+            .send()
+            .await
+            .ok()?;
+        if !response.status().is_success()
+            || response
+                .content_length()
+                .is_some_and(|len| len as usize > MAX_ARTWORK_BYTES)
+        {
+            return None;
+        }
+        let mime = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())?
+            .to_ascii_lowercase();
+        if !mime.starts_with("image/") {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        let mut response = response;
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if bytes.len().saturating_add(chunk.len()) > MAX_ARTWORK_BYTES {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if bytes.is_empty() {
+            return None;
+        }
+        Some((bytes, mime))
+    };
+    let (bytes, mime) = tokio::time::timeout(ARTWORK_FETCH_TIMEOUT, internet.run(request))
+        .await
+        .ok()?
+        .ok()??;
+    normalize_artwork_image(bytes, &mime)
+}
+
+async fn send_download_request(
+    client: &reqwest::Client,
+    current: &mut reqwest::Url,
+    headers: &HeaderMap,
+    range: Option<(u64, u64)>,
+    allow_localhost: bool,
+) -> CoreResult<reqwest::Response> {
     for hop in 0..=MAX_REDIRECTS {
-        let candidate = client
-            .get(current.clone())
-            .headers(headers.clone())
+        let mut req = client.get(current.clone()).headers(headers.clone());
+        if let Some((start, end)) = range {
+            req = req.header(RANGE, format!("bytes={start}-{end}"));
+        }
+        let candidate = req
             .send()
             .await
             .map_err(|err| CoreError::Internal(format!("Download request failed: {err}")))?;
         if !candidate.status().is_redirection() {
-            resp = Some(candidate);
-            break;
+            return Ok(candidate);
         }
         let location = candidate
             .headers()
@@ -315,106 +727,155 @@ async fn stream_to_disk(
         if hop == MAX_REDIRECTS {
             return Err(CoreError::Internal("Too many download redirects".into()));
         }
-        current = next;
+        *current = next;
     }
-    let mut resp = resp.ok_or_else(|| CoreError::Internal("Download redirect loop".into()))?;
-    if !resp.status().is_success() {
-        return Err(CoreError::Internal(format!(
-            "Download returned HTTP {}",
-            resp.status().as_u16()
-        )));
+    Err(CoreError::Internal("Download redirect loop".into()))
+}
+
+fn parse_content_range(raw: &str) -> Option<(u64, u64, Option<u64>)> {
+    let (span, total) = raw.trim().strip_prefix("bytes ")?.split_once('/')?;
+    let (start, end) = span.split_once('-')?;
+    let start: u64 = start.trim().parse().ok()?;
+    let end: u64 = end.trim().parse().ok()?;
+    if end < start {
+        return None;
     }
+    let total = match total.trim() {
+        "*" => None,
+        value => Some(value.parse().ok()?),
+    };
+    Some((start, end, total))
+}
 
-    let content_type = resp
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(ToOwned::to_owned);
-    let total_len = resp.content_length();
-    if total_len.is_some_and(|len| len > MAX_DOWNLOAD_BYTES) {
-        return Err(CoreError::InvalidArgument(
-            "Download exceeds the 2 GiB limit".into(),
-        ));
-    }
-    let ext = infer_extension_hint(
-        current.as_str(),
-        &HttpStreamOptions {
-            headers: Vec::new(),
-            mime_hint,
-            extension_hint: None,
-        },
-        content_type.as_deref(),
-    )
-    .unwrap_or_else(|| "audio".to_string());
-
-    fs::create_dir_all(target_dir)?;
-    let dest = unique_dest_path(target_dir, file_stem, &ext);
-    // Unique per attempt: two concurrent downloads of the same track must not
-    // interleave writes into one `.part` file.
-    let part = dest.with_extension(format!(
-        "{ext}.{}.{}.part",
-        std::process::id(),
-        PART_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-
-    let mut file = File::create(&part)?;
+#[allow(clippy::too_many_arguments)]
+async fn write_download(
+    client: &reqwest::Client,
+    mut current: reqwest::Url,
+    headers: &HeaderMap,
+    allow_localhost: bool,
+    first_resp: reqwest::Response,
+    total_len: Option<u64>,
+    expected_total: Option<u64>,
+    part: &Path,
+    cancel: &CancelToken,
+    tx: &mpsc::Sender<StreamEvent>,
+) -> CoreResult<u64> {
+    let mut file = File::create(part)?;
     let mut written: u64 = 0;
+    write_response_body(
+        first_resp,
+        &mut file,
+        &mut written,
+        total_len,
+        expected_total,
+        cancel,
+        tx,
+    )
+    .await?;
 
+    if let Some(total) = expected_total {
+        while written < total {
+            let start = written;
+            let end = start.saturating_add(RANGE_CHUNK_BYTES - 1).min(total - 1);
+            let resp = send_download_request(
+                client,
+                &mut current,
+                headers,
+                Some((start, end)),
+                allow_localhost,
+            )
+            .await?;
+            if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                return Err(CoreError::Internal(format!(
+                    "Download range request returned HTTP {}",
+                    resp.status().as_u16()
+                )));
+            }
+            let (range_start, _range_end, range_total) = resp
+                .headers()
+                .get(CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(parse_content_range)
+                .ok_or_else(|| {
+                    CoreError::Internal("Download returned an invalid Content-Range header".into())
+                })?;
+            if range_start != start || range_total != Some(total) {
+                return Err(CoreError::Internal(
+                    "Download Content-Range did not match the requested chunk".into(),
+                ));
+            }
+            write_response_body(
+                resp,
+                &mut file,
+                &mut written,
+                Some(total),
+                Some(total),
+                cancel,
+                tx,
+            )
+            .await?;
+        }
+        if written != total {
+            return Err(CoreError::Internal(
+                "Download size did not match Content-Range total".into(),
+            ));
+        }
+    }
+    file.flush()?;
+    Ok(written)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn write_response_body(
+    mut resp: reqwest::Response,
+    file: &mut File,
+    written: &mut u64,
+    total_hint: Option<u64>,
+    hard_limit: Option<u64>,
+    cancel: &CancelToken,
+    tx: &mpsc::Sender<StreamEvent>,
+) -> CoreResult<()> {
     loop {
         if cancel.is_cancelled() {
-            drop(file);
-            let _ = fs::remove_file(&part);
             return Err(CoreError::Internal("Download cancelled".into()));
         }
         let next = tokio::time::timeout(CHUNK_READ_TIMEOUT, resp.chunk())
             .await
-            .map_err(|_| {
-                let _ = fs::remove_file(&part);
-                CoreError::Internal("Timed out reading download stream".into())
-            })?
-            .map_err(|err| {
-                let _ = fs::remove_file(&part);
-                CoreError::Internal(format!("Download stream read error: {err}"))
-            })?;
-
+            .map_err(|_| CoreError::Internal("Timed out reading download stream".into()))?
+            .map_err(|err| CoreError::Internal(format!("Download stream read error: {err}")))?;
         let Some(chunk) = next else {
             break;
         };
-        if let Err(err) = file.write_all(&chunk) {
-            drop(file);
-            let _ = fs::remove_file(&part);
-            return Err(err.into());
-        }
-        written = written.saturating_add(chunk.len() as u64);
-        if written > MAX_DOWNLOAD_BYTES {
-            drop(file);
-            let _ = fs::remove_file(&part);
+        file.write_all(&chunk)?;
+        *written = written.saturating_add(chunk.len() as u64);
+        if *written > MAX_DOWNLOAD_BYTES {
             return Err(CoreError::InvalidArgument(
                 "Download exceeds the 2 GiB limit".into(),
             ));
         }
-        if let Some(total) = total_len.filter(|&t| t > 0) {
-            let pct = (written as f32 / total as f32).clamp(0.0, 0.99);
+        if hard_limit.is_some_and(|limit| *written > limit) {
+            return Err(CoreError::Internal(
+                "Download response exceeded its declared length".into(),
+            ));
+        }
+        if let Some(total) = total_hint.filter(|&t| t > 0) {
+            let pct = (*written as f32 / total as f32).clamp(0.0, 0.99);
             let _ = tx.send(StreamEvent::Progress(pct));
         }
     }
-
-    file.flush()?;
-    drop(file);
-    fs::rename(&part, &dest)?;
-    Ok((dest, written))
+    Ok(())
 }
 
-fn write_basic_tags(path: &Path, track: &PluginTrack) {
+fn write_basic_tags(path: &Path, track: &PluginTrack, artwork: Option<&DownloadedArtwork>) -> bool {
     let tagged_res = Probe::open(path).and_then(|probe| probe.read());
     let mut tagged = match tagged_res {
         Ok(file) => file,
         Err(err) => {
-            log::warn!(
-                "[Plugins] Could not open '{}' for tagging: {err}",
+            log::debug!(
+                "[Plugins] Tagging '{}' unsupported ({err}); using metadata sidecar",
                 path.display()
             );
-            return;
+            return false;
         }
     };
     let primary_type = tagged.primary_tag_type();
@@ -431,12 +892,69 @@ fn write_basic_tags(path: &Path, track: &PluginTrack) {
         if !track.album.trim().is_empty() {
             tag.set_album(track.album.trim().to_string());
         }
+        if let Some(artwork) =
+            artwork.filter(|art| !art.bytes.is_empty() && art.bytes.len() <= MAX_ARTWORK_BYTES)
+        {
+            tag.remove_picture_type(PictureType::CoverFront);
+            tag.push_picture(Picture::new_unchecked(
+                PictureType::CoverFront,
+                Some(MimeType::from_str(&artwork.mime)),
+                None,
+                artwork.bytes.clone(),
+            ));
+        }
     }
     if let Err(err) = tagged.save_to_path(path, WriteOptions::default()) {
-        log::warn!(
-            "[Plugins] Could not save tags to '{}': {err}",
+        log::debug!(
+            "[Plugins] Could not save tags to '{}' ({err}); using metadata sidecar",
             path.display()
         );
+        return false;
+    }
+    true
+}
+
+fn write_metadata_sidecar(path: &Path, track: &PluginTrack) {
+    let sidecar = crate::db::indexer::AudioMetadataSidecar {
+        title: track.title.trim().to_string(),
+        artists: track
+            .artists
+            .iter()
+            .map(|artist| artist.trim().to_string())
+            .filter(|artist| !artist.is_empty())
+            .collect(),
+        album: track.album.trim().to_string(),
+        duration_ms: track.duration_ms,
+    };
+    let Ok(bytes) = serde_json::to_vec(&sidecar) else {
+        return;
+    };
+    let target = crate::db::indexer::metadata_sidecar_path(path);
+    if let Err(err) = fs::write(&target, bytes) {
+        log::warn!(
+            "[Plugins] Could not write metadata sidecar '{}': {err}",
+            target.display()
+        );
+    }
+}
+
+fn write_folder_cover(audio_path: &Path, artwork: &DownloadedArtwork) {
+    let Some(dir) = audio_path.parent() else {
+        return;
+    };
+    let extension = if artwork.mime.eq_ignore_ascii_case("image/png") {
+        "png"
+    } else {
+        "jpg"
+    };
+    let target = dir.join(format!("cover.{extension}"));
+    if !target.exists() {
+        if let Err(err) = fs::write(&target, &artwork.bytes) {
+            log::warn!(
+                "[Plugins] Could not write folder cover '{}': {err}",
+                target.display()
+            );
+        }
     }
 }
 
@@ -472,4 +990,217 @@ fn unique_dest_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
         n += 1;
     }
     candidate
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn parse_content_range_parses_bounded_and_open_totals() {
+        assert_eq!(
+            parse_content_range("bytes 0-9/100"),
+            Some((0, 9, Some(100)))
+        );
+        assert_eq!(parse_content_range("bytes 5-9/*"), Some((5, 9, None)));
+        assert_eq!(parse_content_range("bytes 9-5/100"), None);
+        assert_eq!(parse_content_range("items 0-9/100"), None);
+    }
+
+    #[test]
+    fn untaggable_container_writes_metadata_sidecar_and_folder_cover() {
+        let dir = std::env::temp_dir().join(format!(
+            "ciacco-download-sidecar-{}-{}",
+            std::process::id(),
+            PART_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let audio = dir.join("Tema de prueba.webm");
+        fs::write(&audio, b"container-bytes").unwrap();
+        let track = PluginTrack {
+            remote_id: "remote-1".into(),
+            title: "Tema de prueba".into(),
+            artists: vec!["Artista".into()],
+            album: "Álbum".into(),
+            duration_ms: 123_000,
+            ..Default::default()
+        };
+        let artwork = DownloadedArtwork {
+            bytes: vec![1, 2, 3, 4],
+            mime: "image/png".into(),
+        };
+
+        assert!(!write_basic_tags(&audio, &track, Some(&artwork)));
+        write_folder_cover(&audio, &artwork);
+        write_metadata_sidecar(&audio, &track);
+
+        assert_eq!(fs::read(dir.join("cover.png")).unwrap(), artwork.bytes);
+        let raw = fs::read(crate::db::indexer::metadata_sidecar_path(&audio)).unwrap();
+        let sidecar: crate::db::indexer::AudioMetadataSidecar =
+            serde_json::from_slice(&raw).unwrap();
+        assert_eq!(sidecar.title, "Tema de prueba");
+        assert_eq!(sidecar.artists, vec!["Artista".to_string()]);
+        assert_eq!(sidecar.album, "Álbum");
+        assert_eq!(sidecar.duration_ms, 123_000);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn artwork_urls_require_allowed_origin_and_safe_parameters() {
+        let allowed = vec!["cdn.example.com".to_string()];
+        assert!(is_allowed_download_artwork(
+            "https://cdn.example.com/cover.webp?w=512&h=512",
+            &allowed,
+            false
+        ));
+        assert!(is_allowed_download_artwork(
+            "https://cdn.example.com/cover.jpg",
+            &allowed,
+            false
+        ));
+        for rejected in [
+            "http://cdn.example.com/cover.jpg",
+            "https://evil.example.com/cover.jpg",
+            "https://cdn.example.com/cover.jpg?token=secret",
+            "https://user:fixture-pass@cdn.example.com/cover.jpg",
+            "https://cdn.example.com/cover.jpg#fragment",
+            "https://cdn.example.com/cover.jpg?w=512&redirect=https://evil.example",
+            "file:///tmp/cover.jpg",
+        ] {
+            assert!(
+                !is_allowed_download_artwork(rejected, &allowed, false),
+                "{rejected}"
+            );
+        }
+        assert!(is_allowed_download_artwork(
+            "http://127.0.0.1:47910/v1/artwork/a0123456789abcdef",
+            &[],
+            true
+        ));
+        assert!(is_allowed_download_artwork(
+            "http://127.0.0.1:47910/v1/artwork/a0123456789abcdef?v=2",
+            &[],
+            true
+        ));
+        assert!(!is_allowed_download_artwork(
+            "http://127.0.0.1:47910/v1/artwork/a0123456789abcdef",
+            &[],
+            false
+        ));
+    }
+
+    #[test]
+    fn stream_to_disk_downloads_in_bounded_range_chunks() {
+        let data: Arc<Vec<u8>> = Arc::new(
+            (0..(2 * RANGE_CHUNK_BYTES as usize + 1234))
+                .map(|i| (i.wrapping_mul(31) & 0xff) as u8)
+                .collect(),
+        );
+        let expected_requests = 3usize;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind range server");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let ranges = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+        let ranges_srv = Arc::clone(&ranges);
+        let data_srv = Arc::clone(&data);
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let mut served = 0usize;
+            while served < expected_requests && std::time::Instant::now() < deadline {
+                let mut stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                stream.set_nonblocking(false).expect("blocking stream");
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .expect("read timeout");
+                let mut head = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let read = stream.read(&mut buf).expect("read request");
+                    if read == 0 {
+                        break;
+                    }
+                    head.extend_from_slice(&buf[..read]);
+                }
+                let head = String::from_utf8_lossy(&head);
+                let range = head.lines().find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    k.eq_ignore_ascii_case("range")
+                        .then(|| v.trim().to_string())
+                });
+                let Some((start, end)) = range
+                    .as_deref()
+                    .and_then(|r| r.strip_prefix("bytes="))
+                    .and_then(|r| r.split_once('-'))
+                    .and_then(|(s, e)| Some((s.parse::<u64>().ok()?, e.parse::<u64>().ok()?)))
+                else {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    break;
+                };
+                let end = end.min(data_srv.len() as u64 - 1);
+                ranges_srv.lock().unwrap().push((start, end));
+                let slice = &data_srv[start as usize..=end as usize];
+                let response_head = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/mpeg\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    data_srv.len(),
+                    slice.len()
+                );
+                stream.write_all(response_head.as_bytes()).unwrap();
+                stream.write_all(slice).unwrap();
+                served += 1;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "ciacco-dl-range-{}-{}",
+            std::process::id(),
+            PART_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let jobs = crate::jobs::JobManager::new();
+        let (_job_id, cancel) = jobs.create("test", None, None);
+        let (tx, _rx) = mpsc::channel::<StreamEvent>();
+        let rt = crate::plugins::plugin_runtime().expect("plugin runtime");
+        let result = rt.block_on(stream_to_disk(
+            &format!("{base_url}/track.mp3"),
+            HeaderMap::new(),
+            Some("audio/mpeg".to_string()),
+            &dir,
+            "Chunked",
+            true,
+            None,
+            Vec::new(),
+            crate::network::InternetAccess::new(true).lease().unwrap(),
+            &cancel,
+            &tx,
+        ));
+        server.join().expect("range server finished");
+        let (path, written, artwork) = result.expect("chunked download");
+        assert_eq!(written, data.len() as u64);
+        assert_eq!(fs::read(&path).expect("read downloaded file"), *data);
+        assert!(artwork.is_none());
+        let chunk = RANGE_CHUNK_BYTES;
+        assert_eq!(
+            *ranges.lock().unwrap(),
+            vec![
+                (0, chunk - 1),
+                (chunk, 2 * chunk - 1),
+                (2 * chunk, data.len() as u64 - 1),
+            ]
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

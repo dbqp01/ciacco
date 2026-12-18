@@ -9,8 +9,12 @@ pub mod db;
 pub(crate) mod http_util;
 pub mod integrations;
 pub mod jobs;
+// In-memory Jam policy is not a shipped transport; keep it in CI only.
+#[cfg(any(test, feature = "jam-loopback"))]
+mod listening_room;
 pub mod ml;
 pub mod models;
+pub mod network;
 pub mod player;
 pub mod plugins;
 pub mod settings;
@@ -164,7 +168,10 @@ impl CiaccoCore {
         let indexer = Arc::new(Indexer::new());
         let jobs = Arc::new(JobManager::with_sink(Arc::clone(&sink)));
         let sync = Arc::new(SyncManager::new());
-        let integrations = Arc::new(Integrations::with_app_data_dir(&paths.app_data));
+        let integrations = Arc::new(Integrations::with_app_data_dir(
+            &paths.app_data,
+            settings.internet().clone(),
+        ));
         let ml = Arc::new(MoodAnalyzer::new());
         let plugins = Arc::new(PluginManager::new(
             paths.plugins_dir(),
@@ -199,6 +206,8 @@ impl CiaccoCore {
         if config.enable_agent_api {
             let ctx = AgentApiContext {
                 token: String::new(),
+                #[cfg(feature = "jam-loopback")]
+                jam: Default::default(),
                 db: Arc::clone(&core.db),
                 settings: Arc::clone(&core.settings),
                 player: Arc::clone(&core.player),
@@ -277,6 +286,24 @@ impl CiaccoCore {
         )
     }
 
+    pub fn download_plugin_album(
+        &self,
+        plugin_id: &str,
+        remote_id: &str,
+        quality: Option<&str>,
+    ) -> CoreResult<plugins::downloader::AlbumDownloadResult> {
+        plugins::downloader::download_plugin_album(
+            &self.plugins,
+            &self.db,
+            &self.indexer,
+            &self.jobs,
+            &self.paths.downloads_dir(),
+            plugin_id,
+            remote_id,
+            quality,
+        )
+    }
+
     pub fn import_plugin_playlist(
         &self,
         plugin_id: &str,
@@ -300,11 +327,35 @@ impl CiaccoCore {
         plugins::importer::import_likes(&self.plugins, &self.db, plugin_id, page)
     }
 
+    /// Interactive shells import every page; the CLI/agent keep explicit pagination.
+    pub fn import_plugin_likes_all(
+        &self,
+        plugin_id: &str,
+    ) -> CoreResult<plugins::importer::ImportLikesReport> {
+        plugins::importer::import_all_likes(&self.plugins, &self.db, plugin_id)
+    }
+
+    pub fn import_plugin_subscriptions(
+        &self,
+        plugin_id: &str,
+        page: u32,
+    ) -> CoreResult<plugins::importer::ImportSubscriptionsReport> {
+        plugins::importer::import_subscriptions(&self.plugins, &self.db, plugin_id, page)
+    }
+
+    pub fn import_plugin_subscriptions_all(
+        &self,
+        plugin_id: &str,
+    ) -> CoreResult<plugins::importer::ImportSubscriptionsReport> {
+        plugins::importer::import_all_subscriptions(&self.plugins, &self.db, plugin_id)
+    }
+
     /// Explicit user action only; ordinary imports can always run offline with DSP.
     #[cfg(target_os = "windows")]
     pub fn install_mood_model(&self) -> CoreResult<()> {
-        self.block_on(integrations::local_align::install_clap(
-            &self.paths.models_dir(),
+        self.block_on(integrations::with_internet_access(
+            self.settings.internet(),
+            integrations::local_align::install_clap(&self.paths.models_dir()),
         ))?
         .map_err(CoreError::Internal)
     }
@@ -331,6 +382,42 @@ impl CiaccoCore {
 
     pub fn agent_api_running(&self) -> bool {
         self.agent_api.lock().is_ok_and(|api| api.is_some())
+    }
+
+    #[cfg(feature = "jam-loopback")]
+    pub fn jam_host(&self, action: &str, body: &[u8]) -> Result<serde_json::Value, String> {
+        let api = self
+            .agent_api
+            .lock()
+            .map_err(|_| "Jam no disponible".to_string())?;
+        let api = api
+            .as_ref()
+            .ok_or_else(|| "El agente local no está activo".to_string())?;
+        let method = if action == "status" { "GET" } else { "POST" };
+        let mut result = api.jam_host(method, action, body)?;
+        if action == "status" {
+            result["port"] = api.port().into();
+        }
+        Ok(result)
+    }
+
+    #[cfg(feature = "jam-tls-loopback")]
+    pub async fn start_jam_tls_loopback(
+        &self,
+        certificate_der: Vec<u8>,
+        private_pkcs8_der: Vec<u8>,
+    ) -> CoreResult<agent_api::jam_tls::RunningJamTls> {
+        // Drop the core API lock before async bind.
+        let context = {
+            let api = self
+                .agent_api
+                .lock()
+                .map_err(|_| CoreError::Internal("Jam unavailable".into()))?;
+            api.as_ref()
+                .ok_or_else(|| CoreError::Conflict("Local agent is not running".into()))?
+                .jam_tls_context()
+        };
+        agent_api::jam_tls::spawn(context, certificate_der, private_pkcs8_der).await
     }
 
     pub fn agent_endpoint(&self) -> Option<(u16, String)> {
@@ -475,16 +562,19 @@ impl CiaccoCore {
                                 .get_lyrics(&track, Some(&db_bg), false, false, false)
                                 .await
                                 .map_err(|e| e.to_string())?;
-                            let (_, lrc) = integrations::local_align::align_with_lrc(
-                                &paths_bg.app_data,
-                                &db_bg,
-                                track,
-                                local.text,
-                                local.lines,
-                                false,
-                                cfg.local_sync_plan,
-                                cfg.local_lyrics_repair,
-                                &cfg.whisper_model_id,
+                            let (_, lrc) = crate::integrations::with_internet_access(
+                                settings_bg.internet(),
+                                integrations::local_align::align_with_lrc(
+                                    &paths_bg.app_data,
+                                    Some(&db_bg),
+                                    track,
+                                    local.text,
+                                    local.lines,
+                                    false,
+                                    cfg.local_sync_plan,
+                                    cfg.local_lyrics_repair,
+                                    &cfg.whisper_model_id,
+                                ),
                             )
                             .await?;
                             if lrc.len() as u64 > integrations::lyrics::MAX_LRC_BYTES {
@@ -525,6 +615,7 @@ impl CiaccoCore {
         // Quitting never pauses playback, so the live position must be saved here.
         self.player.save_session();
         self.sync.cancel_client();
+        self.plugins.stop_services();
         for job in self.jobs.list() {
             if !job.state.is_terminal() {
                 self.jobs.cancel(&job.id);

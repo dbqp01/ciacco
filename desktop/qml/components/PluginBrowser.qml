@@ -55,6 +55,10 @@ ListView {
     }
     readonly property bool canPlay: !!detail && tracks.length > 0 && tracks.length <= 4000 && capabilities.includes("stream")
         && typeof store.playPluginTracks === "function"
+    readonly property var albumDownload: album && detail?.remoteId
+        ? store.albumDownloadState(sourceId, detail.remoteId) : null
+    readonly property bool canSaveAlbum: album && tracks.length > 0 && !!detail?.remoteId
+        && capabilities.includes("download") && typeof store.savePluginAlbum === "function"
     readonly property string detailInfo: {
         if (!detail) return "";
         let fields = [detail.subtitle];
@@ -373,6 +377,18 @@ ListView {
                             onClicked: browser.playRequested(browser.tracks[0], playAll, browser.collection(), 0)
                         }
                         ActionButton {
+                            objectName: "pluginSaveAlbum"
+                            visible: browser.canSaveAlbum
+                            enabled: browser.albumDownload?.state !== "running"
+                            icon: browser.albumDownload?.state === "done" ? "check" : "download"
+                            text: browser.albumDownload?.state === "running" ? qsTr("Guardando…")
+                                : browser.albumDownload?.state === "done" ? qsTr("Guardado")
+                                : qsTr("Guardar")
+                            small: jacket.slim
+                            onClicked: browser.store.savePluginAlbum(
+                                browser.sourceId, browser.detail.remoteId, browser.detail.title || "")
+                        }
+                        ActionButton {
                             objectName: "pluginDetailLyrics"
                             visible: browser.playingIndex >= 0 && browser.store.pluginLyricsSupported === true
                             icon: "lyrics"
@@ -386,6 +402,8 @@ ListView {
                                 && !browser.loading && !browser.problem && browser.capabilities.includes("import_playlists")
                             text: qsTr("Importar lista")
                             small: true
+                            enabled: typeof browser.store.pluginLibraryImportAvailable !== "function"
+                                || browser.store.pluginLibraryImportAvailable(browser.sourceId)
                             onClicked: browser.store.importPluginPlaylist(browser.sourceId, browser.detail.remoteId)
                         }
                         ActionButton {

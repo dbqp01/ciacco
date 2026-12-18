@@ -1,10 +1,15 @@
-//! Audio decoder built on `symphonia` (`all` codecs: FLAC, MP3, OGG/Vorbis, WAV, M4A/AAC/ALAC).
+//! Audio decoder built on Symphonia (FLAC, MP3, Vorbis, WAV, AAC, ALAC) plus bundled Opus.
 
 use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::audio::{Channels, SampleBuffer};
+use symphonia::core::codecs::{
+    CodecRegistry, Decoder, DecoderOptions, CODEC_TYPE_NULL, CODEC_TYPE_OPUS,
+};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
@@ -15,6 +20,70 @@ use symphonia::core::units::{Time, TimeBase};
 use super::http_source::{infer_extension_hint, HttpRangeSource, HttpStreamOptions};
 use super::{AudioError, AudioResult};
 
+struct ProbeSeekGate {
+    inner: Box<dyn MediaSource>,
+    probe_finished: Arc<AtomicBool>,
+    underlying_seekable: bool,
+}
+
+struct ProbeSeekPermit(Arc<AtomicBool>);
+
+impl ProbeSeekPermit {
+    fn finish(self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+impl ProbeSeekGate {
+    fn new(inner: Box<dyn MediaSource>) -> (Self, ProbeSeekPermit) {
+        let probe_finished = Arc::new(AtomicBool::new(false));
+        let underlying_seekable = inner.is_seekable();
+        (
+            Self {
+                inner,
+                probe_finished: Arc::clone(&probe_finished),
+                underlying_seekable,
+            },
+            ProbeSeekPermit(probe_finished),
+        )
+    }
+}
+
+impl Read for ProbeSeekGate {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl Seek for ProbeSeekGate {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+impl MediaSource for ProbeSeekGate {
+    fn is_seekable(&self) -> bool {
+        self.underlying_seekable && self.probe_finished.load(Ordering::Acquire)
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        if self.is_seekable() {
+            self.inner.byte_len()
+        } else {
+            None
+        }
+    }
+}
+
+fn opus_codecs() -> &'static CodecRegistry {
+    static OPUS: OnceLock<CodecRegistry> = OnceLock::new();
+    OPUS.get_or_init(|| {
+        let mut registry = CodecRegistry::new();
+        registry.register_all::<symphonia_adapter_libopus::OpusDecoder>();
+        registry
+    })
+}
+
 /// Streaming audio file decoder producing interleaved `f32` PCM samples.
 pub struct SymphoniaDecoder {
     path: String,
@@ -23,6 +92,7 @@ pub struct SymphoniaDecoder {
     track_id: u32,
     sample_rate: u32,
     channels: usize,
+    channel_layout: Channels,
     duration_ms: u64,
     time_base: Option<TimeBase>,
     sample_buf: Option<SampleBuffer<f32>>,
@@ -52,18 +122,37 @@ impl SymphoniaDecoder {
     /// Opens an HTTP/HTTPS audio stream using [`HttpRangeSource`] and initializes `symphonia`.
     pub fn open_url(url: &str, options: HttpStreamOptions) -> AudioResult<Self> {
         let source = HttpRangeSource::open(url, &options)?;
+        let extension = infer_extension_hint(url, &options, source.content_type());
         let mut hint = Hint::new();
-        if let Some(ext) = infer_extension_hint(url, &options, source.content_type()) {
-            hint.with_extension(&ext);
+        if let Some(ext) = extension.as_deref() {
+            hint.with_extension(ext);
         }
         let label = source.sanitized_url().to_string();
-        Self::open_source(&label, Box::new(source), hint)
+        let gate_probe = is_mp4_extension(extension.as_deref()) && source.mp4_moov_precedes_media();
+        let mut source: Box<dyn MediaSource> = Box::new(source);
+        let probe_permit = if gate_probe {
+            let (gated, permit) = ProbeSeekGate::new(source);
+            source = Box::new(gated);
+            Some(permit)
+        } else {
+            None
+        };
+        Self::open_source_guarded(&label, source, hint, probe_permit)
     }
 
     /// Opens any `symphonia::core::io::MediaSource` inside panic containment.
     pub fn open_source(label: &str, source: Box<dyn MediaSource>, hint: Hint) -> AudioResult<Self> {
+        Self::open_source_guarded(label, source, hint, None)
+    }
+
+    fn open_source_guarded(
+        label: &str,
+        source: Box<dyn MediaSource>,
+        hint: Hint,
+        probe_permit: Option<ProbeSeekPermit>,
+    ) -> AudioResult<Self> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            Self::open_source_inner(label, source, hint)
+            Self::open_source_inner(label, source, hint, probe_permit)
         }))
         .unwrap_or_else(|_| {
             Err(AudioError::Message(format!(
@@ -82,26 +171,30 @@ impl SymphoniaDecoder {
             hint.with_extension(ext);
         }
 
-        Self::open_source_inner(path, Box::new(file), hint)
+        Self::open_source_inner(path, Box::new(file), hint, None)
     }
 
     fn open_source_inner(
         label: &str,
         source: Box<dyn MediaSource>,
         hint: Hint,
+        probe_permit: Option<ProbeSeekPermit>,
     ) -> AudioResult<Self> {
         let mss = MediaSourceStream::new(source, Default::default());
 
-        let probed = symphonia::default::get_probe()
-            .format(
-                &hint,
-                mss,
-                &FormatOptions {
-                    enable_gapless: true,
-                    ..Default::default()
-                },
-                &MetadataOptions::default(),
-            )
+        let probe_result = symphonia::default::get_probe().format(
+            &hint,
+            mss,
+            &FormatOptions {
+                enable_gapless: true,
+                ..Default::default()
+            },
+            &MetadataOptions::default(),
+        );
+        if let Some(permit) = probe_permit {
+            permit.finish();
+        }
+        let probed = probe_result
             .map_err(|e| AudioError::Message(format!("Failed to probe '{}': {}", label, e)))?;
 
         let format = probed.format;
@@ -147,7 +240,12 @@ impl SymphoniaDecoder {
             _ => 0,
         };
 
-        let decoder = symphonia::default::get_codecs()
+        let registry = if codec_params.codec == CODEC_TYPE_OPUS {
+            opus_codecs()
+        } else {
+            symphonia::default::get_codecs()
+        };
+        let decoder = registry
             .make(&codec_params, &DecoderOptions::default())
             .map_err(|e| {
                 AudioError::Message(format!("Failed to create decoder for '{}': {}", label, e))
@@ -160,6 +258,7 @@ impl SymphoniaDecoder {
             track_id,
             sample_rate,
             channels,
+            channel_layout: codec_params.channels.unwrap_or_default(),
             duration_ms,
             time_base,
             sample_buf: None,
@@ -176,6 +275,10 @@ impl SymphoniaDecoder {
 
     pub fn channels(&self) -> usize {
         self.channels
+    }
+
+    pub(super) fn channel_layout(&self) -> Channels {
+        self.channel_layout
     }
 
     pub fn duration_ms(&self) -> u64 {
@@ -274,6 +377,7 @@ impl SymphoniaDecoder {
                     }
                     self.sample_rate = spec.rate;
                     self.channels = spec.channels.count().max(1);
+                    self.channel_layout = spec.channels;
 
                     let capacity = decoded.capacity() as u64;
                     let needs_realloc = match &self.sample_buf {
@@ -388,4 +492,42 @@ fn is_http_url(path: &str) -> bool {
         || path
             .get(..8)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+}
+
+fn is_mp4_extension(extension: Option<&str>) -> bool {
+    matches!(
+        extension,
+        Some("mp4" | "m4a" | "m4p" | "m4b" | "m4r" | "m4v" | "mov")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_bundled_opus_without_an_external_player() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tone-opus.ogg");
+        let mut decoder = SymphoniaDecoder::open(path).expect("open local Ogg Opus");
+        assert_eq!(decoder.sample_rate(), 48_000);
+        assert_eq!(decoder.channels(), 1);
+        let mut pcm = Vec::new();
+        let mut frames = 0;
+        let mut peak = 0.0f32;
+        loop {
+            pcm.clear();
+            if !decoder.decode_next(&mut pcm).expect("decode Opus samples") {
+                break;
+            }
+            frames += pcm.len();
+            for sample in &pcm {
+                assert!(sample.is_finite());
+                peak = peak.max(sample.abs());
+            }
+        }
+        assert!((47_000..=49_000).contains(&frames), "{frames} samples");
+        assert!(peak > 0.035, "synthetic tone must not decode to silence");
+        decoder.seek(350).expect("seek in Ogg Opus");
+        assert!(decoder.decode_next(&mut pcm).unwrap());
+    }
 }

@@ -17,7 +17,8 @@ Item {
     height: size
 
     readonly property bool canAnimate: Theme.motion && visible && Window.window !== null
-                                       && Window.window.visible && Window.window.visibility !== Window.Minimized
+                                       && Window.window.visible && Window.window.active
+                                       && Window.window.visibility !== Window.Minimized
     readonly property real energy: canAnimate && live && Number.isFinite(level)
                                    ? Math.max(0, Math.min(1, level * 2.4)) : 0
     readonly property color outerColor: {
@@ -54,8 +55,7 @@ Item {
         if (live) {
             settleAnim.stop();
             settling = false;
-            spinAnim.from = rotorAngle % 360;
-            spinAnim.to = spinAnim.from + 360;
+            spinAnim.sampledAt = Date.now();
             spinAnim.restart();
         } else {
             spinAnim.stop();
@@ -74,13 +74,19 @@ Item {
         }
     }
 
-    NumberAnimation {
+    // A 30 Hz accent does not force the whole window to render at 144 Hz.
+    Timer {
         id: spinAnim
-        target: root
-        property: "rotorAngle"
-        duration: 3000
-        loops: Animation.Infinite
-        easing.type: Easing.Linear
+        objectName: "brandSpinClock"
+        interval: 33
+        repeat: true
+        property double sampledAt: 0
+        onTriggered: {
+            const now = Date.now();
+            const elapsed = Math.max(0, Math.min(100, now - sampledAt));
+            sampledAt = now;
+            root.rotorAngle = (root.rotorAngle + elapsed * 0.12) % 360;
+        }
     }
 
     NumberAnimation {

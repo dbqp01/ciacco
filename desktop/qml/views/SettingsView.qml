@@ -36,7 +36,7 @@ Item {
     readonly property bool motion: Theme.motion && !strong && !settings.liteMode && !settings.reducedMotion
     readonly property color pigment: Theme.foregroundOn(Theme.accent, [Theme.bg, Theme.elevated],
                                                        strong ? 7 : 4.7, Theme.text)
-    readonly property int topInset: 25  // Keep hit targets below the frameless window controls.
+    property int topInset: 25  // Keep hit targets below the frameless window controls.
     readonly property var controls: [
         { id: "shuffle", label: qsTr("Aleatorio") },
         { id: "previous", label: qsTr("Pista anterior") },
@@ -52,7 +52,10 @@ Item {
     // Never expose a saved token (including its QR) merely by visiting Settings.
     property bool pairingVisible: false
     readonly property string pairingToken: sync.token || settings.syncToken || ""
-    onVisibleChanged: if (!visible) pairingVisible = false
+    onVisibleChanged: if (!visible) {
+        pairingVisible = false;
+        waitingKeyboardTab = null;
+    }
     onPairingVisibleChanged: ensureSyncQr()
     property string syncQr: ""
     property string syncWanQr: ""
@@ -179,10 +182,35 @@ Item {
         else store.settingsTab = groups[index].start;
     }
 
+    property int waitingSettingsDestination: -1
+    property Item waitingKeyboardTab: null
+    readonly property bool settingsContentReady: panels.children[store.settingsTab]?.status === Loader.Ready
+
+    function finishPanelFocus(slot, destination) {
+        const from = waitingKeyboardTab;
+        if (!visible || !slot || slot.status !== Loader.Ready
+            || destination !== store.settingsTab || !from?.activeFocus
+            || from.Window.window !== Window.window) return;
+        waitingKeyboardTab = null;
+        let next = from.nextItemInFocusChain(true);
+        const first = next;
+        while (next && next !== from) {
+            let ancestor = next;
+            while (ancestor && ancestor !== slot.item) ancestor = ancestor.parent;
+            if (ancestor && next.visible && next.enabled) {
+                next.forceActiveFocus(Qt.TabFocusReason);
+                return;
+            }
+            next = next.nextItemInFocusChain(true);
+            if (next === first) break;
+        }
+    }
+
     function revealDestination() {
         content.cancelFlick();
         panels.forceLayout();
         const target = panels.children[store.settingsTab];
+        waitingSettingsDestination = target && !target.item ? store.settingsTab : -1;
         const top = !target || store.settingsTab === groups[activeGroup].start
                   ? 0 : panels.y + target.y;
         content.contentY = Math.max(0, Math.min(top, content.contentHeight - content.height));
@@ -283,6 +311,7 @@ Item {
                 id: tabs
                 width: rail.oneLine ? 695 : navigation.width
                 spacing: rail.oneLine ? Math.min(28, root.width / 58) : 6
+                readonly property bool twoColumn: !rail.oneLine && width < 430
 
                 Repeater {
                     id: sectionTabs
@@ -294,7 +323,8 @@ Item {
                         readonly property bool selected: root.activeGroup === index
                         readonly property color ink: selected || tabHover.hovered ? Theme.text : Theme.textSecondary
                         objectName: "settingsTab-" + index
-                        width: Math.min(tabs.width, Math.ceil(measure.advanceWidth) + (rail.oneLine ? 46 : 40))
+                        width: tabs.twoColumn ? Math.floor((tabs.width - tabs.spacing) / 2)
+                            : Math.min(tabs.width, Math.ceil(measure.advanceWidth) + (rail.oneLine ? 46 : 40))
                         height: 40
                         padding: 0
                         activeFocusOnTab: selected
@@ -342,12 +372,20 @@ Item {
                             font.family: Theme.font
                             font.pixelSize: 14
                             font.weight: 550
+                            wrapMode: tabs.twoColumn ? Text.WordWrap : Text.NoWrap
+                            maximumLineCount: tabs.twoColumn ? 2 : 1
                             elide: Text.ElideRight
                         }
                         HoverHandler { id: tabHover; cursorShape: Qt.PointingHandCursor }
                         TapHandler { id: tabTap; onTapped: tab.openTab(true) }
                         Keys.onShortcutOverride: event => {
                             if (event.key === Qt.Key_Space && !event.modifiers) event.accepted = true;
+                        }
+                        Keys.onTabPressed: event => {
+                            // Keep a real Tab request while the selected group
+                            // is loading; don't send focus outside the settings.
+                            event.accepted = !root.settingsContentReady;
+                            if (event.accepted) root.waitingKeyboardTab = tab;
                         }
                         Keys.onPressed: event => {
                             const count = sectionTabs.count;
@@ -923,7 +961,7 @@ Item {
                 if (root.store.settingsTab === next) root.revealDestination();
                 else root.store.settingsTab = next;
                 if (viaKeys) Qt.callLater(function () {
-                    const panel = panels.children[next];
+                    const panel = panels.children[next]?.item;
                     if (panel?.visible) panel.forceActiveFocus(Qt.TabFocusReason);
                 });
             }
@@ -940,11 +978,37 @@ Item {
         Accessible.name: root.store.settingsSections[destination]
     }
 
+    // Construct only the currently selected settings group. Incubation lets
+    // Qt yield between subtrees rather than building all nine sections on click.
+    component LazyPanel: Loader {
+        id: slot
+        required property int destination
+        width: destination === 3 ? panels.width : root.columnWidth
+        height: item?.implicitHeight || 0
+        property bool populated: false
+        active: root.activeGroup === root.groupForPanel[destination] && (root.visible || populated)
+        onActiveChanged: if (!active) populated = false
+        asynchronous: true
+        // Incubation can expose a partial item before its layout and hit targets are ready.
+        visible: active && status === Loader.Ready
+        enabled: visible
+        onLoaded: {
+            populated = true;
+            if (root.waitingKeyboardTab && destination === root.store.settingsTab)
+                Qt.callLater(root.finishPanelFocus, slot, destination);
+            if (root.waitingSettingsDestination === destination) {
+                root.waitingSettingsDestination = -1;
+                Qt.callLater(root.revealDestination);
+            }
+        }
+    }
+
     Flickable {
         id: content
         objectName: "settingsContent"
+        WheelFlow { view: content }
         x: root.inset
-        y: rail.y + rail.height + (root.height < 560 ? 12 : 26)
+        y: rail.y + rail.height + Math.max(3, (root.height < 560 ? 12 : 26) - (root.topInset - 25))
         width: Math.max(1, parent.width - 2 * x)
         height: Math.max(1, parent.height - y)
         clip: true
@@ -952,6 +1016,15 @@ Item {
         contentWidth: width
         contentHeight: panels.y + panels.height + 40
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        Text {
+            x: 2
+            y: 8
+            visible: !root.settingsContentReady
+            text: qsTr("Cargando ajustes…")
+            color: Theme.textSecondary
+            font.family: Theme.font
+            font.pixelSize: 13
+        }
 
         Grid {
             id: panels
@@ -966,7 +1039,9 @@ Item {
             }
 
             // ===== 0. Biblioteca =====
-            Section {
+            LazyPanel {
+                destination: 0
+                sourceComponent: Section {
                 destination: 0
 
                 SectionTitle { text: qsTr("Biblioteca") }
@@ -1165,169 +1240,173 @@ Item {
                     }
                 }
             }
+            }
 
             // ===== 1. Audio y EQ =====
-            Section {
+            LazyPanel {
                 destination: 1
+                sourceComponent: Section {
+                    destination: 1
 
-                SectionTitle { text: qsTr("Audio y EQ") }
+                    SectionTitle { text: qsTr("Audio y EQ") }
 
-                Card {
-                    width: parent.width
-                    heading: qsTr("Ecualizador")
-                    detail: qsTr("Diez bandas por dispositivo de salida.")
-
-                    EqPreview {
-                        objectName: "settingsProfilePlot"
+                    Card {
                         width: parent.width
-                        bands: root.eq.bands || []
-                        applied: root.eq.enabled === true
-                        preset: root.eq.preset || qsTr("Flat")
-                        motion: root.motion
-                    }
+                        heading: qsTr("Ecualizador")
+                        detail: qsTr("Diez bandas por dispositivo de salida.")
 
-                    Preference {
-                        width: parent.width
-                        title: qsTr("Ecualizador maestro")
-                        subtitle: qsTr("Los ajustes por canción tienen prioridad.")
-
-                        ToggleSwitch {
-                            label: qsTr("Ecualizador maestro")
-                            checked: root.eq.enabled === true
-                            onToggled: function (value) { root.saveEq("enabled", value); }
-                        }
-                    }
-
-                    Preference {
-                        width: parent.width
-                        title: qsTr("Loudness ISO 226")
-                        subtitle: qsTr("Compensa la percepción de graves y agudos según el volumen.")
-
-                        ToggleSwitch {
-                            label: qsTr("Loudness ISO 226")
-                            checked: root.eq.loudness !== false
-                            onToggled: function (value) { root.saveEq("loudness", value); }
-                        }
-                    }
-
-                    Flow {
-                        width: parent.width
-                        spacing: 8
-
-                        ActionButton {
-                            text: qsTr("Abrir editor avanzado")
-                            icon: "eq"
-                            primary: true
-                            panelOpen: root.store.eqOpen
-                            onClicked: root.store.eqOpen = true
+                        EqPreview {
+                            objectName: "settingsProfilePlot"
+                            width: parent.width
+                            bands: root.eq.bands || []
+                            applied: root.eq.enabled === true
+                            preset: root.eq.preset || qsTr("Flat")
+                            motion: root.motion
                         }
 
-                        Text {
-                            height: 35
-                            verticalAlignment: Text.AlignVCenter
-                            width: Math.min(implicitWidth, parent.width)
-                            elide: Text.ElideRight
-                            text: (root.eq.autoEq && root.eq.autoEq.name)
-                                  ? (qsTr("AutoEQ: ") + root.eq.autoEq.name)
-                                  : qsTr("AutoEQ: sin perfil")
-                            color: Theme.textSecondary
-                            font.family: Theme.font
-                            font.pixelSize: 12
+                        Preference {
+                            width: parent.width
+                            title: qsTr("Ecualizador maestro")
+                            subtitle: qsTr("Los ajustes por canción tienen prioridad.")
+
+                            ToggleSwitch {
+                                label: qsTr("Ecualizador maestro")
+                                checked: root.eq.enabled === true
+                                onToggled: function (value) { root.saveEq("enabled", value); }
+                            }
                         }
-                    }
-                }
 
-                Card {
-                    width: parent.width
-                    heading: qsTr("Salida de audio")
-                    detail: qsTr("Si falta el dispositivo elegido, se usará la salida predeterminada.")
+                        Preference {
+                            width: parent.width
+                            title: qsTr("Loudness ISO 226")
+                            subtitle: qsTr("Compensa la percepción de graves y agudos según el volumen.")
 
-                    Preference {
-                        width: parent.width
-                        title: qsTr("Dispositivo")
-                        subtitle: root.settings.outputDevice || qsTr("Predeterminado del sistema")
+                            ToggleSwitch {
+                                label: qsTr("Loudness ISO 226")
+                                checked: root.eq.loudness !== false
+                                onToggled: function (value) { root.saveEq("loudness", value); }
+                            }
+                        }
 
-                        Row {
-                            spacing: 6
+                        Flow {
+                            width: parent.width
+                            spacing: 8
 
                             ActionButton {
-                                text: qsTr("Elegir…")
-                                icon: "list"
-                                panelOpen: outputMenu.opened
-                                onClicked: outputMenu.popup()
+                                text: qsTr("Abrir editor avanzado")
+                                icon: "eq"
+                                primary: true
+                                panelOpen: root.store.eqOpen
+                                onClicked: root.store.eqOpen = true
+                            }
 
-                                Menu {
-                                    id: outputMenu
-                                    width: 260
-                                    // Enumeration blocks the GUI thread; do it only when the picker opens.
-                                    onAboutToShow: root.store.refreshOutputDevices()
+                            Text {
+                                height: 35
+                                verticalAlignment: Text.AlignVCenter
+                                width: Math.min(implicitWidth, parent.width)
+                                elide: Text.ElideRight
+                                text: (root.eq.autoEq && root.eq.autoEq.name)
+                                      ? (qsTr("AutoEQ: ") + root.eq.autoEq.name)
+                                      : qsTr("AutoEQ: sin perfil")
+                                color: Theme.textSecondary
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                            }
+                        }
+                    }
 
-                                    GestureMenuItem {
-                                        text: qsTr("Predeterminado del sistema")
-                                        checkable: true
-                                        checked: !root.settings.outputDevice
-                                        onTriggered: root.save("outputDevice", null)
-                                    }
+                    Card {
+                        width: parent.width
+                        heading: qsTr("Salida de audio")
+                        detail: qsTr("Si falta el dispositivo elegido, se usará la salida predeterminada.")
 
-                                    MenuSeparator {}
+                        Preference {
+                            width: parent.width
+                            title: qsTr("Dispositivo")
+                            subtitle: root.settings.outputDevice || qsTr("Predeterminado del sistema")
 
-                                    Repeater {
-                                        model: root.store.outputDevicesList
+                            Row {
+                                spacing: 6
+
+                                ActionButton {
+                                    text: qsTr("Elegir…")
+                                    icon: "list"
+                                    panelOpen: outputMenu.opened
+                                    onClicked: outputMenu.popup()
+
+                                    Menu {
+                                        id: outputMenu
+                                        width: 260
+                                        // Enumeration blocks the GUI thread; do it only when the picker opens.
+                                        onAboutToShow: root.store.refreshOutputDevices()
 
                                         GestureMenuItem {
-                                            text: modelData
+                                            text: qsTr("Predeterminado del sistema")
                                             checkable: true
-                                            checked: root.settings.outputDevice === modelData
-                                            onTriggered: root.save("outputDevice", modelData)
+                                            checked: !root.settings.outputDevice
+                                            onTriggered: root.save("outputDevice", null)
+                                        }
+
+                                        MenuSeparator {}
+
+                                        Repeater {
+                                            model: root.store.outputDevicesList
+
+                                            GestureMenuItem {
+                                                text: modelData
+                                                checkable: true
+                                                checked: root.settings.outputDevice === modelData
+                                                onTriggered: root.save("outputDevice", modelData)
+                                            }
                                         }
                                     }
                                 }
-                            }
 
-                            ActionButton {
-                                text: qsTr("Actualizar")
-                                icon: "refresh"
-                                small: true
-                                onClicked: {
-                                    root.store.refreshOutputDevices(true);
-                                    root.store.showToast(qsTr("Salidas de audio actualizadas."));
+                                ActionButton {
+                                    text: qsTr("Actualizar")
+                                    icon: "refresh"
+                                    small: true
+                                    onClicked: {
+                                        root.store.refreshOutputDevices(true);
+                                        root.store.showToast(qsTr("Salidas de audio actualizadas."));
+                                    }
                                 }
                             }
                         }
+
+                        Text {
+                            width: parent.width - 4
+                            visible: root.store.outputDevicesList.length === 0 && root.store.outputDevicesLoaded
+                            text: qsTr("No se enumeraron salidas; se usará la predeterminada de Windows.")
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
                     }
 
-                    Text {
-                        width: parent.width - 4
-                        visible: root.store.outputDevicesList.length === 0 && root.store.outputDevicesLoaded
-                        text: qsTr("No se enumeraron salidas; se usará la predeterminada de Windows.")
-                        color: Theme.textSecondary
-                        font.family: Theme.font
-                        font.pixelSize: 11
-                        wrapMode: Text.WordWrap
-                    }
-                }
-
-                Card {
-                    width: parent.width
-                    heading: qsTr("ReplayGain")
-                    detail: qsTr("Iguala el volumen según las etiquetas de cada pista o álbum.");
-
-                    Flow {
+                    Card {
                         width: parent.width
-                        spacing: 5
+                        heading: qsTr("ReplayGain")
+                        detail: qsTr("Iguala el volumen según las etiquetas de cada pista o álbum.");
 
-                        Repeater {
-                            model: [
-                                { id: "off", label: qsTr("Desactivado") },
-                                { id: "track", label: qsTr("Pista") },
-                                { id: "album", label: qsTr("Álbum") }
-                            ]
+                        Flow {
+                            width: parent.width
+                            spacing: 5
 
-                            ActionButton {
-                                text: modelData.label
-                                primary: (root.settings.replayGainMode || "off") === modelData.id
-                                small: true
-                                onClicked: root.save("replayGainMode", modelData.id)
+                            Repeater {
+                                model: [
+                                    { id: "off", label: qsTr("Desactivado") },
+                                    { id: "track", label: qsTr("Pista") },
+                                    { id: "album", label: qsTr("Álbum") }
+                                ]
+
+                                ActionButton {
+                                    text: modelData.label
+                                    primary: (root.settings.replayGainMode || "off") === modelData.id
+                                    small: true
+                                    onClicked: root.save("replayGainMode", modelData.id)
+                                }
                             }
                         }
                     }
@@ -1335,7 +1414,9 @@ Item {
             }
 
             // ===== 2. Reproducción =====
-            Section {
+            LazyPanel {
+                destination: 2
+                sourceComponent: Section {
                 destination: 2
 
                 SectionTitle { text: qsTr("Reproducción") }
@@ -1541,93 +1622,97 @@ Item {
                     }
                 }
             }
+            }
 
             // ===== 3. Apariencia =====
-            Section {
+            LazyPanel {
                 destination: 3
+                sourceComponent: Section {
+                    destination: 3
 
-                Flow {
-                    width: parent.width
-                    spacing: root.gutter
+                    Flow {
+                        width: parent.width
+                        spacing: root.gutter
 
-                    SettingsColors {
-                        width: root.columnWidth
-                        store: root.store
-                        tight: root.paired && !rail.oneLine && root.height < 602
-                        stacked: width < 376 && !tight
-                    }
-
-                    Column {
-                        width: root.columnWidth
-                        spacing: root.height < 560 ? 10 : 13
-
-                        SectionTitle { text: qsTr("Luz y movimiento") }
-
-                        Lens { id: lensDemo; width: parent.width }
-                        Row {
-                            id: styleRow
-                            width: parent.width
-                            spacing: 5
-
-                            Repeater {
-                                model: [
-                                    { mode: "bokeh", label: qsTr("Sinestesia") },
-                                    { mode: "lava", label: qsTr("Lava") },
-                                    { mode: "rorschach", label: qsTr("Rorschach") }
-                                ]
-                                BloomCard {
-                                    lens: lensDemo
-                                    width: (styleRow.width - 2 * styleRow.spacing) / 3
-                                }
-                            }
+                        SettingsColors {
+                            width: root.columnWidth
+                            store: root.store
+                            tight: root.paired && !rail.oneLine && root.height < 602
+                            stacked: width < 376 && !tight
                         }
 
-                        Preference {
-                            width: parent.width
-                            title: qsTr("Intensidad")
+                        Column {
+                            width: root.columnWidth
+                            spacing: root.height < 560 ? 10 : 13
+
+                            SectionTitle { text: qsTr("Luz y movimiento") }
+
+                            Lens { id: lensDemo; width: parent.width }
                             Row {
-                                spacing: 4
+                                id: styleRow
+                                width: parent.width
+                                spacing: 5
+
                                 Repeater {
                                     model: [
-                                        { id: "off", label: qsTr("Apagado") },
-                                        { id: "subtle", label: qsTr("Sutil") },
-                                        { id: "intense", label: qsTr("Intenso") }
+                                        { mode: "bokeh", label: qsTr("Sinestesia") },
+                                        { mode: "lava", label: qsTr("Lava") },
+                                        { mode: "rorschach", label: qsTr("Rorschach") }
                                     ]
-                                    ActionButton {
-                                        objectName: "settingsIntensity-" + modelData.id
-                                        text: modelData.label
-                                        primary: (root.settings.bloomIntensity || "intense") === modelData.id
-                                        Accessible.role: Accessible.RadioButton
-                                        Accessible.checkable: true
-                                        Accessible.checked: primary
-                                        small: true
-                                        onClicked: root.save("bloomIntensity", modelData.id)
+                                    BloomCard {
+                                        lens: lensDemo
+                                        width: (styleRow.width - 2 * styleRow.spacing) / 3
                                     }
                                 }
                             }
-                        }
 
-                        Preference {
-                            width: parent.width
-                            title: qsTr("Modo Lite")
-                            subtitle: qsTr("Reduce la carga gráfica y desactiva los efectos.")
-                            ToggleSwitch {
-                                objectName: "settingsLiteMode"
-                                label: qsTr("Modo Lite")
-                                checked: root.settings.liteMode === true
-                                onToggled: value => root.save("liteMode", value)
+                            Preference {
+                                width: parent.width
+                                title: qsTr("Intensidad")
+                                Row {
+                                    spacing: 4
+                                    Repeater {
+                                        model: [
+                                            { id: "off", label: qsTr("Apagado") },
+                                            { id: "subtle", label: qsTr("Sutil") },
+                                            { id: "intense", label: qsTr("Intenso") }
+                                        ]
+                                        ActionButton {
+                                            objectName: "settingsIntensity-" + modelData.id
+                                            text: modelData.label
+                                            primary: (root.settings.bloomIntensity || "intense") === modelData.id
+                                            Accessible.role: Accessible.RadioButton
+                                            Accessible.checkable: true
+                                            Accessible.checked: primary
+                                            small: true
+                                            onClicked: root.save("bloomIntensity", modelData.id)
+                                        }
+                                    }
+                                }
                             }
-                        }
 
-                        Preference {
-                            width: parent.width
-                            title: qsTr("Movimiento reducido")
-                            subtitle: qsTr("Conserva el color sin las animaciones.")
-                            ToggleSwitch {
-                                objectName: "settingsReducedMotion"
-                                label: qsTr("Movimiento reducido")
-                                checked: root.settings.reducedMotion === true
-                                onToggled: value => root.save("reducedMotion", value)
+                            Preference {
+                                width: parent.width
+                                title: qsTr("Modo Lite")
+                                subtitle: qsTr("Reduce la carga gráfica y desactiva los efectos.")
+                                ToggleSwitch {
+                                    objectName: "settingsLiteMode"
+                                    label: qsTr("Modo Lite")
+                                    checked: root.settings.liteMode === true
+                                    onToggled: value => root.save("liteMode", value)
+                                }
+                            }
+
+                            Preference {
+                                width: parent.width
+                                title: qsTr("Movimiento reducido")
+                                subtitle: qsTr("Conserva el color sin las animaciones.")
+                                ToggleSwitch {
+                                    objectName: "settingsReducedMotion"
+                                    label: qsTr("Movimiento reducido")
+                                    checked: root.settings.reducedMotion === true
+                                    onToggled: value => root.save("reducedMotion", value)
+                                }
                             }
                         }
                     }
@@ -1635,7 +1720,9 @@ Item {
             }
 
             // ===== 4. Letras =====
-            Section {
+            LazyPanel {
+                destination: 4
+                sourceComponent: Section {
                 destination: 4
 
                 SectionTitle { text: qsTr("Letras") }
@@ -1842,294 +1929,331 @@ Item {
                     }
                 }
             }
+            }
 
             // ===== 5. Sincronización =====
-            Section {
+            LazyPanel {
                 destination: 5
+                sourceComponent: Section {
+                    destination: 5
 
-                SectionHeader { destination: 5; jump: 7 }
+                    SectionHeader { destination: 5; jump: 7 }
 
-                Card {
-                    width: parent.width
-                    heading: qsTr("Servidor en la red local")
-                    detail: root.sync.running
-                            ? (qsTr("Activo en el puerto ") + (root.sync.port || root.settings.syncPort))
-                            : qsTr("Detenido. Si lo activas, se iniciará al abrir Ciacco.")
-
-                    Flow {
+                    Loader {
                         width: parent.width
-                        spacing: 8
-
-                        ActionButton {
-                            objectName: "settingsSyncServer"
-                            text: root.sync.running ? qsTr("Detener servidor") : qsTr("Iniciar servidor")
-                            icon: root.sync.running ? "close" : "sync"
-                            primary: !root.sync.running
-                            onClicked: {
-                                if (root.sync.running) {
-                                    root.store.stopSync();
-                                } else {
-                                    root.store.startSync();
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            width: 96
-                            height: 30
-                            radius: Theme.radiusSm
-                            color: Theme.searchBg
-                            border.width: 1
-                            border.color: portField.activeFocus ? Theme.accentRing : Theme.borderStrong
-
-                            TextInput {
-                                id: portField
-                                objectName: "settingsSyncPort"
-                                Accessible.name: qsTr("Puerto de sincronización")
-                                anchors.fill: parent
-                                anchors.leftMargin: 9
-                                anchors.rightMargin: 9
-                                verticalAlignment: TextInput.AlignVCenter
-                                text: root.portDraft
-                                color: Theme.text
-                                font.family: Theme.mono
-                                font.pixelSize: 12
-                                selectByMouse: true
-                                validator: IntValidator { bottom: 1024; top: 65535 }
-                                onTextEdited: root.portDraft = text
-                            }
-                        }
-
-                        ActionButton {
-                            text: qsTr("Aplicar puerto")
-                            small: true
-                            onClicked: {
-                                const port = parseInt(root.portDraft, 10);
-                                if (isNaN(port) || port < 1024 || port > 65535) {
-                                    root.store.showToast(qsTr("Puerto no válido (1024–65535)."));
-                                    return;
-                                }
-                                const wasRunning = root.sync.running === true;
-                                root.save("syncPort", port);
-                                if (wasRunning) {
-                                    root.store.stopSync();
-                                    root.store.startSync();
-                                }
-                            }
+                        active: root.store.jamLabAvailable === true
+                        visible: active
+                        sourceComponent: Card {
+                            width: parent.width
+                            heading: qsTr("Sala compartida · laboratorio")
+                            detail: qsTr("Modera las propuestas antes de añadirlas a tu cola.")
+                            JamHostLab { width: parent.width; store: root.store }
                         }
                     }
 
-                    Flow {
+                    Card {
                         width: parent.width
-                        spacing: 5
+                        heading: qsTr("Servidor en la red local")
+                        detail: root.sync.running
+                                ? (qsTr("Activo en el puerto ") + (root.sync.port || root.settings.syncPort))
+                                : qsTr("Detenido. Si lo activas, se iniciará al abrir Ciacco.")
 
-                        Repeater {
-                            model: [
-                                { id: "original", label: qsTr("Original") },
-                                { id: "compact192", label: qsTr("192 kbps") },
-                                { id: "compact256", label: qsTr("256 kbps") }
-                            ]
+                        Flow {
+                            width: parent.width
+                            spacing: 8
 
                             ActionButton {
-                                text: modelData.label
-                                primary: (root.settings.syncProfile || "original") === modelData.id
+                                objectName: "settingsSyncServer"
+                                text: root.sync.running ? qsTr("Detener servidor") : qsTr("Iniciar servidor")
+                                icon: root.sync.running ? "close" : "sync"
+                                primary: !root.sync.running
+                                onClicked: {
+                                    if (root.sync.running) {
+                                        root.store.stopSync();
+                                    } else {
+                                        root.store.startSync();
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                width: 96
+                                height: 30
+                                radius: Theme.radiusSm
+                                color: Theme.searchBg
+                                border.width: 1
+                                border.color: portField.activeFocus ? Theme.accentRing : Theme.borderStrong
+
+                                TextInput {
+                                    id: portField
+                                    objectName: "settingsSyncPort"
+                                    Accessible.name: qsTr("Puerto de sincronización")
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 9
+                                    anchors.rightMargin: 9
+                                    verticalAlignment: TextInput.AlignVCenter
+                                    text: root.portDraft
+                                    color: Theme.text
+                                    font.family: Theme.mono
+                                    font.pixelSize: 12
+                                    selectByMouse: true
+                                    validator: IntValidator { bottom: 1024; top: 65535 }
+                                    onTextEdited: root.portDraft = text
+                                }
+                            }
+
+                            ActionButton {
+                                text: qsTr("Aplicar puerto")
                                 small: true
-                                onClicked: root.save("syncProfile", modelData.id)
+                                onClicked: {
+                                    const port = parseInt(root.portDraft, 10);
+                                    if (isNaN(port) || port < 1024 || port > 65535) {
+                                        root.store.showToast(qsTr("Puerto no válido (1024–65535)."));
+                                        return;
+                                    }
+                                    const wasRunning = root.sync.running === true;
+                                    root.save("syncPort", port);
+                                    if (wasRunning) {
+                                        root.store.stopSync();
+                                        root.store.startSync();
+                                    }
+                                }
                             }
+                        }
+
+                        Flow {
+                            width: parent.width
+                            spacing: 5
+
+                            Repeater {
+                                model: [
+                                    { id: "original", label: qsTr("Original") },
+                                    { id: "compact192", label: qsTr("192 kbps") },
+                                    { id: "compact256", label: qsTr("256 kbps") }
+                                ]
+
+                                ActionButton {
+                                    text: modelData.label
+                                    primary: (root.settings.syncProfile || "original") === modelData.id
+                                    small: true
+                                    onClicked: root.save("syncProfile", modelData.id)
+                                }
+                            }
+                        }
+
+                        Text {
+                            width: parent.width - 4
+                            visible: (root.settings.syncProfile || "original") !== "original"
+                            text: qsTr("El perfil compacto transcodifica antes de enviar; el original conserva el archivo.")
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
                         }
                     }
 
-                    Text {
-                        width: parent.width - 4
-                        visible: (root.settings.syncProfile || "original") !== "original"
-                        text: qsTr("El perfil compacto transcodifica antes de enviar; el original conserva el archivo.")
-                        color: Theme.textSecondary
-                        font.family: Theme.font
-                        font.pixelSize: 11
-                        wrapMode: Text.WordWrap
-                    }
-                }
-
-                Card {
-                    width: parent.width
-                    heading: qsTr("Emparejamiento")
-                    detail: root.sync.running
-                          ? qsTr("Escanea el QR con el móvil o introduce la URL y el token. Compártelos solo con tus dispositivos.")
-                          : qsTr("Inicia el servidor para vincular un móvil con tu biblioteca.")
-
-                    ActionButton {
-                        objectName: "settingsPairingDetails"
-                        visible: root.sync.running === true || root.pairingToken.length > 0
-                        text: root.pairingVisible ? qsTr("Ocultar credenciales")
-                              : (root.sync.running ? qsTr("Mostrar QR y token") : qsTr("Mostrar token"))
-                        small: true
-                        onClicked: root.pairingVisible = !root.pairingVisible
-                    }
-
-                    Flow {
+                    Card {
                         width: parent.width
-                        visible: root.pairingVisible
-                        spacing: 18
-
-                        Image {
-                            width: 168
-                            height: 168
-                            source: root.syncQr
-                            visible: source.toString().length > 0
-                            fillMode: Image.PreserveAspectFit
-                            smooth: false
-                            cache: false
-                        }
-
-                        Column {
-                            spacing: 8
-                            width: root.syncQr && parent.width >= 424 ? parent.width - 186 : parent.width
-
-                            Text {
-                                text: qsTr("URL")
-                                color: Theme.textSecondary
-                                font.family: Theme.font
-                                font.pixelSize: 10
-                                font.weight: 600
-                                font.letterSpacing: 0
-                            }
-
-                            Text {
-                                width: parent.width
-                                textFormat: Text.PlainText
-                                text: root.pairingVisible ? (root.sync.url || qsTr("Inicia el servidor para obtener la URL.")) : ""
-                                color: Theme.text
-                                font.family: Theme.mono
-                                font.pixelSize: 12
-                                wrapMode: Text.WrapAnywhere
-                            }
-
-                            Text {
-                                text: qsTr("Token")
-                                color: Theme.textSecondary
-                                font.family: Theme.font
-                                font.pixelSize: 10
-                                font.weight: 600
-                                font.letterSpacing: 0
-                            }
-
-                            Text {
-                                width: parent.width
-                                objectName: "settingsPairingToken"
-                                textFormat: Text.PlainText
-                                text: root.pairingVisible ? (root.pairingToken || qsTr("Se genera al iniciar el servidor.")) : ""
-                                color: Theme.text
-                                font.family: Theme.mono
-                                font.pixelSize: 12
-                                wrapMode: Text.WrapAnywhere
-                            }
-                        }
-                    }
-
-                    Flow {
-                        width: parent.width
-                        spacing: 6
-                        visible: root.sync.running === true || root.pairingToken.length > 0
-                        ActionButton {
-                            text: qsTr("Copiar URL")
-                            icon: "external"
-                            small: true
-                            enabled: (root.sync.url || "").length > 0
-                            onClicked: root.copyText(root.sync.url, qsTr("URL"))
-                        }
+                        heading: qsTr("Emparejamiento")
+                        detail: root.sync.running
+                              ? qsTr("Escanea el QR con el móvil o introduce la URL y el token. Compártelos solo con tus dispositivos.")
+                              : qsTr("Inicia el servidor para vincular un móvil con tu biblioteca.")
 
                         ActionButton {
-                            text: qsTr("Copiar token")
-                            icon: "external"
+                            objectName: "settingsPairingDetails"
+                            visible: root.sync.running === true || root.pairingToken.length > 0
+                            text: root.pairingVisible ? qsTr("Ocultar credenciales")
+                                  : (root.sync.running ? qsTr("Mostrar QR y token") : qsTr("Mostrar token"))
                             small: true
-                            enabled: root.pairingToken.length > 0
-                            onClicked: root.copyText(root.pairingToken, qsTr("Token"))
-                        }
-                    }
-
-                    Row {
-                        spacing: 14
-                        width: parent.width
-                        visible: root.pairingVisible && root.syncWanQr.toString().length > 0
-
-                        Image {
-                            width: 96
-                            height: 96
-                            source: root.syncWanQr
-                            fillMode: Image.PreserveAspectFit
-                            smooth: false
-                            cache: false
+                            onClicked: root.pairingVisible = !root.pairingVisible
                         }
 
-                        Column {
-                            spacing: 4
-                            width: parent.width - 110
-                            anchors.verticalCenter: parent.verticalCenter
+                        Flow {
+                            width: parent.width
+                            visible: root.pairingVisible
+                            spacing: 18
 
-                            Text {
-                                text: qsTr("Acceso remoto")
-                                color: Theme.text
-                                font.family: Theme.font
-                                font.pixelSize: 12
-                                font.weight: 600
+                            Image {
+                                width: 168
+                                height: 168
+                                source: root.syncQr
+                                visible: source.toString().length > 0
+                                fillMode: Image.PreserveAspectFit
+                                smooth: false
+                                cache: false
                             }
 
-                            Text {
-                                width: parent.width
-                                text: root.sync.wanUrl || ""
-                                color: Theme.textSecondary
-                                font.family: Theme.mono
-                                font.pixelSize: 11
-                                wrapMode: Text.WrapAnywhere
+                            Column {
+                                spacing: 8
+                                width: root.syncQr && parent.width >= 424 ? parent.width - 186 : parent.width
+
+                                Text {
+                                    text: qsTr("URL")
+                                    color: Theme.textSecondary
+                                    font.family: Theme.font
+                                    font.pixelSize: 10
+                                    font.weight: 600
+                                    font.letterSpacing: 0
+                                }
+
+                                Text {
+                                    width: parent.width
+                                    textFormat: Text.PlainText
+                                    text: root.pairingVisible ? (root.sync.url || qsTr("Inicia el servidor para obtener la URL.")) : ""
+                                    color: Theme.text
+                                    font.family: Theme.mono
+                                    font.pixelSize: 12
+                                    wrapMode: Text.WrapAnywhere
+                                }
+
+                                Text {
+                                    text: qsTr("Token")
+                                    color: Theme.textSecondary
+                                    font.family: Theme.font
+                                    font.pixelSize: 10
+                                    font.weight: 600
+                                    font.letterSpacing: 0
+                                }
+
+                                Text {
+                                    width: parent.width
+                                    objectName: "settingsPairingToken"
+                                    textFormat: Text.PlainText
+                                    text: root.pairingVisible ? (root.pairingToken || qsTr("Se genera al iniciar el servidor.")) : ""
+                                    color: Theme.text
+                                    font.family: Theme.mono
+                                    font.pixelSize: 12
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                            }
+                        }
+
+                        Flow {
+                            width: parent.width
+                            spacing: 6
+                            visible: root.sync.running === true || root.pairingToken.length > 0
+                            ActionButton {
+                                text: qsTr("Copiar URL")
+                                icon: "external"
+                                small: true
+                                enabled: (root.sync.url || "").length > 0
+                                onClicked: root.copyText(root.sync.url, qsTr("URL"))
+                            }
+
+                            ActionButton {
+                                text: qsTr("Copiar token")
+                                icon: "external"
+                                small: true
+                                enabled: root.pairingToken.length > 0
+                                onClicked: root.copyText(root.pairingToken, qsTr("Token"))
+                            }
+                        }
+
+                        Row {
+                            spacing: 14
+                            width: parent.width
+                            visible: root.pairingVisible && root.syncWanQr.toString().length > 0
+
+                            Image {
+                                width: 96
+                                height: 96
+                                source: root.syncWanQr
+                                fillMode: Image.PreserveAspectFit
+                                smooth: false
+                                cache: false
+                            }
+
+                            Column {
+                                spacing: 4
+                                width: parent.width - 110
+                                anchors.verticalCenter: parent.verticalCenter
+
+                                Text {
+                                    text: qsTr("Acceso remoto")
+                                    color: Theme.text
+                                    font.family: Theme.font
+                                    font.pixelSize: 12
+                                    font.weight: 600
+                                }
+
+                                Text {
+                                    width: parent.width
+                                    text: root.sync.wanUrl || ""
+                                    color: Theme.textSecondary
+                                    font.family: Theme.mono
+                                    font.pixelSize: 11
+                                    wrapMode: Text.WrapAnywhere
+                                }
                             }
                         }
                     }
-                }
 
-                Card {
-                    width: parent.width
-                    heading: qsTr("Estado")
-                    detail: root.sync.running ? qsTr("El servidor está activo.") : qsTr("Sin conexión a otros dispositivos.")
-
-                    Text {
+                    Card {
                         width: parent.width
-                        text: qsTr("Pistas disponibles: ") + (root.sync.trackCount || 0)
-                              + qsTr("   /   perfil: ") + (root.sync.profile || root.settings.syncProfile || "original")
-                              + qsTr("   /   puerto: ") + (root.sync.port || root.settings.syncPort || "—")
-                        color: Theme.textSecondary
-                        font.family: Theme.mono
-                        font.pixelSize: 12
-                        wrapMode: Text.WordWrap
-                    }
+                        heading: qsTr("Estado")
+                        detail: root.sync.running ? qsTr("El servidor está activo.") : qsTr("Sin conexión a otros dispositivos.")
 
-                    Text {
-                        width: parent.width
-                        visible: root.gateway.available === true
-                        text: qsTr("Gateway: ") + (root.gateway.url || "")
-                              + (root.gateway.externalIp ? qsTr("   /   IP externa ") + root.gateway.externalIp : "")
-                        color: Theme.textSecondary
-                        font.family: Theme.font
-                        font.pixelSize: 11
-                        wrapMode: Text.WrapAnywhere
-                    }
+                        Text {
+                            width: parent.width
+                            text: qsTr("Pistas disponibles: ") + (root.sync.trackCount || 0)
+                                  + qsTr("   /   perfil: ") + (root.sync.profile || root.settings.syncProfile || "original")
+                                  + qsTr("   /   puerto: ") + (root.sync.port || root.settings.syncPort || "—")
+                            color: Theme.textSecondary
+                            font.family: Theme.mono
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                        }
 
-                    Text {
-                        width: parent.width
-                        visible: (root.gateway.error || "").length > 0
-                        text: root.gateway.error || ""
-                        color: Theme.warning
-                        font.family: Theme.font
-                        font.pixelSize: 11
-                        wrapMode: Text.WordWrap
+                        Text {
+                            width: parent.width
+                            visible: root.gateway.available === true
+                            text: qsTr("Gateway: ") + (root.gateway.url || "")
+                                  + (root.gateway.externalIp ? qsTr("   /   IP externa ") + root.gateway.externalIp : "")
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            wrapMode: Text.WrapAnywhere
+                        }
+
+                        Text {
+                            width: parent.width
+                            visible: (root.gateway.error || "").length > 0
+                            text: root.gateway.error || ""
+                            color: Theme.warning
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
                     }
                 }
             }
 
             // ===== 6. Integraciones =====
-            Section {
+            LazyPanel {
+                destination: 6
+                sourceComponent: Section {
                 destination: 6
 
                 SectionHeader { destination: 6; jump: 8 }
+
+                Card {
+                    width: parent.width
+                    heading: qsTr("Conexión de Ciacco")
+                    detail: qsTr("Tu biblioteca, Studio y los modelos instalados funcionan sin Internet.")
+
+                    Preference {
+                        width: parent.width
+                        title: qsTr("Acceso a Internet")
+                        subtitle: qsTr("Activado por defecto. Si lo desactivas, Ciacco no consulta fuentes, letras o artistas ni descarga modelos o actualizaciones. No afecta a tu música local ni a la red local.")
+
+                        ToggleSwitch {
+                            objectName: "settingsInternetEnabled"
+                            label: qsTr("Acceso a Internet")
+                            checked: root.settings.internetEnabled !== false
+                            onToggled: value => root.save("internetEnabled", value)
+                        }
+                    }
+                }
 
                 Card {
                     width: parent.width
@@ -2310,87 +2434,94 @@ Item {
                 }
 
             }
+            }
 
             // ===== 7. Actualizaciones =====
-            Section {
+            LazyPanel {
                 destination: 7
+                sourceComponent: Section {
+                    destination: 7
 
-                SectionHeader { destination: 7; jump: 5 }
+                    SectionHeader { destination: 7; jump: 5 }
 
-                Card {
-                    width: parent.width
-                    heading: qsTr("Canal de GitHub")
-                    detail: qsTr("Consulta las versiones publicadas del proyecto. La instalación se hace desde Windows.")
-
-                    Preference {
+                    Card {
                         width: parent.width
-                        title: qsTr("Buscar automáticamente")
-                        subtitle: qsTr("Comprueba al arrancar sin bloquear la interfaz.")
+                        heading: qsTr("Canal de GitHub")
+                        detail: qsTr("Consulta las versiones publicadas del proyecto. La instalación se hace desde Windows.")
 
-                        ToggleSwitch {
-                            label: qsTr("Buscar automáticamente")
-                            checked: root.settings.autoCheckUpdates !== false
-                            onToggled: function (value) { root.save("autoCheckUpdates", value); }
-                        }
-                    }
+                        Preference {
+                            width: parent.width
+                            title: qsTr("Buscar automáticamente")
+                            subtitle: qsTr("Comprueba al arrancar sin bloquear la interfaz.")
 
-                    Flow {
-                        width: parent.width
-                        spacing: 8
-
-                        ActionButton {
-                            text: qsTr("Buscar actualizaciones")
-                            icon: "download"
-                            primary: true
-                            onClicked: root.store.checkForUpdates()
+                            ToggleSwitch {
+                                label: qsTr("Buscar automáticamente")
+                                checked: root.settings.autoCheckUpdates !== false
+                                onToggled: function (value) { root.save("autoCheckUpdates", value); }
+                            }
                         }
 
-                        ActionButton {
-                            text: qsTr("Ver versión")
-                            icon: "external"
-                            enabled: (root.update.releaseUrl || "").length > 0
-                            onClicked: root.store.openUpdatePage()
+                        Flow {
+                            width: parent.width
+                            spacing: 8
+
+                            ActionButton {
+                                text: qsTr("Buscar actualizaciones")
+                                icon: "download"
+                                primary: true
+                                enabled: root.settings.internetEnabled !== false
+                                onClicked: root.store.checkForUpdates()
+                            }
+
+                            ActionButton {
+                                text: qsTr("Ver versión")
+                                icon: "external"
+                                enabled: (root.update.releaseUrl || "").length > 0
+                                onClicked: root.store.openUpdatePage()
+                            }
                         }
-                    }
 
-                    Text {
-                        width: parent.width
-                        text: (root.update.currentVersion || root.store.appVersion)
-                              + (root.update.available
-                                 ? qsTr("  →  ") + root.update.latestVersion + qsTr(" disponible")
-                                 : qsTr("   /   sin actualizaciones pendientes"))
-                        color: root.update.available ? Theme.success : Theme.textSecondary
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                        wrapMode: Text.WordWrap
-                    }
+                        Text {
+                            width: parent.width
+                            text: (root.update.currentVersion || root.store.appVersion)
+                                  + (root.update.available
+                                     ? qsTr("  →  ") + root.update.latestVersion + qsTr(" disponible")
+                                     : qsTr("   /   sin actualizaciones pendientes"))
+                            color: root.update.available ? Theme.success : Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                        }
 
-                    Text {
-                        width: parent.width
-                        visible: (root.update.releaseNotes || "").length > 0
-                        text: root.update.releaseNotes || ""
-                        color: Theme.textSecondary
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                        wrapMode: Text.WordWrap
-                        maximumLineCount: 6
-                        elide: Text.ElideRight
-                    }
+                        Text {
+                            width: parent.width
+                            visible: (root.update.releaseNotes || "").length > 0
+                            text: root.update.releaseNotes || ""
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                            maximumLineCount: 6
+                            elide: Text.ElideRight
+                        }
 
-                    Text {
-                        width: parent.width
-                        visible: root.update.canAutoInstall === false
-                        text: qsTr("Descarga el instalador desde la página de la versión para actualizar Ciacco.")
-                        color: Theme.textSecondary
-                        font.family: Theme.font
-                        font.pixelSize: 11
-                        wrapMode: Text.WordWrap
+                        Text {
+                            width: parent.width
+                            visible: root.update.canAutoInstall === false
+                            text: qsTr("Descarga el instalador desde la página de la versión para actualizar Ciacco.")
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
                     }
                 }
             }
 
             // ===== 8. Acerca de =====
-            Section {
+            LazyPanel {
+                destination: 8
+                sourceComponent: Section {
                 destination: 8
 
                 SectionHeader { destination: 8; jump: 6 }
@@ -2532,6 +2663,7 @@ Item {
                         wrapMode: Text.WordWrap
                     }
                 }
+            }
             }
 
 

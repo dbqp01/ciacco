@@ -10,6 +10,7 @@ Rectangle {
     required property string artist
     required property color accent
     required property color ink
+    property var artists: null
     signal choose(string name)
     signal play(string name)
     signal viewportChanged()
@@ -20,11 +21,14 @@ Rectangle {
     readonly property color selected: Theme.dark && root.accent === Theme.defaultAccent
                                       ? Qt.rgba(72 / 255, 131 / 255, 224 / 255, 0.11)
                                       : Qt.rgba(accent.r, accent.g, accent.b, Theme.light ? 0.085 : 0.11)
-    readonly property int count: store.artists.length
+    readonly property var sourceArtists: root.artists !== null ? root.artists
+        : (typeof store.unifiedLibraryCollections === "function"
+            ? store.unifiedLibraryCollections("artist", "") : store.artists)
+    readonly property int count: sourceArtists.length
     readonly property string total: count + (count === 1 ? qsTr(" artista") : qsTr(" artistas"))
     readonly property var directory: {
         const groups = new Map();
-        for (const entry of store.artists) {
+        for (const entry of sourceArtists) {
             const first = entry.name.trim().charAt(0).toUpperCase();
             const letter = /^[A-Z]$/.test(first) ? first : "#";
             if (!groups.has(letter)) groups.set(letter, []);
@@ -50,7 +54,7 @@ Rectangle {
             if (index < 0 || index === last) continue;
             last = index;
             const entry = root.directory.rows[index]?.entry;
-            if (entry) names.push(entry.name);
+            if (entry && entry.local !== false) names.push(entry.name);
         }
         return names;
     }
@@ -82,6 +86,27 @@ Rectangle {
             border.color: action.visualFocus ? Theme.focusRing : "transparent"
             Behavior on color { enabled: Theme.motion; ColorAnimation { duration: Theme.durFast } }
         }
+    }
+
+    function chooseEntry(entry) {
+        if (!entry) {
+            root.choose("");
+            return;
+        }
+        if (entry.local === false && entry.source?.id
+                && typeof root.store.openPluginHomeDetail === "function") {
+            root.store.openPluginHomeDetail(entry.source.id, entry);
+            return;
+        }
+        root.choose(entry.name || "");
+    }
+
+    function entryMeta(entry) {
+        if (!entry) return root.total;
+        const counts = entry.albumCount + (entry.albumCount === 1 ? qsTr(" álbum") : qsTr(" álbumes"))
+            + "   " + entry.trackCount + (entry.trackCount === 1 ? qsTr(" canción") : qsTr(" canciones"));
+        return entry.local === false && entry._metaLabel
+            ? entry._metaLabel + " · " + counts : counts;
     }
 
     Rectangle {
@@ -220,18 +245,35 @@ Rectangle {
                 text: row.artist || qsTr("Todos los artistas")
                 current: root.artist === row.artist
                 Accessible.name: text
-                onClicked: root.choose(row.artist)
-                onDoubleClicked: if (row.artist) root.play(row.artist)
+                onClicked: {
+                    if (!row.artist) root.choose("");
+                    else root.chooseEntry(row.entry);
+                }
+                onDoubleClicked: {
+                    if (!row.artist) return;
+                    if (row.entry?.local === false) root.chooseEntry(row.entry);
+                    else root.play(row.artist);
+                }
                 Keys.onUpPressed: list.moveFocus(row.index, -1)
                 Keys.onDownPressed: list.moveFocus(row.index, 1)
                 onActiveFocusChanged: if (activeFocus) list.positionViewAtIndex(row.index, ListView.Contain)
                 contentItem: Item {
+                    CoverArt {
+                        x: 10; y: 7
+                        width: 42; height: 42
+                        radius: 21
+                        masked: true
+                        visible: row.entry?.local === false && !!row.entry?.artworkUrl
+                        title: row.artist
+                        source: row.entry?.artworkUrl || ""
+                    }
                     ArtistPortrait {
                         x: 10; y: 7
                         artist: row.artist
                         scale: 1 + .09 * selectArtist.gesture.approach - .14 * selectArtist.gesture.press
                         accent: root.accent
                         store: root.store
+                        visible: !(row.entry?.local === false && !!row.entry?.artworkUrl)
                     }
                     LabelText {
                         x: 64; y: 7; width: parent.width - 74; height: 22
@@ -241,8 +283,7 @@ Rectangle {
                     }
                     LabelText {
                         x: 64; y: 31; width: parent.width - 74; height: 17
-                        text: row.entry ? row.entry.albumCount + (row.entry.albumCount === 1 ? qsTr(" álbum") : qsTr(" álbumes"))
-                            + "   " + row.entry.trackCount + (row.entry.trackCount === 1 ? qsTr(" canción") : qsTr(" canciones")) : root.total
+                        text: root.entryMeta(row.entry)
                         font.pixelSize: 12; color: root.muted
                     }
                 }

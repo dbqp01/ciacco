@@ -70,12 +70,30 @@ class NativeFixture(BaseHTTPRequestHandler):
                 return
             self.result({"shelves": [{"id":"real-shelf", "title":"Fixture shelf", "items":[
                 {"kind":"album", "remoteId":"record", "title":("Primer álbum" if self.server.unified else "Fixture album")},
-                *([{"kind":"artist", "remoteId":"who", "name":"Primer artista"},
+                *([{"kind":"album", "remoteId":"saved", "title":"Guardable"},
+                   {"kind":"artist", "remoteId":"who", "name":"Primer artista"},
                    {"kind":"playlist", "remoteId":"list", "title":"Primera lista"},
-                   {"kind":"track", **self.tracks()[0]}] if self.server.unified else [])
+                   {"kind":"track", **self.tracks()[0]},
+                   {"kind":"track", "remoteId":"local-copy", "title":"Primer acorde",
+                    "artists":[], "album":"", "durationMs":4000,
+                    "artworkUrl": f"{self.origin()}/art.svg"}] if self.server.unified else [])
             ]}]})
         elif path == "/v1/albums/record":
             self.result({"album":{"remoteId":"record", "title":"Fixture album"}, "tracks":self.tracks()})
+        elif path == "/v1/albums/saved":
+            self.result({"album":{"remoteId":"saved", "title":"Guardable",
+                                  "artists":["Synthetic"],
+                                  "artworkUrl":f"{self.origin()}/art.svg"},
+                         "tracks":[
+                             {"remoteId":"radio-a", "title":"Recomendada A",
+                              "artists":["Synthetic"], "album":"Guardable",
+                              "durationMs":8000,
+                              "artworkUrl":f"{self.origin()}/art.svg"},
+                             {"remoteId":"radio-b", "title":"Recomendada B",
+                              "artists":["Synthetic"], "album":"Guardable",
+                              "durationMs":8000,
+                              "artworkUrl":f"{self.origin()}/art.svg"},
+                         ]})
         elif path == "/v1/search":
             query = parse_qs(urlsplit(self.path).query).get("q", [""])[0].strip()
             if not query:
@@ -85,14 +103,40 @@ class NativeFixture(BaseHTTPRequestHandler):
             if self.server.delay_catalog_ms:
                 time.sleep(self.server.delay_catalog_ms / 1000)
             kind = parse_qs(urlsplit(self.path).query).get("kind", ["track"])[0]
+            if self.server.unified and kind in ("all", "main"):
+                items = [{"kind": "track", **track} for track in self.tracks()
+                         if query.lower() in track["title"].lower()]
+                if "primer" in query.lower() or "acorde" in query.lower():
+                    items.append({"kind": "track", "remoteId": "local-copy",
+                                  "title": "Primer acorde", "artists": [],
+                                  "album": "", "durationMs": 4000,
+                                  "artworkUrl": f"{self.origin()}/art.svg"})
+                if query.lower() == "cuarto":
+                    items.append({"kind": "track", "remoteId": "stale-only",
+                                  "title": "Resultado obsoleto", "artists": ["Synthetic"],
+                                  "album": "", "durationMs": 8000,
+                                  "artworkUrl": f"{self.origin()}/art.svg"})
+                items.extend([
+                    {"kind": "album", "remoteId": "record", "title": "Primer álbum"},
+                    {"kind": "artist", "remoteId": "who", "name": "Primer artista"},
+                    {"kind": "playlist", "remoteId": "list", "title": "Primera lista"},
+                ])
+                self.result({"items": items})
+                return
             if self.server.unified and kind in ("album", "artist", "playlist"):
                 row = {"album": {"remoteId": "record", "title": "Primer álbum"},
                        "artist": {"remoteId": "who", "name": "Primer artista"},
                        "playlist": {"remoteId": "list", "title": "Primera lista"}}[kind]
                 self.result({"items": [{"kind": kind, **row}]})
             else:
-                self.result({"items":[{"kind":"track", **track} for track in self.tracks()
-                                      if query.lower() in track["title"].lower()]})
+                items = [{"kind": "track", **track} for track in self.tracks()
+                         if query.lower() in track["title"].lower()]
+                if self.server.unified and query.lower() == "cuarto":
+                    items.append({"kind": "track", "remoteId": "stale-only",
+                                  "title": "Resultado obsoleto", "artists": ["Synthetic"],
+                                  "album": "", "durationMs": 8000,
+                                  "artworkUrl": f"{self.origin()}/art.svg"})
+                self.result({"items": items})
         elif path == "/v1/lyrics/first":
             self.result({"remoteId":"first", "lrc":"[00:00.20]La luz cae\n[00:02.10]<00:02.10>Luz <00:02.40>azul",
                          "footer":"Original de prueba"})
@@ -100,6 +144,25 @@ class NativeFixture(BaseHTTPRequestHandler):
             self.result({"remoteId":"gap", "body":"Una estrofa sin tiempos"})
         elif path == "/v1/lyrics/last":
             self.result({"remoteId":"wrong", "body":"No debe aparecer"})
+        elif path.startswith("/v1/radio/track/"):
+            seed = path.rsplit("/", 1)[-1]
+            self.result({"tracks": [
+                {"remoteId": seed, "title": "Seed again", "artists": ["Synthetic"],
+                 "album": "Radio", "durationMs": 8000,
+                 "artworkUrl": f"{self.origin()}/art.svg"},
+                {"remoteId": "radio-a", "title": "Recomendada A", "artists": ["Synthetic"],
+                 "album": "Radio", "durationMs": 8000,
+                 "artworkUrl": f"{self.origin()}/art.svg"},
+                {"remoteId": "radio-b", "title": "Recomendada B", "artists": ["Synthetic"],
+                 "album": "Radio", "durationMs": 8000,
+                 "artworkUrl": f"{self.origin()}/art.svg"},
+            ], "nextPage": None})
+        elif path.startswith("/v1/related/"):
+            self.result({"tracks": [
+                {"remoteId": "related-a", "title": "Relacionada", "artists": ["Synthetic"],
+                 "album": "Relacionadas", "durationMs": 8000,
+                 "artworkUrl": f"{self.origin()}/art.svg"},
+            ], "otherVersions": [], "albums": [], "artists": [], "playlists": []})
         elif path == "/art.svg":
             if "Authorization" in self.headers or "Cookie" in self.headers:
                 self.result({}, 403)
@@ -134,7 +197,7 @@ class NativeFixture(BaseHTTPRequestHandler):
             if self.gap_resolves <= 2:
                 self.result({}, 503)
                 return
-        if row not in ("first", "gap", "last"):
+        if row not in ("first", "gap", "last", "radio-a", "radio-b", "related-a"):
             self.result({}, 404)
             return
         if row == "last" and self.server.delay_last_ms:

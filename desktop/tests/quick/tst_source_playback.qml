@@ -148,7 +148,13 @@ FolderCase {
         tryVerify(() => app.currentQueueIndex === 2 && !app.pluginNextPending && app.playing, 10000)
         compare(app.currentTrack.path, "plugin://native-qa/last")
         verify(!itemNamed("pluginHomeCancelNext"))
-        compare(queueIds(), recoveredQueue)
+        // The last remote row extends the queue from the provider's radio,
+        // without duplicating the seed track or mutating the played prefix.
+        tryVerify(() => app.queue.length >= 5 && queueIds().startsWith(recoveredQueue + "|"), 10000)
+        compare(app.queue[3].path, "plugin://native-qa/radio-a")
+        compare(app.queue[4].path, "plugin://native-qa/radio-b")
+        compare(app.queue.filter(item => item.path === "plugin://native-qa/last").length, 1)
+        const extendedQueue = queueIds()
         app.togglePlay()
         tryCompare(app, "playing", false)
 
@@ -158,8 +164,9 @@ FolderCase {
         tryCompare(app, "pluginInstalling", false, 10000)
         verify(app.setPluginEnabled("fixture-home", true))
         function firstCard(id) {
-            const feed = itemNamed("homePluginFeed-" + id)
-            return feed && visibleItem(it => it.objectName === "pluginHomeItem0-0", feed)
+            const feed = itemNamed("homePluginFeed")
+            return feed && visibleItem(it => it.pluginId === id
+                && /^pluginHomeItem\d+-0$/.test(it.objectName), feed)
         }
         tryVerify(() => app.pluginHomeFor("fixture-home").feed.pluginId === "fixture-home"
             && firstCard("fixture-home")?.item.remoteId === "who"
@@ -168,7 +175,7 @@ FolderCase {
             && firstCard(sourceId)?.item.remoteId === "record"
             && firstCard(sourceId)?.pluginId === sourceId, 10000)
         compare(app.trackCount, 0)
-        compare(queueIds(), recoveredQueue)
+        compare(queueIds(), extendedQueue)
         verify(!app.playing)
     }
 }

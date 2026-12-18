@@ -14,7 +14,7 @@ Rectangle {
 
     property var store: journey.store
     readonly property bool marketplaceLoading: store?.marketplaceLoading === true
-    readonly property bool catalogueOnline: settings.pluginCatalogueOnline !== false
+    readonly property bool catalogueOnline: settings.internetEnabled !== false && settings.pluginCatalogueOnline !== false
     property bool showAdvancedRegistries: false
     objectName: "onboardingCatalogHost"
     Component.onCompleted: Qt.callLater(function () {
@@ -81,7 +81,7 @@ Rectangle {
     ]
 
     readonly property var engines: [
-        { id: "lite", name: qsTr("Lite"), copy: qsTr("Alinea una letra que ya existe."), specs: "wav2vec2 int8 · ~380 MB" },
+        { id: "lite", name: qsTr("Lite"), copy: qsTr("Alinea una letra existente o la crea desde el audio."), specs: "wav2vec2 int8 + Whisper compacto · ~470 MB" },
         { id: "basic", name: qsTr("Turbo"), copy: qsTr("Escribe y alinea desde el audio."), specs: "Whisper turbo q8 · ~1.1 GB" },
         { id: "medium", name: qsTr("Studio"), copy: qsTr("Máxima precisión en mezclas densas."), specs: "Whisper large-v3 f16 · NVIDIA 5 GB" },
         { id: "auto", name: qsTr("Smart"), copy: qsTr("Lite si hay letra, Whisper si falta."), specs: qsTr("Automático") }
@@ -256,7 +256,8 @@ Rectangle {
                 allowLocalhost: entry.allowLocalhost === true,
                 sessionOnly: entry.sessionOnly === true,
                 downloadUrl: entry.downloadUrl || "",
-                sha256: entry.sha256 || ""
+                sha256: entry.sha256 || "",
+                service: entry.service || null
             });
         };
         const bundledList = arrayLike(bundled);
@@ -286,10 +287,19 @@ Rectangle {
     }
 
     function installCard(card, confirmed) {
-        if (!store || !card || ((card.sessionOnly || card.origin === "registry") && confirmed !== true)) return;
-        if (card.origin === "bundled") store.installBundledPlugin(card.id);
-        else if (card.origin === "registry" && typeof store.installMarketplacePlugin === "function")
-            store.installMarketplacePlugin(card);
+        const needsService = card.service != null || card.runtime === "http";
+        if (!store || !card
+                || ((card.sessionOnly || card.origin === "registry" || needsService) && confirmed !== true)) return;
+        if (card.origin === "bundled") {
+            if (card.service != null && typeof store.connectStreamingProvider === "function")
+                store.connectStreamingProvider({ id: card.id, origin: "bundled", manifest: card });
+            else store.installBundledPlugin(card.id);
+        } else if (card.origin === "registry") {
+            if (card.service != null && typeof store.installCatalogueAndConnect === "function")
+                store.installCatalogueAndConnect(card);
+            else if (typeof store.installMarketplacePlugin === "function")
+                store.installMarketplacePlugin(card);
+        }
     }
 
     function pluginIcon(card) {
@@ -298,7 +308,8 @@ Rectangle {
         if (caps.indexOf("stream") >= 0) return "sparkle";
         if (caps.indexOf("download") >= 0) return "download";
         if (caps.indexOf("search") >= 0) return "search";
-        if (caps.indexOf("import_playlists") >= 0 || caps.indexOf("import_likes") >= 0) return "queue";
+        if (caps.indexOf("import_playlists") >= 0 || caps.indexOf("import_likes") >= 0
+                || caps.indexOf("import_subscriptions") >= 0) return "queue";
         return "external";
     }
 
@@ -2201,7 +2212,9 @@ Rectangle {
                 width: parent.width
                 visible: typeof root.store?.catalogueRequiresService === "function"
                     && root.store.catalogueRequiresService(cardSurface.manifest)
-                text: qsTr("Requiere un servicio externo")
+                text: cardSurface.manifest.service != null
+                    ? qsTr("Incluye un servicio externo gestionado")
+                    : qsTr("Requiere un servicio externo")
                 color: Theme.warning
                 font.family: Theme.font
                 font.pixelSize: 11
@@ -2219,7 +2232,10 @@ Rectangle {
             }
 
             Row {
-                visible: !cardSurface.installed && (cardSurface.manifest.sessionOnly === true || cardSurface.registryCard)
+                visible: !cardSurface.installed
+                    && (cardSurface.manifest.sessionOnly === true
+                        || cardSurface.registryCard
+                        || cardSurface.manifest.service != null)
                 width: parent.width
                 spacing: 8
 
@@ -2236,7 +2252,9 @@ Rectangle {
                     width: parent.width - consentToggle.width - 8
                     text: cardSurface.manifest.sessionOnly === true
                         ? qsTr("Las pistas de esta fuente son de sesión y no se guardan en listas.")
-                        : qsTr("Confirmo los permisos indicados. El complemento se instala apagado.")
+                        : cardSurface.manifest.service != null
+                            ? qsTr("Confirmo descargar y ejecutar el servicio externo declarado, con verificación SHA-256 y supervisión local.")
+                            : qsTr("Confirmo los permisos indicados. El complemento se instala apagado.")
                     color: Theme.textSecondary
                     font.family: Theme.font
                     font.pixelSize: 11
@@ -2247,14 +2265,18 @@ Rectangle {
             ActionButton {
                 objectName: "onboardingPluginAction-" + cardSurface.card.id
                 visible: !cardSurface.installed
-                text: cardSurface.installing ? qsTr("Instalando…") : qsTr("Instalar")
+                text: cardSurface.installing ? qsTr("Instalando…")
+                    : cardSurface.manifest.service != null ? qsTr("Instalar y conectar") : qsTr("Instalar")
                 icon: cardSurface.installing ? "" : "plus"
                 primary: true
                 small: true
                 enabled: !root.store.pluginInstalling
                          && (cardSurface.card.origin === "bundled"
                              || (root.catalogueOnline && cardSurface.pinned))
-                         && (!(cardSurface.card.sessionOnly === true || cardSurface.registryCard) || cardSurface.consent)
+                         && (!(cardSurface.card.sessionOnly === true
+                               || cardSurface.registryCard
+                               || cardSurface.manifest.service != null)
+                             || cardSurface.consent)
                 onClicked: {
                     const confirmed = cardSurface.consent;
                     cardSurface.consent = false;

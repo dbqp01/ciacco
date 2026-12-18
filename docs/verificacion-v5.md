@@ -16,6 +16,9 @@ Reglas generales:
   ejecutar el modo que corresponde al cambio.
 - Los benches miden; no son gate de correctitud. Su protocolo vive en `bench/README.md`.
 
+Para iterar con menos CPU y probar solo la parte que cambió, usa el
+[ciclo local de desarrollo](iteracion-local.md). No sustituye los modos de entrega.
+
 ## Elegir el modo según el cambio
 
 | Cambio | Modo mínimo |
@@ -68,7 +71,11 @@ Qué ejecuta:
 
 - `ctest` con `CIACCO_UI_TESTS=ON`: `desktop_startup` (instancia/lanzamiento),
   `desktop_ui` (suite de integración QML) y `desktop_smoke` (arranque offscreen con
-  radio de prueba). Sin `CIACCO_UI_TESTS=ON`, `ctest` solo corre `desktop_smoke`.
+  radio de prueba). En Windows usa el directorio de fuentes del sistema y una
+  pantalla offscreen de 1920 × 1080 a 96 DPI. El runner de UI inicia proveedores
+  sintéticos separados en loopback, asigna sus puertos y los cierra al terminar;
+  no necesita cuentas, red externa ni un perfil real. Sin `CIACCO_UI_TESTS=ON`,
+  `ctest` solo corre `desktop_smoke`.
 - `scripts/test-quick.py`: ejecuta `qmltestrunner` sobre los controles aislados
   (geometría/teclado de la barra de posición, roles y acciones accesibles, contraste
   de tokens en ambos temas).
@@ -179,8 +186,19 @@ desarrollo y genera un instalador por usuario en `target/`. No firma ni publica.
 python -I scripts/windows/package.py target/qt-release/ciacco_desktop.exe
 ```
 
-El desinstalador enumera solo los archivos distribuidos; no borra el perfil. No
-ejecutes el instalador para verificar la compilación.
+Usa `--verify-only` para comprobar el despliegue y arranque sin NSIS. La prueba
+usa el adaptador offscreen de la misma instalación de Qt como dependencia de
+prueba, fuera del contenido desplegado; este conserva el adaptador Windows.
+
+`--output` permite escribir el instalador en una ruta de ensayo. El instalador
+rechaza antes de copiar los destinos que exceden la longitud admitida por el
+contenido, y un error de extracción impide el registro de la instalación.
+El desinstalador enumera solo los archivos distribuidos; no borra el perfil.
+
+Para comprobar instalación, actualización y desinstalación completas, usa un
+Windows desechable: incluso con `/D` el instalador de producción registra la app
+en HKCU y crea un acceso en el menú Inicio. Comprueba que un destino demasiado
+largo falla sin extraer archivos y que los datos existentes se conservan.
 
 ## M6 — Modelos ONNX (opcional; CI en tags `v5*`)
 

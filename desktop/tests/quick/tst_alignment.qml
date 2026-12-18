@@ -4,19 +4,22 @@ import Ciacco.Desktop
 FolderCase {
     name: "LyricsAlignmentJourney"
 
-    function clickAlignment() {
+    function openAlignmentAction(actionId) {
         tryVerify(() => itemNamed("lyricsAssistantTrigger") !== null, 1500)
         const trigger = itemNamed("lyricsAssistantTrigger")
         verify(trigger.visible && trigger.enabled)
         mouseClick(trigger)
         const assistantPanel = findChild(win, "lyricsAssistantPanel")
         tryCompare(assistantPanel, "opened", true)
-        tryVerify(() => !!findChild(assistantPanel.contentItem, "lyricsAssistantAction-sync"))
-        const action = findChild(assistantPanel.contentItem, "lyricsAssistantAction-sync")
+        tryVerify(() => !!findChild(assistantPanel.contentItem,
+                                    "lyricsAssistantAction-" + actionId))
+        const action = findChild(assistantPanel.contentItem,
+                                 "lyricsAssistantAction-" + actionId)
         tryCompare(action, "visible", true)
         verify(action.enabled)
         capture("lyrics-menu")
         mouseClick(action)
+        return assistantPanel
     }
 
     function test_no_reference_and_word_timed_reference() {
@@ -33,11 +36,28 @@ FolderCase {
         store.openNowPlaying()
         tryCompare(store, "lyricsLoading", false)
         compare(store.lyricLines.length, 0)
+        win.requestActivate()
+        tryCompare(win, "active", true)
 
-        // A true click races no network or model: Lite rejects an empty reference.
-        clickAlignment()
+        // Lite offers generation from audio without downloading a model on click.
+        const panel = openAlignmentAction("generate")
+        verify(!store.localAlignPreparing)
+        if (store.lyricsAlignmentState === "idle") {
+            tryVerify(() => !!findChild(panel.contentItem,
+                                        "lyricsAssistantAction-download-model"))
+            keyClick(Qt.Key_Escape)
+            tryCompare(panel, "opened", false)
+        } else {
+            tryCompare(store, "lyricsAlignmentState", "failed")
+            verify(store.lyricsAlignmentError.includes("Prepara el motor")
+                   || store.lyricsAlignmentError.includes("Prepara el modelo"))
+        }
+
+        // Without the explicitly prepared model the backend still rejects cleanly.
+        store.requestAlignment(false, false, false)
         tryCompare(store, "lyricsAlignmentState", "failed")
-        verify(store.lyricsAlignmentError.includes("Lite necesita"))
+        verify(store.lyricsAlignmentError.includes("Prepara el motor")
+               || store.lyricsAlignmentError.includes("Prepara el modelo"))
         capture("lyrics-needs-reference")
         mouseClick(itemNamed("lyricsAssistantTrigger"))
         tryVerify(() => withText(store.lyricsAlignmentStatus) !== null, 1500)

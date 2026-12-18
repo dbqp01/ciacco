@@ -8,6 +8,15 @@ Item {
     id: root
     objectName: "artistsView"
     required property var store
+    property string providerFilter: ""
+    readonly property var providers: typeof store.unifiedLibraryProviders === "function"
+        ? store.unifiedLibraryProviders() : []
+    readonly property bool unified: (store.streamingSources || []).length > 0
+        || providers.length > 1
+    readonly property var providerChoices: unified
+        ? [{ id: "", name: qsTr("Todo"), lossless: false }].concat(providers) : []
+    readonly property var artistEntries: typeof store.unifiedLibraryCollections === "function"
+        ? store.unifiedLibraryCollections("artist", providerFilter) : store.artists
 
     readonly property string artist: {
         const key = (store.selectedArtist || "").toLowerCase();
@@ -80,10 +89,10 @@ Item {
         const available = source.filter(t => credited(t.artists, key) || credited(t.albumArtists, key));
         const tracks = filteredAlbum ? available : available.map((t, index) => ({
             t, index, album: sortKey(t.albumTitle), title: sortKey(t.title)
-        })).sort((a, b) => a.album.localeCompare(b.album)
+        })).sort((a, b) => (a.album < b.album ? -1 : a.album > b.album ? 1 : 0)
             || (a.t.discNumber || 0) - (b.t.discNumber || 0)
             || (a.t.trackNumber || 0) - (b.t.trackNumber || 0)
-            || a.title.localeCompare(b.title) || a.index - b.index).map(row => row.t);
+            || (a.title < b.title ? -1 : a.title > b.title ? 1 : 0) || a.index - b.index).map(row => row.t);
         for (const t of tracks) {
             const lead = credited(t.albumArtists, key) || t.artists?.[0]?.toLowerCase() === key;
             (lead ? main : guest).push(t);
@@ -96,8 +105,12 @@ Item {
         return {main, guest, rows};
     }
     readonly property var primary: songs.main.length ? songs.main : songs.guest
-    readonly property int albums: artist ? albumGroups.main.length : store.albums.length
-    readonly property int tracks: artist ? songs.main.length : store.tracks.length
+    readonly property int albums: artist ? albumGroups.main.length
+        : (typeof store.unifiedLibraryCollections === "function"
+            ? store.unifiedLibraryCollections("album", "").length : store.albums.length)
+    readonly property int tracks: artist ? songs.main.length
+        : (typeof store.unifiedLibraryTracks === "function"
+            ? store.unifiedLibraryTracks("").length : store.tracks.length)
     readonly property string summary: albumCount(albums) + "  ·  " + songCount(tracks)
         + (songs.guest.length ? "  ·  " + qsTr("Colabora en %1").arg(songs.guest.length) : "")
     function albumCount(n) { return n + (n === 1 ? qsTr(" álbum") : qsTr(" álbumes")); }
@@ -138,8 +151,11 @@ Item {
                 if (index < 0 || index === row) continue;
                 row = index;
                 const start = index * details.columns;
-                const end = Math.min(start + details.columns, root.store.artists.length);
-                for (let i = start; i < end; ++i) names.push(root.store.artists[i].name);
+                const end = Math.min(start + details.columns, root.artistEntries.length);
+                for (let i = start; i < end; ++i) {
+                    const entry = root.artistEntries[i];
+                    if (entry && entry.local !== false) names.push(entry.name);
+                }
             }
         }
         root.store.prefetchArtistPhotos(names);
@@ -268,6 +284,7 @@ Item {
         width: 300
         height: parent.height
         store: root.store; artist: root.artist
+        artists: root.artistEntries
         accent: root.accent; ink: root.ink
         onChoose: name => root.choose(name)
         onPlay: name => root.playArtist(name)
@@ -285,7 +302,7 @@ Item {
         readonly property bool stacked: width <= 560
         readonly property int columns: Math.max(1, Math.floor((width - 36 + 14) / (124 + 14)))
         readonly property real cardWidth: Math.max(1, (width - 36 - 14 * (columns - 1)) / columns)
-        readonly property int gridRows: Math.ceil(root.store.artists.length / columns)
+        readonly property int gridRows: Math.ceil(root.artistEntries.length / columns)
         model: root.artist ? root.songs.rows.length : gridRows
         keyNavigationEnabled: false
         // A list normally pins the first song when its header grows. An artist
@@ -525,6 +542,45 @@ Item {
                 small: true
                 onClicked: root.store.browseCatalogue("artist")
             }
+            Flow {
+                objectName: "artistProviders"
+                visible: !root.artist && root.unified && root.providerChoices.length > 1
+                x: details.stacked ? 20 : 32
+                width: parent.width - x * 2
+                height: visible ? 32 : 0
+                spacing: 6
+
+                Repeater {
+                    model: root.providerChoices
+
+                    ArtistButton {
+                        id: providerChip
+                        required property var modelData
+                        readonly property bool selected: root.providerFilter === modelData.id
+                        objectName: "artistProvider-" + (modelData.id || "all")
+                        text: (modelData.name || qsTr("Fuente")) + (modelData.lossless ? "  Lossless" : "")
+                        height: 28
+                        horizontalPadding: 11
+                        Accessible.selected: selected
+                        onClicked: root.providerFilter = modelData.id
+                        background: Rectangle {
+                            radius: 14
+                            color: providerChip.selected ? Theme.accentSoft
+                                : providerChip.hovered ? Theme.hover : Theme.glassCard
+                            border.width: 1
+                            border.color: providerChip.visualFocus ? Theme.focusRing
+                                : providerChip.selected ? Theme.accentGlow : Theme.glassBorder
+                        }
+                        contentItem: LabelText {
+                            text: providerChip.text
+                            font.pixelSize: 12
+                            font.weight: providerChip.selected ? Font.DemiBold : Font.Medium
+                            color: providerChip.selected ? Theme.text : Theme.textSecondary
+                            horizontalAlignment: Text.AlignHCenter
+                        }
+                    }
+                }
+            }
             Item { width: 1; height: 8; visible: !root.artist }
             ArtistShelf {
                 width: parent.width
@@ -588,15 +644,22 @@ Item {
             Row {
                 x: 18; spacing: 14
                 Repeater {
-                    model: root.artist ? 0 : Math.max(0, Math.min(details.columns, root.store.artists.length - line.offset))
+                    model: root.artist ? 0 : Math.max(0, Math.min(details.columns, root.artistEntries.length - line.offset))
                     ArtistButton {
                         id: tile
                         required property int index
-                        readonly property var entry: root.store.artists[line.offset + index]
+                        readonly property var entry: root.artistEntries[line.offset + index]
                         objectName: "artistTile-" + (line.offset + index)
                         width: details.cardWidth; height: line.height - 18
                         text: entry?.name || ""
-                        onClicked: if (entry) root.choose(entry.name)
+                        onClicked: {
+                            if (!entry) return;
+                            if (entry.local === false && entry.source?.id
+                                    && typeof root.store.openPluginHomeDetail === "function")
+                                root.store.openPluginHomeDetail(entry.source.id, entry);
+                            else
+                                root.choose(entry.name);
+                        }
                         onActiveFocusChanged: if (activeFocus) details.positionViewAtIndex(line.index, ListView.Contain)
                         background: Rectangle {
                             radius: 8
@@ -604,6 +667,15 @@ Item {
                             border.color: tile.visualFocus ? Theme.focusRing : "transparent"
                         }
                         contentItem: Item {
+                            CoverArt {
+                                width: Math.min(parent.width, 168); height: width
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                radius: width / 2
+                                masked: true
+                                visible: tile.entry?.local === false && !!tile.entry?.artworkUrl
+                                title: tile.text
+                                source: tile.entry?.artworkUrl || ""
+                            }
                             ArtistPortrait {
                                 id: photo
                                 width: Math.min(parent.width, 168); height: width
@@ -612,6 +684,7 @@ Item {
                                 libraryArtwork: root.libraryCovers.get(tile.text.toLowerCase()) || ""
                                 lift: tile.gesture.approach - .6 * tile.gesture.press
                                 scale: 1 + .025 * lift
+                                visible: !(tile.entry?.local === false && !!tile.entry?.artworkUrl)
                             }
                             LabelText {
                                 y: photo.height + 8

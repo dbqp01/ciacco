@@ -39,6 +39,7 @@ class CoreBridge final : public QObject
     Q_PROPERTY(bool systemDark READ systemDark NOTIFY systemDarkChanged)
     Q_PROPERTY(bool ready READ ready NOTIFY readyChanged)
     Q_PROPERTY(bool smokeMode READ smokeMode CONSTANT)
+    Q_PROPERTY(bool jamLabAvailable READ jamLabAvailable CONSTANT)
 
 public:
     CoreBridge(const QString &appData,
@@ -71,6 +72,9 @@ public:
     bool systemDark() const { return m_systemDark; }
     bool ready() const { return m_ready; }
     bool smokeMode() const { return m_smokeMode; }
+    void setJamLabRequested(bool enabled) { m_jamLabRequested = enabled; }
+    bool jamLabAvailable() const;
+    Q_INVOKABLE QVariantMap jamHost(const QString &action, const QVariantMap &payload);
 
     Q_INVOKABLE bool command(const QVariantMap &command);
     Q_INVOKABLE bool patchSettings(const QVariantMap &patch);
@@ -120,6 +124,16 @@ public:
     Q_INVOKABLE qint64 requestLyrics(qint64 trackId, bool force);
     Q_INVOKABLE QVariantMap requestAlignment(qint64 trackId, const QString &optionsJson);
     Q_INVOKABLE bool saveLyrics(qint64 trackId, const QString &lrc, bool saveSidecar);
+    Q_INVOKABLE QVariantMap savedRemoteLyrics(const QString &path);
+    Q_INVOKABLE QVariantMap saveRemoteLyrics(const QString &path, const QString &lrc,
+                                             const QString &source);
+    Q_INVOKABLE QVariantMap restoreRemoteLyrics(const QString &path);
+    Q_INVOKABLE QVariantMap applyLyricsVersion(qint64 trackId, const QString &expectedPath,
+                                               const QString &lrc, const QString &source);
+    Q_INVOKABLE QVariantMap restoreLyricsVersion(qint64 trackId, const QString &expectedPath);
+    Q_INVOKABLE bool lyricsPreviousAvailable(qint64 trackId, const QString &expectedPath);
+    Q_INVOKABLE int compareLyrics(qint64 trackId, const QString &expectedPath);
+    Q_INVOKABLE bool exportLyricsCopy(qint64 trackId, const QUrl &destination, const QString &lrc);
     Q_INVOKABLE int requestArtistInfo(const QString &artist, int refreshDays);
     Q_INVOKABLE QVariantMap previewAutoEqFile(const QUrl &url) const;
     Q_INVOKABLE int searchAutoEq(const QString &query);
@@ -146,11 +160,17 @@ public:
     Q_INVOKABLE int fetchMarketplaceMode(const QString &mode, const QString &address = QString());
     Q_INVOKABLE QVariantMap normalizePluginRegistry(const QString &address);
     Q_INVOKABLE int installPlugin(const QString &url, const QString &sha256);
+    Q_INVOKABLE int connectPlugin(const QString &pluginId);
+    Q_INVOKABLE int disconnectPlugin(const QString &pluginId);
     Q_INVOKABLE bool uninstallPlugin(const QString &pluginId);
     Q_INVOKABLE bool setPluginConfig(const QString &pluginId, bool enabled, const QVariantMap &config);
+    Q_INVOKABLE int setPluginConfigAsync(const QString &pluginId, bool enabled, const QVariantMap &config);
     Q_INVOKABLE int searchPlugin(const QString &pluginId, const QString &query, const QString &kind, int page);
     Q_INVOKABLE int searchPluginCatalog(const QString &pluginId, const QString &query, const QString &kind, int page);
     Q_INVOKABLE int checkPluginHealth(const QString &pluginId);
+    Q_INVOKABLE int requestPluginAuthStatus(const QString &pluginId);
+    Q_INVOKABLE int beginPluginAuth(const QString &pluginId);
+    Q_INVOKABLE int logoutPluginAuth(const QString &pluginId);
     Q_INVOKABLE int fetchPluginHome(const QString &pluginId);
     Q_INVOKABLE int requestPluginLyrics(const QString &pluginId, const QString &remoteId);
     Q_INVOKABLE int openPluginArtist(const QString &pluginId, const QString &remoteId);
@@ -163,6 +183,8 @@ public:
                                      qint64 durationMs,
                                      const QString &artworkUrl);
     Q_INVOKABLE bool playPluginTracks(const QString &pluginId, const QVariantList &rows, int startIndex);
+    Q_INVOKABLE bool playUnifiedTracks(const QVariantList &rows, int startIndex);
+    Q_INVOKABLE bool enqueueUnified(const QVariantList &rows);
     Q_INVOKABLE bool playPluginQueueIndex(const QString &pluginId, int index, const QString &entryId);
     Q_INVOKABLE bool cancelPluginPlay();
     Q_INVOKABLE int downloadPluginTrack(const QString &pluginId,
@@ -172,8 +194,10 @@ public:
                                         const QString &album,
                                         qint64 durationMs,
                                         const QString &artworkUrl);
+    Q_INVOKABLE int downloadPluginAlbum(const QString &pluginId, const QString &remoteId);
     Q_INVOKABLE int importPluginPlaylist(const QString &pluginId, const QString &remoteId);
     Q_INVOKABLE int importPluginLikes(const QString &pluginId);
+    Q_INVOKABLE int importPluginSubscriptions(const QString &pluginId);
 
 signals:
     void readyChanged();
@@ -182,9 +206,6 @@ signals:
     void queueChanged();
     void progressChanged();
     void pluginPlayPendingChanged();
-    void pluginPlayFinished(const QString &pluginId, const QString &error, const QVariantMap &result);
-    void pluginQueuePlaybackWarning(const QString &entryId, const QString &pluginId,
-                                    const QString &title, bool skipped);
     void settingsChanged();
     void libraryChanged();
     void jobsChanged();
@@ -206,7 +227,11 @@ signals:
     void localAlignRemoveFinished(const QString &error);
     void updateReady(const QVariantMap &info);
     void updateFailed(const QString &error);
+    void lyricComparisonReady(qint64 requestId, const QVariantList &versions, const QString &error);
     void mediaControlAction(const QString &action);
+    void pluginPlayFinished(const QString &pluginId, const QString &error, const QVariantMap &result);
+    void pluginQueuePlaybackWarning(const QString &entryId, const QString &pluginId,
+                                    const QString &title, bool skipped);
     void openPathsRequested(const QStringList &paths);
     void pluginsChanged();
     void marketplacePluginsChanged();
@@ -214,10 +239,17 @@ signals:
     void marketplaceCatalogueFinished(const QString &error);
     void pluginInstalled(const QVariantMap &info);
     void pluginInstallFailed(const QString &error);
+    void pluginConnected(const QString &pluginId, const QVariantMap &info);
+    void pluginDisconnected(const QString &pluginId, const QVariantMap &info);
+    void pluginConnectionFailed(const QString &pluginId, const QString &error);
+    void pluginConfigSaved(const QString &pluginId, const QVariantMap &info);
+    void pluginConfigFailed(const QString &pluginId, const QString &error);
     void pluginCatalogSearchFinished(int requestId, const QString &pluginId, const QVariantMap &result, const QString &error);
     void pluginSearchReady(const QString &pluginId, const QVariantMap &result);
     void pluginSearchFailed(const QString &pluginId, const QString &error);
     void pluginHealthReady(const QString &pluginId, const QString &status);
+    void pluginAuthReady(qint64 requestId, const QString &pluginId, const QVariantMap &status);
+    void pluginAuthFailed(qint64 requestId, const QString &pluginId, const QString &error);
     void pluginHomeReady(const QString &pluginId, const QVariantMap &result);
     void pluginHomeFailed(const QString &pluginId, const QString &error);
     void pluginLyricsReady(qint64 requestId, const QString &trackPath,
@@ -228,6 +260,10 @@ signals:
     void pluginDetailFailed(const QString &pluginId, const QString &kind, const QString &remoteId, const QString &error);
     void pluginDownloadFinished(const QVariantMap &result);
     void pluginDownloadFailed(const QString &error);
+    void pluginDownloadAlbumFinished(const QString &pluginId, const QString &remoteId,
+                                     const QVariantMap &result);
+    void pluginDownloadAlbumFailed(const QString &pluginId, const QString &remoteId,
+                                   const QString &error);
     void pluginImportFinished(const QString &kind, const QVariantMap &summary);
     void pluginImportFailed(const QString &kind, const QString &error);
 
@@ -257,6 +293,7 @@ private:
     void updateTrackInLibrary(const QVariantMap &track);
     bool applyEnvelope(const QString &raw, QJsonValue *data, QString *error, bool reportError);
     bool beginPluginPlay(const QString &raw, const QString &pluginId, bool advancing = false);
+    bool applyUnifiedPlaybackResult(const QString &raw, bool replaceTransport);
     int requestPluginSearch(const QString &pluginId, const QString &query, const QString &kind, int page, bool catalogue);
     int trackAsyncRequest(const QString &raw, const QString &kind, const QString &subject = QString());
 
@@ -268,6 +305,7 @@ private:
     bool m_enableAgentApi = true;
     bool m_enableSync = true;
     bool m_smokeMode = false;
+    bool m_jamLabRequested = false;
     bool m_ready = false;
     bool m_systemDark = false;
     StartupProblem m_bootProblem;

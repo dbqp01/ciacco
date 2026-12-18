@@ -239,7 +239,7 @@ pub(super) fn load_catalogue(
     cache_dir: &Path,
     refresh: RegistryRefresh,
     still_configured: impl Fn(&str) -> bool + Sync,
-    network_enabled: impl Fn() -> bool + Sync,
+    network_permission: impl Fn() -> Option<crate::network::InternetLease> + Sync,
 ) -> CoreResult<RegistryCatalogue> {
     if let RegistryRefresh::One(address) = &refresh {
         if !configured.contains(address) {
@@ -261,7 +261,7 @@ pub(super) fn load_catalogue(
                 .iter()
                 .map(|address| {
                     let authorized = &still_configured;
-                    let can_contact = &network_enabled;
+                    let can_contact = &network_permission;
                     let mode = &refresh;
                     scope.spawn(move || {
                         let parsed = RegistryAddress::parse(address).ok()?;
@@ -271,7 +271,12 @@ pub(super) fn load_catalogue(
                         if !authorized(address) {
                             return None;
                         }
-                        Some(load_entry(parsed, cache_dir, network && can_contact(), force))
+                        Some(load_entry(
+                            parsed,
+                            cache_dir,
+                            if network { can_contact() } else { None },
+                            force,
+                        ))
                     })
                 })
                 .collect::<Vec<_>>()
@@ -296,7 +301,7 @@ pub(super) fn load_catalogue(
 fn load_entry(
     address: RegistryAddress,
     cache_dir: &Path,
-    network: bool,
+    network: Option<crate::network::InternetLease>,
     force: bool,
 ) -> (RegistryReport, Vec<RegistryEntry>) {
     let key = sha256_hex(address.canonical.as_bytes());
@@ -312,14 +317,14 @@ fn load_entry(
     let recent =
         meta.checked_at != 0 && now >= meta.checked_at && now - meta.checked_at < OPEN_TTL_SECS;
     let mut updated = false;
-    if network && (force || !recent) {
+    if let Some(network) = network.filter(|_| force || !recent) {
         let etag = if cache.is_some() {
             meta.etag.clone()
         } else {
             None
         };
-        match fetch_body(&address, etag) {
-            Ok(Some((bytes, etag))) => match parse_entries(&bytes) {
+        match fetch_body(&address, etag, network) {
+            Ok(Some(RegistryBody { bytes, etag })) => match parse_entries(&bytes) {
                 Ok(entries) => {
                     if write_atomic(&data_path, &bytes).is_ok() {
                         meta.etag = etag;
@@ -373,12 +378,18 @@ fn load_entry(
     )
 }
 
+struct RegistryBody {
+    bytes: Vec<u8>,
+    etag: Option<String>,
+}
+
 fn fetch_body(
     address: &RegistryAddress,
     etag: Option<String>,
-) -> Result<Option<(Vec<u8>, Option<String>)>, RegistryIssue> {
+    internet: crate::network::InternetLease,
+) -> Result<Option<RegistryBody>, RegistryIssue> {
     let address = address.clone();
-    run_plugin_async(async move {
+    run_plugin_async(crate::network::run_optional(Some(internet), async move {
         let slot = if address.loopback {
             &LOOPBACK_CLIENT
         } else {
@@ -444,13 +455,13 @@ fn fetch_body(
                     .map(ToOwned::to_owned);
                 crate::http_util::body_limited(response, MAX_REGISTRY_BYTES)
                     .await
-                    .map(|bytes| Some((bytes, etag)))
+                    .map(|bytes| Some(RegistryBody { bytes, etag }))
                     .ok_or(RegistryIssue::Invalid)
             }
             _ => Err(RegistryIssue::Network),
         };
         Ok(result)
-    })
+    }))
     .unwrap_or(Err(RegistryIssue::Network))
 }
 

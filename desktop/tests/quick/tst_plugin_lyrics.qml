@@ -37,6 +37,8 @@ TestCase {
                 property var alignments: []
                 property var detailCalls: []
                 property var providerLyricCalls: []
+                property var lyricComparisons: []
+                property var appliedLyricVersions: []
                 function requestPluginLyrics(pluginId, remoteId) {
                     providerLyricCalls = providerLyricCalls.concat([{ pluginId, remoteId }])
                     return providerLyricCalls.length
@@ -49,12 +51,29 @@ TestCase {
                     alignments = alignments.concat([trackId])
                     return {requestId: 100 + alignments.length}
                 }
+                function compareLyrics(trackId, path) {
+                    lyricComparisons = lyricComparisons.concat([{trackId: trackId, path: path}])
+                    return lyricComparisons.length
+                }
+                function applyLyricsVersion(trackId, path, lrc, source) {
+                    appliedLyricVersions = appliedLyricVersions.concat([
+                        {trackId: trackId, path: path, lrc: lrc, source: source}
+                    ])
+                    const timed = lrc.match(/^\[(\d{2}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.*)$/m)
+                    if (timed) {
+                        const text = timed[4]
+                        return {text: text, isSynced: true,
+                                lines: [{timeMs: 0, text: text}], source: source}
+                    }
+                    return {text: lrc.trim(), isSynced: false, lines: [], source: source}
+                }
                 function openPluginDetail(pluginId, kind, remoteId) {
                     detailCalls = detailCalls.concat([{ pluginId: pluginId, kind: kind, remoteId: remoteId }])
                     return detailCalls.length
                 }
 
                 signal lyricsResponse(var requestId, var trackId, var kind, var lyrics, var error)
+                signal lyricComparisonReady(var requestId, var versions, var error)
                 signal lyricsSaved(var trackId, var savedPath)
                 signal artistInfoReady(var artist, var info)
                 signal artistInfoFailed(var artist, var error)
@@ -129,7 +148,7 @@ TestCase {
         verify(!app.hasSyncedLyrics && !app.lyricsLoading && !app.lyricsAligning)
         verify(!app.lyricsData.text)
         compare(app.lyricsAlignmentState, "idle")
-        compare(app.lyricsAlignmentStatus, "Esta fuente no ofrece letras")
+        compare(app.lyricsAlignmentStatus, "")
     }
 
     function test_never_request_unindexed_plugin() {
@@ -139,26 +158,26 @@ TestCase {
         app.requestLyrics(true)
         app.requestAlignment(true, true)
         compare(api.lookups.length, 0)
-        compare(api.alignments.length, 0)
+        compare(api.alignments.join(","), "0")
         compare(api.detailCalls.length, 0)
-        verifyRemote()
+        compare(app.lyricsAlignmentState, "running")
         compare(app.lyricsError, "")
         const view = createTemporaryObject(scene, frame.contentItem)
         verify(!!view)
-        const label = findChild(view, "nowLyricsUnavailable")
         const menu = findChild(view, "lyricsAssistantTrigger")
-        verify(!!label && !!menu)
-        tryVerify(() => !menu.visible && label.visible)
+        verify(!!menu)
+        tryVerify(() => menu.visible)
         const lyricView = findChild(view, "nowLyrics")
         verify(!!lyricView && !lyricView.visible && !lyricView.hasText)
         select(2)
         verifyRemote()
         compare(api.detailCalls.length, 0)
         compare(api.lookups.length, 0)
+        compare(api.alignments.join(","), "0")
         select(0)
         compare(api.lookups.join(","), "11")
         api.lyricsResponse(1, 11, "lyrics", synced("Local"), "")
-        tryVerify(() => menu.visible && !label.visible)
+        tryVerify(() => menu.visible)
         verify(app.hasSyncedLyrics)
         view.destroy()
         wait(0) // Dispose the view before its temporary Store.
@@ -248,6 +267,41 @@ TestCase {
         verify(!app.pluginLyricsSupported)
         view.destroy()
         wait(0)
+    }
+
+    function test_best_lyrics_apply_without_comparison_modal() {
+        select(0)
+        app.openNowPlaying()
+        api.library = {tracks: [{id: 11, path: "A.wav", title: "Local",
+                                  artists: ["Luz"], durationMs: 180000}]}
+        api.lyricComparisons = []
+        api.appliedLyricVersions = []
+        verify(app.openLyricsSearch())
+        compare(api.lyricComparisons.length, 1)
+        compare(api.lyricComparisons[0].path, "A.wav")
+        compare(app.lyricComparisonOpen, false)
+
+        const plain = {
+            lrc: "Primera estrofa",
+            lyrics: {text: "Primera estrofa", isSynced: false, lines: [], source: "lrclib"}
+        }
+        api.lyricComparisonReady(1, [plain], "")
+        tryVerify(() => app.lyricsData.text === "Primera estrofa")
+        compare(app.lyricComparisonOpen, false)
+        compare(app.lyricsData.isSynced, false)
+
+        verify(app.openLyricsSearch())
+        compare(app.lyricComparisonOpen, false)
+        const timed = {
+            lrc: "[00:00.00]Primera estrofa",
+            lyrics: {text: "Primera estrofa", isSynced: true,
+                     lines: [{timeMs: 0, text: "Primera estrofa"}], source: "lrclib"}
+        }
+        api.lyricComparisonReady(2, [plain, timed], "")
+        tryVerify(() => app.lyricsData.isSynced === true)
+        compare(app.lyricComparisonOpen, false)
+        compare(api.appliedLyricVersions.length, 2)
+        compare(api.appliedLyricVersions[1].source, "lrclib")
     }
 
     function test_plugin_detail_navigation_and_radio() {

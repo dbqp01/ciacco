@@ -113,7 +113,7 @@ FolderCase {
         compare(store.selectedPlaylistPath, "") // a fallback is not an explicit selection
         compare(page.currentKey, "a")
         compare(page.entries[0].count, 3)
-        compare(page.entries[3].count, 5)
+        compare(page.entries[2].count, 5)
         compare(ids(page.songs), "1,2,1")
         compare(child(page, "playlistSummary").text, "3 CANCIONES")
         const first = child(page, "playlistTrack-0")
@@ -123,8 +123,15 @@ FolderCase {
         verify(first.folderDetail && first.playlistDetail && first.externalPlayback)
         const actions = child(page, "playlistActions")
         const label = child(page, "playlistHeading")
-        verify(label.width > 0 && label.width <= actions.x)
-        verify(actions.x + actions.width <= child(page, "playlistHeader").width + 0.5)
+        verify(label.width > 0)
+        const header = child(page, "playlistHeader")
+        if (header.stackedActions) {
+            verify(actions.y >= label.mapToItem(header, 0, label.height).y)
+        } else {
+            verify(label.width <= actions.x)
+        }
+        verify(actions.x >= 0 && actions.x + actions.width <= header.width + 0.5)
+        verify(actions.y >= 0 && actions.y + actions.height <= header.height)
         compare(child(page, "playlistTrack-2").number, 3)
         mouseClick(child(page,"playlistPlay"))
         compare(store.played.join(","), "1,2,1")
@@ -217,8 +224,8 @@ FolderCase {
     function test_external_is_read_only() {
         const page = pageAt(960)
         const store = page.store
-        const external = child(page,"playlistEntry-3")
-        mouseClick(child(page, "playlistQuickPlay-3"))
+        const external = child(page,"playlistEntry-2")
+        mouseClick(child(page, "playlistQuickPlay-2"))
         compare(store.action, "quick:disco")
         compare(store.selectedPlaylistPath, "")
         external.forceActiveFocus()
@@ -226,7 +233,7 @@ FolderCase {
         compare(page.currentKey, "disco")
         compare(ids(page.songs), "4,2,4,3")
         compare(child(page,"playlistSummary").text, "4 CANCIONES, LISTAS")
-        for (const name of ["playlistDelete-3","playlistPickerToggle","playlistRename","playlistRemove-0"])
+        for (const name of ["playlistDelete-2","playlistPickerToggle","playlistRename","playlistRemove-0"])
             compare(visibleItem(i => i.objectName === name, page), null)
         mouseClick(child(page,"playlistPlay"))
         compare(store.played.join(","), "4,2,4,3")

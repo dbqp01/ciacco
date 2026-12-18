@@ -7,6 +7,7 @@ Item {
     id: root
     objectName: "foldersView"
     required property var store
+    property real topControlInset: 0
 
     // Navigation derives only from indexed tracks. It never probes the file
     // system, and the first root is a fallback rather than a new preference.
@@ -654,7 +655,9 @@ Item {
         objectName: "folderTracksPane"
         visible: !!root.activeRoot
         x: pane.width; width: Math.max(0, root.width - x)
-        height: parent.height
+        // Keep the rightmost transport actions below the native title bar.
+        y: root.topControlInset
+        height: Math.max(0, parent.height - y)
 
         Item {
             id: header

@@ -319,7 +319,8 @@ Column {
                                 radius: 10
                                 masked: true
                                 title: tile.track?.albumTitle || tile.track?.title || ""
-                                source: tile.track?.artworkId ? root.store.fileUrl(tile.track.artworkId) : ""
+                                source: typeof root.store.coverUrlForTrack === "function"
+                                    ? root.store.coverUrlForTrack(tile.track) : ""
                             }
                             Rectangle {
                                 anchors.fill: parent
@@ -437,7 +438,8 @@ Column {
             masked: true
             radius: 5
             title: song.track?.albumTitle || song.track?.title || ""
-            source: song.track?.artworkId ? root.store.fileUrl(song.track.artworkId) : ""
+            source: typeof root.store.coverUrlForTrack === "function"
+                ? root.store.coverUrlForTrack(song.track) : ""
         }
         Column {
             anchors.left: art.right

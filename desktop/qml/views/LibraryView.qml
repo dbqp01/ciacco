@@ -6,6 +6,7 @@ Item {
     id: root
 
     required property var store
+    property real topControlInset: 0
 
     function rememberBrowsing() {
         return songsLoader.item?.rememberBrowsing() ?? null;
@@ -452,7 +453,10 @@ Item {
         Loader {
             anchors.fill: parent
             active: root.store.libraryTab === "folders"
-            sourceComponent: FoldersView { store: root.store }
+            sourceComponent: FoldersView {
+                store: root.store
+                topControlInset: root.topControlInset
+            }
         }
     }
 }

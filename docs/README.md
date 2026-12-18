@@ -6,6 +6,12 @@ ningún agente confunda un plan viejo con instrucciones actuales.
 ## Estado del repositorio (2026-12-15)
 
 - **Rama activa:** `v5`. Base local: `v5.0.0-alpha.1` (`e6e6ee09`).
+- **Consolidación local:** `v5` es la única rama de trabajo. La historia de la
+  copia independiente `b17c35f` se conserva en el historial de la rama; sus
+  cambios se revisaron y recuperaron selectivamente sobre el árbol posterior,
+  que prevalece donde la interfaz o la implementación fueron reemplazadas.
+  Esto no acredita que cada comportamiento histórico siga disponible ni que
+  la versión Alpha 1 sea estable. Véanse el alcance y las verificaciones.
 - **v5 en desarrollo:** `crates/ciacco-core` (Rust puro), `crates/desktop-ffi` (`cxx`),
   `crates/android-ffi` (UniFFI), `desktop/` (Qt 6.12.1 / QML / C++17),
   `devices/` (Jetpack Compose / Kotlin) y `cli/` (`ciacco` + `ciacco mcp`).

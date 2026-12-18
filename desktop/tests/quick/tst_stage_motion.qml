@@ -56,6 +56,77 @@ FolderCase {
         return itemNamed("nowLayer").item
     }
 
+    function test_auxiliary_windows_are_lazy_and_reusable() {
+        const store = win.store
+        const drawer = findChild(win.contentItem, "queueDrawer")
+        const floating = findChild(win.contentItem, "floatingPlayerSlot")
+        compare(findChild(win.contentItem, "nowLayer").item, null)
+        compare(findChild(win.contentItem, "studioSlot").item, null)
+        verify(drawer && floating)
+        compare(drawer.item, null)
+        compare(floating.item, null)
+        mouseClick(itemNamed("dockQueue"))
+        tryCompare(store, "queueOpen", true)
+        tryVerify(() => !!drawer.item)
+        tryCompare(itemNamed("queueClose"), "activeFocus", true)
+        const queueBody = drawer.item
+        mouseClick(itemNamed("queueClose"))
+        tryCompare(store, "queueOpen", false)
+        compare(drawer.item, queueBody)
+        verify(store.setSetting("floatingPlayerEnabled", true))
+        tryVerify(() => !!floating.item)
+        const mini = floating.item
+        compare(mini.transientParent, null)
+        tryCompare(mini, "visible", true)
+        verify(store.setSetting("floatingPlayerEnabled", false))
+        tryCompare(mini, "visible", false)
+        compare(floating.item, mini)
+        win.requestActivate()
+        tryCompare(win, "active", true)
+    }
+
+    function test_collection_click_interrupts_departure() {
+        const page = openFromDock()
+        const stage = itemNamed("collectionStage")
+        tryVerify(() => page.contentReveal >= 0.99, 2500)
+        const target = itemNamed("rail-songs")
+        verify(target && target.enabled)
+        verify(!findChild(page, "nowBack"))
+        mouseClick(win.contentItem, 1, 1)
+        compare(win.store.nowPlayingOpen, false)
+        verify(page.arrival > 0, "Expected the cover to still be leaving")
+        mouseClick(target)
+        compare(stage.route, "songs")
+        compare(page.arrival, 0)
+    }
+
+    function test_player_back_corner_and_escape() {
+        win.width = 960
+        win.height = 620
+        openFromDock()
+        const back = itemNamed("windowCornerBack")
+        verify(!!back)
+        compare(rect(back), Qt.rect(0, 0, 46, 44))
+        back.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(back, "activeFocus", true)
+        keyClick(Qt.Key_Escape)
+        tryCompare(win.store, "nowPlayingOpen", false)
+        if (Qt.platform.os === "windows" && win.contentItem.GraphicsInfo.api === GraphicsInfo.Direct3D11) {
+            win.showMaximized()
+            tryVerify(() => win.maximized)
+            tryVerify(() => !!itemNamed("dockCover"))
+            openFromDock()
+            const maxBack = itemNamed("windowCornerBack")
+            verify(!!maxBack)
+            console.info("NATIVE_D3D11_MAXIMIZED_CORNER")
+            compare(rect(maxBack), Qt.rect(0, 0, 46, 44))
+            mouseClick(win.contentItem, 1, 1)
+            tryCompare(win.store, "nowPlayingOpen", false)
+            win.showNormal()
+            tryVerify(() => !win.maximized)
+        }
+    }
+
     function test_collection_surfaces() {
         const page = itemNamed("collectionStage")
         const route = findChild(page, "sectionArrival")

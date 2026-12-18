@@ -167,6 +167,20 @@ TestCase {
         assertQuiet()
     }
 
+    function test_glass_follows_actual_motion_not_transport() {
+        silent = true
+        session.currentId = 7
+        session.playing = true
+        tryVerify(() => shellReads > 2)
+        compare(view.shellCanvas.animating, false)
+        silent = false
+        tryCompare(view.shellCanvas, "animating", true)
+        silent = true
+        tryCompare(view.shellCanvas, "animating", false, 2500)
+        verify(session.playing)
+        verify(shellReads > 2)
+    }
+
     function test_context_handoff_and_rorschach() {
         session.playing = true
         tryVerify(() => shellReads > 0)

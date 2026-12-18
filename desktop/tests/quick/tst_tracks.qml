@@ -217,6 +217,27 @@ FolderCase {
         verify(row.track.id !== 246)
     }
 
+    function test_recycled_row_retires_old_menu_and_plays_current_track() {
+        const tracks = []
+        for (let i = 0; i < 500; ++i)
+            tracks.push({id: i + 100, title: "Tema " + i, artists: ["Mar"], durationMs: 50000})
+        const page = pageWith(tracks, 1001)
+        const list = part(page, "songList")
+        const first = part(page, "libraryTrack-4")
+        first.openRowMenu()
+        const menu = first.rowMenu
+        verify(menu)
+        tryCompare(menu, "opened", true)
+        list.positionViewAtIndex(245, ListView.Center)
+        tryVerify(() => !menu || !menu.visible)
+        tryVerify(() => list.itemAtIndex(245) !== null)
+        const row = part(page, "libraryTrack-245")
+        compare(row.track.id, 345)
+        mouseClick(row, 40, row.height / 2)
+        compare(page.store.start, 245)
+        compare(page.store.played[245], 345)
+    }
+
     function test_restore_browsing_by_track_identity() {
         const tracks = []
         for (let i = 0; i < 60; ++i) {
@@ -319,6 +340,8 @@ FolderCase {
         compare(core.playlistEntries(target).map(t => t.id).join(","), String(first.id))
         tryVerify(() => itemNamed("libraryTrack-1") !== null)
         const row = itemNamed("libraryTrack-1")
+        verify(!findChild(row, "songTrackMenu"))
+        verify(!findChild(row, "trackPlaylistPicker"))
         const more = visibleItem(i => i.tooltip === "Acciones de la pista", row)
         verify(more)
         more.forceActiveFocus(Qt.TabFocusReason)

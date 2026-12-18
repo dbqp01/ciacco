@@ -34,7 +34,9 @@ FolderCase {
         app.openSettings(tab)
         tryVerify(() => !!itemNamed("settingsNavigation"))
         waitForPolish(win)
-        return visibleItem(x => x instanceof SettingsView)
+        const page = visibleItem(x => x instanceof SettingsView)
+        tryCompare(page, "settingsContentReady", true)
+        return page
     }
 
     function tabAt(index) {
@@ -137,6 +139,7 @@ FolderCase {
         const content = itemNamed("settingsContent")
         for (const i of [0, 1, 2, 3, 4, 5, 6, 7, 8, 5, 3]) {
             app.openSettings(i)
+            tryVerify(() => !!itemNamed("settingsPanel-" + i), 1800)
             const panel = itemNamed("settingsPanel-" + i)
             verify(!!panel, "Destination " + i)
             tryVerify(() => {
@@ -165,6 +168,7 @@ FolderCase {
             compare(app.playing, false)
 
             app.openSettings(4)
+            tryVerify(() => !!itemNamed("settingsLyricRoute"), 1800)
             const flow = itemNamed("settingsLyricRoute")
             verify(!!flow)
             const plan = app.settings.localSyncPlan || "lite"
@@ -178,6 +182,7 @@ FolderCase {
                 app.setSetting("localSyncPlan", plan)
             }
             app.openSettings(6)
+            tryVerify(() => !!itemNamed("settingsLibraryReach"), 1800)
             const sources = itemNamed("settingsLibraryReach")
             verify(sources.Accessible.name.includes("Tu biblioteca"))
             compare(app.marketplaceLoading, false)
@@ -272,7 +277,9 @@ FolderCase {
         const frame = createTemporaryObject(viewport, null, {width: data.width})
         verify(!!frame)
         tryCompare(frame, "visible", true)
+        tryVerify(() => !!visibleItem(x => x instanceof SettingsView, frame.contentItem))
         const page = visibleItem(x => x instanceof SettingsView, frame.contentItem)
+        tryVerify(() => !!visibleItem(x => x.objectName === "settingsNavigation", page))
         const nav = visibleItem(x => x.objectName === "settingsNavigation", page)
         waitForPolish(frame)
         compare(nav.width, page.width - 32)

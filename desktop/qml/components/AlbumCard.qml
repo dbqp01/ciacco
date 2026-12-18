@@ -14,7 +14,14 @@ Item {
     // Only the collection browser uses the 4.6 sleeve treatment.
     property bool albumBrowser: false
     property string credit: album ? (album.artists || []).join(", ") : ""
-    readonly property bool blankSleeve: albumBrowser && !album?.artworkId
+    readonly property bool blankSleeve: albumBrowser && !album?.artworkId && !album?.artworkUrl
+    readonly property string coverSource: {
+        if (!album) return "";
+        if (store && typeof store.coverUrlForTrack === "function")
+            return store.coverUrlForTrack(album);
+        return store && album.artworkId ? store.fileUrl(album.artworkId)
+            : (album.artworkUrl || "");
+    }
 
     signal activated()
 
@@ -32,6 +39,11 @@ Item {
 
     function playAlbum() {
         if (store && album) {
+            if (album.local === false && album.source?.id
+                    && typeof store.openPluginHomeDetail === "function") {
+                store.openPluginHomeDetail(album.source.id, album);
+                return;
+            }
             store.playAlbum(album);
         }
     }
@@ -68,7 +80,7 @@ Item {
         anchors.top: parent.top
         height: width
         title: album ? album.title : ""
-        source: (store && album && album.artworkId) ? store.fileUrl(album.artworkId) : ""
+        source: root.coverSource
         visible: !root.blankSleeve
         radius: root.albumBrowser ? 5 : Theme.coverRadius
         masked: root.rounded

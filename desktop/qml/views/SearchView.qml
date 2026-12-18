@@ -23,6 +23,8 @@ Item {
     // Selecting a source is separate from submitting text. Never send a
     // keystroke, filter or local command to a provider in the background.
     property string selectedId: ""
+    property real chromeClearance: 0
+    property string providerFilter: ""
     property bool libraryOnly: false
     readonly property string explicitId: store.pluginSearchPluginId || ""
     readonly property var services: store.searchSources || []
@@ -43,32 +45,42 @@ Item {
     readonly property var catalogHomes: combined && !store.trimmedQuery ? (store.homeSources || []) : []
     readonly property bool catalogSubmitted: combined && !!store.trimmedQuery && store.catalogQuery === store.trimmedQuery
     readonly property var catalogStates: catalogSubmitted && typeof store.catalogRecord === "function"
-        ? services.map(source => ({ source: source, record: store.catalogRecord(source.id) })).filter(row => row.record) : []
-    readonly property var catalogTracks: mediaOf("track")
-    readonly property var catalogAlbums: mediaOf("album")
-    readonly property var catalogArtists: mediaOf("artist")
-    readonly property var catalogLists: mediaOf("playlist")
-    readonly property bool hasCatalogResults: catalogTracks.length + catalogAlbums.length + catalogArtists.length + catalogLists.length > 0
+        ? services.filter(source => !providerFilter || source.id === providerFilter)
+            .map(source => ({ source: source, record: store.catalogRecord(source.id) }))
+            .filter(row => row.record)
+        : []
+    readonly property var unifiedTracks: typeof store.unifiedSearchResults === "function"
+        ? store.unifiedSearchResults("track", providerFilter) : []
+    readonly property var unifiedAlbums: typeof store.unifiedSearchResults === "function"
+        ? store.unifiedSearchResults("album", providerFilter) : []
+    readonly property var unifiedArtists: typeof store.unifiedSearchResults === "function"
+        ? store.unifiedSearchResults("artist", providerFilter) : []
+    readonly property var unifiedPlaylists: typeof store.unifiedSearchResults === "function"
+        ? store.unifiedSearchResults("playlist", providerFilter) : []
+    readonly property bool hasCatalogResults: unifiedTracks.length + unifiedAlbums.length
+        + unifiedArtists.length + unifiedPlaylists.length > 0
 
     function kindAllowed(kind) { return !kindFilter || kindFilter === kind; }
-
-    function mediaOf(kind) {
-        const result = [];
-        for (const row of catalogStates) {
-            for (const media of row.record.items.slice(0, row.record.limit || 8))
-                if (media.kind === kind) result.push({ source: row.source, media: media });
-        }
-        return result;
+    readonly property var visibleTracks: kindAllowed("track") ? unifiedTracks : []
+    readonly property var visibleAlbums: kindAllowed("album") ? unifiedAlbums : []
+    readonly property var visibleArtists: kindAllowed("artist") ? unifiedArtists : []
+    readonly property var visiblePlaylists: kindAllowed("playlist") ? unifiedPlaylists : []
+    readonly property int localTrackCount: {
+        let count = 0;
+        for (let i = 0; i < visibleTracks.length; ++i)
+            if (visibleTracks[i].local) count++;
+        return count;
     }
+    readonly property int remoteTrackCount: visibleTracks.length - localTrackCount
 
     function submitCatalogue() {
         return combined && typeof store.beginCatalogSearch === "function"
-            && store.beginCatalogSearch(store.trimmedQuery, kindFilter || "track");
+            && !!store.trimmedQuery
+            && store.beginCatalogSearch(store.trimmedQuery, "all");
     }
 
     function showKind(kind) {
         kindFilter = kind;
-        if (store.trimmedQuery && combined) submitCatalogue();
     }
 
     function fromCombined(entry, item, kind, origin) {
@@ -82,6 +94,36 @@ Item {
                 && !store.pluginDetail) detailFromCombined = false;
     }
 
+    function fromUnified(row, item, kind, origin) {
+        if (!row) return;
+        if (kind === "track" && row.localMatch && row.preferLocalMatch !== false) {
+            const matchedTrack = row.localMatch;
+            const matchedList = store.searchTrackResults || [];
+            const matchedIndex = matchedList.findIndex(track => track.id === matchedTrack.id);
+            store.playTracksList(matchedIndex >= 0 ? matchedList : [matchedTrack],
+                Math.max(0, matchedIndex));
+            return;
+        }
+        if (row.local) {
+            if (kind === "track") {
+                const localTrack = row.track || row.media;
+                const list = store.searchTrackResults || [];
+                const index = list.findIndex(track => track.id === localTrack.id);
+                store.playTracksList(index >= 0 ? list : [localTrack], Math.max(0, index));
+            } else if (kind === "album") {
+                store.openAlbum(row.media.albumKey);
+            } else if (kind === "artist") {
+                store.openArtist(row.media.name);
+            }
+            return;
+        }
+        fromCombined({ source: row.source, media: row.media }, item, kind, origin);
+    }
+
+    function unifiedMeta(row) {
+        return typeof store.unifiedMetaLabel === "function" ? store.unifiedMetaLabel(row) : "";
+    }
+
     onPluginDetailChanged: if (!pluginDetail && detailFromCombined) {
         detailFromCombined = false;
         if (combinedReturnY >= 0) Qt.callLater(function () {
@@ -92,16 +134,37 @@ Item {
 
     onExplicitIdChanged: if (explicitId && !detailFromCombined) {
         selectedId = explicitId;
+        providerFilter = "";
         libraryOnly = false;
     }
-    onServicesChanged: if (selectedId && !services.some(s => s.id === selectedId)) selectedId = ""
-    Component.onCompleted: if (explicitId) selectedId = explicitId
+    onServicesChanged: {
+        if (selectedId && !services.some(s => s.id === selectedId)) selectedId = "";
+        if (providerFilter && !services.some(s => s.id === providerFilter)) providerFilter = "";
+    }
+    onLibraryOnlyChanged: if (store.searchLocalOnly !== undefined && store.searchLocalOnly !== libraryOnly)
+        store.searchLocalOnly = libraryOnly
+    Component.onCompleted: {
+        if (explicitId) selectedId = explicitId;
+        if (store.searchLocalOnly !== undefined) store.searchLocalOnly = libraryOnly;
+    }
 
     function choose(target, local) {
-        selectedId = target;
+        if (remote) {
+            selectedId = target;
+            providerFilter = "";
+            libraryOnly = local === true;
+            if (!target) {
+                store.clearSourceResults();
+                if (!local && store.trimmedQuery && typeof store.beginCatalogSearch === "function")
+                    store.beginCatalogSearch(store.trimmedQuery, "all");
+            } else {
+                store.searchPlugin(target, store.trimmedQuery, "track", 0);
+            }
+            return;
+        }
+        selectedId = "";
+        providerFilter = target || "";
         libraryOnly = local === true;
-        if (!target) store.clearSourceResults();
-        else store.searchPlugin(target, store.trimmedQuery, "track", 0);
     }
 
     function startSource(item, origin, tracks, index, providerId) {
@@ -149,7 +212,8 @@ Item {
     Component.onDestruction: abandonSource()
 
     function focusFirstResult() {
-        if (submitCatalogue()) return;
+        if (combined && !!store.trimmedQuery && store.catalogQuery !== store.trimmedQuery)
+            submitCatalogue();
         if (store.commandQuery && commandResults.count > 0) {
             commandResults.itemAt(0).forceActiveFocus();
         } else if (remote) {
@@ -161,22 +225,23 @@ Item {
             } else {
                 browser.first();
             }
-        } else if (kindAllowed("track") && trackResults.count > 0) {
-            trackResults.itemAt(0).focusTrack();
-        } else if (kindAllowed("album") && albumResults.count > 0) {
-            albumResults.itemAt(0).forceActiveFocus();
-        } else if (kindAllowed("artist") && artistResults.count > 0) {
-            artistResults.itemAt(0).forceActiveFocus();
-        } else if (kindAllowed("track") && catalogueTrackResults.count > 0) {
-            catalogueTrackResults.itemAt(0)?.action?.forceActiveFocus(Qt.TabFocusReason);
+        } else if (visibleTracks.length > 0 && trackResults.count > 0) {
+            trackResults.itemAt(0).focusFirst();
+        } else if (visibleAlbums.length > 0 && albumResults.count > 0) {
+            albumResults.itemAt(0).focusFirst();
+        } else if (visibleArtists.length > 0 && artistResults.count > 0) {
+            artistResults.itemAt(0).focusFirst();
+        } else if (visiblePlaylists.length > 0 && playlistResults.count > 0) {
+            playlistResults.itemAt(0).action.forceActiveFocus(Qt.TabFocusReason);
         } else if (clearQuery.visible && !combined) {
             clearQuery.forceActiveFocus();
         }
     }
 
-    readonly property bool hasResults: store.searchTrackResults.length > 0
-                                       || store.searchAlbumResults.length > 0
-                                       || store.searchArtistResults.length > 0
+    readonly property bool hasResults: unifiedTracks.length > 0
+                                       || unifiedAlbums.length > 0
+                                       || unifiedArtists.length > 0
+                                       || unifiedPlaylists.length > 0
                                        || store.searchCommandResults.length > 0
     readonly property var pluginDetail: store.pluginDetail
 
@@ -240,24 +305,211 @@ Item {
     component CatalogueEntry: PluginEntry {
         id: result
         required property var row
+        readonly property var localMatch: row.localMatch || null
         store: root.store
         media: row.media
-        kind: row.media.kind
-        capabilities: root.usableCapabilities(row.source)
+        kind: row.media.kind || row.kind || ""
+        capabilities: root.usableCapabilities(row.source || {})
         busy: root.playbackBusy
         number: 0
         tile: kind !== "track"
         width: tile ? Math.min(236, results.width) : results.width
-        providerLabel: row.source.name || row.source.id
-        objectName: "catalogResult-" + row.source.id + "-" + kind + "-" + row.media.remoteId
-        onActivated: (item, mediaKind, origin) => root.fromCombined(row, item, mediaKind, origin)
+        providerLabel: row.providerLabel || row.source?.name || row.source?.id || ""
+        badge: row.badge || row.qualityLabel || ""
+        objectName: row.source
+            ? "catalogResult-" + row.source.id + "-" + kind + "-" + row.media.remoteId : ""
+        onActivated: (item, mediaKind, origin) => root.fromUnified(row, item, mediaKind, origin)
+    }
+
+    component SearchTrackResult: Item {
+        id: trackDelegate
+        required property var row
+        required property int index
+        width: results.width
+        height: row.local ? 60 : 58
+        objectName: row.local
+            ? "localSearchResult-track-" + (row.track?.id ?? index) : ""
+
+        function focusFirst() {
+            if (localRow.visible) localRow.forceActiveFocus();
+            else if (remoteRow.visible) remoteRow.action.forceActiveFocus(Qt.TabFocusReason);
+        }
+
+        TrackRow {
+            id: localRow
+            visible: trackDelegate.row.local
+            width: parent.width
+            height: parent.height
+            store: root.store
+            track: trackDelegate.row.track || trackDelegate.row.media
+            index: trackDelegate.index
+            showAlbum: true
+            externalPlayback: true
+            metaLabel: root.unifiedMeta(trackDelegate.row)
+            onPlayRequested: root.fromUnified(trackDelegate.row, track, "track", null)
+        }
+        CatalogueEntry {
+            id: remoteRow
+            visible: !trackDelegate.row.local
+            row: trackDelegate.row
+            x: 0
+            y: 0
+            width: parent.width
+            height: parent.height
+        }
+    }
+
+    component SearchAlbumResult: Item {
+        id: albumDelegate
+        required property var row
+        required property int index
+        width: row.local ? 138 : Math.min(236, results.width)
+        height: row.local ? 192 : 70
+        objectName: row.local ? "localSearchResult-album-" + albumDelegate.index : ""
+
+        function focusFirst() {
+            if (localCard.visible) localCard.forceActiveFocus();
+            else if (remoteCard.visible) remoteCard.action.forceActiveFocus(Qt.TabFocusReason);
+        }
+
+        AlbumCard {
+            id: localCard
+            visible: albumDelegate.row.local
+            width: parent.width
+            store: root.store
+            album: albumDelegate.row.media
+            openOnClick: true
+            cardWidth: parent.width
+            onActivated: root.fromUnified(albumDelegate.row, albumDelegate.row.media, "album", null)
+        }
+        Rectangle {
+            visible: albumDelegate.row.local && albumDelegate.row.qualityTier === 0
+            z: 2
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.margins: 6
+            width: qualityText.implicitWidth + 12
+            height: 20
+            radius: 10
+            color: Theme.glassPanel
+            border.width: 1
+            border.color: Theme.navActiveBorder
+            Text {
+                id: qualityText
+                anchors.centerIn: parent
+                text: albumDelegate.row.qualityLabel || qsTr("Lossless")
+                color: Theme.text
+                font.family: Theme.font
+                font.pixelSize: 9
+                font.weight: 650
+            }
+        }
+        CatalogueEntry {
+            id: remoteCard
+            visible: !albumDelegate.row.local
+            row: albumDelegate.row
+            x: 0
+            y: 0
+            width: albumDelegate.width
+            height: albumDelegate.height
+        }
+    }
+
+    component SearchArtistResult: Item {
+        id: artistDelegate
+        required property var row
+        required property int index
+        width: row.local ? 180 : Math.min(236, results.width)
+        height: row.local ? 52 : 70
+        objectName: row.local
+            ? "localSearchResult-artist-" + artistDelegate.index : ""
+
+        function focusFirst() {
+            if (localTile.visible) localTile.forceActiveFocus();
+            else if (remoteTile.visible) remoteTile.action.forceActiveFocus(Qt.TabFocusReason);
+        }
+
+        Rectangle {
+            id: localTile
+            visible: artistDelegate.row.local
+            width: parent.width
+            height: parent.height
+            radius: Theme.radiusSm
+            color: searchArtistPointer.containsMouse ? Theme.hover : "transparent"
+            border.width: 1
+            border.color: activeFocus ? Theme.focusRing : Theme.border
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Button
+            Accessible.name: artistDelegate.row.media.name || ""
+            Accessible.onPressAction: root.fromUnified(
+                artistDelegate.row, artistDelegate.row.media, "artist", null)
+            Keys.onPressed: function (event) {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                        || event.key === Qt.Key_Space) {
+                    root.fromUnified(artistDelegate.row, artistDelegate.row.media, "artist", null);
+                    event.accepted = true;
+                }
+            }
+
+            CoverArt {
+                x: 8
+                width: 36
+                height: 36
+                radius: 5
+                anchors.verticalCenter: parent.verticalCenter
+                title: artistDelegate.row.media.name || ""
+                source: typeof root.store.coverUrlForTrack === "function"
+                    ? root.store.coverUrlForTrack(artistDelegate.row.media) : ""
+            }
+
+            Text {
+                x: 54
+                width: parent.width - 62
+                y: 9
+                text: artistDelegate.row.media.name || ""
+                color: Theme.text
+                font.family: Theme.font
+                font.pixelSize: 13
+                font.weight: 600
+                elide: Text.ElideRight
+            }
+
+            Text {
+                x: 54
+                y: 28
+                text: (artistDelegate.row.media.trackCount || 0)
+                    + (artistDelegate.row.media.trackCount === 1
+                        ? qsTr(" canción · Local") : qsTr(" canciones · Local"))
+                color: Theme.muted
+                font.family: Theme.font
+                font.pixelSize: 11
+            }
+
+            MouseArea {
+                id: searchArtistPointer
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.fromUnified(
+                    artistDelegate.row, artistDelegate.row.media, "artist", null)
+            }
+        }
+        CatalogueEntry {
+            id: remoteTile
+            visible: !artistDelegate.row.local
+            row: artistDelegate.row
+            x: 0
+            y: 0
+            width: artistDelegate.width
+            height: artistDelegate.height
+        }
     }
 
     Column {
         id: header
         x: root.inset
         width: Math.max(0, parent.width - x * 2)
-        y: 14
+        y: Math.max(14, root.chromeClearance + 5)
         spacing: 8
         Item {
             width: parent.width
@@ -291,25 +543,14 @@ Item {
                 id: controls
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                width: (catalogSubmit.visible ? catalogSubmit.width + 6 : 0)
-                    + (clearQuery.visible ? clearQuery.width + 6 : 0)
+                width: (clearQuery.visible ? clearQuery.width + 6 : 0)
                     + (discoveryRetry.visible ? discoveryRetry.width : exploreRefresh.visible ? exploreRefresh.width : 0)
                 height: parent.height
 
                 ActionButton {
-                    id: catalogSubmit
-                    objectName: "catalogSubmit"
-                    anchors.right: clearQuery.visible ? clearQuery.left : parent.right
-                    anchors.rightMargin: clearQuery.visible ? 6 : 0
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: root.combined && !root.catalogSubmitted && root.services.length > 0 && !!root.store.trimmedQuery
-                    text: qsTr("Buscar en fuentes")
-                    icon: "search"
-                    small: true
-                    onClicked: root.submitCatalogue()
-                }
-                ActionButton {
                     id: clearQuery
+                    objectName: "clearSearchQuery"
+                    Accessible.name: qsTr("Limpiar búsqueda")
                     anchors.right: discoveryRetry.visible ? discoveryRetry.left
                         : exploreRefresh.visible ? exploreRefresh.left : parent.right
                     anchors.rightMargin: discoveryRetry.visible || exploreRefresh.visible ? 6 : 0
@@ -351,7 +592,8 @@ Item {
             width: parent.width
             visible: !root.remote
             text: root.store.commandQuery ? qsTr("Elige un comando para ejecutarlo")
-                : root.combined && root.services.length > 0 ? qsTr("Tu biblioteca al escribir. Enter busca también en tus fuentes.")
+                : root.combined && (root.services.length > 0 || root.store.trackCount > 0)
+                    ? qsTr("Tu biblioteca y tus fuentes activas en una sola lista, con preferencia por lossless.")
                 : qsTr("Filtra con artist:, album: o genre:   /   Escribe > para ver los comandos")
             color: Theme.textSecondary
             font.family: Theme.font
@@ -376,16 +618,10 @@ Item {
                 width: parent.width
                 spacing: 6
                 Choice {
-                    objectName: "catalogAllSources"
+                    objectName: root.remote ? "pluginLocalLibrary" : "catalogAllSources"
                     text: qsTr("Todo")
-                    selected: root.combined
+                    selected: root.combined && !root.providerFilter
                     onClicked: root.choose("", false)
-                }
-                Choice {
-                    objectName: "pluginLocalLibrary"
-                    text: qsTr("Tu biblioteca")
-                    selected: root.libraryOnly
-                    onClicked: root.choose("", true)
                 }
                 Repeater {
                     model: root.services
@@ -393,10 +629,11 @@ Item {
                         required property var modelData
                         objectName: "pluginSelect-" + modelData.id
                         readonly property string label: modelData.name || modelData.id
-                        selected: root.sourceId === modelData.id
-                        text: root.store.trimmedQuery && (!selected || browser.typing)
+                        selected: root.remote ? root.sourceId === modelData.id
+                            : (root.combined && root.providerFilter === modelData.id)
+                        text: root.remote && root.store.trimmedQuery && (!selected || browser.typing)
                             ? qsTr("Buscar en %1").arg(label) : label
-                        enabled: !(root.store.pluginSearching && selected)
+                        enabled: !(root.remote && root.store.pluginSearching && selected)
                         onClicked: root.choose(modelData.id)
                     }
                 }
@@ -731,7 +968,8 @@ Item {
                 border.width: 1
                 border.color: Theme.glassBorder
                 visible: !sources.source && !root.store.commandQuery && root.store.trimmedQuery.length === 0
-                    && root.store.trackCount > 0 && root.catalogHomes.length === 0
+                    && (root.store.trackCount > 0 || root.services.length > 0)
+                    && root.catalogHomes.length === 0
 
                 Column {
                     id: searchPrimer
@@ -762,11 +1000,12 @@ Item {
             EmptyState {
                 width: parent.width
                 height: 230
-                visible: !sources.source && !root.store.commandQuery && root.store.trackCount === 0
+                visible: !sources.source && !root.store.commandQuery && !root.store.trimmedQuery
+                    && root.store.trackCount === 0
                     && (!root.combined || (!root.services.length && !root.catalogHomes.length))
                 icon: "folder"
                 title: qsTr("Busca en tu música")
-                body: root.store.folderFeedback || qsTr("Añade una carpeta para encontrar canciones, álbumes y artistas.")
+                body: root.store.folderFeedback || qsTr("Añade una carpeta o activa una fuente: los resultados aparecerán juntos en una sola biblioteca.")
                 actionText: root.store.scanning ? "" : qsTr("Añadir carpeta")
                 onAction: root.store.requestMusicFolder()
             }
@@ -873,12 +1112,12 @@ Item {
                 }
             }
 
-            // Track results
+            // One unified result surface: local library and every enabled
+            // provider share these lists, ordered by quality and deduplicated.
             Column {
                 width: parent.width
                 spacing: 10
-                visible: !root.store.commandQuery && root.kindAllowed("track")
-                    && (root.store.searchTrackResults.length > 0 || root.catalogTracks.length > 0)
+                visible: !root.store.commandQuery && root.visibleTracks.length > 0
 
                 Item {
                     width: parent.width
@@ -898,12 +1137,12 @@ Item {
                     ActionButton {
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
-                        visible: root.store.searchTrackResults.length > 0
-                        text: root.catalogTracks.length
+                        visible: root.localTrackCount > 0
+                        text: root.remoteTrackCount > 0
                             ? qsTr("Reproducir locales")
-                            : root.store.searchTrackResults.length === 1
+                            : root.localTrackCount === 1
                                 ? qsTr("Reproducir 1 resultado")
-                                : qsTr("Reproducir %1 resultados").arg(root.store.searchTrackResults.length)
+                                : qsTr("Reproducir %1 resultados").arg(root.localTrackCount)
                         icon: "play"
                         small: true
                         onClicked: root.store.playTracksList(root.store.searchTrackResults, 0)
@@ -916,32 +1155,21 @@ Item {
 
                     Repeater {
                         id: trackResults
-                        model: root.store.searchTrackResults.slice(0, 12)
-
+                        model: root.visibleTracks
                         Item {
-                            id: trackResult
+                            id: trackResultSlot
                             required property var modelData
                             required property int index
                             width: results.width
-                            height: 54
-                            function focusTrack() { trackResultRow.forceActiveFocus(); }
+                            height: modelData.local ? 60 : 58
+                            function focusFirst() { trackResult.focusFirst(); }
 
-                            TrackRow {
-                                id: trackResultRow
-                                width: parent.width
-                                store: root.store
-                                track: trackResult.modelData
-                                index: trackResult.index
-                                externalPlayback: true
-                                onPlayRequested: root.store.playTracksList(root.store.searchTrackResults, trackResult.index)
-                                showAlbum: true
+                            SearchTrackResult {
+                                id: trackResult
+                                row: parent.modelData
+                                index: parent.index
                             }
                         }
-                    }
-                    Repeater {
-                        id: catalogueTrackResults
-                        model: root.kindAllowed("track") ? root.catalogTracks : []
-                        CatalogueEntry { row: modelData; required property var modelData }
                     }
                 }
             }
@@ -950,8 +1178,7 @@ Item {
             Column {
                 width: parent.width
                 spacing: 12
-                visible: !root.store.commandQuery && root.kindAllowed("album")
-                    && (root.store.searchAlbumResults.length > 0 || root.catalogAlbums.length > 0)
+                visible: !root.store.commandQuery && root.visibleAlbums.length > 0
 
                 Text {
                     text: qsTr("Álbumes")
@@ -968,20 +1195,21 @@ Item {
 
                     Repeater {
                         id: albumResults
-                        model: root.store.searchAlbumResults
-
-                        AlbumCard {
+                        model: root.visibleAlbums
+                        Item {
+                            id: albumResultSlot
                             required property var modelData
-                            store: root.store
-                            album: modelData
-                            openOnClick: true
-                            cardWidth: 138
-                            onActivated: root.store.openAlbum(modelData.albumKey)
+                            required property int index
+                            width: modelData.local ? 138 : Math.min(236, results.width)
+                            height: modelData.local ? 192 : 70
+                            function focusFirst() { albumResult.focusFirst(); }
+
+                            SearchAlbumResult {
+                                id: albumResult
+                                row: parent.modelData
+                                index: parent.index
+                            }
                         }
-                    }
-                    Repeater {
-                        model: root.kindAllowed("album") ? root.catalogAlbums : []
-                        CatalogueEntry { row: modelData; required property var modelData }
                     }
                 }
             }
@@ -990,8 +1218,7 @@ Item {
             Column {
                 width: parent.width
                 spacing: 12
-                visible: !root.store.commandQuery && root.kindAllowed("artist")
-                    && (root.store.searchArtistResults.length > 0 || root.catalogArtists.length > 0)
+                visible: !root.store.commandQuery && root.visibleArtists.length > 0
 
                 Text {
                     text: qsTr("Artistas")
@@ -1008,73 +1235,21 @@ Item {
 
                     Repeater {
                         id: artistResults
-                        model: root.store.searchArtistResults
-
-                        Rectangle {
-                            id: searchArtistTile
+                        model: root.visibleArtists
+                        Item {
+                            id: artistResultSlot
                             required property var modelData
-                            width: 180
-                            height: 52
-                            radius: Theme.radiusSm
-                            color: searchArtistPointer.containsMouse ? Theme.hover : "transparent"
-                            border.width: 1
-                            border.color: activeFocus ? Theme.focusRing : Theme.border
-                            activeFocusOnTab: true
-                            Accessible.role: Accessible.Button
-                            Accessible.name: modelData.name
-                            Accessible.onPressAction: root.store.openArtist(modelData.name)
-                            Keys.onPressed: function (event) {
-                                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                                    root.store.openArtist(modelData.name);
-                                    event.accepted = true;
-                                }
-                            }
+                            required property int index
+                            width: modelData.local ? 180 : Math.min(236, results.width)
+                            height: modelData.local ? 52 : 70
+                            function focusFirst() { artistResult.focusFirst(); }
 
-                            CoverArt {
-                                x: 8
-                                width: 36
-                                height: 36
-                                radius: 5
-                                anchors.verticalCenter: parent.verticalCenter
-                                title: searchArtistTile.modelData.name
-                                source: searchArtistTile.modelData.artworkId
-                                        ? root.store.fileUrl(searchArtistTile.modelData.artworkId) : ""
-                            }
-
-                            Text {
-                                x: 54
-                                width: parent.width - 62
-                                y: 9
-                                text: searchArtistTile.modelData.name
-                                color: Theme.text
-                                font.family: Theme.font
-                                font.pixelSize: 13
-                                font.weight: 600
-                                elide: Text.ElideRight
-                            }
-
-                            Text {
-                                x: 54
-                                y: 28
-                                text: searchArtistTile.modelData.trackCount
-                                      + (searchArtistTile.modelData.trackCount === 1 ? qsTr(" canción") : qsTr(" canciones"))
-                                color: Theme.muted
-                                font.family: Theme.font
-                                font.pixelSize: 11
-                            }
-
-                            MouseArea {
-                                id: searchArtistPointer
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.store.openArtist(searchArtistTile.modelData.name)
+                            SearchArtistResult {
+                                id: artistResult
+                                row: parent.modelData
+                                index: parent.index
                             }
                         }
-                    }
-                    Repeater {
-                        model: root.kindAllowed("artist") ? root.catalogArtists : []
-                        CatalogueEntry { row: modelData; required property var modelData }
                     }
                 }
             }
@@ -1082,7 +1257,7 @@ Item {
             Column {
                 width: parent.width
                 spacing: 12
-                visible: root.kindAllowed("playlist") && root.catalogLists.length > 0
+                visible: root.visiblePlaylists.length > 0
                 Text {
                     text: qsTr("Listas")
                     color: Theme.textSecondary
@@ -1094,8 +1269,20 @@ Item {
                     width: parent.width
                     spacing: 12
                     Repeater {
-                        model: root.kindAllowed("playlist") ? root.catalogLists : []
-                        CatalogueEntry { row: modelData; required property var modelData }
+                        id: playlistResults
+                        model: root.visiblePlaylists
+                        Item {
+                            id: playlistResultSlot
+                            required property var modelData
+                            width: Math.min(236, results.width)
+                            height: 70
+                            readonly property alias action: playlistResult.action
+
+                            CatalogueEntry {
+                                id: playlistResult
+                                row: parent.modelData
+                            }
+                        }
                     }
                 }
             }
@@ -1162,8 +1349,8 @@ Item {
             EmptyState {
                 width: parent.width
                 height: 280
-                visible: !root.store.commandQuery && root.store.trackCount > 0
-                    && !!root.store.trimmedQuery && !root.hasResults && !root.hasCatalogResults && !sources.source
+                visible: !root.store.commandQuery && !!root.store.trimmedQuery
+                    && !root.hasResults && !root.hasCatalogResults && !sources.source
                     && (!root.combined || root.services.length === 0 || (root.catalogSubmitted
                         && root.catalogStates.every(row => row.record.phase === "ready")))
                 icon: "search"

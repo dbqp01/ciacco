@@ -45,12 +45,20 @@ Item {
     readonly property var library: core.library
     readonly property var jobs: core.jobs
     readonly property var syncInfo: core.syncInfo
+    readonly property bool jamLabAvailable: core.jamLabAvailable === true
+    function copyJamInvitation(text) {
+        return jamLabAvailable && !!text && core.copyToClipboard(text);
+    }
+    function jamHost(action, payload) {
+        return jamLabAvailable ? core.jamHost(action, payload || ({})) : ({ok:false});
+    }
     readonly property var plugins: core.plugins
     readonly property var marketplacePlugins: core.marketplacePlugins
     readonly property var marketplaceRepositories: core.marketplaceRepositories || []
+    readonly property bool internetEnabled: settings.internetEnabled !== false
     readonly property bool pluginCatalogueOnline: settings.pluginCatalogueOnline !== false
     readonly property string marketplaceNotice: {
-        if (!pluginCatalogueOnline) {
+        if (!internetEnabled || !pluginCatalogueOnline) {
             return (marketplacePlugins || []).length
                 ? qsTr("Consultas en línea desactivadas. Se muestra la copia guardada.")
                 : qsTr("Consultas en línea desactivadas. Aún no hay una copia guardada.");
@@ -78,10 +86,39 @@ Item {
         else message = qsTr("No se pudo consultar %1. Vuelve a intentarlo cuando tengas conexión.").arg(name);
         return copy ? message + " " + copy : message;
     }
+    onInternetEnabledChanged: {
+        if (!internetEnabled) {
+            for (const source of homeSources) {
+                setPluginHomeRecord(source.id, { loading: false, checked: false,
+                    health: "unavailable", error: qsTr("Sin Internet · fuente no disponible") });
+            }
+            catalogDebounce.stop();
+            clearCatalogSearch();
+        } else {
+            artistPrefetchFailed = {};
+            if (canAutoCatalogSearch()) catalogDebounce.restart();
+            Qt.callLater(refreshAllPluginHomes);
+            Qt.callLater(resumeEnabledServices);
+        }
+    }
+    // Do not enumerate graphics adapters and inspect the model tree just to
+    // open the library. Surfaces that display the status request it on entry.
+    readonly property bool localAlignStatusVisible: onboardingOpen || nowPlayingOpen || studioOpen
+        || section === "lyrics" || (section === "settings" && settingsTab === 4)
+    onLocalAlignStatusVisibleChanged: {
+        if (localAlignStatusVisible) refreshLocalAlignStatus();
+    }
     readonly property var localAlignStatus: core.localAlignStatus || ({})
     readonly property bool localAlignSupported: localAlignStatus.supported === true
     readonly property string localAlignState: localAlignStatus.state || "idle"
     readonly property bool localAlignReady: localAlignStatus.ready === true
+    readonly property string localAlignDownloadSize: {
+        switch (settings.localSyncPlan || "lite") {
+        case "basic": return "~1,1 GB";
+        case "medium": return "~3,4 GB";
+        default: return "~470 MB"; // Lite with the compact transcription model.
+        }
+    }
     readonly property bool localAlignBusy: localAlignState === "downloading" || localAlignState === "extracting"
     readonly property real localAlignProgress: localAlignStatus.totalBytes > 0
         ? Math.min(1, (localAlignStatus.downloadedBytes || 0) / localAlignStatus.totalBytes) : 0
@@ -89,6 +126,7 @@ Item {
     property bool localAlignPreparing: false
     property bool localAlignRemoving: false
     property string localAlignActionError: ""
+    property var albumDownloads: ({})
     readonly property var alignLibraryJob: latestJob("align-library")
     readonly property bool aligningLibrary: isActive(alignLibraryJob)
     readonly property string bootError: core.bootError
@@ -103,6 +141,7 @@ Item {
     readonly property var folders: library.folders || []
     readonly property var customPlaylists: library.customPlaylists || []
     readonly property var playlists: library.playlists || []
+    readonly property var remoteTracks: library.remoteTracks || []
 
     // ----- Playback -----
     readonly property bool playing: player.playing === true && player.paused !== true
@@ -133,6 +172,11 @@ Item {
             albumKey: "",
             durationMs: entry.durationMs || 0,
             artworkId: entry.artworkId || null,
+            artworkUrl: entry.artworkUrl || "",
+            mimeType: entry.mimeType || "",
+            bitRate: entry.bitRate || 0,
+            sampleRate: entry.sampleRate || 0,
+            lossless: entry.lossless === true,
             love: 0,
             rating: 0
         };
@@ -169,14 +213,26 @@ Item {
                                                    && player.queueIndex < queue.length ? player.queueIndex : -1
 
     // ----- Lyrics -----
-    // The lyrics engine is keyed by an indexed local track. Plugin URIs
-    // share the sentinel ID 0 and do not identify a local reference.
+    // Plugin URIs share the sentinel ID 0; remote lyric state is keyed by
+    // the stable path instead so two streaming tracks never collide.
     function pluginWithoutLyrics(track) {
         return track?.id === 0 && String(track.path || "").startsWith("plugin://");
     }
-    readonly property bool remoteLyricsUnavailable: pluginWithoutLyrics(currentTrack)
-    readonly property var pluginLyricRef: remoteLyricsUnavailable ? pluginReferenceForPath(currentTrack.path) : null
+    function lyricsKeyForTrack(track) {
+        if (!track) return "";
+        if (pluginWithoutLyrics(track)) return "p:" + String(track.path);
+        return "i:" + String(track.id);
+    }
+    readonly property string currentLyricsKey: lyricsKeyForTrack(currentTrack)
+    // Kept for older consumers: remote tracks now have persisted/generated lyrics.
+    readonly property bool remoteLyricsUnavailable: false
+    readonly property var pluginLyricRef: pluginWithoutLyrics(currentTrack) ? pluginReferenceForPath(currentTrack.path) : null
     readonly property bool pluginLyricsTrack: pluginLyricRef !== null
+    readonly property bool canCompareRemoteLyrics: pluginLyricsTrack
+        && !!currentTrack?.title?.trim() && currentTrack?.durationMs >= 1000
+        && Array.from(currentTrack.artists || []).concat(currentTrack.albumArtists || [])
+            .some(artist => !!String(artist).trim())
+        && typeof core.compareLyrics === "function"
     readonly property string pluginLyricsUnavailableMessage: {
         const info = pluginLyricRef ? pluginById(pluginLyricRef.pluginId) : null;
         return info && !info.enabled && info.manifest?.capabilities?.includes("lyrics")
@@ -189,36 +245,54 @@ Item {
         return !!info?.enabled && !!info.manifest?.capabilities?.includes("lyrics");
     }
     onPluginLyricsSupportedChanged: {
-        if (pluginLyricsTrack && nowPlayingOpen) {
-            forgetPluginLyricsRequest();
+        if (pluginLyricsTrack) {
             if (!pluginLyricsSupported) {
-                lyricsData = ({});
                 if (pluginLyricRef) invalidatePluginLyrics(pluginLyricRef.pluginId);
+                if (nowPlayingOpen || studioOpen) ensureLyrics(false);
+            } else if ((nowPlayingOpen || studioOpen) && !lyricsData.text) {
+                forgetPluginLyricsRequest();
+                ensureLyrics(false);
             }
-            ensureLyrics(false);
         }
     }
     property string pluginLyricPath: ""
     property int pluginLyricRequestId: 0
+    property bool pluginLyricRequestForce: false
     property var pluginLyricsCache: ({})
+    property var remoteLyricsCache: ({})
+    property var lyricsLookupCache: ({})
     property var lyricsData: ({})
     property var lyricsCache: ({})
     property bool lyricsLoading: false
+    property bool lyricsBackgroundLookup: false
+    property bool lyricsAutoLookupSuppressed: false
     property var lyricsFetches: ({})
     property var lyricsAlignments: ({})
-    readonly property var currentLyricsAlignment: remoteLyricsUnavailable ? ({}) : lyricsAlignments[currentId] || ({})
+    readonly property var currentLyricsAlignment: lyricsAlignments[currentLyricsKey] || ({})
     readonly property string lyricsAlignmentState: currentLyricsAlignment.state || "idle"
     readonly property string lyricsAlignmentError: currentLyricsAlignment.error || ""
     readonly property string lyricsAlignmentStatus: {
-        if (remoteLyricsUnavailable) return pluginLyricsSupported ? "" : pluginLyricsUnavailableMessage;
         if (lyricsAlignmentState === "running") return qsTr("Alineando letra…");
         if (lyricsAlignmentState === "succeeded") return qsTr("Letra sincronizada.");
         return lyricsAlignmentError;
     }
     readonly property bool lyricsAligning: lyricsAlignmentState === "running"
+    property bool lyricsPreviousAvailable: false
     property string lyricsError: ""
     property int lyricsTrackId: -1
     property int lyricsRevision: 0
+    property int lyricComparisonTrackId: -1
+    property string lyricComparisonPath: ""
+    property var studioProposals: ({})
+    property bool lyricComparisonOpen: false
+    property bool lyricComparisonAuto: false
+    property bool lyricComparisonSilent: false
+    property int lyricComparisonRequest: -1
+    property string lyricComparisonError: ""
+    property string lyricComparisonDetail: ""
+    property var lyricComparisonVersions: []
+    property var stagedLyricVersion: null
+    property var pendingRemoteLyricVersion: null
     readonly property var lyricLines: lyricsData.lines || []
     readonly property bool hasSyncedLyrics: lyricsData.isSynced === true && lyricLines.length > 0
     readonly property int activeLyricIndex: {
@@ -252,6 +326,7 @@ Item {
 
     // ----- Theme / cover palette -----
     property var coverPaletteCache: ({})
+    property var displayedCoverPalette: null
     property bool moodInstalling: false
 
     // ----- Plugins -----
@@ -259,42 +334,99 @@ Item {
     property string marketplaceError: ""
     property bool pluginInstalling: false
     property string pluginInstallingId: ""
+    property bool pluginConnecting: false
+    property string pluginConnectingId: ""
+    property var pendingServiceResumeIds: []
+    property bool serviceResumeChecked: false
+    property string pluginConnectAfterInstallId: ""
+    property bool pluginConfigSaving: false
+    property string pluginConfigSavingId: ""
+    property bool pluginConfigHadChanges: false
+    property var pluginAuthStates: ({})
+    property var pluginAuthPending: ({})
+    property var pluginAuthBusy: ({})
+    property var pluginAuthChecked: ({})
     property var bundledPlugins: []
-    readonly property var searchSources: (plugins || []).filter(p => p.enabled && p.manifest
+    readonly property var searchSources: (plugins || []).filter(p => pluginServiceConnected(p) && p.manifest
         && (p.manifest.capabilities || []).includes("search")).map(p => p.manifest)
-    readonly property var homeSources: (plugins || []).filter(p => p.enabled && p.manifest
+    readonly property var homeSources: (plugins || []).filter(p => pluginServiceConnected(p) && p.manifest
         && (p.manifest.capabilities || []).includes("home")).map(p => p.manifest)
-    readonly property var streamingSources: (plugins || []).filter(p => p.enabled && p.manifest
-        && (p.manifest.capabilities || []).some(c => c === "home" || c === "search" || c === "stream" || c === "download" || c === "import_playlists" || c === "import_likes")).map(p => p.manifest)
-    readonly property var likesImportSources: (plugins || []).filter(p => p.enabled && p.manifest
+    readonly property var streamingSources: (plugins || []).filter(p => pluginServiceConnected(p) && p.manifest
+        && (p.manifest.capabilities || []).some(c => c === "home" || c === "search" || c === "stream" || c === "download" || c === "import_playlists" || c === "import_likes" || c === "import_subscriptions")).map(p => p.manifest)
+    readonly property var streamingCatalog: buildStreamingCatalog()
+    readonly property var likesImportSources: (plugins || []).filter(p => pluginServiceConnected(p) && p.manifest
         && (p.manifest.capabilities || []).includes("import_likes")).map(p => p.manifest)
     readonly property var activeSource: searchSources.find(p => p.id === pluginSearchPluginId) || null
     property var pluginSearchResults: []
-    onTrimmedQueryChanged: { clearSourceResults(); clearCatalogSearch(); }
-    onSearchOpenChanged: if (!searchOpen) { clearSourceResults(); clearCatalogSearch(); catalogBrowseKind = ""; }
+    onTrimmedQueryChanged: {
+        clearSourceResults();
+        clearCatalogSearch();
+        if (canAutoCatalogSearch()) catalogDebounce.restart();
+        else catalogDebounce.stop();
+    }
+    onSearchOpenChanged: {
+        if (!searchOpen) {
+            catalogDebounce.stop();
+            searchLocalOnly = false;
+            clearSourceResults();
+            clearCatalogSearch();
+            catalogBrowseKind = "";
+        } else if (canAutoCatalogSearch()) {
+            catalogDebounce.restart();
+        }
+    }
+    onSearchLocalOnlyChanged: {
+        if (searchLocalOnly) {
+            catalogDebounce.stop();
+        } else if (searchOpen && canAutoCatalogSearch()) {
+            catalogDebounce.restart();
+        }
+    }
     onSearchSourcesChanged: {
         if (pluginSearchPluginId && !searchSources.some(p => p.id === pluginSearchPluginId))
             clearSourceResults();
-        const copy = {};
-        for (const source of searchSources) {
-            const key = "@" + source.id;
-            if (catalogSearchRecords[key]) copy[key] = catalogSearchRecords[key];
+        if (!searchOpen) return;
+        if (catalogQuery && catalogQuery === trimmedQuery) reconcileCatalogSources();
+        else if (canAutoCatalogSearch() && !catalogDebounce.running) catalogDebounce.restart();
+        else if (!canAutoCatalogSearch()) {
+            catalogDebounce.stop();
+            clearCatalogSearch();
         }
-        catalogSearchRecords = copy;
     }
 
 
     // These results are a transient extension of search, not library rows.
     // The provider id and remote id remain separate throughout.
     property string catalogQuery: ""
-    property string catalogKind: "track"
+    property string catalogKind: "all"
     property string catalogBrowseKind: ""
+    property bool searchLocalOnly: false
     property var catalogSearchRecords: ({})
     property var catalogSearchRequests: ({})
+    property var catalogSearchCache: ({})
+    readonly property bool catalogDebouncePending: catalogDebounce.running
+    readonly property bool catalogSearchPending: {
+        if (catalogDebounce.running) return true;
+        if (!catalogQuery || catalogQuery !== trimmedQuery) return false;
+        for (const key in catalogSearchRecords) {
+            const phase = catalogSearchRecords[key]?.phase;
+            if (phase === "queued" || phase === "loading") return true;
+        }
+        return false;
+    }
+
+    function canAutoCatalogSearch() {
+        return searchOpen && !searchLocalOnly && internetEnabled && !!trimmedQuery
+            && !commandQuery && !/^(?:artist|album|genre):/i.test(trimmedQuery)
+            && encodeURIComponent(trimmedQuery).replace(/%[0-9A-F]{2}/gi, "x").length <= 512
+            && searchSources.length > 0
+            && typeof core.searchPluginCatalog === "function";
+    }
 
     function clearCatalogSearch() {
         catalogQuery = "";
         catalogSearchRecords = ({});
+        catalogSearchRequests = ({});
     }
 
     function catalogRecord(pluginId) {
@@ -307,22 +439,116 @@ Item {
         catalogSearchRecords = copy;
     }
 
+    function catalogSearchKindFor(source, type) {
+        if (["track", "album", "artist", "playlist"].includes(type)) return type;
+        return source?.runtime === "http" && (source.capabilities || []).includes("home")
+            ? "all" : "track";
+    }
+
+    function catalogCacheKey(pluginId, query, kind) {
+        const normalized = normalizeSearchText(query) || String(query || "").trim().toLowerCase();
+        return [pluginId, normalized, kind].join("\x1f");
+    }
+
+    function catalogCacheGet(pluginId, query, kind) {
+        const key = catalogCacheKey(pluginId, query, kind);
+        const entry = catalogSearchCache[key];
+        if (!entry) return null;
+        if (!Number.isFinite(entry.at) || Date.now() - entry.at > 5 * 60 * 1000) {
+            const copy = Object.assign({}, catalogSearchCache);
+            delete copy[key];
+            catalogSearchCache = copy;
+            return null;
+        }
+        return entry;
+    }
+
+    function catalogCachePut(pluginId, query, kind, items, nextPage) {
+        const key = catalogCacheKey(pluginId, query, kind);
+        const copy = Object.assign({}, catalogSearchCache);
+        copy[key] = { at: Date.now(), items: (items || []).slice(), nextPage: nextPage ?? null };
+        const keys = Object.keys(copy);
+        if (keys.length > 48) {
+            keys.sort(function (a, b) { return (copy[a]?.at || 0) - (copy[b]?.at || 0); });
+            for (let idx = 0; idx < keys.length - 48; ++idx) delete copy[keys[idx]];
+        }
+        catalogSearchCache = copy;
+    }
+
+    function invalidateCatalogSource(pluginId) {
+        if (!pluginId) return;
+        const cache = Object.assign({}, catalogSearchCache);
+        let cacheChanged = false;
+        const prefix = pluginId + "\x1f";
+        for (const key of Object.keys(cache)) {
+            if (key.indexOf(prefix) === 0) {
+                delete cache[key];
+                cacheChanged = true;
+            }
+        }
+        if (cacheChanged) catalogSearchCache = cache;
+        const recordKey = "@" + pluginId;
+        if (catalogSearchRecords[recordKey]) {
+            const records = Object.assign({}, catalogSearchRecords);
+            delete records[recordKey];
+            catalogSearchRecords = records;
+        }
+        if (catalogSearchRequests[recordKey]) {
+            const pending = Object.assign({}, catalogSearchRequests);
+            delete pending[recordKey];
+            catalogSearchRequests = pending;
+        }
+        if (searchOpen && catalogQuery && catalogQuery === trimmedQuery) {
+            const source = searchSources.find(p => p.id === pluginId);
+            if (source) {
+                setCatalogRecord(pluginId, queuedCatalogRecord(source, catalogQuery, catalogKind));
+                drainCatalogRequests();
+            }
+        }
+    }
+
+    function queuedCatalogRecord(source, query, type) {
+        const kind = catalogSearchKindFor(source, type);
+        const cached = catalogCacheGet(source.id, query, kind);
+        if (cached) {
+            return { phase: "ready", page: 0, items: cached.items || [], error: "", next: cached.nextPage ?? null,
+                     kind: kind, query: query, request: null, limit: 8, fallbackTried: false, fromCache: true };
+        }
+        return { phase: "queued", page: 0, items: [], error: "", next: null,
+                 kind: kind, query: query, request: null, limit: 8, fallbackTried: false, fromCache: false };
+    }
+
+    function reconcileCatalogSources() {
+        if (!internetEnabled || !catalogQuery || !searchOpen) return;
+        const records = {};
+        const valid = new Set();
+        for (const source of searchSources) {
+            const key = "@" + source.id;
+            valid.add(key);
+            records[key] = catalogSearchRecords[key] || queuedCatalogRecord(source, catalogQuery, catalogKind);
+        }
+        const pending = {};
+        for (const key of Object.keys(catalogSearchRequests)) {
+            if (valid.has(key)) pending[key] = catalogSearchRequests[key];
+        }
+        catalogSearchRecords = records;
+        catalogSearchRequests = pending;
+        drainCatalogRequests();
+    }
+
     function beginCatalogSearch(raw, kind) {
         const query = String(raw || "").trim();
-        const type = ["track", "album", "artist", "playlist"].includes(kind) ? kind : "track";
-        // Only the explicit search gesture calls this function. Input updates,
-        // local field filters and app commands never pass through it.
-        if (!query || /^(>|(?:artist|album|genre):)/i.test(query)
+        const type = ["all", "main", "track", "album", "artist", "playlist"].includes(kind) ? kind : "all";
+        if (!internetEnabled || !query || /^(>|(?:artist|album|genre):)/i.test(query)
                 || encodeURIComponent(query).replace(/%[0-9A-F]{2}/gi, "x").length > 512
                 || typeof core.searchPluginCatalog !== "function") return false;
         if (catalogQuery === query && catalogKind === type && Object.keys(catalogSearchRecords).length) return false;
         catalogQuery = query;
         catalogKind = type;
         const records = {};
+        catalogSearchRequests = ({});
         for (const source of searchSources) {
-            // Search-only adapters need not implement collection kinds.
-            if (type !== "track" && !(source.capabilities || []).includes("home")) continue;
-            records["@" + source.id] = { phase: "queued", page: 0, items: [], error: "", next: null };
+            records["@" + source.id] = queuedCatalogRecord(source, query, type);
         }
         catalogSearchRecords = records;
         drainCatalogRequests();
@@ -330,7 +556,7 @@ Item {
     }
 
     function drainCatalogRequests() {
-        if (!catalogQuery || !searchOpen) return;
+        if (!internetEnabled || !catalogQuery || !searchOpen) return;
         let pending = Object.assign({}, catalogSearchRequests);
         let budget = 4 - Object.keys(pending).length;
         for (const source of searchSources) {
@@ -338,9 +564,11 @@ Item {
             const key = "@" + source.id;
             const record = catalogSearchRecords[key];
             if (!record || record.phase !== "queued" || pending[key]) continue;
-            const request = core.searchPluginCatalog(source.id, catalogQuery, catalogKind, record.page);
+            const query = record.query || catalogQuery;
+            const kind = record.kind || catalogSearchKindFor(source, catalogKind);
+            const request = core.searchPluginCatalog(source.id, query, kind, record.page);
             if (request > 0) {
-                pending[key] = { request: request };
+                pending[key] = { request: request, query: query, kind: kind, page: record.page };
                 setCatalogRecord(source.id, Object.assign({}, record, { phase: "loading", request: request }));
                 budget--;
             } else {
@@ -353,19 +581,31 @@ Item {
 
     function acceptCatalogReply(request, pluginId, result, error) {
         const key = "@" + pluginId;
-        if (catalogSearchRequests[key]?.request !== request) return;
+        const job = catalogSearchRequests[key];
+        if (!job || job.request !== request) return;
         const pending = Object.assign({}, catalogSearchRequests);
         delete pending[key];
         catalogSearchRequests = pending;
         const record = catalogRecord(pluginId);
-        if (record?.request === request && searchSources.some(p => p.id === pluginId) && searchOpen) {
-            const message = error ? pluginConnectionMessage(pluginId, error) : "";
-            const nextPage = Number.isInteger(result?.nextPage) && result.nextPage > record.page ? result.nextPage : null;
-            const items = error ? record.items : appendCatalogItems(record.items, result?.items);
-            setCatalogRecord(pluginId, Object.assign({}, record, {
-                phase: error ? "error" : "ready", items: items,
-                next: !error ? nextPage : record.next, error: message
-            }));
+        const active = record?.request === request && searchSources.some(p => p.id === pluginId)
+            && searchOpen && catalogQuery === job.query && trimmedQuery === job.query;
+        if (active) {
+            if (error && job.kind === "all" && !record.fallbackTried) {
+                setCatalogRecord(pluginId, Object.assign({}, record, {
+                    phase: "queued", request: null, kind: "track", fallbackTried: true, error: ""
+                }));
+            } else {
+                const message = error ? pluginConnectionMessage(pluginId, error) : "";
+                const nextPage = Number.isInteger(result?.nextPage) && result.nextPage > record.page ? result.nextPage : null;
+                const items = error ? record.items : appendCatalogItems(record.items, result?.items);
+                setCatalogRecord(pluginId, Object.assign({}, record, {
+                    phase: error ? "error" : "ready", items: items, request: null,
+                    next: !error ? nextPage : record.next, error: message
+                }));
+                if (!error && record.page === 0) {
+                    catalogCachePut(pluginId, job.query, job.kind, items, nextPage);
+                }
+            }
         }
         drainCatalogRequests();
     }
@@ -387,7 +627,7 @@ Item {
 
     function continueCatalogSearch(pluginId) {
         const record = catalogRecord(pluginId);
-        if (!record || catalogQuery !== trimmedQuery || record.phase === "queued"
+        if (!record || catalogQuery !== trimmedQuery || record.query !== catalogQuery || record.phase === "queued"
                 || record.phase === "loading" || !searchSources.some(p => p.id === pluginId)) return false;
         if (record.phase === "ready" && record.items.length > (record.limit || 8)) {
             setCatalogRecord(pluginId, Object.assign({}, record, { limit: (record.limit || 8) + 8 }));
@@ -410,7 +650,18 @@ Item {
         return true;
     }
 
+    Timer {
+        id: catalogDebounce
+        interval: 260
+        repeat: false
+        onTriggered: {
+            if (store.canAutoCatalogSearch())
+                store.beginCatalogSearch(store.trimmedQuery, "all");
+        }
+    }
+
     function pluginConnectionMessage(pluginId, rawError) {
+        if (!internetEnabled) return qsTr("Internet está desactivado. Tus archivos locales siguen disponibles.");
         const info = pluginById(pluginId);
         const endpoint = info?.config?.baseUrl || info?.manifest?.endpoint || "";
         const local = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?(?:\/|$)/i.test(endpoint);
@@ -589,7 +840,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         }
         return total / 3600000;
     }
-    readonly property var sortedTracks: sortTrackList(tracks)
+    // The full sorted list is only needed when a play-all action asks for it;
+    // each real collection view already sorts its own active subset.
+    function sortedTracksForPlayback() { return sortTrackList(tracks); }
     readonly property var sortedAlbums: sortAlbumList(albums)
     readonly property var recentTracks: {
         const list = tracks.filter(function (track) { return (track.dateLastPlayed || 0) > 0; });
@@ -712,7 +965,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
 
     Timer {
         id: paletteTimer
-        interval: 280
+        interval: 40
         onTriggered: store.loadCoverPalette()
     }
 
@@ -726,6 +979,104 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         onTriggered: store.refreshLocalAlignStatus()
     }
 
+    Timer {
+        id: lyricsAutoLookup
+        interval: 320
+        repeat: false
+        onTriggered: store.runAutomaticLyricsLookup()
+    }
+
+    Timer {
+        id: pluginAuthPoll
+        interval: 1800
+        repeat: true
+        running: false
+        onTriggered: store.pollPluginAuth()
+    }
+
+    Connections {
+        target: typeof core.compareLyrics === "function" ? core : null
+
+        function onLyricComparisonReady(requestId, versions, error) {
+            if (requestId !== store.lyricComparisonRequest) return;
+            const current = store.currentTrack;
+            if (!current || String(current.path || "") !== store.lyricComparisonPath
+                || current.id !== store.lyricComparisonTrackId) return;
+            const automatic = store.lyricComparisonAuto;
+            const silent = store.lyricComparisonSilent;
+            store.lyricComparisonRequest = -1;
+            store.lyricComparisonAuto = false;
+            store.lyricComparisonSilent = false;
+            store.lyricsBackgroundLookup = false;
+            const list = Array.from(versions || []);
+            store.lyricComparisonVersions = list;
+            if (automatic) {
+                store.lyricsLoading = false;
+                store.lyricComparisonDetail = error || "";
+                if (error) {
+                    store.lyricComparisonError = !store.internetEnabled
+                        ? qsTr("El acceso a Internet está apagado.")
+                        : qsTr("No se pudo consultar LRCLIB. Puedes volver a intentar.");
+                    if (!silent && !String(store.lyricsData?.text || "").trim())
+                        store.lyricsError = store.lyricComparisonError;
+                    if (store.pluginLyricsTrack && store.pluginLyricsSupported
+                        && store.pluginLyricRequestId <= 0
+                        && !store.savedRemoteLyrics(store.lyricComparisonPath)?.text
+                        && !store.pluginLyricsCache[store.lyricComparisonPath]?.text)
+                        store.requestProviderLyrics(!silent);
+                    return;
+                }
+                const identity = store.lyricsLookupIdentity(current);
+                if (identity) store.cacheLyricsLookup(identity, list);
+                const best = store.bestLyricVersion(list);
+                if (best) {
+                    if (store.pluginLyricsTrack
+                            && !store.savedRemoteLyrics(store.lyricComparisonPath)?.text
+                            && !store.pluginLyricsCache[store.lyricComparisonPath]?.text
+                            && store.pluginLyricRequestId > 0) {
+                        store.pendingRemoteLyricVersion = best;
+                        store.lyricsLoading = !String(store.lyricsData?.text || "").trim();
+                        return;
+                    }
+                    if (!store.applyAutomaticLyricVersion(best, silent) && !silent)
+                        store.showToast(store.hasSyncedLyrics
+                            ? qsTr("La letra ya está sincronizada.")
+                            : qsTr("No hay una versión mejor para esta canción."));
+                    return;
+                }
+                if (String(store.lyricsData?.text || "").trim()) {
+                    if (!silent) store.showToast(qsTr("No se encontró una letra sincronizada mejor."));
+                    return;
+                }
+                if (store.pluginLyricsTrack) {
+                    const saved = store.savedRemoteLyrics(store.lyricComparisonPath);
+                    if (saved?.text) {
+                        store.displayRemoteLyrics(saved, store.lyricComparisonPath);
+                        store.refreshLyricsPreviousAvailability();
+                    } else if (store.pluginLyricsSupported
+                               && store.pluginLyricRequestId <= 0
+                               && !store.pluginLyricsCache[store.lyricComparisonPath]?.text) {
+                        store.requestProviderLyrics(!silent);
+                    } else if (!silent) {
+                        store.lyricsError = qsTr("No se encontró una letra para esta canción.");
+                    }
+                } else if (!store.lyricsData?.text) {
+                    if (!silent) store.lyricsError = qsTr("No se encontró una letra para esta canción.");
+                }
+                return;
+            }
+            store.lyricsLoading = false;
+            if (!store.lyricComparisonOpen) return;
+            // Keep diagnostics available, but lead with a recovery that doesn't imply
+            // the user's file was changed (this request never writes lyrics).
+            store.lyricComparisonDetail = error || "";
+            store.lyricComparisonError = error
+                ? (!store.internetEnabled ? qsTr("El acceso a Internet está apagado.")
+                   : qsTr("No se pudo consultar LRCLIB. Tu letra no cambió. Puedes volver a intentar."))
+                : "";
+        }
+    }
+
     Connections {
         target: core
 
@@ -737,11 +1088,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             if (store.settings.onboardingVersion >= 1) {
                 store.onboardingOpen = false;
             }
-            store.refreshLocalAlignStatus();
-        }
-
-        function onPlayerChanged() {
-            store.applyTheme();
+            if (store.localAlignStatusVisible) store.refreshLocalAlignStatus();
         }
 
         function onSystemDarkChanged() {
@@ -750,13 +1097,37 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
 
         function onLyricsResponse(requestId, trackId, kind, lyrics, error) {
             if (kind === "align") {
-                const job = store.lyricsAlignments[trackId];
-                if (!job || job.requestId !== requestId || job.state !== "running") {
+                const found = store.alignmentJobForRequest(requestId);
+                if (!found || found.job.state !== "running") {
                     return;
                 }
-                store.setLyricsAlignment(trackId, requestId, error ? "failed" : "succeeded", error);
-                if (!error) {
-                    store.cacheLyricsResult(trackId, lyrics);
+                const key = found.key;
+                const job = found.job;
+                const jobTrackId = store.alignmentTrackId(key);
+                store.setLyricsAlignment(key, requestId, error ? "failed" : "succeeded", error,
+                                         job.path || "");
+                const proposal = store.studioProposals[requestId];
+                if (proposal) {
+                    const jobs = Object.assign({}, store.studioProposals);
+                    delete jobs[requestId];
+                    store.studioProposals = jobs;
+                    if (!error && !proposal.discarded && store.currentLyricsKey === key) {
+                        store.stagedLyricVersion = {
+                            trackId: jobTrackId,
+                            path: job.path || "",
+                            lines: lyrics.lines,
+                            estimated: true
+                        };
+                        store.studioOpen = true;
+                    }
+                } else if (!error) {
+                    if (jobTrackId === 0 && job.path) {
+                        store.setRemoteLyricsCache(job.path, lyrics);
+                        if (store.currentTrack?.path === job.path) store.displayRemoteLyrics(lyrics);
+                    } else {
+                        store.cacheLyricsResult(jobTrackId, lyrics);
+                    }
+                    store.refreshLyricsPreviousAvailability();
                 }
                 return;
             }
@@ -772,6 +1143,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             }
             if (!error) {
                 store.cacheLyricsResult(trackId, lyrics);
+                store.refreshLyricsPreviousAvailability();
                 // Only the explicit online menu action opts into the legacy
                 // search-then-align workflow, never background lyric loads.
                 if (fetch.alignAfterSearch && store.currentId === trackId) {
@@ -781,6 +1153,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                         store.requestAlignment();
                     }
                 }
+                if (store.currentId === trackId) store.scheduleAutomaticLyricsLookup();
             }
         }
 
@@ -801,14 +1174,23 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                     refreshed.savedLrcPath = savedPath;
                     store.lyricsData = refreshed;
                 }
+                store.refreshLyricsPreviousAvailability();
             }
         }
 
         function onArtistInfoReady(artist, info) {
             const key = artist.toLowerCase();
             const next = Object.assign({}, store.artistInfoCache);
-            next[key] = info;
-            store.artistInfoCache = next;
+            const useful = info?.musicbrainzId || info?.biography || info?.bio || info?.imagePath;
+            if (useful) {
+                next[key] = info;
+                store.artistInfoCache = next;
+            } else if (store.internetEnabled) {
+                // No identity from this lookup is not a permanent session result.
+                const failed = Object.assign({}, store.artistPrefetchFailed);
+                failed[key] = Date.now() + 30000;
+                store.artistPrefetchFailed = failed;
+            }
             store.finishArtistPrefetch(artist);
             if (store.artistInfoLoading.toLowerCase() === key) {
                 store.artistInfoLoading = "";
@@ -820,7 +1202,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             const background = !!store.artistPrefetchPending[key];
             if (background) {
                 const failed = Object.assign({}, store.artistPrefetchFailed);
-                failed[key] = true;
+                failed[key] = Date.now() + 30000;
                 store.artistPrefetchFailed = failed;
             }
             store.finishArtistPrefetch(artist);
@@ -920,18 +1302,33 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         function onPluginInstalled(info) {
             store.pluginInstalling = false;
             store.pluginInstallingId = "";
+            const pendingConnect = store.pluginConnectAfterInstallId;
+            store.pluginConnectAfterInstallId = "";
             const label = info && info.manifest && info.manifest.name
                           ? info.manifest.name
                           : (info && info.id ? info.id : "");
-            store.showToast("Plugin instalado: " + label);
+            const connected = info?.enabled === true
+                && info?.manifest?.service != null
+                && info?.service?.state === "running";
+            store.showToast((connected ? "Fuente instalada y conectada: " : "Plugin instalado: ") + label);
             if (info?.manifest?.id) store.invalidatePluginLyrics(info.manifest.id);
-            if (info?.manifest?.id === store.pluginHomeSourceId)
+            if (pendingConnect && info?.manifest?.id === pendingConnect
+                    && !store.pluginServiceConnected(info)) {
+                store.connectPlugin(pendingConnect);
+                return;
+            }
+            if (info?.enabled && info?.manifest?.id && store.homeSources.some(p => p.id === info.manifest.id)) {
+                store.setPluginHomeRecord(info.manifest.id, {
+                    feed: { shelves: [], pluginId: info.manifest.id }, checked: false
+                });
                 store.refreshPluginHome(true);
+            }
         }
 
         function onPluginInstallFailed(error) {
             store.pluginInstalling = false;
             store.pluginInstallingId = "";
+            store.pluginConnectAfterInstallId = "";
             store.showToast(error);
         }
 
@@ -1000,13 +1397,29 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         }
 
         function onPluginImportFinished(kind, summary) {
-            if (kind === "likes") {
+            if (kind === "subscriptions") {
+                const artistCount = summary && summary.artistCount ? summary.artistCount : 0;
+                const localCount = summary && summary.matchedLocal ? summary.matchedLocal : 0;
+                const remoteCount = summary && summary.remoteOnly ? summary.remoteOnly : 0;
+                let message = "Suscripciones importadas (" + artistCount + " artistas, "
+                    + localCount + " locales, " + remoteCount + " remotas).";
+                if (summary && summary.incomplete)
+                    message += " La fuente falló antes del final; se conservó lo importado.";
+                store.showToast(message);
+            } else if (kind === "likes") {
                 const localCount = summary && summary.lovedLocal ? summary.lovedLocal : 0;
                 const remoteCount = summary && summary.remoteOnly ? summary.remoteOnly : 0;
-                store.showToast("Me gusta importados (" + localCount + " locales, " + remoteCount + " remotos).");
+                let message = "Me gusta importados (" + localCount + " locales, " + remoteCount + " remotos).";
+                if (summary && summary.incomplete)
+                    message += " La fuente falló antes del final; se conservó lo importado.";
+                store.showToast(message);
             } else {
                 const name = summary && summary.playlistName ? summary.playlistName : "playlist";
-                store.showToast("Playlist importada: " + name);
+                let message = "Playlist importada: " + name;
+                if (summary && summary.incomplete)
+                    message = "Playlist incompleta: " + name + " conservó "
+                        + (summary.totalTracks || 0) + " pistas.";
+                store.showToast(message);
             }
         }
 
@@ -1030,12 +1443,137 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     Connections {
+        target: typeof core.connectPlugin === "function" ? core : null
+
+        function onPluginConnected(pluginId, info) {
+            store.invalidateCatalogSource(pluginId);
+            store.pluginConnecting = false;
+            store.pluginConnectingId = "";
+            const label = info?.manifest?.name || pluginId;
+            store.showToast("Fuente conectada: " + label);
+            store.invalidatePluginLyrics(pluginId);
+            const checked = Object.assign({}, store.pluginAuthChecked);
+            delete checked[pluginId];
+            store.pluginAuthChecked = checked;
+            if (info?.enabled && store.homeSources.some(p => p.id === pluginId)) {
+                store.setPluginHomeRecord(pluginId, {
+                    feed: { shelves: [], pluginId: pluginId }, checked: false
+                });
+                store.refreshPluginHome(true, true, pluginId);
+            }
+            Qt.callLater(function () { store.checkPluginAuth(pluginId, true); });
+            Qt.callLater(store.drainServiceResume);
+        }
+
+        function onPluginConnectionFailed(pluginId, error) {
+            store.pluginConnecting = false;
+            store.pluginConnectingId = "";
+            store.showToast(error);
+            Qt.callLater(store.drainServiceResume);
+        }
+    }
+
+    Connections {
+        target: typeof core.disconnectPlugin === "function" ? core : null
+
+        function onPluginDisconnected(pluginId, info) {
+            store.invalidateCatalogSource(pluginId);
+            store.pluginConnecting = false;
+            store.pluginConnectingId = "";
+            const label = info?.manifest?.name || pluginId;
+            store.showToast("Fuente detenida: " + label);
+            store.invalidatePluginLyrics(pluginId);
+            store.setPluginAuthRecord(pluginId, null);
+            const checked = Object.assign({}, store.pluginAuthChecked);
+            delete checked[pluginId];
+            store.pluginAuthChecked = checked;
+        }
+    }
+
+    Connections {
+        target: typeof core.setPluginConfig === "function" ? core : null
+
+        function onPluginConfigSaved(pluginId, info) {
+            store.invalidateCatalogSource(pluginId);
+            const changed = store.pluginConfigHadChanges;
+            store.pluginConfigSaving = false;
+            store.pluginConfigSavingId = "";
+            store.pluginConfigHadChanges = false;
+            store.showToast("Configuración del plugin guardada.");
+            store.invalidatePluginLyrics(pluginId);
+            if (changed && info?.enabled && store.homeSources.some(p => p.id === pluginId)) {
+                store.setPluginHomeRecord(pluginId, {
+                    feed: { shelves: [], pluginId: pluginId }, checked: false
+                });
+                store.refreshPluginHome(true, true, pluginId);
+            }
+        }
+
+        function onPluginConfigFailed(pluginId, error) {
+            store.pluginConfigSaving = false;
+            store.pluginConfigSavingId = "";
+            store.pluginConfigHadChanges = false;
+            store.showToast(error);
+        }
+    }
+
+    Connections {
+        target: typeof core.downloadPluginAlbum === "function" ? core : null
+
+        function onPluginDownloadAlbumFinished(pluginId, remoteId, result) {
+            const key = store.albumDownloadKey(pluginId, remoteId);
+            const next = Object.assign({}, store.albumDownloads);
+            const saved = Number(result?.downloaded || 0) + Number(result?.reused || 0);
+            const failed = Number(result?.failed || 0);
+            const cancelled = result?.cancelled === true;
+            next[key] = {
+                state: cancelled ? "idle" : (failed > 0 && saved === 0 ? "failed" : "done"),
+                title: String(result?.albumTitle || ""),
+                message: ""
+            };
+            store.albumDownloads = next;
+            if (cancelled) {
+                store.showToast(qsTr("Guardado del álbum cancelado."));
+                return;
+            }
+            let message = Number(result?.downloaded || 0) === 0 && Number(result?.reused || 0) === 1
+                ? qsTr("El álbum ya estaba guardado.")
+                : qsTr("Álbum guardado: %1 pistas disponibles sin conexión.").arg(saved);
+            if (failed > 0)
+                message += " " + qsTr("%1 no se pudieron guardar.").arg(failed);
+            store.showToast(message);
+        }
+
+        function onPluginDownloadAlbumFailed(pluginId, remoteId, error) {
+            const key = store.albumDownloadKey(pluginId, remoteId);
+            const next = Object.assign({}, store.albumDownloads);
+            next[key] = { state: "failed", title: "", message: error || "" };
+            store.albumDownloads = next;
+            store.showToast(error);
+        }
+    }
+
+    Connections {
         target: typeof core.checkPluginHealth === "function" ? core : null
 
         function onPluginHealthReady(pluginId, status) {
             if (!store.homeSources.some(p => p.id === pluginId)
                     || store.pluginHomeFor(pluginId).health !== "checking") return;
             store.setPluginHomeRecord(pluginId, { health: status === "ok" || status === "degraded" ? status : "unavailable" });
+        }
+    }
+
+    Connections {
+        target: typeof core.requestPluginAuthStatus === "function" ? core : null
+
+        function onPluginAuthReady(requestId, pluginId, status) {
+            if (store.pluginAuthPending[pluginId] !== requestId) return;
+            store.acceptPluginAuth(pluginId, status || {});
+        }
+
+        function onPluginAuthFailed(requestId, pluginId, error) {
+            if (store.pluginAuthPending[pluginId] !== requestId) return;
+            store.acceptPluginAuthFailure(pluginId, error || "");
         }
     }
 
@@ -1049,7 +1587,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             if (error) {
                 store.failedPluginPlayback = Object.assign({}, pending, { message: error });
             } else if (result?.covers) {
-                store.currentPluginCovers = result.covers;
+                store.currentPluginCovers = Object.assign({}, store.currentPluginCovers || {}, result.covers);
             }
         }
 
@@ -1076,9 +1614,17 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         function onPluginLyricsReady(requestId, trackPath, result, error) {
             if (requestId !== store.pluginLyricRequestId || trackPath !== store.pluginLyricPath
                     || trackPath !== store.currentTrack?.path || !store.pluginLyricsSupported) return;
+            const force = store.pluginLyricRequestForce;
             store.forgetPluginLyricsRequest();
             if (error) {
-                store.lyricsError = error;
+                const saved = store.savedRemoteLyrics(trackPath);
+                const pending = store.pendingRemoteLyricVersion;
+                store.pendingRemoteLyricVersion = null;
+                if (saved?.text) store.displayRemoteLyrics(saved);
+                if (pending) store.applyAutomaticLyricVersion(pending, true);
+                else if (!saved?.text) store.lyricsError = error;
+                store.refreshLyricsPreviousAvailability();
+                store.scheduleAutomaticLyricsLookup();
                 return;
             }
             const lyric = { source: "plugin", text: result?.text || "", footer: result?.footer || "",
@@ -1090,7 +1636,17 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             const paths = Object.keys(cache);
             for (let i = 0; i < paths.length - 24; ++i) delete cache[paths[i]];
             store.pluginLyricsCache = cache;
-            store.displayProviderLyrics(lyric);
+            const saved = store.savedRemoteLyrics(trackPath);
+            if (saved?.text && !force) store.displayRemoteLyrics(saved);
+            else store.displayRemoteLyrics(lyric);
+            store.refreshLyricsPreviousAvailability();
+            if (force && !saved?.text) store.lyricsAutoLookupSuppressed = true;
+            const pending = store.pendingRemoteLyricVersion;
+            store.pendingRemoteLyricVersion = null;
+            if (pending && store.currentTrack?.path === trackPath) {
+                store.applyAutomaticLyricVersion(pending, true);
+            }
+            store.scheduleAutomaticLyricsLookup();
         }
     }
 
@@ -1112,19 +1668,48 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         if (settings.autoCheckUpdates !== false) {
             checkForUpdates(true);
         }
-        refreshLocalAlignStatus();
         loadBundledCatalog();
         Qt.callLater(reconcilePluginHomeSource);
+        Qt.callLater(resumeEnabledServices);
     }
 
     onIsReadyChanged: if (isReady) {
         loadBundledCatalog();
         Qt.callLater(reconcilePluginHomeSource);
+        Qt.callLater(resumeEnabledServices);
+        Qt.callLater(syncPluginAuthChecks);
+    }
+    onPluginsChanged: if (isReady) {
+        Qt.callLater(resumeEnabledServices);
+        Qt.callLater(syncPluginAuthChecks);
+    }
+
+    onPlaybackInteractionKeyChanged: {
+        lyricsAutoLookup.stop();
+        lyricsBackgroundLookup = false;
+        lyricsAutoLookupSuppressed = false;
+        pendingRemoteLyricVersion = null;
+        lyricComparisonOpen = false;
+        lyricComparisonAuto = false;
+        lyricComparisonSilent = false;
+        lyricComparisonRequest = -1;
+        stagedLyricVersion = null;
     }
 
     onCurrentTrackChanged: {
-        if (settings.followAlbumCoverColor) applyTheme();
-        paletteTimer.restart();
+        lyricsAutoLookup.stop();
+        lyricsBackgroundLookup = false;
+        lyricsAutoLookupSuppressed = false;
+        pendingRemoteLyricVersion = null;
+        applyTheme();
+        if (settings.followAlbumCoverColor && currentTrack?.artworkId)
+            paletteTimer.restart();
+        else
+            paletteTimer.stop();
+        lyricComparisonOpen = false;
+        lyricComparisonAuto = false;
+        lyricComparisonSilent = false;
+        lyricComparisonRequest = -1;
         if (pluginLyricPath && currentTrack?.path !== pluginLyricPath) {
             forgetPluginLyricsRequest();
             pluginLyricPath = "";
@@ -1132,6 +1717,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             lyricsTrackId = -1;
             lyricsError = "";
         }
+        lyricsLoading = false;
         if (nowPlayingOpen || studioOpen) {
             ensureLyrics(false);
         } else if (pluginWithoutLyrics(currentTrack)) {
@@ -1140,13 +1726,20 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             lyricsTrackId = -1;
             lyricsError = "";
         }
+        refreshLyricsPreviousAvailability();
+        scheduleAutomaticLyricsLookup();
     }
 
     onNowPlayingOpenChanged: {
         if (nowPlayingOpen && currentTrack) {
             ensureLyrics(false);
+            scheduleAutomaticLyricsLookup();
+        } else if (!studioOpen) {
+            lyricsAutoLookup.stop();
         }
     }
+
+    onLyricsDataChanged: scheduleAutomaticLyricsLookup()
 
     // ----- Navigation -----
     function go(target) {
@@ -1197,6 +1790,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         eqOpen = false;
         studioOpen = false;
         ensureLyrics(false);
+        scheduleAutomaticLyricsLookup();
     }
 
     function openSettings(tab) {
@@ -1358,13 +1952,18 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         core.command({ kind: "previous" });
     }
 
+    property int seekRevision: 0
+
     function seekFraction(fraction) {
-        const target = Math.round(Math.max(0, Math.min(1, fraction)) * durationMs);
-        core.command({ kind: "seek", position_ms: target });
+        return seekTo(Math.max(0, Math.min(1, fraction)) * durationMs);
     }
 
     function seekTo(ms) {
-        core.command({ kind: "seek", position_ms: Math.max(0, Math.round(ms)) });
+        const moved = core.command({ kind: "seek", position_ms: Math.max(0, Math.round(ms)) });
+        // CoreBridge refreshes progress before acknowledging; use decoded
+        // position, not the requested timestamp (some codecs seek by frame).
+        if (moved === true) ++seekRevision;
+        return moved;
     }
 
     property real lastNonZeroVolume: 0.75
@@ -1456,10 +2055,20 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     function enqueueTrack(track) {
-        if (track) {
+        if (!track) return false;
+        const row = unifiedQueueRowFor(track);
+        const remote = !!row && row.local === false;
+        if (row && typeof core.enqueueUnified === "function") {
+            const added = core.enqueueUnified([row]);
+            if (added) showToast("Añadida a la cola: " + (track.title || row.title || ""));
+            return added;
+        }
+        if (!remote && track.id > 0) {
             core.enqueueTracks([track.id]);
             showToast("Añadida a la cola: " + track.title);
+            return true;
         }
+        return false;
     }
 
     function toggleLove(track) {
@@ -1820,6 +2429,10 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
 
     function checkForUpdates(silent) {
         silentUpdateCheck = silent === true;
+        if (!internetEnabled) {
+            if (!silentUpdateCheck) showToast(qsTr("Activa Internet para buscar actualizaciones."));
+            return;
+        }
         if (!silentUpdateCheck) {
             showToast("Buscando actualizaciones…");
         }
@@ -1868,11 +2481,96 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             download: "Descargar",
             import_playlists: "Importar listas",
             import_likes: "Importar Me gustos",
+            import_subscriptions: "Importar suscripciones",
             auth: "Conectar cuenta"
         };
         return (capabilities || []).map(function (cap) {
             return labels[cap] || String(cap);
         });
+    }
+
+    function pluginSupportsStreaming(manifest) {
+        const caps = manifest?.capabilities || [];
+        return ["home", "search", "stream", "download", "import_playlists",
+                "import_likes", "import_subscriptions"].some(cap => caps.includes(cap));
+    }
+
+    function pluginServiceConnected(info) {
+        if (!info || info.enabled !== true) return false;
+        const service = info.service;
+        if (info.manifest?.service == null) return true;
+        return !!service && service.installed === true && service.state === "running";
+    }
+
+    function pluginStateLabel(info) {
+        if (!info) return qsTr("No instalada");
+        const service = info.service;
+        if (info.manifest?.service == null) return info.enabled ? qsTr("Activa") : qsTr("Desactivada");
+        if (service?.state === "starting") return qsTr("Iniciando…");
+        if (service?.state === "running" && info.enabled) return qsTr("Conectada");
+        if (service?.state === "failed") return qsTr("Error");
+        if (service?.state === "notInstalled" || service?.installed !== true) return qsTr("Sin instalar");
+        return qsTr("Detenida");
+    }
+
+    function pluginMonogram(name) {
+        const words = String(name || "").trim().split(/\s+/).filter(Boolean);
+        if (words.length === 0) return "?";
+        if (words.length === 1) return Array.from(words[0]).slice(0, 2).join("").toUpperCase();
+        return (Array.from(words[0])[0] + Array.from(words[1])[0]).toUpperCase();
+    }
+
+    function buildStreamingCatalog() {
+        const rows = [];
+        const seen = {};
+        const append = function (manifest, entry, installed, origin) {
+            if (!manifest || !manifest.id || seen[manifest.id]
+                    || !pluginSupportsStreaming(manifest)) return;
+            seen[manifest.id] = true;
+            const updateAvailable = !!(installed && entry && installed.manifest
+                && installed.manifest.version !== entry.version);
+            const service = entry?.service || installed?.manifest?.service || manifest.service || null;
+            rows.push({
+                id: manifest.id,
+                origin: origin,
+                entry: entry || null,
+                installed: installed || null,
+                updateAvailable: updateAvailable,
+                installedVersion: installed?.manifest?.version || "",
+                manifest: manifest,
+                service: service,
+                name: manifest.name || manifest.id,
+                version: manifest.version || "0.1.0",
+                description: manifest.description || "",
+                author: manifest.author || "",
+                license: manifest.license || "",
+                homepage: manifest.homepage || entry?.homepage || "",
+                icon: manifest.icon || entry?.icon || "",
+                accentColor: manifest.accentColor || entry?.accentColor || "",
+                capabilities: manifest.capabilities || [],
+                allowedDomains: manifest.allowedDomains || [],
+                allowLocalhost: manifest.allowLocalhost === true,
+                sessionOnly: manifest.sessionOnly === true,
+                pinned: entry ? hasPinnedCataloguePackage(entry) : false
+            });
+        };
+        for (const entry of (marketplacePlugins || [])) {
+            const installed = pluginById(entry.id);
+            const manifest = installed?.manifest?.version === entry.version
+                ? installed.manifest
+                : Object.assign({}, installed?.manifest || {}, entry, {
+                    service: entry.service || installed?.manifest?.service || null
+                });
+            append(manifest, entry, installed, "catalogue");
+        }
+        for (const manifest of (bundledPlugins || [])) {
+            const installed = pluginById(manifest.id);
+            append(installed?.manifest || manifest, null, installed, "bundled");
+        }
+        for (const info of (plugins || [])) {
+            if (info?.manifest) append(info.manifest, null, info, "local");
+        }
+        return rows;
     }
 
     function installBundledPlugin(pluginId) {
@@ -1917,8 +2615,264 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     function setPluginEnabled(pluginId, enabled) {
         const info = pluginById(pluginId);
         if (!info) return false;
+        if (info.manifest?.service != null)
+            return enabled ? connectPlugin(pluginId) : disconnectPlugin(pluginId);
         // Readback masks secrets. Toggling must patch only the enabled bit,
         // never write the masked values back into the provider's configuration.
+        return setPluginConfig(pluginId, enabled, ({}));
+    }
+
+    function connectPlugin(pluginId) {
+        const info = pluginById(pluginId);
+        if (!info || pluginConnecting) return false;
+        if (typeof core.connectPlugin !== "function")
+            return setPluginEnabledPlain(pluginId, true);
+        pluginConnecting = true;
+        pluginConnectingId = pluginId;
+        if (core.connectPlugin(pluginId) < 0) {
+            pluginConnecting = false;
+            pluginConnectingId = "";
+            showToast("No se pudo iniciar la conexión con la fuente.");
+            return false;
+        }
+        return true;
+    }
+
+    function resumeEnabledServices() {
+        if (!isReady || !internetEnabled || serviceResumeChecked
+                || typeof core.connectPlugin !== "function") return;
+        const pending = [];
+        for (const info of (plugins || [])) {
+            if (info?.enabled !== true || info?.manifest?.service == null
+                    || info?.service?.installed !== true || pluginServiceConnected(info)) continue;
+            pending.push(info.manifest.id);
+        }
+        if (pending.length === 0) return;
+        serviceResumeChecked = true;
+        pendingServiceResumeIds = pending;
+        drainServiceResume();
+    }
+
+    function drainServiceResume() {
+        if (!isReady || !internetEnabled || pluginConnecting) return;
+        while (pendingServiceResumeIds.length > 0) {
+            const pluginId = pendingServiceResumeIds[0];
+            pendingServiceResumeIds = pendingServiceResumeIds.slice(1);
+            const info = pluginById(pluginId);
+            if (!info || info.enabled !== true || info.manifest?.service == null
+                    || info.service?.installed !== true || pluginServiceConnected(info)) continue;
+            pluginConnecting = true;
+            pluginConnectingId = pluginId;
+            if (core.connectPlugin(pluginId) < 0) {
+                pluginConnecting = false;
+                pluginConnectingId = "";
+                continue;
+            }
+            return;
+        }
+    }
+
+    function disconnectPlugin(pluginId) {
+        const info = pluginById(pluginId);
+        if (!info || pluginConnecting) return false;
+        if (info.manifest?.service == null) return setPluginEnabledPlain(pluginId, false);
+        if (typeof core.disconnectPlugin !== "function")
+            return setPluginEnabledPlain(pluginId, false);
+        pluginConnecting = true;
+        pluginConnectingId = pluginId;
+        if (core.disconnectPlugin(pluginId) < 0) {
+            pluginConnecting = false;
+            pluginConnectingId = "";
+            showToast("No se pudo detener la fuente.");
+            return false;
+        }
+        return true;
+    }
+
+    function pluginSupportsAuth(manifest) {
+        return !!(manifest && (manifest.capabilities || []).includes("auth"));
+    }
+
+    function pluginAuthFor(pluginId) {
+        return pluginAuthStates[pluginId] || ({ authenticated: false, state: "idle" });
+    }
+
+    function pluginLibraryImportAvailable(pluginId) {
+        const info = pluginById(pluginId);
+        if (!info || !pluginServiceConnected(info)) return false;
+        if (!pluginSupportsAuth(info.manifest)) return true;
+        const auth = pluginAuthFor(pluginId);
+        if (auth.authenticated !== true) return false;
+        return auth.libraryImportAvailable !== false;
+    }
+
+    function pluginLibraryImportMessage(pluginId) {
+        const auth = pluginAuthFor(pluginId);
+        if (auth.authenticated !== true)
+            return qsTr("Conecta tu cuenta en Fuentes para importar tu biblioteca.");
+        if (auth.libraryImportAvailable === false || auth.method === "oauth")
+            return qsTr("Esta sesión no habilita la importación. Para YouTube Music, exporta cookies.txt y ejecuta «ciacco-ytm-bridge.exe set-cookies cookies.txt».");
+        return qsTr("La integración no permite importar esta biblioteca.");
+    }
+
+    function setPluginAuthRecord(pluginId, next) {
+        const states = Object.assign({}, pluginAuthStates);
+        if (next === null) delete states[pluginId];
+        else states[pluginId] = next;
+        pluginAuthStates = states;
+        pluginAuthUpdatePolling();
+    }
+
+    function pluginAuthUpdatePolling() {
+        let pending = false;
+        for (const id of Object.keys(pluginAuthStates)) {
+            const row = pluginAuthStates[id];
+            if (row && row.authenticated !== true && row.state === "pending") {
+                pending = true;
+                break;
+            }
+        }
+        if (pending) {
+            if (!pluginAuthPoll.running) pluginAuthPoll.start();
+        } else {
+            pluginAuthPoll.stop();
+        }
+    }
+
+    function pluginAuthTrackRequest(pluginId, request, busy) {
+        if (!(request > 0)) return false;
+        const pending = Object.assign({}, pluginAuthPending);
+        pending[pluginId] = request;
+        pluginAuthPending = pending;
+        const busyMap = Object.assign({}, pluginAuthBusy);
+        busyMap[pluginId] = busy === true;
+        pluginAuthBusy = busyMap;
+        return true;
+    }
+
+    function pluginAuthClearRequest(pluginId) {
+        const pending = Object.assign({}, pluginAuthPending);
+        delete pending[pluginId];
+        pluginAuthPending = pending;
+        const busyMap = Object.assign({}, pluginAuthBusy);
+        delete busyMap[pluginId];
+        pluginAuthBusy = busyMap;
+    }
+
+    function checkPluginAuth(pluginId, force) {
+        const info = pluginById(pluginId);
+        if (!info || !pluginServiceConnected(info) || !pluginSupportsAuth(info.manifest)) return false;
+        if (typeof core.requestPluginAuthStatus !== "function") return false;
+        if (!force && pluginAuthChecked[pluginId]) return false;
+        if (pluginAuthPending[pluginId]) return false;
+        const checked = Object.assign({}, pluginAuthChecked);
+        checked[pluginId] = true;
+        pluginAuthChecked = checked;
+        return pluginAuthTrackRequest(pluginId, core.requestPluginAuthStatus(pluginId), false);
+    }
+
+    function refreshPluginAuth(pluginId) {
+        return checkPluginAuth(pluginId, true);
+    }
+
+    function beginPluginAuth(pluginId) {
+        const info = pluginById(pluginId);
+        if (!info || !pluginServiceConnected(info) || !pluginSupportsAuth(info.manifest)) return false;
+        if (typeof core.beginPluginAuth !== "function" || pluginAuthBusy[pluginId]) return false;
+        return pluginAuthTrackRequest(pluginId, core.beginPluginAuth(pluginId), true);
+    }
+
+    function logoutPluginAuth(pluginId) {
+        const info = pluginById(pluginId);
+        if (!info || !pluginServiceConnected(info) || !pluginSupportsAuth(info.manifest)) return false;
+        if (typeof core.logoutPluginAuth !== "function" || pluginAuthBusy[pluginId]) return false;
+        return pluginAuthTrackRequest(pluginId, core.logoutPluginAuth(pluginId), true);
+    }
+
+    function acceptPluginAuth(pluginId, raw) {
+        const previous = pluginAuthFor(pluginId);
+        const busy = pluginAuthBusy[pluginId] === true;
+        pluginAuthClearRequest(pluginId);
+        const authenticated = raw.authenticated === true || raw.state === "connected";
+        const importHint = raw.libraryImportAvailable === true
+            || raw.libraryImportAvailable === false;
+        const status = {
+            authenticated: authenticated,
+            libraryImportAvailable: importHint ? raw.libraryImportAvailable === true : null,
+            method: raw.method || "",
+            state: authenticated ? "connected" : (raw.state === "pending" ? "pending" : (raw.state || "idle")),
+            verificationUrl: raw.verificationUrl || "",
+            userCode: raw.userCode || "",
+            expiresIn: Number(raw.expiresIn) > 0 ? Number(raw.expiresIn) : 0,
+            error: raw.error || ""
+        };
+        setPluginAuthRecord(pluginId, status);
+        if (previous.authenticated !== status.authenticated) {
+            invalidateCatalogSource(pluginId);
+            if (status.authenticated) {
+                setPluginHomeRecord(pluginId, { feed: { shelves: [], pluginId: pluginId }, checked: false });
+                refreshPluginHome(true, true, pluginId);
+            }
+        }
+        if (busy || previous.state === "pending") {
+            if (status.authenticated) {
+                const label = pluginById(pluginId)?.manifest?.name || pluginId;
+                showToast(qsTr("Cuenta conectada: ") + label);
+            } else if (status.state === "failed") {
+                showToast(status.error || qsTr("No se completó el inicio de sesión."));
+            }
+        }
+    }
+
+    function acceptPluginAuthFailure(pluginId, error) {
+        const previous = pluginAuthFor(pluginId);
+        const busy = pluginAuthBusy[pluginId] === true;
+        pluginAuthClearRequest(pluginId);
+        if (previous.state === "pending" && !busy) return;
+        setPluginAuthRecord(pluginId, {
+            authenticated: previous.authenticated === true,
+            libraryImportAvailable: typeof previous.libraryImportAvailable === "boolean"
+                ? previous.libraryImportAvailable : null,
+            method: previous.method || "",
+            state: previous.authenticated === true ? "connected" : (busy ? "failed" : (previous.state || "idle")),
+            verificationUrl: "",
+            userCode: "",
+            expiresIn: 0,
+            error: busy ? (error || qsTr("No se pudo conectar la cuenta.")) : ""
+        });
+        if (busy) showToast(error || qsTr("No se pudo conectar la cuenta."));
+    }
+
+    function pollPluginAuth() {
+        if (typeof core.requestPluginAuthStatus !== "function") return;
+        for (const id of Object.keys(pluginAuthStates)) {
+            const row = pluginAuthStates[id];
+            if (!row || row.authenticated || row.state !== "pending" || pluginAuthPending[id]) continue;
+            pluginAuthTrackRequest(id, core.requestPluginAuthStatus(id), false);
+        }
+    }
+
+    function syncPluginAuthChecks() {
+        const states = Object.assign({}, pluginAuthStates);
+        let removed = false;
+        for (const id of Object.keys(states)) {
+            const info = pluginById(id);
+            if (!info || !pluginServiceConnected(info)) {
+                delete states[id];
+                removed = true;
+            }
+        }
+        if (removed) {
+            pluginAuthStates = states;
+            pluginAuthUpdatePolling();
+        }
+        for (const info of (plugins || [])) {
+            if (info?.manifest && pluginServiceConnected(info) && pluginSupportsAuth(info.manifest))
+                checkPluginAuth(info.manifest.id, false);
+        }
+    }
+
+    function setPluginEnabledPlain(pluginId, enabled) {
         return setPluginConfig(pluginId, enabled, ({}));
     }
 
@@ -1934,7 +2888,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
 
     function fetchMarketplace(mode, address) {
         if (!isReady) return false;
-        const policy = pluginCatalogueOnline ? (mode || "refresh") : "cache";
+        const policy = internetEnabled && pluginCatalogueOnline ? (mode || "refresh") : "cache";
         marketplaceLoading = policy !== "cache";
         marketplaceError = "";
         const request = typeof core.fetchMarketplaceMode === "function"
@@ -1963,6 +2917,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
 
     function uninstallPlugin(pluginId) {
         if (core.uninstallPlugin(pluginId)) {
+            invalidateCatalogSource(pluginId);
             invalidatePluginLyrics(pluginId);
             if (pluginSearchPluginId === pluginId) {
                 pluginSearchPluginId = "";
@@ -1974,7 +2929,26 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     function setPluginConfig(pluginId, enabled, config) {
+        const info = pluginById(pluginId);
+        if (info?.manifest?.service != null
+                && typeof core.setPluginConfigAsync === "function") {
+            if (pluginConfigSaving) return false;
+            const patch = config || ({});
+            pluginConfigSaving = true;
+            pluginConfigSavingId = pluginId;
+            pluginConfigHadChanges = Object.keys(patch).length > 0;
+            const request = core.setPluginConfigAsync(pluginId, enabled === true, patch);
+            if (request < 0) {
+                pluginConfigSaving = false;
+                pluginConfigSavingId = "";
+                pluginConfigHadChanges = false;
+                showToast("No se pudo guardar la configuración del plugin.");
+                return false;
+            }
+            return true;
+        }
         if (core.setPluginConfig(pluginId, enabled === true, config || ({}))) {
+            invalidateCatalogSource(pluginId);
             showToast("Configuración del plugin guardada.");
             if (!enabled || (config && Object.keys(config).length > 0))
                 invalidatePluginLyrics(pluginId);
@@ -2210,8 +3184,11 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     function coverUrlForTrack(row) {
         if (row?.artworkId) return fileUrl(row.artworkId);
         const ref = pluginReferenceForPath(row?.path);
-        if (!ref || pluginById(ref.pluginId)?.enabled !== true) return "";
-        return currentPluginCovers[row.path] || "";
+        if (ref) {
+            if (pluginById(ref.pluginId)?.enabled !== true) return "";
+            return row?.artworkUrl || currentPluginCovers[row.path] || "";
+        }
+        return row?.artworkUrl || "";
     }
 
     readonly property bool canExploreCurrentPlugin: {
@@ -2259,12 +3236,69 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             return { remoteId: String(item.remoteId), title: String(item.title || item.remoteId),
                      artists: Array.from(item.artists || []), album: String(item.album || ""),
                      durationMs: Math.max(0, Math.round(item.durationMs || 0)),
-                     artworkUrl: String(item.artworkUrl || "") };
+                     artworkUrl: String(item.artworkUrl || ""),
+                     mimeType: String(item.mimeType || ""),
+                     bitrate: Math.max(0, Math.round(item.bitrate || item.bitRate || 0)),
+                     lossless: item.lossless === true };
         });
         if (rows.some(row => !row)) return false;
         const row = rows[startIndex];
         return startPluginPlayback({ pluginId: pluginId, remoteId: row.remoteId,
                                      title: row.title, rows: rows, startIndex: startIndex });
+    }
+
+    function unifiedQueueRowFor(track) {
+        if (!track) return null;
+        const ref = pluginReferenceForPath(track.path);
+        const remote = !!ref || track._unifiedRemote === true;
+        if (remote) {
+            const media = track._remote || track;
+            const pluginId = String(track._pluginId || ref?.pluginId || "");
+            const remoteId = String(track.remoteId || media.remoteId || ref?.remoteId || "");
+            if (!pluginId || !remoteId) return null;
+            return {
+                local: false,
+                pluginId: pluginId,
+                remoteId: remoteId,
+                title: String(track.title || media.title || remoteId),
+                artists: Array.from(track.artists || media.artists || []),
+                album: String(track.albumTitle || track.album || media.album || ""),
+                durationMs: Math.max(0, Math.round(Number(track.durationMs ?? media.durationMs ?? 0))),
+                artworkUrl: String(track.artworkUrl || media.artworkUrl || ""),
+                mimeType: String(track.mimeType || media.mimeType || ""),
+                bitrate: Math.max(0, Math.round(Number(
+                    track.bitrate || track.bitRate || media.bitrate || media.bitRate || 0))),
+                lossless: track.lossless === true || media.lossless === true
+            };
+        }
+        if (!(track.id > 0)) return null;
+        return { local: true, trackId: track.id };
+    }
+
+    function playUnifiedTracks(list, startIndex) {
+        const input = list ? Array.from(list) : [];
+        if (!input.length || input.length > 4000 || !Number.isInteger(startIndex)
+                || startIndex < 0 || startIndex >= input.length) return false;
+        const rows = input.map(unifiedQueueRowFor);
+        if (rows.some(row => !row)) return false;
+        if (typeof core.playUnifiedTracks === "function") {
+            return core.playUnifiedTracks(rows, startIndex);
+        }
+        const selected = rows[startIndex];
+        if (!selected.local) {
+            const group = [];
+            let selectedIndex = 0;
+            for (let i = 0; i < rows.length; ++i) {
+                if (rows[i].local || rows[i].pluginId !== selected.pluginId) continue;
+                if (i === startIndex) selectedIndex = group.length;
+                group.push(input[i]._remote || input[i]);
+            }
+            return playPluginTracks(selected.pluginId, group, selectedIndex);
+        }
+        const locals = input.filter((_, index) => rows[index].local);
+        const localIndex = rows.slice(0, startIndex).filter(row => row.local).length;
+        playTracksList(locals, localIndex);
+        return true;
     }
 
     function startPluginPlayback(selection) {
@@ -2283,7 +3317,8 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         } else if (selection.rows.length === 1) {
             const row = selection.rows[0];
             started = core.playPluginTrack(selection.pluginId, row.remoteId, row.title,
-                                           row.artists.join(", "), row.album, row.durationMs, "");
+                                           row.artists.join(", "), row.album, row.durationMs,
+                                           row.artworkUrl || "");
         }
         if (started) {
             pendingPluginPlayback = selection;
@@ -2310,7 +3345,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     function refreshPluginHome(force, replaceInFlight, sourceId) {
         const id = sourceId || pluginHomeSourceId;
         const manifest = homeSources.find(p => p.id === id);
-        if (!isReady || !manifest) return false;
+        if (!isReady || !internetEnabled || !manifest) return false;
         const prior = pluginHomeFor(id);
         if (replaceInFlight !== true && (prior.loading || (!force && prior.checked))) return false;
         const health = manifest.capabilities?.includes("health") && typeof core.checkPluginHealth === "function";
@@ -2349,7 +3384,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             }
             return { kind: "track", remoteId: item.remoteId || "", title: item.title || "",
                      artists: list(item.artists), album: item.album || "",
-                     durationMs: item.durationMs || 0, artworkUrl: item.artworkUrl || "" };
+                     durationMs: item.durationMs || 0, artworkUrl: item.artworkUrl || "",
+                     mimeType: item.mimeType || "", bitrate: item.bitrate || item.bitRate || 0,
+                     lossless: item.lossless === true };
         };
         const shelves = [];
         const rawShelves = list(payload && payload.shelves);
@@ -2401,16 +3438,64 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         }
     }
 
+    function albumDownloadKey(pluginId, remoteId) {
+        return String(pluginId || "") + "|" + String(remoteId || "");
+    }
+
+    function albumDownloadState(pluginId, remoteId) {
+        return albumDownloads[albumDownloadKey(pluginId, remoteId)] || null;
+    }
+
+    function savePluginAlbum(pluginId, remoteId, title) {
+        if (!pluginId || !remoteId || typeof core.downloadPluginAlbum !== "function")
+            return false;
+        const key = albumDownloadKey(pluginId, remoteId);
+        if (albumDownloads[key]?.state === "running") return false;
+        if (core.downloadPluginAlbum(pluginId, remoteId) < 0) {
+            showToast(qsTr("No se pudo iniciar el guardado del álbum."));
+            return false;
+        }
+        const next = Object.assign({}, albumDownloads);
+        next[key] = { state: "running", title: String(title || ""), message: "" };
+        albumDownloads = next;
+        showToast(qsTr("Guardando «%1» en segundo plano.").arg(title || qsTr("álbum")));
+        return true;
+    }
+
     function importPluginPlaylist(pluginId, remoteId) {
+        if (!pluginLibraryImportAvailable(pluginId)) {
+            showToast(pluginLibraryImportMessage(pluginId));
+            return false;
+        }
         if (core.importPluginPlaylist(pluginId, remoteId) >= 0) {
             showToast("Importando playlist…");
+            return true;
         }
+        return false;
     }
 
     function importPluginLikes(pluginId) {
+        if (!pluginLibraryImportAvailable(pluginId)) {
+            showToast(pluginLibraryImportMessage(pluginId));
+            return false;
+        }
         if (core.importPluginLikes(pluginId) >= 0) {
             showToast("Importando Me gusta…");
+            return true;
         }
+        return false;
+    }
+
+    function importPluginSubscriptions(pluginId) {
+        if (!pluginLibraryImportAvailable(pluginId)) {
+            showToast(pluginLibraryImportMessage(pluginId));
+            return false;
+        }
+        if (core.importPluginSubscriptions(pluginId) >= 0) {
+            showToast("Importando suscripciones…");
+            return true;
+        }
+        return false;
     }
 
     function hasPinnedCataloguePackage(entry) {
@@ -2418,12 +3503,50 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     function catalogueRequiresService(manifest) {
+        if (manifest?.service != null) return true;
         return manifest?.runtime === "http" && manifest.allowLocalhost === true
             && (manifest.allowedDomains || []).length === 0;
     }
 
+    function connectStreamingProvider(provider) {
+        if (!provider || !provider.id) return false;
+        const entry = provider.entry || null;
+        const info = pluginById(provider.id);
+        const outdated = !!(info && entry && info.manifest?.version !== entry.version);
+        if (info && !outdated) return pluginServiceConnected(info) ? true : connectPlugin(provider.id);
+        if (pluginInstalling || pluginConnecting) return false;
+        if (entry && typeof installCatalogueAndConnect === "function")
+            return installCatalogueAndConnect(entry);
+        if (!info && (provider.origin === "bundled" || (!entry && provider.manifest))) {
+            pluginConnectAfterInstallId = provider.id;
+            if (typeof core.installBundledPlugin !== "function") {
+                pluginConnectAfterInstallId = "";
+                showToast("Esta versión no permite instalar fuentes incluidas.");
+                return false;
+            }
+            const started = installBundledPlugin(provider.id);
+            if (!started) pluginConnectAfterInstallId = "";
+            return started;
+        }
+        pluginConnectAfterInstallId = "";
+        showToast("No se pudo identificar el origen de esta fuente.");
+        return false;
+    }
+
+    function installCatalogueAndConnect(entry) {
+        if (!entry?.id) return false;
+        const installed = pluginById(entry.id);
+        if (installed && installed.manifest?.version === entry.version)
+            return pluginServiceConnected(installed) ? true : connectPlugin(entry.id);
+        if (pluginInstalling || pluginConnecting) return false;
+        pluginConnectAfterInstallId = entry.id;
+        const started = installMarketplacePlugin(entry);
+        if (!started) pluginConnectAfterInstallId = "";
+        return started;
+    }
+
     function installMarketplacePlugin(entry) {
-        if (!pluginCatalogueOnline || pluginInstalling || !entry?.id
+        if (!internetEnabled || !pluginCatalogueOnline || pluginInstalling || !entry?.id
                 || !hasPinnedCataloguePackage(entry) || typeof core.installMarketplacePlugin !== "function") return false;
         pluginInstalling = true;
         pluginInstallingId = entry.id;
@@ -2471,8 +3594,16 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         }
     }
 
+    function openInternetSettings() {
+        openSettings(6); // Integraciones → Acceso a Internet
+    }
+
     function prepareLocalAlignModel(plan) {
         if (localAlignPreparing) return false;
+        if (!internetEnabled) {
+            showToast(qsTr("Abre Ajustes → Integraciones → Acceso a Internet para volver a conectarte."));
+            return false;
+        }
         if (typeof core.prepareLocalAlign !== "function") return false;
         localAlignActionError = "";
         localAlignPreparing = true;
@@ -2519,14 +3650,61 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     // ----- Lyrics -----
-    function setLyricsAlignment(trackId, requestId, state, error) {
+    function formatLrcTime(ms) {
+        const centis = Math.round(Math.max(0, Number(ms) || 0) / 10);
+        const mins = Math.floor(centis / 6000);
+        const secs = Math.floor(centis / 100) % 60;
+        return String(mins).padStart(2, "0") + ":" + String(secs).padStart(2, "0")
+            + "." + String(centis % 100).padStart(2, "0");
+    }
+
+    function lyricsToLrc(lyrics) {
+        if (!lyrics) return "";
+        const lines = Array.from(lyrics.lines || []);
+        if (!lines.length) return String(lyrics.text || "").trim();
+        const output = [];
+        for (const line of lines) {
+            const words = Array.from(line.words || []).filter(word => word && !word.synthetic);
+            let body = "";
+            if (words.length) {
+                body = words.map((word, index) => (index ? " " : "")
+                    + "<" + formatLrcTime(word.timeMs) + ">" + String(word.text || "").trim()).join("");
+            } else {
+                body = String(line.text || "").trim();
+            }
+            if (!body) continue;
+            output.push("[" + formatLrcTime(line.timeMs) + "]" + body);
+        }
+        return output.join("\n");
+    }
+
+    function setLyricsAlignment(key, requestId, state, error, path) {
         const next = Object.assign({}, lyricsAlignments);
         if (state === "idle") {
-            delete next[trackId];
+            delete next[key];
         } else {
-            next[trackId] = { requestId: requestId, state: state, error: error || "" };
+            next[key] = {
+                requestId: requestId,
+                state: state,
+                error: error || "",
+                path: path || ""
+            };
         }
         lyricsAlignments = next;
+    }
+
+    function alignmentJobForRequest(requestId) {
+        for (const key of Object.keys(lyricsAlignments)) {
+            const job = lyricsAlignments[key];
+            if (job && job.requestId === requestId) return { key: key, job: job };
+        }
+        return null;
+    }
+
+    function alignmentTrackId(key) {
+        const value = String(key || "");
+        if (value.startsWith("p:")) return 0;
+        return value.startsWith("i:") ? Number(value.slice(2)) : -1;
     }
 
     function forgetLyricsFetch(trackId) {
@@ -2553,12 +3731,70 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         displayLyrics(trackId, lyrics);
     }
 
+    function setRemoteLyricsCache(path, lyrics) {
+        if (!path) return;
+        const next = Object.assign({}, remoteLyricsCache);
+        if (lyrics && lyrics.text) next[path] = lyrics;
+        else delete next[path];
+        remoteLyricsCache = next;
+    }
+
+    function savedRemoteLyrics(path) {
+        if (!path || typeof core.savedRemoteLyrics !== "function") return null;
+        if (Object.prototype.hasOwnProperty.call(remoteLyricsCache, path))
+            return remoteLyricsCache[path];
+        const result = core.savedRemoteLyrics(path);
+        const lyric = result && result.text ? result : null;
+        const next = Object.assign({}, remoteLyricsCache);
+        next[path] = lyric;
+        remoteLyricsCache = next;
+        return lyric;
+    }
+
+    function displayRemoteLyrics(lyrics, expectedPath) {
+        const path = expectedPath || currentTrack?.path || pluginLyricPath;
+        if (!currentTrack || !pluginWithoutLyrics(currentTrack)
+            || (path && currentTrack.path !== path)) return;
+        if (path && pluginLyricPath !== path) pluginLyricPath = path;
+        lyricsData = lyrics || ({});
+        lyricsTrackId = 0;
+        if (lyricsData.text) lyricsError = "";
+        lyricsRevision += 1;
+    }
+
+    function refreshLyricsPreviousAvailability() {
+        const track = currentTrack;
+        if (!track || typeof core.lyricsPreviousAvailable !== "function") {
+            lyricsPreviousAvailable = false;
+            return;
+        }
+        const remote = pluginWithoutLyrics(track);
+        lyricsPreviousAvailable = core.lyricsPreviousAvailable(
+            remote ? 0 : track.id, String(track.path || "")) === true;
+    }
+
+    function ensureRemoteProviderBaseline(path) {
+        if (!path || typeof core.saveRemoteLyrics !== "function") return false;
+        if (savedRemoteLyrics(path)?.text) return true;
+        const provider = pluginLyricsCache[path];
+        if (!provider?.text) return false;
+        const lrc = lyricsToLrc(provider);
+        if (!lrc.trim()) return false;
+        const saved = core.saveRemoteLyrics(path, lrc, "plugin");
+        if (!saved || !saved.text) return false;
+        setRemoteLyricsCache(path, saved);
+        if (currentTrack?.path === path && pluginLyricPath === path) displayRemoteLyrics(saved, path);
+        refreshLyricsPreviousAvailability();
+        return true;
+    }
+
     function ensureLyrics(force, alignAfterSearch) {
         const track = currentTrack;
         // Provider content stays tied to its case-sensitive path, not the
-        // sentinel id shared by all remote tracks. Never invoke local models.
+        // sentinel id shared by all remote tracks.
         if (pluginWithoutLyrics(track)) {
             ensurePluginLyrics(track, pluginReferenceForPath(track.path), force === true);
+            scheduleAutomaticLyricsLookup();
             return;
         }
         if (!track || track.id === undefined || track.id === null) {
@@ -2578,6 +3814,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         if (!force && lyricsCache[track.id]) {
             displayLyrics(track.id, lyricsCache[track.id]);
             lyricsLoading = lyricsFetches[track.id] !== undefined;
+            scheduleAutomaticLyricsLookup();
             return;
         }
         if (lyricsAligning) {
@@ -2603,37 +3840,64 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     function ensurePluginLyrics(track, ref, force) {
-        if (pluginLyricPath !== track.path) {
+        if (!track) return;
+        const path = String(track.path || "");
+        if (pluginLyricPath !== path) {
             forgetPluginLyricsRequest();
-            pluginLyricPath = track.path;
+            pluginLyricPath = path;
             lyricsData = ({});
             lyricsTrackId = 0;
             lyricsError = "";
+            lyricsLoading = false;
         }
-        if (!ref || !pluginLyricsSupported) {
-            lyricsData = ({});
-            forgetPluginLyricsRequest();
-            lyricsError = "";
+        const saved = savedRemoteLyrics(path);
+        if (saved?.text) {
+            displayRemoteLyrics(saved, path);
+            refreshLyricsPreviousAvailability();
+            scheduleAutomaticLyricsLookup();
             return;
         }
-        if (!force && pluginLyricsCache[track.path]) {
-            displayProviderLyrics(pluginLyricsCache[track.path]);
+        const provider = pluginLyricsCache[path];
+        if (!force && provider?.text) {
+            displayRemoteLyrics(provider, path);
+            refreshLyricsPreviousAvailability();
+            scheduleAutomaticLyricsLookup();
             return;
         }
-        if (!force && pluginLyricRequestId > 0) return;
+        if (ref && pluginLyricsSupported) {
+            if (!force && pluginLyricRequestId > 0) return;
+            if (requestProviderLyrics(force === true, ref)) {
+                scheduleAutomaticLyricsLookup();
+                return;
+            }
+        }
+        forgetPluginLyricsRequest();
+        refreshLyricsPreviousAvailability();
+        scheduleAutomaticLyricsLookup();
+    }
+
+    function requestProviderLyrics(force, expectedRef) {
+        const track = currentTrack;
+        const ref = expectedRef || pluginReferenceForPath(track?.path || "");
+        if (!track || !ref || !pluginLyricsSupported) return false;
+        if (pluginLyricPath !== track.path) pluginLyricPath = track.path;
+        if (!force && pluginLyricRequestId > 0) return true;
         const requestId = core.requestPluginLyrics(ref.pluginId, ref.remoteId);
         if (requestId <= 0) {
             forgetPluginLyricsRequest();
             lyricsError = qsTr("No se pudo solicitar la letra a la fuente.");
-            return;
+            return false;
         }
         pluginLyricRequestId = requestId;
+        pluginLyricRequestForce = force === true;
         lyricsLoading = true;
         lyricsError = "";
+        return true;
     }
 
     function forgetPluginLyricsRequest() {
         pluginLyricRequestId = 0;
+        pluginLyricRequestForce = false;
         lyricsLoading = false;
     }
 
@@ -2646,58 +3910,399 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         pluginLyricsCache = cache;
         if (pluginLyricPath.startsWith(prefix)) {
             forgetPluginLyricsRequest();
-            lyricsData = ({});
-            if (nowPlayingOpen && currentTrack?.path === pluginLyricPath) ensureLyrics(false);
+            const saved = savedRemoteLyrics(pluginLyricPath);
+            if (saved?.text) displayRemoteLyrics(saved, pluginLyricPath);
+            else if (lyricsData?.source === "plugin") lyricsData = ({});
         }
     }
 
-    function displayProviderLyrics(lyric) {
-        lyricsData = lyric;
-        lyricsTrackId = 0;
-        lyricsError = lyric.text ? "" : qsTr("La fuente no tiene letra para esta pista.");
-        lyricsRevision += 1;
+    function openLyricsSearch() {
+        return lookupBestLyrics(false, true);
+    }
+
+    function lyricsHasWordTiming(lyrics) {
+        return lyrics?.hasWordTiming === true && Array.from(lyrics.lines || []).length > 0;
+    }
+
+    function lyricsScore(lyrics) {
+        if (!String(lyrics?.text || "").trim()) return 0;
+        const lines = Array.from(lyrics.lines || []);
+        if (lyrics?.hasWordTiming === true && lines.length) return 3;
+        if (lyrics?.isSynced === true && lines.length) return 2;
+        return 1;
+    }
+
+    function lyricsLookupIdentity(track) {
+        if (!track) return "";
+        const title = String(track.title || "").trim();
+        const artists = Array.from(track.artists || []).concat(track.albumArtists || [])
+            .map(name => String(name || "").trim()).filter(Boolean).join(", ");
+        if (!title || !artists) return "";
+        return [lyricsKeyForTrack(track), title.toLowerCase(), artists.toLowerCase(),
+                String(track.durationMs || 0)].join("|");
+    }
+
+    function cacheLyricsLookup(identity, versions) {
+        if (!identity) return;
+        const next = Object.assign({}, lyricsLookupCache);
+        next[identity] = { versions: Array.from(versions || []) };
+        const keys = Object.keys(next);
+        for (let i = 0; i < keys.length - 48; ++i) delete next[keys[i]];
+        lyricsLookupCache = next;
+    }
+
+    function automaticLyricsLookupEligible() {
+        const track = currentTrack;
+        if (!track || lyricsAligning || lyricComparisonOpen) return false;
+        if (!(nowPlayingOpen || studioOpen)) return false;
+        if (lyricsAutoLookupSuppressed) return false;
+        if (internetEnabled !== true || settings.downloadLyricsOnline !== true) return false;
+        if (typeof core.compareLyrics !== "function") return false;
+        if (lyricsLoading && !pluginWithoutLyrics(track)) return false;
+        if (lyricsData?.isSynced === true && Array.from(lyricsData.lines || []).length > 0) return false;
+        if (pluginWithoutLyrics(track) ? !canCompareRemoteLyrics : !(track.id > 0)) return false;
+        return !!lyricsLookupIdentity(track);
+    }
+
+    function scheduleAutomaticLyricsLookup() {
+        if (!automaticLyricsLookupEligible()) {
+            lyricsAutoLookup.stop();
+            return false;
+        }
+        lyricsAutoLookup.restart();
+        return true;
+    }
+
+    function runAutomaticLyricsLookup() {
+        if (!automaticLyricsLookupEligible() || lyricComparisonRequest > 0) return false;
+        return lookupBestLyrics(true, false);
+    }
+
+    function lookupBestLyrics(fromAuto, force) {
+        const track = currentTrack;
+        if (!track || lyricsAligning) return false;
+        const silent = fromAuto === true;
+        if (silent && lyricComparisonOpen) return false;
+        const online = internetEnabled && settings.downloadLyricsOnline === true;
+        const canCompare = online && typeof core.compareLyrics === "function"
+            && (pluginWithoutLyrics(track) ? canCompareRemoteLyrics : track.id > 0);
+        if (!canCompare) {
+            if (!silent) {
+                if (pluginLyricsTrack) {
+                    if (pluginLyricsSupported) requestProviderLyrics(true);
+                    else showToast(online
+                        ? qsTr("La fuente no ofrece los datos necesarios para buscar esta letra.")
+                        : qsTr("La búsqueda en línea está apagada. Revísala en Ajustes → Integraciones."));
+                } else {
+                    requestLyrics(false);
+                }
+            }
+            return false;
+        }
+        const identity = lyricsLookupIdentity(track);
+        if (silent && !identity) return false;
+        if (!force && identity
+            && Object.prototype.hasOwnProperty.call(lyricsLookupCache, identity)) {
+            const cached = lyricsLookupCache[identity];
+            const best = bestLyricVersion(cached?.versions || []);
+            if (best) return applyAutomaticLyricVersion(best, true);
+            return false;
+        }
+        if (silent && lyricComparisonRequest > 0) return false;
+        lyricComparisonRequest = -1;
+        lyricComparisonVersions = [];
+        lyricComparisonError = "";
+        lyricComparisonDetail = "";
+        lyricComparisonTrackId = track.id;
+        lyricComparisonPath = String(track.path || "");
+        lyricComparisonAuto = true;
+        lyricComparisonSilent = silent;
+        lyricComparisonOpen = false;
+        if (track.id > 0) forgetLyricsFetch(track.id);
+        const id = core.compareLyrics(track.id, lyricComparisonPath);
+        if (!(id > 0)) {
+            lyricComparisonAuto = false;
+            lyricComparisonSilent = false;
+            lyricsBackgroundLookup = false;
+            lyricsLoading = false;
+            if (!silent) {
+                lyricsError = qsTr("No se pudo buscar la letra en línea.");
+                showToast(lyricsError);
+            } else if (pluginLyricsTrack && pluginLyricsSupported) {
+                requestProviderLyrics(false);
+            }
+            return false;
+        }
+        lyricComparisonRequest = id;
+        lyricsBackgroundLookup = silent;
+        lyricsLoading = !silent || !String(lyricsData?.text || "").trim();
+        if (!silent) lyricsError = "";
+        return true;
+    }
+
+    function bestLyricVersion(versions) {
+        let best = null;
+        let bestScore = 0;
+        for (const version of Array.from(versions || [])) {
+            const lyrics = version?.lyrics || ({});
+            if (!String(version?.lrc || "").trim() || !String(lyrics.text || "").trim()) continue;
+            const score = lyricsScore(lyrics);
+            if (score > bestScore) {
+                best = version;
+                bestScore = score;
+            }
+        }
+        return best;
+    }
+
+    function applyLyricVersionRecord(version, automatic) {
+        const track = currentTrack;
+        if (!track || lyricsAligning || !version) return false;
+        const isRemote = pluginWithoutLyrics(track);
+        const path = String(track.path || "");
+        const lrc = String(version.lrc || lyricsToLrc(version.lyrics) || "");
+        if (!lrc.trim()) return false;
+        const source = version.lyrics?.source || "lrclib";
+        let applied = null;
+        if (typeof core.applyLyricsVersion === "function") {
+            if (isRemote) ensureRemoteProviderBaseline(path);
+            applied = core.applyLyricsVersion(isRemote ? 0 : track.id, path, lrc, source);
+        } else if (isRemote) {
+            ensureRemoteProviderBaseline(path);
+            if (typeof core.saveRemoteLyrics === "function")
+                applied = core.saveRemoteLyrics(path, lrc, source);
+        } else if (typeof core.saveLyrics === "function") {
+            if (!core.saveLyrics(track.id, lrc, false)) return false;
+            applied = Object.assign({}, version.lyrics, { text: version.lyrics?.text || "" });
+        }
+        if (!applied || !applied.text) {
+            if (!automatic) showToast(qsTr("No se pudo guardar la letra."));
+            return false;
+        }
+        if (isRemote) {
+            setRemoteLyricsCache(path, applied);
+            if (currentTrack?.path === path) displayRemoteLyrics(applied, path);
+        } else {
+            cacheLyricsResult(track.id, applied);
+        }
+        refreshLyricsPreviousAvailability();
+        if (!automatic)
+            showToast(isRemote ? qsTr("Letra guardada para esta pista.") : qsTr("Letra actualizada."));
+        return true;
+    }
+
+    function applyAutomaticLyricVersion(version, silent) {
+        const track = currentTrack;
+        if (!track || !version) return false;
+        const candidateScore = lyricsScore(version.lyrics);
+        const currentScore = lyricsScore(lyricsData);
+        if (candidateScore <= currentScore && currentScore > 0) {
+            if (silent !== true) {
+                showToast(currentScore >= 2
+                    ? qsTr("La letra ya está sincronizada.")
+                    : qsTr("No hay una versión mejor para esta canción."));
+            }
+            return false;
+        }
+        const ok = applyLyricVersionRecord(version, true);
+        if (ok) {
+            if (silent !== true) {
+                showToast(version.lyrics?.isSynced
+                    ? qsTr("Letra sincronizada desde LRCLIB.")
+                    : qsTr("Letra encontrada en LRCLIB."));
+            }
+        } else if (silent !== true) {
+            lyricsError = qsTr("No se pudo guardar la letra encontrada.");
+        }
+        return ok;
     }
 
     function requestLyrics(alignAfterSearch) {
         if (!currentTrack || lyricsAligning) return;
         if (pluginLyricsTrack) {
-            if (pluginLyricsSupported) ensureLyrics(true);
+            if (internetEnabled && settings.downloadLyricsOnline === true && canCompareRemoteLyrics)
+                lookupBestLyrics(false);
+            else if (pluginLyricsSupported) requestProviderLyrics(true);
             return;
         }
-        if (remoteLyricsUnavailable) return;
-        setLyricsAlignment(currentTrack.id, -1, "idle", "");
+        setLyricsAlignment(currentLyricsKey, -1, "idle", "");
         ensureLyrics(true, alignAfterSearch === true && settings.downloadLyricsOnline === true);
     }
 
     // Keep the three legacy actions distinct: align the reference, repair its
     // timings, or regenerate text from the audio.
-    function requestAlignment(repairTiming, regenerate) {
+    function alignForStudio(repairTiming, regenerate) {
+        requestAlignment(repairTiming, regenerate, true);
+    }
+
+    function discardAlignmentProposal() {
+        const id = currentLyricsAlignment?.requestId;
+        if (!studioProposals[id]) return;
+        const jobs = Object.assign({}, studioProposals);
+        jobs[id] = {discarded: true};
+        studioProposals = jobs;
+    }
+
+    function requestAlignment(repairTiming, regenerate, proposal) {
         const track = currentTrack;
-        if (!track || remoteLyricsUnavailable || lyricsAligning) {
+        if (!track || lyricsAligning) {
             return;
         }
-        const status = core.requestAlignment(track.id, JSON.stringify({
-            reference: lyricsTrackId === track.id && lyricsData.text ? lyricsData : null,
-            repairTiming: repairTiming === true,
-            regenerate: regenerate === true
+        const key = lyricsKeyForTrack(track);
+        const isRemote = pluginWithoutLyrics(track);
+        if (isRemote) {
+            if (!String(track.path || "").startsWith("plugin://")) return;
+        } else if (!(track.id > 0)) {
+            return;
+        }
+        const currentLyrics = isRemote
+            ? (pluginLyricPath === track.path && lyricsData.text ? lyricsData : null)
+            : (lyricsTrackId === track.id && lyricsData.text ? lyricsData : null);
+        if (isRemote && !regenerate && currentLyrics && typeof core.saveRemoteLyrics === "function")
+            ensureRemoteProviderBaseline(track.path);
+        const status = core.requestAlignment(isRemote ? 0 : track.id, JSON.stringify({
+            reference: currentLyrics,
+            repairTiming: repairTiming === true || proposal === true,
+            proposal: proposal === true,
+            regenerate: regenerate === true,
+            expectedPath: String(track.path || "")
         }));
         if (!(status.requestId > 0)) {
-            setLyricsAlignment(track.id, -1, "failed",
-                               status.error || qsTr("No se pudo iniciar la sincronización."));
+            setLyricsAlignment(key, -1, "failed",
+                               status.error || qsTr("No se pudo iniciar la sincronización."),
+                               String(track.path || ""));
             return;
         }
+        if (proposal === true) {
+            const jobs = Object.assign({}, studioProposals);
+            jobs[status.requestId] = {discarded: false};
+            studioProposals = jobs;
+        }
         // Ignore an older, overlapping lookup; its response must not overwrite karaoke timings.
-        forgetLyricsFetch(track.id);
+        if (!isRemote) forgetLyricsFetch(track.id);
         lyricsLoading = false;
-        setLyricsAlignment(track.id, status.requestId, "running", "");
+        lyricsError = "";
+        setLyricsAlignment(key, status.requestId, "running", "", String(track.path || ""));
+    }
+
+    function compareCurrentLyrics() {
+        if (!currentTrack) return false;
+        if (currentTrack.id <= 0 && !canCompareRemoteLyrics) {
+            showToast(qsTr("La fuente no ofrece el título, artista o duración para comparar esta grabación."));
+            return false;
+        }
+        if (!internetEnabled || settings.downloadLyricsOnline !== true
+            || typeof core.compareLyrics !== "function") {
+            showToast(qsTr("La búsqueda en línea está apagada. Revísala en Ajustes → Integraciones."));
+            return false;
+        }
+        lyricComparisonVersions = [];
+        lyricComparisonError = "";
+        lyricComparisonDetail = "";
+        lyricComparisonTrackId = currentTrack.id;
+        lyricComparisonPath = String(currentTrack.path || "");
+        lyricComparisonAuto = false;
+        lyricComparisonOpen = true;
+        lyricComparisonRequest = core.compareLyrics(currentTrack.id, lyricComparisonPath);
+        if (lyricComparisonRequest <= 0)
+            lyricComparisonError = qsTr("No se pudo iniciar la comparación.");
+        return lyricComparisonRequest > 0;
+    }
+
+    function useLyricVersion(version, expectedTrack) {
+        if (!lyricComparisonOpen || !currentTrack || currentTrack.id !== lyricComparisonTrackId
+            || (lyricComparisonPath && currentTrack.path !== lyricComparisonPath)
+            || currentTrack.id !== expectedTrack || lyricsAligning || !version?.lyrics?.isSynced
+            || !version.lrc?.trim() || !lyricComparisonVersions.some(item => item.lrc === version.lrc))
+            return false;
+        if (!applyLyricVersionRecord(version, false)) return false;
+        lyricComparisonOpen = false;
+        return true;
+    }
+
+    function restoreCurrentLyricsVersion() {
+        const track = currentTrack;
+        if (!track) return false;
+        const isRemote = pluginWithoutLyrics(track);
+        const path = String(track.path || "");
+        let restored = null;
+        if (typeof core.restoreLyricsVersion === "function")
+            restored = core.restoreLyricsVersion(isRemote ? 0 : track.id, path);
+        else if (isRemote && typeof core.restoreRemoteLyrics === "function")
+            restored = core.restoreRemoteLyrics(path);
+        if (!restored || !restored.text) {
+            refreshLyricsPreviousAvailability();
+            showToast(qsTr("No hay una versión anterior para restaurar."));
+            return false;
+        }
+        if (isRemote) {
+            setRemoteLyricsCache(path, restored);
+            if (currentTrack?.path === path) displayRemoteLyrics(restored, path);
+        } else {
+            cacheLyricsResult(track.id, restored);
+        }
+        refreshLyricsPreviousAvailability();
+        showToast(qsTr("Letra anterior restaurada."));
+        return true;
+    }
+
+    function restoreRemoteLyrics() {
+        return restoreCurrentLyricsVersion();
+    }
+
+    function stageLyricVersion(version) {
+        if (!lyricComparisonOpen || !currentTrack
+            || (lyricComparisonPath && currentTrack.path !== lyricComparisonPath)
+            || !version?.lyrics?.isSynced || !version.lyrics.lines?.length)
+            return false;
+        stagedLyricVersion = {
+            trackId: currentTrack.id,
+            path: String(currentTrack.path || ""),
+            lines: version.lyrics.lines,
+            estimated: false
+        };
+        lyricComparisonOpen = false;
+        studioOpen = true;
+        return true;
     }
 
     function saveLyrics(lrc, sidecar) {
-        if (!currentTrack || currentTrack.id <= 0 || lyricsTrackId !== currentTrack.id || lyricsAligning) {
+        const track = currentTrack;
+        if (!track || lyricsAligning || !String(lrc || "").trim()) {
             showToast(qsTr("La letra todavía no está lista para guardar en esta pista."));
             return false;
         }
-        return core.saveLyrics(currentTrack.id, lrc, sidecar === true);
+        if (pluginWithoutLyrics(track)) {
+            if (pluginLyricPath !== track.path || lyricsTrackId !== 0) {
+                showToast(qsTr("La letra todavía no está lista para guardar en esta pista."));
+                return false;
+            }
+            if (typeof core.saveRemoteLyrics !== "function") return false;
+            const saved = core.saveRemoteLyrics(track.path, lrc, "manual");
+            if (!saved || !saved.text) {
+                showToast(qsTr("No se pudo guardar la letra."));
+                return false;
+            }
+            setRemoteLyricsCache(track.path, saved);
+            displayRemoteLyrics(saved, track.path);
+            refreshLyricsPreviousAvailability();
+            showToast(qsTr("Letra guardada para esta pista."));
+            return true;
+        }
+        if (track.id <= 0 || lyricsTrackId !== track.id) {
+            showToast(qsTr("La letra todavía no está lista para guardar en esta pista."));
+            return false;
+        }
+        const saved = core.saveLyrics(track.id, lrc, sidecar === true);
+        if (saved) refreshLyricsPreviousAvailability();
+        return saved;
+    }
+
+    function exportLyricsCopy(destination, lrc) {
+        if (!currentTrack || currentTrack.id <= 0 || !lrc.trim()) return false;
+        if (!core.exportLyricsCopy(currentTrack.id, destination, lrc)) return false;
+        showToast(qsTr("Se exportó una copia. La letra activa no cambió."));
+        return true;
     }
 
     // ----- Artist info / AutoEQ -----
@@ -2705,6 +4310,10 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         // Visiting an artist is not permission to fetch their profile.
         // Keep cached entries available; only an explicit refresh opts in.
         const manual = force === true;
+        if (manual && !internetEnabled) {
+            showToast(qsTr("Activa Internet para actualizar la ficha del artista."));
+            return;
+        }
         if (!name || (!manual && settings.downloadArtistInformation !== true)) {
             return;
         }
@@ -2737,7 +4346,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         for (const raw of names || []) {
             const name = String(raw || "").trim();
             const key = name.toLowerCase();
-            if (!key || artistInfoCache[key] || pending[key] || artistPrefetchFailed[key]) {
+            if (!key || artistInfoCache[key] || pending[key] || artistPrefetchFailed[key] > Date.now()) {
                 continue;
             }
             pending[key] = true;
@@ -2759,7 +4368,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 delete pending[key];
                 artistPrefetchPending = pending;
                 const failed = Object.assign({}, artistPrefetchFailed);
-                failed[key] = true;
+                failed[key] = Date.now() + 30000;
                 artistPrefetchFailed = failed;
                 continue;
             }
@@ -2842,7 +4451,13 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         let ambient = Theme.light ? "#e6e6eb" : "#18181b";
         let hasAmbient = false;
         if (currentTrack && currentTrack.artworkId) {
-            const cached = coverPaletteCache[currentTrack.artworkId];
+            // A miss is null; before a new local cover resolves keep the whole previous palette.
+            const key = currentTrack.artworkId;
+            const resolved = Object.prototype.hasOwnProperty.call(coverPaletteCache, key);
+            const cached = resolved ? coverPaletteCache[key]
+                                    : (config.followAlbumCoverColor && localCoverPalettePath(key)
+                                       ? displayedCoverPalette : null);
+            if (resolved) displayedCoverPalette = cached;
             if (cached && cached.accent) {
                 ambient = cached.accent;
                 hasAmbient = true;
@@ -2851,6 +4466,8 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 }
             }
         }
+        if (!config.followAlbumCoverColor || !currentTrack?.artworkId
+            || !localCoverPalettePath(currentTrack.artworkId)) displayedCoverPalette = null;
         Theme.accentColor = accent;
         Theme.accentTextColor = Theme.readableInk(Theme.accent);
         Theme.ambientColor = ambient;
@@ -2893,6 +4510,11 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         applyTheme();
     }
 
+    function localCoverPalettePath(key) {
+        const native = String(key || "").trim().replace(/\\/g, "/");
+        return /^(?:[a-z]:\/|\/(?!\/)|\/\/\?\/[a-z]:\/)/i.test(native);
+    }
+
     function loadCoverPalette() {
         if (!settings.followAlbumCoverColor || !currentTrack || !currentTrack.artworkId) {
             applyTheme();
@@ -2901,9 +4523,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         const key = currentTrack.artworkId;
         // The index resolves artwork IDs to local, absolute filesystem paths.
         // Never ask the reader to follow a remote URL or network share.
-        const native = String(key).trim().replace(/\\/g, "/");
-        if (!/^(?:[a-z]:\/|\/(?!\/)|\/\/\?\/[a-z]:\/)/i.test(native)
-                || Object.prototype.hasOwnProperty.call(coverPaletteCache, key)) {
+        if (!localCoverPalettePath(key) || Object.prototype.hasOwnProperty.call(coverPaletteCache, key)) {
             applyTheme();
             return;
         }
@@ -2914,42 +4534,133 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     // ----- Search -----
+    function normalizeSearchText(raw) {
+        let text = String(raw || "");
+        if (typeof text.normalize === "function")
+            text = text.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+        return text.toLowerCase()
+            .replace(/[\(\[](?:feat|ft|with|con)\b[^\)\]]*[\)\]]/g, " ")
+            .replace(/[\(\[](?:remaster(?:ed)?|live|radio edit|remix|version|versión|en vivo|bonus track)\b[^\)\]]*[\)\]]/g, " ")
+            .replace(/\s[-–—]\s(?:remaster(?:ed)?|live|radio edit|remix|version|versión|en vivo)\b.*$/g, " ")
+            .replace(/['’`]/g, "")
+            .replace(/[^a-z0-9]+/g, " ")
+            .trim()
+            .replace(/\s+/g, " ");
+    }
+
+    function searchFieldRank(field, query) {
+        if (!field || !query) return 99;
+        if (field === query) return 0;
+        if (field.indexOf(query) === 0) return 10;
+        if (field.indexOf(" " + query) >= 0) return 20;
+        if (field.indexOf(query) >= 0) return 30;
+        return 99;
+    }
+
+    function searchMatchScore(track, query) {
+        const title = normalizeSearchText(track.title);
+        const artist = normalizeSearchText((track.artists || []).join(" "));
+        const album = normalizeSearchText(track.albumTitle);
+        const genre = normalizeSearchText((track.genres || []).join(" "));
+        let score = Math.min(
+            searchFieldRank(title, query),
+            searchFieldRank(artist, query) + 1,
+            searchFieldRank(album, query) + 2,
+            searchFieldRank(genre, query) + 3
+        );
+        return score;
+    }
+
+    readonly property var localMatchIndex: {
+        const index = {};
+        const source = tracks || [];
+        for (let i = 0; i < source.length; ++i) {
+            const track = source[i];
+            if (!track || track.id <= 0 || String(track.path || "").startsWith("plugin://")) continue;
+            const title = normalizeSearchText(track.title);
+            if (!title) continue;
+            if (!index[title]) index[title] = [];
+            index[title].push(track);
+        }
+        return index;
+    }
+
+    function localMatchForRemote(item) {
+        if (!item || (item.kind && item.kind !== "track")) return null;
+        const title = normalizeSearchText(item.title || item.name);
+        if (!title) return null;
+        const candidates = localMatchIndex[title];
+        if (!candidates || !candidates.length) return null;
+        const remoteArtists = (item.artists || []).map(normalizeSearchText).filter(Boolean);
+        const remoteDuration = Math.max(0, Number(item.durationMs) || 0);
+        for (const track of candidates) {
+            const localArtists = (track.artists || []).map(normalizeSearchText).filter(Boolean);
+            const localDuration = Math.max(0, Number(track.durationMs) || 0);
+            if (remoteDuration > 0 && localDuration > 0
+                    && Math.abs(remoteDuration - localDuration) > 10000) continue;
+            if (remoteArtists.length && localArtists.length) {
+                const overlaps = remoteArtists.some(function (artist) {
+                    return localArtists.some(function (local) {
+                        return local === artist
+                            || (artist.length >= 3 && local.indexOf(artist) >= 0)
+                            || (local.length >= 3 && artist.indexOf(local) >= 0);
+                    });
+                });
+                if (!overlaps) continue;
+            } else if (remoteArtists.length && !localArtists.length) {
+                const sameAlbum = normalizeSearchText(item.album) !== ""
+                    && normalizeSearchText(item.album) === normalizeSearchText(track.albumTitle);
+                const closeDuration = remoteDuration > 0 && localDuration > 0
+                    && Math.abs(remoteDuration - localDuration) <= 2500;
+                if (!sameAlbum && !closeDuration) continue;
+            }
+            return track;
+        }
+        return null;
+    }
+
     function searchTracksFor(rawQuery) {
         const query = String(rawQuery || "").trim();
         if (query.length === 0) {
             return [];
         }
         const lower = query.toLowerCase();
+        let normalized = normalizeSearchText(query);
         let list = tracks;
         if (lower.startsWith("artist:")) {
             const term = lower.substring(7).trim();
+            normalized = normalizeSearchText(term);
             list = tracks.filter(function (track) {
-                return (track.artists || []).join(" ").toLowerCase().indexOf(term) >= 0;
+                return normalizeSearchText((track.artists || []).join(" ")).indexOf(normalized) >= 0;
             });
         } else if (lower.startsWith("album:")) {
             const term = lower.substring(6).trim();
+            normalized = normalizeSearchText(term);
             list = tracks.filter(function (track) {
-                return (track.albumTitle || "").toLowerCase().indexOf(term) >= 0;
+                return normalizeSearchText(track.albumTitle || "").indexOf(normalized) >= 0;
             });
         } else if (lower.startsWith("genre:")) {
             const term = lower.substring(6).trim();
+            normalized = normalizeSearchText(term);
             list = tracks.filter(function (track) {
-                return (track.genres || []).join(" ").toLowerCase().indexOf(term) >= 0;
+                return normalizeSearchText((track.genres || []).join(" ")).indexOf(normalized) >= 0;
             });
         } else {
             list = tracks.filter(function (track) {
-                const haystack = [
-                    track.title || "",
-                    (track.artists || []).join(" "),
-                    track.albumTitle || "",
-                    (track.genres || []).join(" ")
-                ].join(" ").toLowerCase();
-                return haystack.indexOf(lower) >= 0;
+                return searchMatchScore(track, normalized) < 99;
             });
         }
+        if (!normalized) return [];
         list = list.slice();
         list.sort(function (a, b) {
-            return (a.title || "").localeCompare(b.title || "", "es", { sensitivity: "base" });
+            const scoreA = lower.startsWith("artist:") || lower.startsWith("album:") || lower.startsWith("genre:")
+                ? 0 : searchMatchScore(a, normalized);
+            const scoreB = lower.startsWith("artist:") || lower.startsWith("album:") || lower.startsWith("genre:")
+                ? 0 : searchMatchScore(b, normalized);
+            if (scoreA !== scoreB) return scoreA - scoreB;
+            const titleOrder = (a.title || "").localeCompare(b.title || "", "es", { sensitivity: "base" });
+            if (titleOrder !== 0) return titleOrder;
+            return (a.id || 0) - (b.id || 0);
         });
         return list.slice(0, 50);
     }
@@ -2960,9 +4671,25 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             return [];
         }
         const term = query.startsWith("album:") ? query.substring(6).trim() : query;
+        const normalized = normalizeSearchText(term);
+        if (!normalized) return [];
         const list = albums.filter(function (album) {
-            return (album.title || "").toLowerCase().indexOf(term) >= 0
-                    || (album.artists || []).join(" ").toLowerCase().indexOf(term) >= 0;
+            const title = normalizeSearchText(album.title);
+            const artists = normalizeSearchText((album.artists || []).concat(album.albumArtists || []).join(" "));
+            const titleScore = searchFieldRank(title, normalized);
+            const artistScore = searchFieldRank(artists, normalized) + 1;
+            return Math.min(titleScore, artistScore) < 99;
+        });
+        list.sort(function (a, b) {
+            const score = function (album) {
+                return Math.min(
+                    searchFieldRank(normalizeSearchText(album.title), normalized),
+                    searchFieldRank(normalizeSearchText((album.artists || []).concat(album.albumArtists || []).join(" ")), normalized) + 1
+                );
+            };
+            const diff = score(a) - score(b);
+            if (diff !== 0) return diff;
+            return (a.title || "").localeCompare(b.title || "", "es", { sensitivity: "base" });
         });
         return list.slice(0, 12);
     }
@@ -2973,10 +4700,707 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             return [];
         }
         const term = query.startsWith("artist:") ? query.substring(7).trim() : query;
+        const normalized = normalizeSearchText(term);
+        if (!normalized) return [];
         const list = artists.filter(function (artist) {
-            return (artist.name || "").toLowerCase().indexOf(term) >= 0;
+            return normalizeSearchText(artist.name).indexOf(normalized) >= 0;
+        });
+        list.sort(function (a, b) {
+            const diff = searchFieldRank(normalizeSearchText(a.name), normalized)
+                - searchFieldRank(normalizeSearchText(b.name), normalized);
+            if (diff !== 0) return diff;
+            return (a.name || "").localeCompare(b.name || "", "es", { sensitivity: "base" });
         });
         return list.slice(0, 12);
+    }
+
+    // ----- Unified search across local library and active integrations -----
+    function unifiedTrackIsLossless(track) {
+        if (!track) return false;
+        if (track.lossless === true) return true;
+        const mime = String(track.mimeType || "").toLowerCase();
+        if (mime.indexOf("flac") >= 0 || mime === "audio/wav" || mime === "audio/x-wav"
+                || mime === "audio/aiff" || mime === "audio/x-aiff" || mime === "audio/alac"
+                || mime === "audio/x-ape" || mime === "audio/wavpack") return true;
+        const name = String(track.fileName || track.path || "").toLowerCase();
+        if (/\.(flac|wav|wave|aif|aiff|alac|ape|wv|dsf|dff)$/.test(name)) return true;
+        return Number(track.bitrate || track.bitRate || 0) >= 700;
+    }
+
+    function unifiedTrackIsFlac(track) {
+        if (!track) return false;
+        const mime = String(track.mimeType || "").toLowerCase();
+        if (mime.indexOf("flac") >= 0) return true;
+        const name = String(track.fileName || track.path || "").toLowerCase();
+        return /\.flac$/.test(name);
+    }
+
+    function unifiedSourceIsLossless(source) {
+        if (!source) return false;
+        if (source.lossless === true || (source.capabilities || []).indexOf("lossless") >= 0)
+            return true;
+        const label = (String(source.id || "") + " " + String(source.name || "")).toLowerCase();
+        return /(^|[^a-z0-9])(tidal|deezer|qobuz|amazon|idagio|primephonic)([^a-z0-9]|$)/.test(label);
+    }
+
+    function unifiedLocalQualityLabel(track) {
+        if (!unifiedTrackIsLossless(track)) return qsTr("Local");
+        const mime = String(track?.mimeType || "").toLowerCase();
+        const name = String(track?.fileName || track?.path || "").toLowerCase();
+        return mime.indexOf("flac") >= 0 || /\.(flac|alac|ape|wv|dsf|dff)$/.test(name)
+            ? qsTr("FLAC local") : qsTr("Lossless local");
+    }
+
+    function unifiedCandidateTier(kind, source, item, local) {
+        if (kind !== "track" && kind !== "album")
+            return local ? 0 : (unifiedSourceIsLossless(source) ? 1 : 3);
+        if (!local) {
+            if (kind === "track") {
+                if (unifiedTrackIsLossless(item)) return 1;
+                if (unifiedSourceIsLossless(source) && item?.lossless !== false) return 1;
+                return 3;
+            }
+            return unifiedSourceIsLossless(source) ? 1 : 3;
+        }
+        if (kind === "track") return unifiedTrackIsLossless(item) ? 0 : 2;
+        if (kind === "album" && item?.albumKey) {
+            const list = albumTracks(item.albumKey) || [];
+            for (let i = 0; i < list.length; ++i) {
+                if (unifiedTrackIsLossless(list[i])) return 0;
+            }
+        }
+        return 2;
+    }
+
+    function unifiedLocalCandidate(kind, item, order, linkedSources) {
+        const tier = unifiedCandidateTier(kind, null, item, true);
+        const label = kind === "track" ? unifiedLocalQualityLabel(item)
+            : (tier === 0 ? qsTr("Lossless local") : qsTr("Local"));
+        const linked = [];
+        const input = linkedSources ? (Array.isArray(linkedSources) ? linkedSources : [linkedSources]) : [];
+        for (let i = 0; i < input.length; ++i) {
+            const source = input[i];
+            if (!source?.id || linked.some(entry => entry.id === source.id)) continue;
+            linked.push(source);
+        }
+        const providerNames = linked.map(source => source.name || source.id).filter(Boolean);
+        return {
+            kind: kind, local: true, media: item, track: kind === "track" ? item : null,
+            source: linked[0] || null, providerId: "local",
+            providerLabel: providerNames.length
+                ? qsTr("Local · %1").arg(providerNames.join(", ")) : qsTr("Local"),
+            linkedSourceId: linked[0]?.id || "",
+            linkedSources: linked,
+            qualityTier: tier, qualityLabel: label, badge: "",
+            localMatch: null, preferLocalMatch: true, order: order
+        };
+    }
+
+    function unifiedRemoteCandidate(kind, source, media, order) {
+        const tier = unifiedCandidateTier(kind, source, media, false);
+        const label = tier === 1
+            ? (unifiedTrackIsFlac(media) ? qsTr("FLAC") : qsTr("Lossless")) : "";
+        return {
+            kind: kind, local: false, media: media, track: null, source: source,
+            providerId: source.id, providerLabel: source.name || source.id,
+            linkedSourceId: "", qualityTier: tier,
+            qualityLabel: label, badge: "",
+            localMatch: null, preferLocalMatch: false, order: order
+        };
+    }
+
+    function unifiedMetaLabel(row) {
+        if (!row) return "";
+        if (!row.local) return row.qualityLabel || "";
+        const hasSource = (row.linkedSources || []).length > 0;
+        const quality = row.qualityLabel && row.qualityLabel !== qsTr("Local") ? row.qualityLabel : "";
+        if (hasSource) return [row.providerLabel, quality].filter(Boolean).join(" · ");
+        return quality || row.providerLabel || qsTr("Local");
+    }
+
+    function unifiedCandidateKey(candidate) {
+        const item = candidate?.media || {};
+        const kind = candidate?.kind || "";
+        if (kind === "artist") {
+            const name = normalizeSearchText(item.name || item.title);
+            return name ? "artist\x1f" + name : "";
+        }
+        const title = normalizeSearchText(item.title || item.name);
+        if (!title) return "";
+        if (kind === "playlist") return "playlist\x1f" + title;
+        const names = kind === "album"
+            ? (item.artists && item.artists.length ? item.artists : (item.albumArtists || []))
+            : (item.artists || []);
+        const artists = Array.from(names).map(normalizeSearchText).filter(Boolean).sort().join("|");
+        return kind + "\x1f" + title + "\x1f" + artists;
+    }
+
+    function unifiedAlbumArtistKeys(candidate) {
+        const item = candidate?.media || {};
+        const names = item.artists && item.artists.length
+            ? item.artists : (item.albumArtists || []);
+        return Array.from(names).map(normalizeSearchText).filter(Boolean).sort();
+    }
+
+    function unifiedAlbumLooseMergeKey(candidate, best, order) {
+        if (candidate?.kind !== "album") return "";
+        const item = candidate?.media || {};
+        const title = normalizeSearchText(item.title || item.name || "");
+        if (!title) return "";
+        const artists = unifiedAlbumArtistKeys(candidate);
+        let match = "";
+        for (let i = 0; i < order.length; ++i) {
+            const previous = best[order[i]];
+            if (!previous || previous.kind !== "album") continue;
+            const previousItem = previous.media || {};
+            if (normalizeSearchText(previousItem.title || previousItem.name || "") !== title)
+                continue;
+            const previousArtists = unifiedAlbumArtistKeys(previous);
+            if (artists.length && previousArtists.length) continue;
+            if (match) return "";
+            match = order[i];
+        }
+        return match;
+    }
+
+    function unifiedCandidateCompare(a, b) {
+        if (a.qualityTier !== b.qualityTier) return a.qualityTier - b.qualityTier;
+        if (a.local !== b.local) return a.local ? -1 : 1;
+        if (a.local && b.local) {
+            const linkedA = (a.linkedSources || []).length;
+            const linkedB = (b.linkedSources || []).length;
+            if (linkedA !== linkedB) return linkedB - linkedA;
+        }
+        if (a.order !== b.order) return a.order - b.order;
+        const titleA = normalizeSearchText(a.media?.title || a.media?.name);
+        const titleB = normalizeSearchText(b.media?.title || b.media?.name);
+        return titleA.localeCompare(titleB, "es", { sensitivity: "base" });
+    }
+
+    function unifiedSearchCandidateCompare(a, b) {
+        if (a.qualityTier !== b.qualityTier) return a.qualityTier - b.qualityTier;
+        if (a.local !== b.local) return a.local ? -1 : 1;
+        if (!a.local && a.providerId !== b.providerId) {
+            const sourceOrderA = a.order < 10000 ? 0 : Math.floor(a.order / 10000);
+            const sourceOrderB = b.order < 10000 ? 0 : Math.floor(b.order / 10000);
+            if (sourceOrderA !== sourceOrderB) return sourceOrderA - sourceOrderB;
+        }
+        if (a.order !== b.order) return a.order - b.order;
+        const titleA = normalizeSearchText(a.media?.title || a.media?.name);
+        const titleB = normalizeSearchText(b.media?.title || b.media?.name);
+        return titleA.localeCompare(titleB, "es", { sensitivity: "base" });
+    }
+
+    function unifiedCatalogRows(kind, providerFilter) {
+        const rows = [];
+        if (!catalogQuery || catalogQuery !== trimmedQuery) return rows;
+        const sources = searchSources || [];
+        for (let s = 0; s < sources.length; ++s) {
+            const source = sources[s];
+            if (providerFilter && source.id !== providerFilter) continue;
+            const record = catalogSearchRecords["@" + source.id];
+            if (!record) continue;
+            const items = Array.from(record.items || []);
+            const limit = Math.max(1, Number(record.limit) || 8);
+            let matched = 0;
+            for (let i = 0; i < items.length; ++i) {
+                const media = items[i];
+                if (!media || media.kind !== kind) continue;
+                rows.push({ source: source, media: media, order: s * 10000 + i });
+                if (++matched >= limit) break;
+            }
+        }
+        return rows;
+    }
+
+    function unifiedSearchResults(kind, providerFilter) {
+        if (["track", "album", "artist", "playlist"].indexOf(kind) < 0) return [];
+        const best = {};
+
+        const storeCandidate = function (candidate) {
+            const key = unifiedCandidateKey(candidate);
+            if (!key) return "";
+            const slot = candidate.local
+                ? "l:" + key
+                : "r:" + candidate.providerId + ":" + key;
+            const previous = best[slot];
+            if (!previous || unifiedSearchCandidateCompare(candidate, previous) < 0)
+                best[slot] = candidate;
+            return slot;
+        };
+
+        if (kind !== "playlist") {
+            const localList = kind === "track" ? searchTrackResults
+                : kind === "album" ? searchAlbumResults : searchArtistResults;
+            const localLimit = Math.min((localList || []).length, 12);
+            for (let i = 0; i < localLimit; ++i) {
+                const item = localList[i];
+                if (!item) continue;
+                const candidate = unifiedLocalCandidate(kind, item, i, []);
+                storeCandidate(candidate);
+            }
+        }
+
+        const remoteRows = unifiedCatalogRows(kind, providerFilter || "");
+        for (let i = 0; i < remoteRows.length; ++i) {
+            const row = remoteRows[i];
+            const remote = unifiedRemoteCandidate(kind, row.source, row.media, row.order);
+            if (kind === "track") {
+                const local = localMatchForRemote(row.media);
+                if (local) {
+                    const localTier = unifiedCandidateTier("track", null, local, true);
+                    remote.localMatch = local;
+                    remote.preferLocalMatch = localTier <= remote.qualityTier;
+                    remote.badge = remote.preferLocalMatch
+                        ? qsTr("En tu biblioteca")
+                        : [remote.qualityLabel, qsTr("En tu biblioteca")]
+                            .filter(Boolean).join(" · ");
+                }
+            }
+            storeCandidate(remote);
+        }
+
+        const merged = [];
+        for (const key in best) merged.push(best[key]);
+        merged.sort(unifiedSearchCandidateCompare);
+        return merged.slice(0, 36);
+    }
+
+    readonly property var librarySources: {
+        const seen = {};
+        const out = [];
+        const input = (homeSources || []).concat(searchSources || []);
+        for (let i = 0; i < input.length; ++i) {
+            const source = input[i];
+            if (!source?.id || seen[source.id]) continue;
+            seen[source.id] = true;
+            out.push(source);
+        }
+        return out;
+    }
+
+    function unifiedLibraryProviders() {
+        const localLossless = (tracks || []).some(unifiedTrackIsLossless);
+        const remote = (librarySources || []).map(source => ({
+            id: source.id, name: source.name || source.id,
+            lossless: unifiedSourceIsLossless(source)
+        }));
+        const local = { id: "local", name: qsTr("Local"), lossless: localLossless };
+        return (tracks || []).length > 0 || remote.length === 0
+            ? [local].concat(remote) : remote;
+    }
+
+    function unifiedMergeLinked(first, second) {
+        const out = [];
+        const input = (first || []).concat(second || []);
+        for (let i = 0; i < input.length; ++i) {
+            const source = input[i];
+            if (!source?.id || out.some(entry => entry.id === source.id)) continue;
+            out.push(source);
+        }
+        return out;
+    }
+
+    function unifiedLibraryCandidateMeta(candidate) {
+        if (!candidate) return "";
+        if (candidate.local) {
+            const names = (candidate.linkedSources || [])
+                .map(source => source.name || source.id).filter(Boolean);
+            const provider = names.length ? qsTr("Local · %1").arg(names.join(", ")) : qsTr("Local");
+            const quality = candidate.qualityLabel && candidate.qualityLabel !== qsTr("Local")
+                ? candidate.qualityLabel : "";
+            return [provider, quality].filter(Boolean).join(" · ");
+        }
+        const provider = candidate.source?.name || candidate.providerId || "";
+        return [provider, candidate.qualityLabel || ""].filter(Boolean).join(" · ");
+    }
+
+    function unifiedArtworkFallback(media, artworkUrl) {
+        if (!media || media.artworkId || media.artworkUrl || !artworkUrl) return media;
+        return Object.assign({}, media, { artworkUrl: artworkUrl });
+    }
+
+    function unifiedLibraryTrackView(candidate) {
+        if (!candidate) return null;
+        const meta = unifiedLibraryCandidateMeta(candidate);
+        if (candidate.local) {
+            return Object.assign({}, candidate.media, {
+                _unifiedLocal: true, _providerId: "local", _metaLabel: meta,
+                _qualityTier: candidate.qualityTier,
+                _qualityLabel: candidate.qualityLabel,
+                lossless: unifiedTrackIsLossless(candidate.media),
+                artworkUrl: candidate.media.artworkUrl || "",
+                _linkedSources: candidate.linkedSources || []
+            });
+        }
+        const media = candidate.media || {};
+        const source = candidate.source || {};
+        const remoteId = String(media.remoteId || "");
+        const artists = Array.from(media.artists || []);
+        const title = String(media.title || media.name || remoteId);
+        return {
+            id: 0, remoteId: remoteId,
+            path: "plugin://" + source.id + "/" + remoteId,
+            fileName: title, title: title, artists: artists,
+            albumTitle: String(media.album || ""), album: String(media.album || ""),
+            albumArtists: artists, albumKey: "",
+            durationMs: Math.max(0, Math.round(Number(media.durationMs) || 0)),
+            artworkId: null, artworkUrl: String(media.artworkUrl || ""),
+            mimeType: String(media.mimeType || ""),
+            bitrate: Math.max(0, Math.round(Number(media.bitrate || media.bitRate || 0))),
+            lossless: media.lossless === true,
+            love: 0, rating: 0, playCount: 0, year: 0, dateAdded: 0, genres: [],
+            _unifiedRemote: true, _pluginId: source.id, _remote: media,
+            _providerId: source.id, _providerLabel: source.name || source.id,
+            _metaLabel: meta, _qualityTier: candidate.qualityTier,
+            _qualityLabel: candidate.qualityLabel,
+            _localMatch: candidate.localMatch || null,
+            _matchedLocalId: candidate.matchedLocalId || null,
+            _linkedSources: candidate.linkedSources || [source]
+        };
+    }
+
+    function unifiedLibraryTracks(providerFilter) {
+        const filter = String(providerFilter || "");
+        const best = {};
+        const order = [];
+        const localSlots = {};
+        const remoteSlots = {};
+        let remoteSeq = 0;
+        const add = function (slot, candidate) {
+            if (!best[slot]) order.push(slot);
+            best[slot] = candidate;
+            return slot;
+        };
+
+        if (!filter || filter === "local") {
+            const localTracks = tracks || [];
+            for (let i = 0; i < localTracks.length; ++i) {
+                const item = localTracks[i];
+                if (!item) continue;
+                const slot = "local:" + (item.id ?? i) + ":" + (item.path || i);
+                add(slot, unifiedLocalCandidate("track", item, i, []));
+                if (item.id !== undefined && item.id !== null && item.id > 0
+                        && !localSlots[String(item.id)])
+                    localSlots[String(item.id)] = slot;
+            }
+        }
+
+        if (filter !== "local") {
+            const sources = librarySources || [];
+            for (let s = 0; s < sources.length; ++s) {
+                const source = sources[s];
+                if (!source?.id || (filter && source.id !== filter)) continue;
+                const mediaList = [];
+                const seen = {};
+                const imported = remoteTracks || [];
+                for (let i = 0; i < imported.length; ++i) {
+                    const row = imported[i];
+                    if (!row || row.pluginId !== source.id || !row.remoteId
+                            || seen["id:" + row.remoteId]) continue;
+                    seen["id:" + row.remoteId] = true;
+                    mediaList.push({
+                        kind: "track", remoteId: row.remoteId,
+                        title: row.title || row.remoteId,
+                        artists: Array.from(row.artists || []), album: row.album || "",
+                        durationMs: Number(row.durationMs || 0),
+                        artworkUrl: row.artworkUrl || "",
+                        mimeType: row.mimeType || "",
+                        bitrate: Number(row.bitrate || row.bitRate || 0),
+                        lossless: row.lossless === true
+                    });
+                }
+                const feed = typeof pluginHomeFor === "function"
+                    ? pluginHomeFor(source.id)?.feed : null;
+                const shelves = Array.from(feed?.shelves || []);
+                for (let sh = 0; sh < shelves.length; ++sh) {
+                    const items = Array.from(shelves[sh]?.items || []);
+                    for (let i = 0; i < items.length; ++i) {
+                        const media = items[i];
+                        if (!media || (media.kind || "track") !== "track" || !media.remoteId)
+                            continue;
+                        const existing = mediaList.findIndex(row => row.remoteId === media.remoteId);
+                        if (existing >= 0) {
+                            const merged = Object.assign({}, mediaList[existing]);
+                            for (const key of ["title", "album", "artworkUrl", "mimeType"]) {
+                                if (media[key]) merged[key] = media[key];
+                            }
+                            if (media.artists?.length) merged.artists = Array.from(media.artists);
+                            if (Number(media.durationMs) > 0) merged.durationMs = Number(media.durationMs);
+                            if (Number(media.bitrate || media.bitRate) > 0)
+                                merged.bitrate = Number(media.bitrate || media.bitRate);
+                            if (media.lossless === true) merged.lossless = true;
+                            mediaList[existing] = merged;
+                            continue;
+                        }
+                        mediaList.push(Object.assign({ kind: "track" }, media));
+                    }
+                }
+                for (let i = 0; i < mediaList.length; ++i) {
+                    const media = mediaList[i];
+                    const orderIndex = s * 10000 + i;
+                    const candidate = unifiedRemoteCandidate("track", source, media, orderIndex);
+                    const local = localMatchForRemote(media);
+                    if (local) {
+                        let slot = localSlots[String(local.id)];
+                        if (!slot && filter && filter !== "local") {
+                            slot = "matched-local:" + source.id + ":" + local.id;
+                            add(slot, unifiedLocalCandidate("track", local, orderIndex, []));
+                            localSlots[String(local.id)] = slot;
+                        }
+                        const base = slot ? best[slot] : null;
+                        if (base && slot) {
+                            const compare = unifiedCandidateCompare(candidate, base);
+                            if (compare < 0) {
+                                const linked = unifiedMergeLinked(
+                                    base.linkedSources || (base.source ? [base.source] : []), [source]);
+                                best[slot] = Object.assign({}, candidate, {
+                                    media: unifiedArtworkFallback(candidate.media,
+                                        base.media?.artworkUrl),
+                                    matchedLocalId: base.matchedLocalId || local.id,
+                                    localMatch: base.localMatch || local,
+                                    linkedSources: linked
+                                });
+                                remoteSlots[unifiedCandidateKey(candidate)] = slot;
+                            } else if (base.local) {
+                                const linked = unifiedMergeLinked(base.linkedSources, [source]);
+                                best[slot] = unifiedLocalCandidate("track",
+                                    unifiedArtworkFallback(base.media, candidate.media?.artworkUrl),
+                                    base.order, linked);
+                            } else {
+                                best[slot] = Object.assign({}, base, {
+                                    media: unifiedArtworkFallback(base.media,
+                                        candidate.media?.artworkUrl),
+                                    linkedSources: unifiedMergeLinked(
+                                        base.linkedSources || (base.source ? [base.source] : []),
+                                        [source])
+                                });
+                            }
+                            continue;
+                        }
+                    }
+                    const key = unifiedCandidateKey(candidate);
+                    if (!key) continue;
+                    const existingSlot = remoteSlots[key];
+                    if (existingSlot) {
+                        const previous = best[existingSlot];
+                        if (unifiedCandidateCompare(candidate, previous) < 0) {
+                            best[existingSlot] = Object.assign({}, candidate, {
+                                media: unifiedArtworkFallback(candidate.media,
+                                    previous.media?.artworkUrl),
+                                linkedSources: unifiedMergeLinked(
+                                    previous.linkedSources
+                                        || (previous.source ? [previous.source] : []),
+                                    candidate.linkedSources
+                                        || (candidate.source ? [candidate.source] : []))
+                            });
+                        } else {
+                            best[existingSlot] = Object.assign({}, previous, {
+                                media: unifiedArtworkFallback(previous.media,
+                                    candidate.media?.artworkUrl),
+                                linkedSources: unifiedMergeLinked(
+                                    previous.linkedSources
+                                        || (previous.source ? [previous.source] : []),
+                                    candidate.linkedSources
+                                        || (candidate.source ? [candidate.source] : []))
+                            });
+                        }
+                    } else {
+                        const slot = "remote:" + (remoteSeq++);
+                        remoteSlots[key] = slot;
+                        add(slot, candidate);
+                    }
+                }
+            }
+        }
+
+        const merged = [];
+        for (let i = 0; i < order.length; ++i) {
+            if (best[order[i]]) merged.push(best[order[i]]);
+        }
+        merged.sort(unifiedCandidateCompare);
+        return merged.map(unifiedLibraryTrackView);
+    }
+
+    function unifiedLibraryCollectionView(kind, candidate) {
+        if (!candidate) return null;
+        const meta = unifiedLibraryCandidateMeta(candidate);
+        if (kind === "album") {
+            const media = candidate.media || {};
+            const remoteSource = candidate.local
+                ? (candidate.remoteSource || candidate.source || null)
+                : (candidate.source || null);
+            const remoteId = String(candidate.remoteId || media.remoteId || "");
+            return {
+                kind: kind, local: candidate.local === true,
+                albumKey: candidate.local ? (media.albumKey || "") : "",
+                remoteId: remoteId,
+                title: String(media.title || ""), artists: Array.from(media.artists || []),
+                albumArtists: Array.from(media.albumArtists || []),
+                year: Number(media.year || 0), artworkUrl: String(media.artworkUrl || ""),
+                artworkId: media.artworkId || null,
+                dateAdded: Number(media.dateAdded || 0),
+                durationMs: Number(media.durationMs || 0),
+                source: remoteSource,
+                remoteSource: remoteSource,
+                linkedRemoteId: remoteId,
+                localMatch: candidate.localMatch || null,
+                _providerId: candidate.local ? "local" : candidate.providerId,
+                _providerLabel: candidate.providerLabel || "Local",
+                _qualityLabel: candidate.qualityLabel || "",
+                _metaLabel: meta, _qualityTier: candidate.qualityTier
+            };
+        }
+        if (kind === "artist") {
+            const media = candidate.media || {};
+            return {
+                kind: kind, local: candidate.local === true,
+                remoteId: candidate.local ? "" : String(media.remoteId || ""),
+                name: String(media.name || media.title || ""),
+                subscriberCount: Number(media.subscriberCount || 0),
+                trackCount: Number(media.trackCount || 0),
+                albumCount: Number(media.albumCount || 0),
+                artworkUrl: String(media.artworkUrl || ""),
+                artworkId: media.artworkId || null, source: candidate.source || null,
+                localMatch: candidate.localMatch || null,
+                _providerId: candidate.local ? "local" : candidate.providerId,
+                _providerLabel: candidate.providerLabel || "Local",
+                _qualityLabel: candidate.qualityLabel || "",
+                _metaLabel: meta, _qualityTier: candidate.qualityTier
+            };
+        }
+        const media = candidate.media || {};
+        return {
+            kind: "playlist", local: candidate.local === true,
+            id: candidate.local ? (media.id ?? media.path ?? "") : "",
+            path: candidate.local ? (media.path || "") : "",
+            remoteId: candidate.local ? "" : String(media.remoteId || ""),
+            name: String(media.name || media.title || ""),
+            title: String(media.title || media.name || ""),
+            trackCount: Number(media.trackCount || 0),
+            artworkUrl: String(media.artworkUrl || ""),
+            artworkId: media.artworkId || null, source: candidate.source || null,
+            localMatch: candidate.localMatch || null,
+            _providerId: candidate.local ? "local" : candidate.providerId,
+            _providerLabel: candidate.providerLabel || "Local",
+            _qualityLabel: candidate.qualityLabel || "",
+            _metaLabel: meta, _qualityTier: candidate.qualityTier
+        };
+    }
+
+    function unifiedLibraryCollections(kind, providerFilter) {
+        if (["album", "artist", "playlist"].indexOf(kind) < 0) return [];
+        const filter = String(providerFilter || "");
+        const best = {};
+        const order = [];
+        let seq = 0;
+        const store = function (candidate) {
+            let key = unifiedCandidateKey(candidate);
+            if (!key) return;
+            if (!best[key]) {
+                const mergeKey = unifiedAlbumLooseMergeKey(candidate, best, order);
+                if (mergeKey) key = mergeKey;
+            }
+            if (!best[key]) order.push(key);
+            const previous = best[key];
+            const linkedRemote = !candidate.local
+                ? { source: candidate.source || null,
+                    remoteId: String(candidate.media?.remoteId || "") }
+                : candidate.remoteSource && candidate.remoteId
+                    ? { source: candidate.remoteSource,
+                        remoteId: String(candidate.remoteId) }
+                    : previous && !previous.local
+                        ? { source: previous.source || null,
+                            remoteId: String(previous.media?.remoteId || "") }
+                        : previous?.remoteSource && previous.remoteId
+                            ? { source: previous.remoteSource,
+                                remoteId: String(previous.remoteId) }
+                            : null;
+            let next = null;
+            if (!previous) {
+                next = candidate;
+            } else if (unifiedCandidateCompare(candidate, previous) < 0) {
+                const linked = !candidate.local && !previous.local
+                    ? unifiedMergeLinked(
+                        previous.linkedSources || (previous.source ? [previous.source] : []),
+                        candidate.linkedSources || (candidate.source ? [candidate.source] : []))
+                    : previous.local && !candidate.local
+                        ? previous.linkedSources || [] : candidate.linkedSources || [];
+                next = Object.assign({}, candidate, {
+                    media: unifiedArtworkFallback(candidate.media,
+                        previous.media?.artworkUrl),
+                    localMatch: previous.local ? previous.media
+                        : (previous.localMatch || candidate.localMatch || null),
+                    linkedSources: linked
+                });
+            } else if (previous.local && !candidate.local) {
+                const linked = unifiedMergeLinked(previous.linkedSources, [candidate.source]);
+                next = unifiedLocalCandidate(kind,
+                    unifiedArtworkFallback(previous.media, candidate.media?.artworkUrl),
+                    previous.order, linked);
+            } else if (!previous.local && !candidate.local) {
+                const linked = unifiedMergeLinked(
+                    previous.linkedSources || (previous.source ? [previous.source] : []),
+                    candidate.linkedSources || (candidate.source ? [candidate.source] : []));
+                next = Object.assign({}, previous, {
+                    media: unifiedArtworkFallback(previous.media,
+                        candidate.media?.artworkUrl),
+                    linkedSources: linked
+                });
+            } else {
+                next = previous;
+            }
+            if (next.local && linkedRemote?.source?.id && linkedRemote.remoteId) {
+                next = Object.assign({}, next, {
+                    remoteId: linkedRemote.remoteId,
+                    remoteSource: linkedRemote.source
+                });
+            }
+            best[key] = next;
+        };
+        const list = kind === "album" ? (albums || [])
+            : kind === "artist" ? (artists || []) : (customPlaylists || []);
+        for (let i = 0; i < list.length; ++i) {
+            const item = list[i];
+            if (!item) continue;
+            let media = item;
+            if (kind === "playlist") {
+                media = Object.assign({}, item, {
+                    kind: "playlist",
+                    title: item.name || item.title || "",
+                    name: item.name || item.title || ""
+                });
+            }
+            store(unifiedLocalCandidate(kind, media, i, []));
+        }
+        if (filter !== "local") {
+            const sources = librarySources || [];
+            for (let s = 0; s < sources.length; ++s) {
+                const source = sources[s];
+                if (!source?.id || (filter && source.id !== filter)) continue;
+                const feed = typeof pluginHomeFor === "function"
+                    ? pluginHomeFor(source.id)?.feed : null;
+                const shelves = Array.from(feed?.shelves || []);
+                let index = 0;
+                for (let sh = 0; sh < shelves.length; ++sh) {
+                    const items = Array.from(shelves[sh]?.items || []);
+                    for (let i = 0; i < items.length; ++i) {
+                        const media = items[i];
+                        if (!media || media.kind !== kind) continue;
+                        store(unifiedRemoteCandidate(kind, source, media,
+                            s * 10000 + (index++)));
+                    }
+                }
+            }
+        }
+        const result = order.map(key => unifiedLibraryCollectionView(kind, best[key]))
+            .filter(item => item && (item.title || item.name));
+        if (filter && filter !== "local") {
+            return result.filter(item => item.local
+                ? (item.source?.id === filter || item.remoteSource?.id === filter)
+                : item.source?.id === filter);
+        }
+        return result;
     }
 
     function runCommand(id) {
@@ -2985,7 +5409,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             if (currentTrack) {
                 resume();
             } else if (tracks.length > 0) {
-                playTracksList(recentTracks.length > 0 ? recentTracks : sortedTracks, 0);
+                playTracksList(recentTracks.length > 0 ? recentTracks : sortedTracksForPlayback(), 0);
             } else {
                 showToast("La biblioteca está vacía.");
             }
@@ -3216,6 +5640,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             return "";
         }
         const text = String(path);
+        if (!internetEnabled && /^https?:/i.test(text)) return "";
         if (text.startsWith("http://") || text.startsWith("https://") || text.startsWith("file:")
                 || text.startsWith("qrc:") || text.startsWith("data:")) {
             return text;

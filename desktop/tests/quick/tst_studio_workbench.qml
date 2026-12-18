@@ -1,0 +1,62 @@
+import QtQuick
+import QtTest
+import Ciacco.Desktop
+
+FolderCase {
+    name: "StudioWorkbenchContinuity"
+
+    QtObject {
+        id: fake
+        property var settings: ({ saveLyricsToLrc: false })
+        property var currentTrack: ({ id: 10, title: "Prueba" })
+        property int lyricsTrackId: 10
+        property int lyricsRevision: 1
+        property bool studioOpen: false
+        property bool playing: false
+        property bool typing: false
+        property int positionMs: 1000
+        property int durationMs: 6500
+        property bool lyricsLoading: false
+        property bool lyricsAligning: false
+        property string lyricsError: ""
+        property string lyricsAlignmentState: "idle"
+        property string lyricsAlignmentStatus: ""
+        property var stagedLyricVersion: null
+        property var lyricsData: ({ hasWordTiming: true, lines: [
+            { text: "Sol mar", timeMs: 1000, words: [
+                { text: "Sol", timeMs: 1000 }, { text: "mar", timeMs: 1010 }
+            ] }, { text: "Final", timeMs: 2500, words: [] }
+        ] })
+        readonly property var lyricLines: lyricsData.lines
+        function formatTime(ms) { return "0:06" }
+        function seekTo(ms) { positionMs = ms }
+        function saveLyrics(lrc, sidecar) { return false }
+    }
+    Component { id: editor; LyricsStudio { store: fake; anchors.fill: parent } }
+
+    function test_close_markers_are_keyboard_selectable() {
+        win.requestActivate()
+        tryCompare(win, "active", true)
+        const panel = createTemporaryObject(editor, win.contentItem, {z: 500})
+        verify(panel)
+        fake.studioOpen = true
+        tryCompare(panel, "selectedTime", 1000)
+        panel.advanced = true
+        const first = findChild(panel, "studioMarker0")
+        const second = findChild(panel, "studioMarker1")
+        verify(first && second)
+        first.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(first, "activeFocus", true)
+        compare(panel.selectedWord, 0)
+        second.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(second, "activeFocus", true)
+        compare(panel.selectedWord, 1)
+        compare(panel.selectedTime, 1010)
+        compare(second.Accessible.role, Accessible.Slider)
+        verify(second.Accessible.name.length > 0)
+        keyClick(Qt.Key_Right)
+        compare(panel.selectedTime, 1030) // Markers keep the minimum 30 ms gap.
+        compare(panel.words[0].timeMs, 1000)
+        fake.studioOpen = false
+    }
+}

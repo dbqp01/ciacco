@@ -19,7 +19,6 @@
 #include <QUrl>
 
 #include <optional>
-#include <thread>
 
 #include "desktop-ffi/src/lib.rs.h"
 #include "rust/cxx.h"
@@ -222,6 +221,20 @@ void CoreBridge::applyPlayerSnapshot(const QVariantMap &snapshot)
 
 // Read the audio callback's latest envelope without building and parsing a
 // JSON snapshot once per animation frame.
+bool CoreBridge::jamLabAvailable() const
+{
+    return m_ready && m_jamLabRequested && jam_available(**m_core->core);
+}
+
+QVariantMap CoreBridge::jamHost(const QString &action, const QVariantMap &payload)
+{
+    if (!jamLabAvailable())
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), tr("Sala local desactivada")}};
+    const auto actionBytes = action.toUtf8();
+    const auto body = QJsonDocument::fromVariant(payload).toJson(QJsonDocument::Compact);
+    return parseMap(rustString(jam_host_json(**m_core->core, rustStr(actionBytes), rustStr(body))));
+}
+
 QVariantMap CoreBridge::sampleVisualMeters(qint64 expectedTrackId) const
 {
     if (!m_ready || expectedTrackId < 0) {
@@ -310,10 +323,16 @@ void CoreBridge::pollFast()
         }
     }
 
-    // Audio and player events can carry historical or partial snapshots.
-    // Draw only the authoritative state after draining these notifications.
-    refreshPlayer();
-    refreshProgress();
+    // Draw the latest authoritative snapshot after notifications. Between
+    // notifications a stopped player does not need ten JSON round trips per
+    // second; keep a one-second reconciliation for sleep timers and recovery.
+    // Active transport stays at 100 ms for the lyric and seek clocks.
+    const bool advancing = m_player.value(QStringLiteral("playing")).toBool()
+                           && !m_player.value(QStringLiteral("paused")).toBool();
+    if (playbackChanged || advancing || m_tick % 10 == 0) {
+        refreshPlayer();
+        refreshProgress();
+    }
     if (playbackChanged) {
         refreshQueue();
         updateDiscord(m_player.value(QStringLiteral("playing")).toBool()
@@ -336,6 +355,9 @@ void CoreBridge::pollFast()
     }
     if (m_tick % 20 == 0) {
         refreshSyncStatus();
+    }
+    if (m_tick % 20 == 0 && !m_plugins.isEmpty()) {
+        refreshPlugins();
     }
     if (m_tick % 150 == 0
         && m_player.value(QStringLiteral("playing")).toBool()
@@ -402,6 +424,13 @@ void CoreBridge::handleResponse(qint64 requestId,
     } else if (kind == QStringLiteral("moodInstall")) {
         refreshJobs();
         emit moodInstallFinished(data.toObject().value(QStringLiteral("analysisJobId")).toString(), error);
+    } else if (kind == QStringLiteral("checkUpdates") && pending.kind == kind) {
+        if (!error.isEmpty())
+            emit updateFailed(error);
+        else
+            emit updateReady(data.toObject().toVariantMap());
+    } else if (kind == QStringLiteral("compareLyrics") && pending.kind == kind) {
+        emit lyricComparisonReady(requestId, data.toArray().toVariantList(), error);
     } else if (kind == QStringLiteral("localAlignPrepare")) {
         if (error.isEmpty()) {
             const QVariantMap next = data.toObject().toVariantMap();
@@ -445,11 +474,32 @@ void CoreBridge::handleResponse(qint64 requestId,
             emit marketplacePluginsChanged();
         }
     } else if (kind == QStringLiteral("plugin_install")) {
+        refreshPlugins();
         if (!error.isEmpty()) {
             emit pluginInstallFailed(error);
         } else {
-            refreshPlugins();
             emit pluginInstalled(data.toObject().toVariantMap());
+        }
+    } else if (kind == QStringLiteral("plugin_connect")) {
+        refreshPlugins();
+        if (!error.isEmpty()) {
+            emit pluginConnectionFailed(pending.subject, error);
+        } else {
+            emit pluginConnected(pending.subject, data.toObject().toVariantMap());
+        }
+    } else if (kind == QStringLiteral("plugin_disconnect")) {
+        refreshPlugins();
+        if (!error.isEmpty()) {
+            emit pluginConnectionFailed(pending.subject, error);
+        } else {
+            emit pluginDisconnected(pending.subject, data.toObject().toVariantMap());
+        }
+    } else if (kind == QStringLiteral("plugin_config")) {
+        refreshPlugins();
+        if (!error.isEmpty()) {
+            emit pluginConfigFailed(pending.subject, error);
+        } else {
+            emit pluginConfigSaved(pending.subject, data.toObject().toVariantMap());
         }
     } else if (kind == QStringLiteral("plugin_search")) {
         if (pending.kind == QStringLiteral("plugin_catalog_search")) {
@@ -473,6 +523,16 @@ void CoreBridge::handleResponse(qint64 requestId,
         } else {
             emit pluginHealthReady(pending.subject,
                                    data.toObject().value(QStringLiteral("status")).toString());
+        }
+    } else if (kind == QStringLiteral("plugin_auth_status")
+               || kind == QStringLiteral("plugin_auth_start")
+               || kind == QStringLiteral("plugin_auth_logout")) {
+        if (pending.kind != kind)
+            return;
+        if (!error.isEmpty()) {
+            emit pluginAuthFailed(requestId, pending.subject, error);
+        } else {
+            emit pluginAuthReady(requestId, pending.subject, data.toObject().toVariantMap());
         }
     } else if (kind == QStringLiteral("plugin_home")) {
         if (pending.kind != kind || m_pluginHomeRequests.value(pending.subject) != requestId)
@@ -509,10 +569,14 @@ void CoreBridge::handleResponse(qint64 requestId,
         if (pending.kind == kind && requestId == m_pluginPlayRequestId) {
             m_pluginPlayRequestId = 0;
             m_pluginNextSourceId.clear();
-            emit pluginPlayFinished(pending.subject, error, data.toObject().toVariantMap());
+            const QString playbackError = error.isEmpty() ? QString()
+                : tr("%1 · Vuelve a pulsar la pista para reintentar.").arg(error);
+            // The status and toast use the same message so only this retry can
+            // dismiss its own failure notification.
+            emit pluginPlayFinished(pending.subject, playbackError, data.toObject().toVariantMap());
             emit pluginPlayPendingChanged();
-            if (!error.isEmpty()) {
-                emit errorOccurred(error);
+            if (!playbackError.isEmpty()) {
+                emit errorOccurred(playbackError);
             } else {
                 refreshPlayer();
                 refreshQueue();
@@ -526,10 +590,28 @@ void CoreBridge::handleResponse(qint64 requestId,
             refreshJobs();
             emit pluginDownloadFinished(data.toObject().toVariantMap());
         }
-    } else if (kind == QStringLiteral("plugin_import_playlist") || kind == QStringLiteral("plugin_import_likes")) {
+    } else if (kind == QStringLiteral("plugin_album_download")) {
+        const QStringList parts = pending.subject.split(QChar(0x1f), Qt::KeepEmptyParts);
+        const QString pluginId = parts.value(0);
+        const QString remoteId = parts.value(1);
+        if (!error.isEmpty()) {
+            refreshLibrary();
+            refreshJobs();
+            emit pluginDownloadAlbumFailed(pluginId, remoteId, error);
+        } else {
+            refreshLibrary();
+            refreshJobs();
+            emit pluginDownloadAlbumFinished(pluginId, remoteId,
+                                             data.toObject().toVariantMap());
+        }
+    } else if (kind == QStringLiteral("plugin_import_playlist")
+               || kind == QStringLiteral("plugin_import_likes")
+               || kind == QStringLiteral("plugin_import_subscriptions")) {
         const QString importKind = kind == QStringLiteral("plugin_import_likes")
             ? QStringLiteral("likes")
-            : QStringLiteral("playlist");
+            : (kind == QStringLiteral("plugin_import_subscriptions")
+                   ? QStringLiteral("subscriptions")
+                   : QStringLiteral("playlist"));
         if (!error.isEmpty()) {
             emit pluginImportFailed(importKind, error);
         } else {
@@ -886,7 +968,8 @@ bool CoreBridge::playTracks(const QVariantList &trackIds, int startIndex)
         play_tracks_json(**m_core->core, rustStr(idsUtf8), size_t(startIndex < 0 ? 0 : startIndex)));
     QJsonValue data;
     QString error;
-    if (!applyEnvelope(raw, &data, &error, true)) {
+    if (!applyEnvelope(raw, &data, &error, false)) {
+        emit errorOccurred(tr("%1 · Reintenta o elige otra pista.").arg(error));
         return false;
     }
     applyPlayerSnapshot(data.toObject().toVariantMap());
@@ -962,7 +1045,8 @@ bool CoreBridge::playQueueIndex(int index)
     const QString raw = rustString(queue_play_index_json(**m_core->core, size_t(index)));
     QJsonValue data;
     QString error;
-    if (!applyEnvelope(raw, &data, &error, true)) {
+    if (!applyEnvelope(raw, &data, &error, false)) {
+        emit errorOccurred(tr("%1 · Reintenta o elige otra pista.").arg(error));
         return false;
     }
     applyQueuePayload(data);
@@ -1208,6 +1292,27 @@ QVariantMap CoreBridge::requestAlignment(qint64 trackId, const QString &optionsJ
     return { { QStringLiteral("requestId"), requestId } };
 }
 
+int CoreBridge::compareLyrics(qint64 trackId, const QString &expectedPath)
+{
+    if (!m_ready)
+        return -1;
+    const QByteArray path = expectedPath.toUtf8();
+    return trackAsyncRequest(rustString(compare_lyrics_request(**m_core->core, trackId, rustStr(path))),
+                             QStringLiteral("compareLyrics"));
+}
+
+bool CoreBridge::exportLyricsCopy(qint64 trackId, const QUrl &destination, const QString &lrc)
+{
+    if (!m_ready || !destination.isLocalFile())
+        return false;
+    const QByteArray path = destination.toLocalFile().toUtf8();
+    const QByteArray text = lrc.toUtf8();
+    const QString raw = rustString(export_lyrics_copy_json(**m_core->core, trackId,
+                                                           rustStr(path), rustStr(text)));
+    QString error;
+    return applyEnvelope(raw, nullptr, &error, true);
+}
+
 bool CoreBridge::saveLyrics(qint64 trackId, const QString &lrc, bool saveSidecar)
 {
     if (!m_ready) {
@@ -1224,6 +1329,108 @@ bool CoreBridge::saveLyrics(qint64 trackId, const QString &lrc, bool saveSidecar
     emit lyricsSaved(trackId, savedPath);
     refreshLibrary();
     return true;
+}
+
+QVariantMap CoreBridge::savedRemoteLyrics(const QString &path)
+{
+    if (!m_ready) {
+        return {};
+    }
+    const QByteArray pathUtf8 = path.toUtf8();
+    const QString raw =
+        rustString(saved_remote_lyrics_json(**m_core->core, rustStr(pathUtf8)));
+    QJsonValue data;
+    QString error;
+    if (!applyEnvelope(raw, &data, &error, true)) {
+        return {};
+    }
+    return data.toObject().toVariantMap();
+}
+
+QVariantMap CoreBridge::saveRemoteLyrics(const QString &path, const QString &lrc,
+                                         const QString &source)
+{
+    if (!m_ready) {
+        return {};
+    }
+    const QByteArray pathUtf8 = path.toUtf8();
+    const QByteArray lrcUtf8 = lrc.toUtf8();
+    const QByteArray sourceUtf8 = source.toUtf8();
+    const QString raw = rustString(save_remote_lyrics_json(
+        **m_core->core, rustStr(pathUtf8), rustStr(lrcUtf8), rustStr(sourceUtf8)));
+    QJsonValue data;
+    QString error;
+    if (!applyEnvelope(raw, &data, &error, true)) {
+        return {};
+    }
+    return data.toObject().toVariantMap();
+}
+
+QVariantMap CoreBridge::restoreRemoteLyrics(const QString &path)
+{
+    if (!m_ready) {
+        return {};
+    }
+    const QByteArray pathUtf8 = path.toUtf8();
+    const QString raw =
+        rustString(restore_remote_lyrics_json(**m_core->core, rustStr(pathUtf8)));
+    QJsonValue data;
+    QString error;
+    if (!applyEnvelope(raw, &data, &error, true)) {
+        return {};
+    }
+    return data.toObject().toVariantMap();
+}
+
+QVariantMap CoreBridge::applyLyricsVersion(qint64 trackId, const QString &expectedPath,
+                                           const QString &lrc, const QString &source)
+{
+    if (!m_ready) {
+        return {};
+    }
+    const QByteArray pathUtf8 = expectedPath.toUtf8();
+    const QByteArray lrcUtf8 = lrc.toUtf8();
+    const QByteArray sourceUtf8 = source.toUtf8();
+    const QString raw = rustString(apply_lyrics_version_json(
+        **m_core->core, trackId, rustStr(pathUtf8), rustStr(lrcUtf8), rustStr(sourceUtf8)));
+    QJsonValue data;
+    QString error;
+    if (!applyEnvelope(raw, &data, &error, true)) {
+        return {};
+    }
+    return data.toObject().toVariantMap();
+}
+
+QVariantMap CoreBridge::restoreLyricsVersion(qint64 trackId, const QString &expectedPath)
+{
+    if (!m_ready) {
+        return {};
+    }
+    const QByteArray pathUtf8 = expectedPath.toUtf8();
+    const QString raw = rustString(restore_lyrics_version_json(
+        **m_core->core, trackId, rustStr(pathUtf8)));
+    QJsonValue data;
+    QString error;
+    if (!applyEnvelope(raw, &data, &error, true)) {
+        return {};
+    }
+    return data.toObject().toVariantMap();
+}
+
+bool CoreBridge::lyricsPreviousAvailable(qint64 trackId, const QString &expectedPath)
+{
+    if (!m_ready) {
+        return false;
+    }
+    const QByteArray pathUtf8 = expectedPath.toUtf8();
+    const QString raw = rustString(lyrics_previous_available_json(
+        **m_core->core, trackId, rustStr(pathUtf8)));
+    QJsonValue data;
+    QString error;
+    if (!applyEnvelope(raw, &data, &error, true)) {
+        return false;
+    }
+    return data.toObject().value(QStringLiteral("available")).toBool();
 }
 
 int CoreBridge::requestArtistInfo(const QString &artist, int refreshDays)
@@ -1506,34 +1713,12 @@ QString CoreBridge::renderSyncQr(bool wan)
 void CoreBridge::checkForUpdates()
 {
     // Smoke runs must stay offline and isolated from live release services.
-    if (m_smokeMode) {
+    if (!m_ready || m_smokeMode) {
         return;
     }
-    const QString version = m_appVersion;
-    // The thread outlives the window during app shutdown; post through the
-    // application object and re-check the bridge so a closed window is never
-    // touched.
-    QCoreApplication *app = QCoreApplication::instance();
-    QPointer<CoreBridge> self(this);
-    if (!app) {
-        return;
-    }
-    std::thread([app, self, version]() {
-        const QByteArray versionUtf8 = version.toUtf8();
-        const QString raw = rustString(check_for_updates_shell_json(rustStr(versionUtf8)));
-        QMetaObject::invokeMethod(app, [self, raw]() {
-            if (!self) {
-                return;
-            }
-            QJsonValue data;
-            QString error;
-            if (!self->applyEnvelope(raw, &data, &error, true)) {
-                emit self->updateFailed(error);
-                return;
-            }
-            emit self->updateReady(data.toObject().toVariantMap());
-        }, Qt::QueuedConnection);
-    }).detach();
+    const QString raw = rustString(check_for_updates_request(**m_core->core));
+    if (trackAsyncRequest(raw, QStringLiteral("checkUpdates")) <= 0)
+        emit updateFailed(parseMap(raw).value(QStringLiteral("error")).toString());
 }
 
 void CoreBridge::updateDiscord(bool playing, qint64 positionMs)
@@ -1728,6 +1913,26 @@ int CoreBridge::installPlugin(const QString &url, const QString &sha256)
     return trackAsyncRequest(raw, QStringLiteral("plugin_install"), url);
 }
 
+int CoreBridge::connectPlugin(const QString &pluginId)
+{
+    if (!m_ready || pluginId.trimmed().isEmpty()) {
+        return -1;
+    }
+    const QByteArray idUtf8 = pluginId.toUtf8();
+    const QString raw = rustString(plugin_connect_request(**m_core->core, rustStr(idUtf8)));
+    return trackAsyncRequest(raw, QStringLiteral("plugin_connect"), pluginId);
+}
+
+int CoreBridge::disconnectPlugin(const QString &pluginId)
+{
+    if (!m_ready || pluginId.trimmed().isEmpty()) {
+        return -1;
+    }
+    const QByteArray idUtf8 = pluginId.toUtf8();
+    const QString raw = rustString(plugin_disconnect_request(**m_core->core, rustStr(idUtf8)));
+    return trackAsyncRequest(raw, QStringLiteral("plugin_disconnect"), pluginId);
+}
+
 bool CoreBridge::uninstallPlugin(const QString &pluginId)
 {
     if (!m_ready) {
@@ -1742,6 +1947,19 @@ bool CoreBridge::uninstallPlugin(const QString &pluginId)
     }
     refreshPlugins();
     return true;
+}
+
+int CoreBridge::setPluginConfigAsync(const QString &pluginId, bool enabled, const QVariantMap &config)
+{
+    if (!m_ready || pluginId.trimmed().isEmpty()) {
+        return -1;
+    }
+    const QByteArray idUtf8 = pluginId.toUtf8();
+    const QByteArray configUtf8 =
+        QJsonDocument(QJsonObject::fromVariantMap(config)).toJson(QJsonDocument::Compact);
+    const QString raw = rustString(plugin_set_config_request(
+        **m_core->core, rustStr(idUtf8), enabled, rustStr(configUtf8)));
+    return trackAsyncRequest(raw, QStringLiteral("plugin_config"), pluginId);
 }
 
 bool CoreBridge::setPluginConfig(const QString &pluginId, bool enabled, const QVariantMap &config)
@@ -1804,6 +2022,33 @@ int CoreBridge::checkPluginHealth(const QString &pluginId)
     if (request > 0)
         m_pluginHealthRequests.insert(pluginId, request);
     return request;
+}
+
+int CoreBridge::requestPluginAuthStatus(const QString &pluginId)
+{
+    if (!m_ready || pluginId.trimmed().isEmpty())
+        return -1;
+    const QByteArray idUtf8 = pluginId.toUtf8();
+    const QString raw = rustString(plugin_auth_status_request(**m_core->core, rustStr(idUtf8)));
+    return trackAsyncRequest(raw, QStringLiteral("plugin_auth_status"), pluginId);
+}
+
+int CoreBridge::beginPluginAuth(const QString &pluginId)
+{
+    if (!m_ready || pluginId.trimmed().isEmpty())
+        return -1;
+    const QByteArray idUtf8 = pluginId.toUtf8();
+    const QString raw = rustString(plugin_auth_start_request(**m_core->core, rustStr(idUtf8)));
+    return trackAsyncRequest(raw, QStringLiteral("plugin_auth_start"), pluginId);
+}
+
+int CoreBridge::logoutPluginAuth(const QString &pluginId)
+{
+    if (!m_ready || pluginId.trimmed().isEmpty())
+        return -1;
+    const QByteArray idUtf8 = pluginId.toUtf8();
+    const QString raw = rustString(plugin_auth_logout_request(**m_core->core, rustStr(idUtf8)));
+    return trackAsyncRequest(raw, QStringLiteral("plugin_auth_logout"), pluginId);
 }
 
 int CoreBridge::fetchPluginHome(const QString &pluginId)
@@ -1901,6 +2146,47 @@ bool CoreBridge::playPluginTracks(const QString &pluginId, const QVariantList &r
     return beginPluginPlay(raw, pluginId);
 }
 
+bool CoreBridge::playUnifiedTracks(const QVariantList &rows, int startIndex)
+{
+    if (!m_ready || startIndex < 0 || startIndex >= rows.size() || rows.size() > 4000)
+        return false;
+    const QByteArray payload =
+        QJsonDocument(QJsonArray::fromVariantList(rows)).toJson(QJsonDocument::Compact);
+    const QString raw = rustString(unified_play_queue_request(
+        **m_core->core, rustStr(payload), size_t(startIndex)));
+    return applyUnifiedPlaybackResult(raw, true);
+}
+
+bool CoreBridge::enqueueUnified(const QVariantList &rows)
+{
+    if (!m_ready || rows.isEmpty() || rows.size() > 4000)
+        return false;
+    const QByteArray payload =
+        QJsonDocument(QJsonArray::fromVariantList(rows)).toJson(QJsonDocument::Compact);
+    const QString raw = rustString(unified_enqueue_request(**m_core->core, rustStr(payload)));
+    return applyUnifiedPlaybackResult(raw, false);
+}
+
+bool CoreBridge::applyUnifiedPlaybackResult(const QString &raw, bool replaceTransport)
+{
+    QJsonValue data;
+    QString error;
+    if (!applyEnvelope(raw, &data, &error, true)) {
+        return false;
+    }
+    const QVariantMap map = data.toObject().toVariantMap();
+    if (map.contains(QStringLiteral("requestId"))) {
+        return beginPluginPlay(raw, map.value(QStringLiteral("pluginId")).toString());
+    }
+    if (replaceTransport && pluginPlayPending()) {
+        cancelPluginPlay();
+    }
+    applyPlayerSnapshot(map);
+    refreshQueue();
+    refreshProgress();
+    return true;
+}
+
 bool CoreBridge::playPluginQueueIndex(const QString &pluginId, int index, const QString &entryId)
 {
     if (!m_ready || index < 0 || entryId.isEmpty())
@@ -1973,6 +2259,21 @@ int CoreBridge::downloadPluginTrack(const QString &pluginId,
     return trackAsyncRequest(raw, QStringLiteral("plugin_download"), remoteId);
 }
 
+int CoreBridge::downloadPluginAlbum(const QString &pluginId, const QString &remoteId)
+{
+    if (!m_ready || pluginId.isEmpty() || remoteId.isEmpty()) {
+        return -1;
+    }
+    const QByteArray idUtf8 = pluginId.toUtf8();
+    const QByteArray remoteUtf8 = remoteId.toUtf8();
+    const QString raw = rustString(plugin_download_album_request(
+        **m_core->core,
+        rustStr(idUtf8),
+        rustStr(remoteUtf8)));
+    const QString subject = pluginId + QChar(0x1f) + remoteId;
+    return trackAsyncRequest(raw, QStringLiteral("plugin_album_download"), subject);
+}
+
 int CoreBridge::importPluginPlaylist(const QString &pluginId, const QString &remoteId)
 {
     if (!m_ready) {
@@ -1993,4 +2294,15 @@ int CoreBridge::importPluginLikes(const QString &pluginId)
     const QByteArray idUtf8 = pluginId.toUtf8();
     const QString raw = rustString(plugin_import_likes_request(**m_core->core, rustStr(idUtf8)));
     return trackAsyncRequest(raw, QStringLiteral("plugin_import_likes"), pluginId);
+}
+
+int CoreBridge::importPluginSubscriptions(const QString &pluginId)
+{
+    if (!m_ready) {
+        return -1;
+    }
+    const QByteArray idUtf8 = pluginId.toUtf8();
+    const QString raw =
+        rustString(plugin_import_subscriptions_request(**m_core->core, rustStr(idUtf8)));
+    return trackAsyncRequest(raw, QStringLiteral("plugin_import_subscriptions"), pluginId);
 }

@@ -36,7 +36,7 @@ cli/ (ciacco / mcp) ── HTTP loopback (agent.json) ────────�
 | `contracts.rs` | Contratos congelados entre capas: `CoreBootConfig`, `PlayerCommand`, `PlayerSnapshot`, `QueueItem`, `SettingsPatch`, `EventSink`, `AppPaths`, `CoreError/CoreResult` |
 | `lib.rs` | `CiaccoCore`: boot, lock de perfil, runtime Tokio perezoso, wiring de servicios, API, sync, plugins, shutdown |
 | `models.rs` | Modelos serde de dominio: `Track`, `TrackAnalysis`, `AppSettings` y DTOs de sync; los DTOs de plugins viven en `plugins/mod.rs` |
-| `audio/` | Decodificador Symphonia, `http_source` con Range para streams, resampler, EQ paramétrico de 32 bandas + 10 bandas, AutoEQ, compresor multibanda, loudness ISO 226, ReplayGain, soft limiter, gapless/crossfade, medidores |
+| `audio/` | Decodificador Symphonia y adaptador Opus con libopus incluido (sin FFmpeg para reproducir), `http_source` con Range para streams, resampler, EQ paramétrico de 32 bandas + 10 bandas, AutoEQ, compresor multibanda, loudness ISO 226, ReplayGain, soft limiter, gapless/crossfade, medidores |
 | `player/` | `Player` y cola: índice, shuffle/repeat, sleep timer, EOF, restauración de sesión, resolución de pistas `plugin://` |
 | `db/` | SQLite v5 (hoy `user_version = 6`), indexador incremental, playlists `.m3u8`, settings, tablas `PluginState` y `PluginTrackMap` |
 | `settings/` | `SettingsStore`: carga, parches por campo, eventos, valores por defecto |

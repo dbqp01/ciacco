@@ -153,6 +153,17 @@ FolderCase {
         app.clearArtistPrefetchFailures()
         app.prefetchArtistPhotos(["Bruma"])
         compare(api.requests.length, 5)
+        api.artistInfoReady("Cielo", {name: "Cielo", imagePath: "C:/cielo.jpg"})
+        api.artistInfoReady("Bruma", {name: "Bruma"})
+        compare(app.artistInfoFor("Bruma"), null)
+        compare(app.artistPrefetchActive, 0)
+        app.prefetchArtistPhotos(["Bruma"])
+        compare(api.requests.length, 5)
+        app.artistPrefetchFailed = {bruma: Date.now() - 1}
+        app.prefetchArtistPhotos(["Bruma"])
+        compare(api.requests.length, 6)
+        api.artistInfoReady("Bruma", {name: "Bruma", imagePath: "C:/bruma.jpg"})
+        compare(app.artistInfoFor("Bruma").imagePath, "C:/bruma.jpg")
     }
 
     Component {

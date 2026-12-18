@@ -98,6 +98,94 @@ fn image_file_names_are_stable_and_keyed_by_url() {
     assert!(image_file_name("https://cdn.example.com/a").ends_with(".jpg"));
 }
 
+#[test]
+fn cached_portraits_reject_paths_outside_profile_and_linked_children() {
+    let suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "ciacco-artist-confined-{}-{suffix}",
+        std::process::id()
+    ));
+    let profile = root.join("profile");
+    let outside = root.join("outside");
+    let cache = ArtistInfoCache::in_app_data_dir(&profile);
+    std::fs::create_dir_all(cache.image_dir()).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let valid = cache.image_dir().join("0123456789abcdef.jpg");
+    let external = outside.join("0123456789abcdef.jpg");
+    std::fs::write(&valid, b"local").unwrap();
+    std::fs::write(&external, b"external").unwrap();
+    let make = |path: &Path| ArtistInfo {
+        name: "Artist".into(),
+        image_path: path.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let now = current_unix_secs();
+    cache.insert("Artist", make(&valid), now);
+    assert_eq!(cache.offline("Artist").image_path, valid.to_string_lossy());
+    cache.insert("Artist", make(&external), now);
+    assert!(cache.get("Artist", now).unwrap().image_path.is_empty());
+    assert!(cache.offline("Artist").image_path.is_empty());
+
+    if valid.exists() {
+        std::fs::remove_file(&valid).unwrap();
+    }
+    #[cfg(unix)]
+    let linked_file = std::os::unix::fs::symlink(&external, &valid);
+    #[cfg(windows)]
+    let linked_file = std::os::windows::fs::symlink_file(&external, &valid);
+    if linked_file.is_ok() {
+        cache.insert("Artist", make(&valid), now);
+        assert!(cache.get("Artist", now).unwrap().image_path.is_empty());
+        assert!(cache.offline("Artist").image_path.is_empty());
+        std::fs::remove_file(&valid).unwrap();
+    } else {
+        eprintln!("File symlink case unavailable without OS permission");
+    }
+    std::fs::remove_dir(cache.image_dir()).unwrap();
+    #[cfg(unix)]
+    let linked_dir = std::os::unix::fs::symlink(&outside, cache.image_dir());
+    #[cfg(windows)]
+    let linked_dir = std::os::windows::fs::symlink_dir(&outside, cache.image_dir()).or_else(|e| {
+        // Junctions normally do not require the developer-mode privilege
+        // needed for symlink_dir. Pass paths via environment, not script text.
+        let status = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$ErrorActionPreference='Stop'; $null = New-Item -ItemType Junction -Path $env:CIACCO_TEST_LINK -Target $env:CIACCO_TEST_TARGET",
+            ])
+            .env("CIACCO_TEST_LINK", cache.image_dir())
+            .env("CIACCO_TEST_TARGET", &outside)
+            .status();
+        if status.is_ok_and(|result| result.success()) {
+            eprintln!("Directory junction fixture created");
+            Ok(())
+        } else {
+            Err(e)
+        }
+    });
+    if linked_dir.is_ok() {
+        cache.insert("Artist", make(&valid), now);
+        assert!(cache.get("Artist", now).unwrap().image_path.is_empty());
+        #[cfg(unix)]
+        std::fs::remove_file(cache.image_dir()).unwrap();
+        #[cfg(windows)]
+        std::fs::remove_dir(cache.image_dir()).unwrap();
+    } else {
+        eprintln!("Directory symlink case unavailable without OS permission");
+    }
+    std::fs::remove_file(&cache.inner.path).unwrap();
+    std::fs::remove_dir(profile.join("Cache")).unwrap();
+    std::fs::remove_dir(profile).unwrap();
+    std::fs::remove_file(external).unwrap();
+    std::fs::remove_dir(outside).unwrap();
+    std::fs::remove_dir(root).unwrap();
+}
+
 fn synthetic_jpeg(size: u32) -> Vec<u8> {
     let rgb = image::RgbImage::from_fn(size, size, |x, y| {
         image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])

@@ -12,10 +12,11 @@ use lofty::config::ParseOptions;
 use lofty::prelude::*;
 use lofty::probe::Probe;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
-use crate::db::Database;
+use crate::db::{Database, StoredLyrics};
 use crate::integrations::{json_body, IntegrationsResult, LRCLIB_BASE_URL};
-use crate::models::{LyricWord, LyricsLine, LyricsResult, LyricsSource, Track};
+use crate::models::{LyricWord, LyricsCandidate, LyricsLine, LyricsResult, LyricsSource, Track};
 
 /// Required `Lrclib-Client` header value.
 pub const LRCLIB_CLIENT_HEADER: &str = concat!(
@@ -191,6 +192,7 @@ pub fn parse_lrc(content: &str) -> Vec<LyricsLine> {
                                 .saturating_sub(offset_ms)
                                 .max(0) as u64
                         }),
+                        end_inferred: word.end_inferred,
                         text: word.text.clone(),
                         synthetic: false,
                     })
@@ -246,6 +248,7 @@ fn synthesize_word_timings(lines: &mut [LyricsLine]) {
                 LyricWord {
                     time_ms: t.min(start.saturating_add(span).saturating_sub(1)),
                     end_ms: None,
+                    end_inferred: true,
                     text: token,
                     synthetic: true,
                 }
@@ -320,6 +323,150 @@ pub fn lrc_has_word_timings(content: &str) -> bool {
     })
 }
 
+/// Stable, collision-free app-private key for lyrics that belong to a
+/// `plugin://` queue row rather than an indexed local file.
+pub fn remote_lyrics_key(track_path: &str) -> String {
+    let digest = Sha256::digest(track_path.as_bytes());
+    let mut key = String::with_capacity(7 + digest.len() * 2);
+    key.push_str("plugin:");
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut key, "{byte:02x}");
+    }
+    key
+}
+
+pub fn lyrics_result_from_content(lrc: &str, source: &str) -> Option<LyricsResult> {
+    let parsed_source = match source {
+        "lrclib" => LyricsSource::Lrclib,
+        "plugin" => LyricsSource::Plugin,
+        _ => LyricsSource::Lrc,
+    };
+    let lines = parse_lrc(lrc);
+    if lines.is_empty() {
+        let text = lrc.trim();
+        if text.is_empty() {
+            return None;
+        }
+        return Some(LyricsResult {
+            source: parsed_source,
+            text: text.to_string(),
+            is_synced: false,
+            lines: Vec::new(),
+            saved_lrc_path: None,
+            has_word_timing: false,
+            alignment_quality: None,
+            created_lyrics: source == "ciacco",
+            used_plan: None,
+        });
+    }
+    let text = lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(LyricsResult {
+        source: parsed_source,
+        text,
+        is_synced: true,
+        lines,
+        saved_lrc_path: None,
+        has_word_timing: lrc_has_word_timings(lrc),
+        alignment_quality: None,
+        created_lyrics: source == "ciacco",
+        used_plan: None,
+    })
+}
+
+fn stored_lyrics_result(stored: &StoredLyrics) -> Option<LyricsResult> {
+    lyrics_result_from_content(&stored.lrc, &stored.source)
+}
+
+pub fn load_remote_lyrics(db: &Database, track_path: &str) -> Option<LyricsResult> {
+    let stored = db
+        .get_app_lyrics(&remote_lyrics_key(track_path))
+        .ok()
+        .flatten()?;
+    stored_lyrics_result(&stored)
+}
+
+pub fn save_remote_lyrics(
+    db: &Database,
+    track_path: &str,
+    lrc: &str,
+    source: &str,
+) -> Result<LyricsResult, String> {
+    if !track_path.starts_with("plugin://") {
+        return Err("La pista remota no es válida".into());
+    }
+    if lrc.trim().is_empty() || lrc.len() as u64 > MAX_LRC_BYTES {
+        return Err("La letra necesita contenido y no puede superar 2 MiB".into());
+    }
+    let source = match source {
+        "lrclib" | "ciacco" | "manual" | "plugin" => source,
+        _ => "manual",
+    };
+    let key = remote_lyrics_key(track_path);
+    db.save_app_lyrics(&key, track_path, lrc, source)
+        .map_err(|error| error.to_string())?;
+    lyrics_result_from_content(lrc, source)
+        .ok_or_else(|| "La letra guardada está vacía".to_string())
+}
+
+pub fn delete_remote_lyrics(db: &Database, track_path: &str) -> Result<(), String> {
+    db.delete_app_lyrics(&remote_lyrics_key(track_path))
+        .map_err(|error| error.to_string())
+}
+
+fn format_lrc_time(ms: u64) -> String {
+    let centis = (ms + 5) / 10;
+    format!(
+        "{:02}:{:02}.{:02}",
+        centis / 6000,
+        (centis / 100) % 60,
+        centis % 100
+    )
+}
+
+/// Serialize aligned lyrics back to the interchange format so generated remote
+/// lyrics keep their line and word timing without needing a local sidecar.
+pub fn lyrics_result_to_lrc(result: &LyricsResult) -> Option<String> {
+    if result.lines.is_empty() {
+        let text = result.text.trim();
+        return (!text.is_empty()).then(|| text.to_string());
+    }
+    let mut output = String::new();
+    for line in &result.lines {
+        let text = line.text.trim();
+        if text.is_empty() && line.words.is_empty() {
+            continue;
+        }
+        output.push('[');
+        output.push_str(&format_lrc_time(line.time_ms));
+        output.push(']');
+        if line.words.is_empty() {
+            output.push_str(text);
+        } else {
+            for (index, word) in line.words.iter().enumerate() {
+                if index > 0 {
+                    output.push(' ');
+                }
+                output.push('<');
+                output.push_str(&format_lrc_time(word.time_ms));
+                output.push('>');
+                output.push_str(&word.text);
+                if let Some(end_ms) = word.end_ms {
+                    output.push('<');
+                    output.push_str(&format_lrc_time(end_ms));
+                    output.push('>');
+                }
+            }
+        }
+        output.push('\n');
+    }
+    (!output.trim().is_empty()).then_some(output)
+}
+
 fn parse_line_words(body: &str) -> (String, Vec<LyricWord>) {
     let body = body.trim();
     let Some((first_time, mut rest)) = leading_word_tag(body) else {
@@ -345,6 +492,7 @@ fn parse_line_words(body: &str) -> (String, Vec<LyricWord>) {
             words.push(LyricWord {
                 time_ms: pending,
                 end_ms: None,
+                end_inferred: false,
                 text: piece.to_string(),
                 synthetic: false,
             });
@@ -360,8 +508,9 @@ fn parse_line_words(body: &str) -> (String, Vec<LyricWord>) {
 
     for index in 0..words.len().saturating_sub(1) {
         let next_start = words[index + 1].time_ms;
-        if words[index].end_ms.is_none() {
+        if words[index].end_ms.is_none() && next_start > words[index].time_ms {
             words[index].end_ms = Some(next_start);
+            words[index].end_inferred = true;
         }
     }
 
@@ -668,6 +817,60 @@ fn unix_millis() -> u128 {
 
 fn write_lrc_atomic(path: &Path, contents: &str) -> bool {
     publish_lrc(path, contents, true)
+}
+
+/// Export a separate file; even an absent active sidecar may not be the target.
+/// The library, the active lyric, and any existing file are never changed.
+pub fn export_lrc_copy(track: &Track, destination: &Path, lrc: &str) -> Result<(), String> {
+    if !destination.is_absolute()
+        || !destination
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lrc"))
+    {
+        return Err("Elige una ruta absoluta con extensión .lrc.".into());
+    }
+    if lrc.len() as u64 > MAX_LRC_BYTES
+        || !parse_lrc(lrc)
+            .iter()
+            .any(|line| !line.text.trim().is_empty())
+    {
+        return Err("La copia necesita al menos una línea válida con marcas de tiempo.".into());
+    }
+    let normalize = |path: &Path| -> Option<PathBuf> {
+        Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
+    };
+    let destination = normalize(destination)
+        .ok_or_else(|| "No se encontró la carpeta de destino.".to_string())?;
+    if lrc_path_for_track(&track.path)
+        .as_deref()
+        .and_then(normalize)
+        .is_some_and(|sidecar| {
+            if cfg!(windows) {
+                sidecar.to_string_lossy().to_lowercase()
+                    == destination.to_string_lossy().to_lowercase()
+            } else {
+                sidecar == destination
+            }
+        })
+    {
+        return Err(
+            "Elige otro nombre: el destino corresponde a la letra activa de la pista.".into(),
+        );
+    }
+    let contents = sidecar_contents(
+        &track.title,
+        track
+            .artists
+            .first()
+            .map(String::as_str)
+            .unwrap_or_default(),
+        lrc,
+    );
+    if contents.len() as u64 > MAX_LRC_BYTES || !publish_lrc(&destination, &contents, false) {
+        return Err("No se pudo crear la copia. Elige un archivo nuevo en una carpeta con permiso de escritura.".into());
+    }
+    Ok(())
 }
 
 /// A web lookup may publish a new file, but never replace an editor's file
@@ -1163,27 +1366,119 @@ fn select_lrclib_hit(
     items: impl IntoIterator<Item = LrclibResponse>,
     identity: &LyricsIdentity<'_>,
 ) -> Option<LrclibResponse> {
-    use std::cmp::Reverse;
     items
         .into_iter()
-        .filter_map(|mut item| {
-            let (album_matches, duration_delta) = identity.evidence(&item)?;
-            timed::promote_lyricsfile(&mut item, identity.duration_ms);
-            let timing = item.timing(identity.duration_ms)?;
-            // Whole-second metadata can differ by a fraction of a second.
-            // Prefer precision only inside a matching edition and duration tier.
-            Some((
-                (
-                    album_matches,
-                    Reverse((duration_delta + 499) / 1000),
-                    timing,
-                    Reverse(duration_delta),
-                ),
-                item,
-            ))
-        })
+        .filter_map(|item| rank_lrclib_hit(item, identity))
         .max_by(|(rank, _), (other, _)| rank.cmp(other))
         .map(|(_, item)| item)
+}
+
+type LrclibRank = (
+    bool,
+    std::cmp::Reverse<u64>,
+    LyricsTiming,
+    std::cmp::Reverse<u64>,
+);
+
+fn rank_lrclib_hit(
+    mut item: LrclibResponse,
+    identity: &LyricsIdentity<'_>,
+) -> Option<(LrclibRank, LrclibResponse)> {
+    use std::cmp::Reverse;
+    let (album_matches, duration_delta) = identity.evidence(&item)?;
+    timed::promote_lyricsfile(&mut item, identity.duration_ms);
+    let timing = item.timing(identity.duration_ms)?;
+    // Prefer precision only inside a matching edition and duration tier.
+    Some((
+        (
+            album_matches,
+            Reverse((duration_delta + 499) / 1000),
+            timing,
+            Reverse(duration_delta),
+        ),
+        item,
+    ))
+}
+
+fn comparison_candidates(
+    items: Vec<LrclibResponse>,
+    identity: &LyricsIdentity<'_>,
+) -> Vec<LyricsCandidate> {
+    let mut scored: Vec<_> = items
+        .into_iter()
+        .filter_map(|item| rank_lrclib_hit(item, identity))
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut seen = std::collections::HashSet::new();
+    scored
+        .into_iter()
+        .filter_map(|(_, item)| {
+            let (content, text, lines, has_word_timing) =
+                if let Some((synced, lines)) = item.valid_lrc(identity.duration_ms) {
+                    let text = lines
+                        .iter()
+                        .map(|line| line.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    (synced, text, lines, lrc_has_word_timings(synced))
+                } else {
+                    let plain = item.plain_lyrics.as_deref()?.trim();
+                    (plain, plain.to_owned(), vec![], false)
+                };
+            if !seen.insert(content.to_owned()) {
+                return None;
+            }
+            let lrc = (!lines.is_empty()).then(|| content.to_owned());
+            Some(LyricsCandidate {
+                title: item.track_name.unwrap_or_default(),
+                artist: item.artist_name.unwrap_or_default(),
+                album: item.album_name.unwrap_or_default(),
+                duration_ms: item.duration.map(|d| (d * 1000.0).round() as u64),
+                lrc,
+                lyrics: LyricsResult {
+                    source: LyricsSource::Lrclib,
+                    text,
+                    is_synced: !lines.is_empty(),
+                    lines,
+                    has_word_timing,
+                    ..Default::default()
+                },
+            })
+        })
+        .take(6)
+        .collect()
+}
+
+pub(super) async fn compare_lrclib(
+    http: &reqwest::Client,
+    track: &Track,
+) -> IntegrationsResult<Vec<LyricsCandidate>> {
+    let title = track.title.trim();
+    let artist = track
+        .artists
+        .first()
+        .or_else(|| track.album_artists.first())
+        .map(|name| name.trim())
+        .unwrap_or_default();
+    let Some(identity) = LyricsIdentity::for_track(track, title, artist) else {
+        return Ok(vec![]);
+    };
+    let request = lrclib_request::<Vec<LrclibResponse>>(
+        http,
+        &format!("{LRCLIB_BASE_URL}/search"),
+        &LRCLIB_GATE,
+        &[("track_name", title), ("artist_name", artist)],
+    )
+    .await;
+    match request {
+        Some(Reply::Data(items)) if items.len() <= 20 => {
+            Ok(comparison_candidates(items, &identity))
+        }
+        Some(Reply::NotFound) => Ok(vec![]),
+        _ => Err(crate::integrations::IntegrationsError::Message(
+            "No se pudo consultar versiones en LRCLIB. Vuelve a intentarlo.".into(),
+        )),
+    }
 }
 
 // A single gate also covers simultaneous requests for different tracks. Do
@@ -1351,6 +1646,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn comparison_keeps_distinct_matching_versions_without_accepting_other_recordings() {
+        let track = Track {
+            title: "Demo".into(),
+            artists: vec!["Luz".into()],
+            album_title: "Disco".into(),
+            duration_ms: 5_000,
+            ..Track::default()
+        };
+        let identity = LyricsIdentity::for_track(&track, "Demo", "Luz").unwrap();
+        let row = |title: &str, album: &str, duration: u64, synced: &str| -> LrclibResponse {
+            serde_json::from_value(serde_json::json!({"trackName": title, "artistName":"Luz", "albumName":album, "duration":duration,"syncedLyrics":synced})).unwrap()
+        };
+        let line = "[00:01.00]Una línea\n[00:02.00]Otra línea";
+        let word = "[00:01.00]<00:01.10>Una <00:01.50>palabra\n[00:02.00]Otra frase";
+        let versions = comparison_candidates(
+            vec![
+                row("Demo", "Disco", 5, line),
+                row("Demo", "Disco", 5, word),
+                row("Demo", "Disco", 5, line),
+                row("Demo en vivo", "Disco", 5, line),
+                row("Demo", "Otro", 5, line),
+                row("Demo", "Disco", 9, line),
+            ],
+            &identity,
+        );
+        assert_eq!(versions.len(), 2);
+        assert!(versions[0].lyrics.has_word_timing);
+        assert_eq!(versions[1].lyrics.text, "Una línea\nOtra línea");
+        assert!(versions
+            .iter()
+            .all(|version| version.lyrics.saved_lrc_path.is_none()));
+    }
+
+    #[test]
+    fn copy_export_is_reopenable_and_does_not_write_the_active_sidecar_or_overwrite() {
+        let dir = std::env::temp_dir().join(format!(
+            "ciacco-lyrics-export-{}-{}",
+            std::process::id(),
+            unix_millis()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let audio = dir.join("sample.flac");
+        let copy = dir.join("new-copy.lrc");
+        let track = Track {
+            path: audio.to_string_lossy().into_owned(),
+            title: "Café".into(),
+            ..Track::default()
+        };
+        let active = audio.with_extension("lrc");
+        let input = "[00:01.00]Una palabra\n[00:02.00]Otra frase";
+        assert!(export_lrc_copy(&track, &active, input).is_err());
+        assert!(!active.exists());
+        export_lrc_copy(&track, &copy, input).unwrap();
+        assert_eq!(
+            parse_lrc(&std::fs::read_to_string(&copy).unwrap())[0].text,
+            "Una palabra"
+        );
+        let saved = std::fs::read(&copy).unwrap();
+        assert!(export_lrc_copy(&track, &copy, "[00:03.00]Intento de reemplazo").is_err());
+        assert_eq!(std::fs::read(&copy).unwrap(), saved);
+        std::fs::remove_file(copy).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn parses_standard_and_multi_timestamp_lrc() {
         let sample = "\u{feff}[ar:Test Artist]
 [ti:Test Song]
@@ -1408,6 +1768,7 @@ mod tests {
     fn parses_word_end_tags_for_sustained_vowels() {
         let lines = parse_lrc("[00:10.00]<00:10.00>Hola<00:13.50> <00:13.50>mundo<00:14.00>");
         assert_eq!(lines[0].words[0].end_ms, Some(13_500));
+        assert!(lines[0].words.iter().all(|word| !word.end_inferred));
         assert_eq!(lines[0].words[1].end_ms, Some(14_000));
         assert!(lines[0].words.iter().all(|word| !word.synthetic));
     }
@@ -1416,7 +1777,17 @@ mod tests {
     fn infers_missing_word_ends_from_the_next_word() {
         let lines = parse_lrc("[00:10.00]<00:10.00>Hola <00:12.00>mundo");
         assert_eq!(lines[0].words[0].end_ms, Some(12_000));
+        assert!(lines[0].words[0].end_inferred);
         assert_eq!(lines[0].words[1].end_ms, None);
+    }
+
+    #[test]
+    fn preserves_silence_between_explicit_markers() {
+        let lines = parse_lrc("[01:01.000]<01:01.000>hola<01:03.010> <01:04.050>que<01:04.350>");
+        let words = &lines[0].words;
+        assert_eq!((words[0].time_ms, words[0].end_ms), (61_000, Some(63_010)));
+        assert_eq!((words[1].time_ms, words[1].end_ms), (64_050, Some(64_350)));
+        assert!(!words[0].end_inferred && !words[1].end_inferred);
     }
 
     #[test]

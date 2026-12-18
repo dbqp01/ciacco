@@ -13,6 +13,7 @@ Item {
     property bool playing: false
     property bool loading: false
     property bool heuristic: true
+    property bool lineOnly: false
     property string emptyText: ""
     property bool refreshAvailable: true
     property bool motion: Theme.motion
@@ -25,6 +26,8 @@ Item {
     property var viewportOnHide: null
     readonly property real focusBand: Math.floor(list.height * 0.34)
     property real positionMs: 0
+    // Preview only: original timestamps and emitted seek targets stay untouched.
+    property int previewOffsetMs: 0
     signal seekRequested(real milliseconds)
     signal refreshRequested()
 
@@ -44,12 +47,25 @@ Item {
         const word = activeWords[i];
         const next = activeWords[i + 1];
         const nextLine = lines[activeLineIndex + 1];
-        const fallback = next ? next.timeMs : Math.min(nextLine ? nextLine.timeMs : Infinity, word.timeMs + 600);
-        const end = word.endMs ?? fallback;
-        const span = Math.max(1, Math.min(end - word.timeMs, word.synthetic ? 600 : 4000));
+        // Do not finish an authored sustained word early. Only inferred timing
+        // uses the short fallback; an overlapping marker stops at the next onset.
+        const nextOnset = Math.min(next ? next.timeMs : Infinity,
+                                   nextLine ? nextLine.timeMs : Infinity);
+        const fallback = next ? next.timeMs : word.timeMs + 600;
+        const boundedEnd = Math.min(word.endMs ?? fallback, nextOnset);
+        const span = Math.max(1, word.synthetic
+                                  ? Math.min(boundedEnd - word.timeMs, 600)
+                                  : boundedEnd - word.timeMs);
         return Math.max(0, Math.min(1, (smoothMs - word.timeMs) / span));
     }
     readonly property var wordsByLine: synced ? lines.map((line, i) => displayWords(line, i)) : []
+    readonly property int anchoredPercent: {
+        const value = lyrics?.alignmentQuality;
+        return synced && typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1
+                ? Math.round(value * 100) : -1;
+    }
+    readonly property string anchorCoverageLabel: anchoredPercent < 0 ? ""
+        : qsTr("%1 % de palabras ancladas").arg(anchoredPercent)
     readonly property string sourceLabel: {
         if (!lyrics || !hasText) return "";
         const source = lyrics.createdLyrics ? qsTr("Letra generada")
@@ -57,6 +73,7 @@ Item {
                        : lyrics.source === "lrclib" ? "LRCLIB"
                        : lyrics.source === "plugin" ? qsTr("Letra de la fuente") : qsTr("Letra local");
         if (!synced) return source + qsTr(" · sin sincronizar");
+        if (lineOnly) return source + qsTr(" · lectura por línea");
         if (lyrics.hasWordTiming) return source + qsTr(" · por palabra");
         const estimated = wordsByLine.some(words => words.length && words.every(word => word.synthetic));
         return source + qsTr(" · por línea") + (estimated ? qsTr(" · heurística") : "");
@@ -65,6 +82,10 @@ Item {
     property real smoothMs: 0
     property real anchorMs: 0
     property real anchorAt: 0
+    // CoreBridge publishes transport every ~100 ms. Two sample periods
+    // keep playback smooth but prevent animation running ahead of a stall.
+    property real clockSampleMs: 0
+    readonly property real clockCeilingMs: clockSampleMs + 200
     property bool positioned: false
 
     // Presentation only. List geometry and the player clock remain independent
@@ -85,15 +106,18 @@ Item {
 
     function sample(snap) {
         const now = Date.now();
-        const predicted = anchorMs + (now - anchorAt);
-        const error = positionMs - predicted;
+        const predicted = Math.min(clockCeilingMs, anchorMs + Math.max(0, now - anchorAt));
+        const adjustedPosition = positionMs + previewOffsetMs;
+        const error = adjustedPosition - predicted;
+        const resumed = clockActive && smoothMs >= clockCeilingMs && adjustedPosition > smoothMs;
         if (listeningLayout && !snap && clockActive && Math.abs(error) > 400) jumpAt = now;
-        if (snap || !clockActive || Math.abs(error) > 400) {
-            anchorMs = smoothMs = positionMs;
+        if (snap || resumed || !clockActive || Math.abs(error) > 400) {
+            anchorMs = smoothMs = adjustedPosition;
         } else {
             anchorMs = predicted + error * 0.12;
             smoothMs = Math.max(smoothMs, anchorMs);
         }
+        clockSampleMs = adjustedPosition;
         anchorAt = now;
     }
 
@@ -139,6 +163,7 @@ Item {
     // Word timestamps from the aligner always win. The optional weighted
     // fallback is visual only: it must never invent word-level seek targets.
     function displayWords(line, index) {
+        if (lineOnly) return [];
         const words = line.words || [];
         if (words.length) {
             return !heuristic && words.every(word => word.synthetic) ? [] : words;
@@ -173,9 +198,12 @@ Item {
 
     Timer {
         interval: 33
-        running: root.clockActive
+        running: root.clockActive && root.smoothMs < root.clockCeilingMs
         repeat: true
-        onTriggered: root.smoothMs = Math.max(root.smoothMs, root.anchorMs + Date.now() - root.anchorAt)
+        onTriggered: {
+            const predicted = root.anchorMs + Math.max(0, Date.now() - root.anchorAt);
+            root.smoothMs = Math.max(root.smoothMs, Math.min(root.clockCeilingMs, predicted));
+        }
     }
 
     function resetPresentation() {
@@ -325,6 +353,17 @@ Item {
     onMotionChanged: if (!motion && listeningLayout) {
         stopFollow();
         Qt.callLater(settlePosition);
+    }
+    // Explicit transport seeks may be shorter than the jitter threshold.
+    // Reset the interpolation instead of making lyrics catch up gradually.
+    property int seekRevision: 0
+    onSeekRevisionChanged: {
+        jumpAt = Date.now();
+        sample(true);
+    }
+    onPreviewOffsetMsChanged: {
+        jumpAt = Date.now();
+        sample(true);
     }
     onPositionMsChanged: sample(false)
     onClockActiveChanged: sample(true)
@@ -615,7 +654,9 @@ Item {
                             blur: 1
                             blurMultiplier: {
                                 const depth = Math.max(0, (line.blurAmount - 0.30) / 0.70);
-                                return 0.72 * depth * (0.22 + 0.78 * depth);
+                                // Real optical falloff (not just lower ink
+                                // opacity), with a modest floor for nearby verses.
+                                return depth > 0 ? 0.77 * depth * (0.28 + 0.72 * depth) : 0;
                             }
                             autoPaddingEnabled: false
                         }
@@ -858,8 +899,8 @@ Item {
         }
         HoverHandler { id: sourceHover }
         ToolTip.visible: sourceHover.hovered && !root.manualScrollPaused
-        ToolTip.text: root.sourceLabel + (root.lyrics && root.lyrics.alignmentQuality != null
-                        ? qsTr(" · confianza %1%").arg(Math.round(root.lyrics.alignmentQuality * 100)) : "")
+        ToolTip.text: root.sourceLabel + (root.anchorCoverageLabel.length
+                        ? " · " + root.anchorCoverageLabel : "")
     }
 
     Column {

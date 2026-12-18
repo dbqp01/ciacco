@@ -11,12 +11,14 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 use crate::contracts::{CoreError, CoreResult};
+use crate::network::{run_optional, InternetLease};
 
 use super::manifest::{is_safe_stream_url, is_url_allowed, validate_plugin_id, PluginManifest};
 use super::{
-    plugin_http_client_for, run_plugin_async, PluginAlbumDetail, PluginArtistDetail, PluginHealth,
-    PluginHomeFeed, PluginLyrics, PluginPlaylistDetail, PluginPlaylistsPage, PluginProvider,
-    PluginRelated, PluginSearchResult, PluginTracksPage, ResolvedStream,
+    plugin_http_client_for, run_plugin_async, PluginAlbumDetail, PluginArtistDetail,
+    PluginAuthStatus, PluginHealth, PluginHomeFeed, PluginLyrics, PluginPlaylistDetail,
+    PluginPlaylistsPage, PluginProvider, PluginRelated, PluginSearchResult,
+    PluginSubscriptionsPage, PluginTracksPage, ResolvedStream,
 };
 
 /// JSON responses from a plugin sidecar are metadata only; cap the buffered body.
@@ -26,6 +28,8 @@ pub struct HttpPluginAdapter {
     manifest: PluginManifest,
     base_url: reqwest::Url,
     bearer_token: Option<String>,
+    explicit_token: Option<String>,
+    internet: Option<InternetLease>,
 }
 
 impl HttpPluginAdapter {
@@ -67,7 +71,7 @@ impl HttpPluginAdapter {
             ))
         })?;
 
-        let config_token = config
+        let explicit_token = config
             .get("token")
             .or_else(|| config.get("bearerToken"))
             .and_then(Value::as_str)
@@ -76,16 +80,36 @@ impl HttpPluginAdapter {
             .map(ToOwned::to_owned);
         // Never discover credentials using an untrusted plugin id alone.
         // Explicitly configured credentials retain precedence.
-        let bearer_token = config_token.or_else(|| {
-            let origin = sidecar_origin(&manifest, raw_base)?;
-            read_sidecar_token_in(&auto_token_root()?, &manifest.id, origin)
-        });
+        let token_root = auto_token_root();
+        let bearer_token = discover_token(
+            &manifest,
+            raw_base,
+            explicit_token.as_deref(),
+            token_root.as_deref(),
+        );
 
         Ok(Self {
             manifest,
             base_url,
             bearer_token,
+            explicit_token,
+            internet: None,
         })
+    }
+
+    pub(super) fn with_internet(mut self, internet: InternetLease) -> Self {
+        self.internet = Some(internet);
+        self
+    }
+
+    pub(super) fn with_token_root(mut self, root: PathBuf) -> Self {
+        self.bearer_token = discover_token(
+            &self.manifest,
+            self.base_url.as_str(),
+            self.explicit_token.as_deref(),
+            Some(root.as_path()),
+        );
+        self
     }
 
     fn endpoint(&self, segments: &[&str], query: &[(&str, &str)]) -> CoreResult<String> {
@@ -146,7 +170,7 @@ impl HttpPluginAdapter {
             .transpose()?;
 
         let local = matches!(self.base_url.host_str(), Some("127.0.0.1" | "[::1]"));
-        let bytes = run_plugin_async(async move {
+        let bytes = run_plugin_async(run_optional(self.internet.clone(), async move {
             let client = plugin_http_client_for(local)?;
             let mut req = client.request(method, &url);
             if let Some(tok) = token {
@@ -172,7 +196,7 @@ impl HttpPluginAdapter {
                         "HTTP plugin '{plugin_id}' response exceeded 4 MiB cap"
                     ))
                 })
-        })?;
+        }))?;
 
         serde_json::from_slice::<T>(&bytes).map_err(|err| {
             CoreError::Internal(format!(
@@ -183,9 +207,25 @@ impl HttpPluginAdapter {
     }
 }
 
+fn discover_token(
+    manifest: &PluginManifest,
+    raw_base: &str,
+    explicit: Option<&str>,
+    token_root: Option<&Path>,
+) -> Option<String> {
+    explicit.map(ToOwned::to_owned).or_else(|| {
+        let origin = sidecar_origin(manifest, raw_base)?;
+        read_sidecar_token_in(token_root?, &manifest.id, origin)
+    })
+}
+
 impl PluginProvider for HttpPluginAdapter {
     fn manifest(&self) -> &PluginManifest {
         &self.manifest
+    }
+
+    fn public_base_url(&self) -> Option<&str> {
+        Some(self.base_url.as_str())
     }
 
     fn get_health(&self) -> CoreResult<PluginHealth> {
@@ -264,6 +304,27 @@ impl PluginProvider for HttpPluginAdapter {
         let page_str = page.to_string();
         let url = self.endpoint(&["v1", "user", "likes"], &[("page", &page_str)])?;
         self.send_json(reqwest::Method::GET, url, None)
+    }
+
+    fn get_subscriptions(&self, page: u32) -> CoreResult<PluginSubscriptionsPage> {
+        let page_str = page.to_string();
+        let url = self.endpoint(&["v1", "user", "subscriptions"], &[("page", &page_str)])?;
+        self.send_json(reqwest::Method::GET, url, None)
+    }
+
+    fn get_auth_status(&self) -> CoreResult<PluginAuthStatus> {
+        let url = self.endpoint(&["v1", "auth", "status"], &[])?;
+        self.send_json(reqwest::Method::GET, url, None)
+    }
+
+    fn begin_auth(&self) -> CoreResult<PluginAuthStatus> {
+        let url = self.endpoint(&["v1", "auth", "device"], &[])?;
+        self.send_json(reqwest::Method::POST, url, Some(json!({})))
+    }
+
+    fn logout_auth(&self) -> CoreResult<PluginAuthStatus> {
+        let url = self.endpoint(&["v1", "auth", "logout"], &[])?;
+        self.send_json(reqwest::Method::POST, url, Some(json!({})))
     }
 }
 

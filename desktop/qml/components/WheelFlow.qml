@@ -90,7 +90,7 @@ MouseArea {
     }
     property NumberAnimation flight: NumberAnimation {
         target: wheel; property: "phase"
-        from: 0; to: 1; duration: 165
+        from: 0; to: 1; duration: 118
     }
 
     onEnabledChanged: if (!enabled && flight) flight.stop()

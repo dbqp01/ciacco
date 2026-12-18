@@ -307,7 +307,8 @@ pub fn select_platform_asset<'a>(
     None
 }
 
-pub fn parse_github_release(bytes: &[u8]) -> Result<GitHubRelease, String> {
+#[cfg(test)]
+fn parse_github_release(bytes: &[u8]) -> Result<GitHubRelease, String> {
     serde_json::from_slice::<GitHubRelease>(bytes)
         .map_err(|e| format!("Failed to parse GitHub release JSON: {e}"))
 }
@@ -375,25 +376,10 @@ pub fn build_update_info_for_arch(
     })
 }
 
-/// Checks GitHub Releases synchronously and builds `UpdateInfo` for the current desktop target.
-pub fn check_for_updates(current_version: &str) -> Result<UpdateInfo, String> {
-    let current = current_version.to_string();
-    let run = move || -> Result<UpdateInfo, String> {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("Failed to initialize updater runtime: {e}"))?;
-        let release = rt.block_on(fetch_latest_release())?;
-        build_update_info(&release, &current, TargetPlatform::current(), false)
-    };
-
-    if tokio::runtime::Handle::try_current().is_ok() {
-        std::thread::spawn(run)
-            .join()
-            .map_err(|_| "Updater worker thread panicked".to_string())?
-    } else {
-        run()
-    }
+/// Checks GitHub Releases on the core runtime so revocation can cancel the request.
+pub async fn check_for_updates(current_version: &str) -> Result<UpdateInfo, String> {
+    let release = fetch_latest_release().await?;
+    build_update_info(&release, current_version, TargetPlatform::current(), false)
 }
 
 fn decode_base64(input: &str) -> Option<Vec<u8>> {

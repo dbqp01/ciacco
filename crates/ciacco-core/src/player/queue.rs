@@ -52,6 +52,21 @@ pub fn plan_next(
     NextPlan::Stop
 }
 
+/// Continues past a row that failed to start during a list transition. The
+/// queue is unchanged; a wrapping loop never retries the failed row forever.
+pub fn plan_after_failure(index: usize, queue_length: usize, loop_mode: LoopMode) -> NextPlan {
+    if queue_length == 0 {
+        return NextPlan::Stop;
+    }
+    if index + 1 < queue_length {
+        return NextPlan::Play { index: index + 1 };
+    }
+    if loop_mode != LoopMode::Off && queue_length > 1 {
+        return NextPlan::Play { index: 0 };
+    }
+    NextPlan::Stop
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrevPlan {
     Restart,
@@ -360,6 +375,11 @@ mod tests {
             album: String::new(),
             duration_ms: 1000,
             artwork_id: None,
+            artwork_url: None,
+            mime_type: String::new(),
+            bit_rate: 0,
+            sample_rate: 0,
+            lossless: false,
         }
     }
 
@@ -393,6 +413,25 @@ mod tests {
             plan_next(false, SleepTimerMode::EndOfTrack, 0, 0, 3, LoopMode::Off),
             NextPlan::Play { index: 1 }
         );
+    }
+
+    #[test]
+    fn plan_after_failure_moves_forward_and_only_wraps_when_looping() {
+        assert_eq!(
+            plan_after_failure(0, 3, LoopMode::Off),
+            NextPlan::Play { index: 1 }
+        );
+        assert_eq!(plan_after_failure(2, 3, LoopMode::Off), NextPlan::Stop);
+        assert_eq!(
+            plan_after_failure(2, 3, LoopMode::All),
+            NextPlan::Play { index: 0 }
+        );
+        assert_eq!(
+            plan_after_failure(2, 3, LoopMode::One),
+            NextPlan::Play { index: 0 }
+        );
+        assert_eq!(plan_after_failure(0, 1, LoopMode::One), NextPlan::Stop);
+        assert_eq!(plan_after_failure(0, 0, LoopMode::All), NextPlan::Stop);
     }
 
     #[test]

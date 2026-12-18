@@ -97,7 +97,10 @@ Item {
         property bool artist: false
         readonly property string title: artist ? modelData.name : root.compactTitle(modelData)
         readonly property var personInfo: artist ? root.store.artistInfoFor(modelData.name) : null
-        readonly property string image: personInfo?.imagePath || modelData.artworkId || ""
+        readonly property string imageSource: personInfo?.imagePath
+            ? root.store.fileUrl(personInfo.imagePath)
+            : (typeof root.store.coverUrlForTrack === "function"
+                ? root.store.coverUrlForTrack(modelData) : "")
         width: parent.width
         height: 48
         hoverEnabled: true
@@ -129,8 +132,8 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 CoverArt {
                     anchors.fill: parent
-                    visible: !!entry.image || !entry.artist
-                    source: entry.image ? root.store.fileUrl(entry.image) : ""
+                    visible: !!entry.imageSource || !entry.artist
+                    source: entry.imageSource
                     title: entry.title
                     masked: true
                     radius: entry.artist ? 10 : 5
@@ -139,7 +142,7 @@ Item {
                 }
                 Rectangle {
                     anchors.fill: parent
-                    visible: !entry.image && entry.artist
+                    visible: !entry.imageSource && entry.artist
                     radius: 10
                     color: Theme.accentSoft
                     Text {
@@ -260,7 +263,8 @@ Item {
                         masked: true
                         radius: 5
                         title: root.current?.albumTitle || ""
-                        source: root.current?.artworkId ? root.store.fileUrl(root.current.artworkId) : ""
+                        source: typeof root.store.coverUrlForTrack === "function"
+                            ? root.store.coverUrlForTrack(root.current) : ""
                     }
                     Column {
                         x: 46

@@ -70,6 +70,79 @@ Item {
             compare(view.activeWordIndex, -1);
         }
 
+        function test_clock_waits_for_transport_instead_of_advancing_lyrics() {
+            view.lyrics = timed([
+                {timeMs: 0, text: "Una", words: []},
+                {timeMs: 400, text: "Dos", words: []},
+                {timeMs: 1000, text: "Tres", words: []}
+            ])
+            view.positionMs = 100
+            view.playing = true
+            tryVerify(() => view.smoothMs > 150, 500)
+            wait(950)
+            const settled = view.smoothMs
+            console.info("CLOCK_STALE " + Math.round(settled) + " " + view.activeLineIndex)
+            wait(180)
+            console.info("CLOCK_STILL " + Math.round(view.smoothMs) + " " + view.activeLineIndex)
+            compare(view.activeLineIndex, 0)
+            compare(view.smoothMs, settled)
+            view.positionMs = 430
+            compare(view.activeLineIndex, 1)
+            compare(view.smoothMs, 430)
+            view.positionMs = 1050
+            tryCompare(view, "activeLineIndex", 2, 250)
+            view.positionMs = 300
+            ++view.seekRevision
+            compare(view.activeLineIndex, 0)
+            view.playing = false
+            compare(view.smoothMs, 300)
+        }
+
+        function test_short_backward_seek_snaps_to_engine_position() {
+            view.lyrics = timed([
+                {timeMs: 0, text: "Stay", words: []},
+                {timeMs: 900, text: "Aquí", words: []}
+            ]);
+            view.positionMs = 1000;
+            view.playing = true;
+            verify(view.clockActive);
+            compare(view.activeLineIndex, 1);
+            view.positionMs = 850;
+            ++view.seekRevision;
+            compare(view.smoothMs, 850);
+            compare(view.activeLineIndex, 0);
+        }
+
+        function test_bilingual_sustains_follow_authored_markers() {
+            view.heuristic = false;
+            view.lyrics = timed([
+                { timeMs: 400, text: "canción", words: [{timeMs: 400, endMs: 6400, text: "canción"}] },
+                { timeMs: 7000, text: "stay with me", words: [
+                    {timeMs: 7000, endMs: 14200, text: "stay"},
+                    {timeMs: 13500, endMs: 14500, text: "with"},
+                    {timeMs: 14500, endMs: 14800, text: "me"}
+                ]}
+            ]);
+            view.positionMs = 4900;
+            compare(view.activeLineIndex, 0);
+            compare(view.activeWordProgress, 0.75);
+            view.positionMs = 6399;
+            verify(view.activeWordProgress < 1);
+            view.positionMs = 6400;
+            compare(view.activeWordProgress, 1);
+            view.positionMs = 6999;
+            compare(view.activeLineIndex, 0);
+            view.positionMs = 7000;
+            compare(view.activeLineIndex, 1);
+            compare(view.activeWordProgress, 0);
+            view.positionMs = 12200;
+            compare(view.activeWordIndex, 0);
+            compare(view.activeWordProgress, 0.8, "A sustained word does not outlast the next onset");
+            view.positionMs = 13500;
+            compare(view.activeWordIndex, 1);
+            compare(view.activeWordProgress, 0);
+        }
+
         function test_supplied_syllables_keep_spelling_and_word_seek() {
             const words = ["can", "ción", ",", "a", "quí"].map((text, i) => ({ text, timeMs: i * 300 }));
             view.lyrics = timed([{timeMs: 0, text: "canción, aquí", words}]);

@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Window
 import QtQuick.Effects
 import Ciacco.Desktop
 
@@ -13,6 +14,10 @@ Item {
     // Opt in only for a focal cover, not every recycled grid or list cell.
     property bool animateReveal: false
     property color fallbackColor: Theme.coverBg
+    readonly property real coverDpr: Math.max(1, Screen.devicePixelRatio || 1)
+    // Allow the cover's existing hover/pulse expansion without undersampling.
+    readonly property size decodeTarget: Qt.size(Theme.rasterPixels(width, coverDpr, 1.06),
+                                                 Theme.rasterPixels(height, coverDpr, 1.06))
 
     implicitWidth: 60
     implicitHeight: 60
@@ -98,7 +103,8 @@ Item {
                 if (status === Image.Ready && Theme.motion && root.animateReveal && root.visible) reveal.restart();
             }
             anchors.fill: parent
-            source: root.source
+            source: root.width > 0 && root.height > 0 ? root.source : ""
+            sourceSize: root.decodeTarget
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             cache: true

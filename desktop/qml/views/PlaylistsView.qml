@@ -12,9 +12,23 @@ Item {
     // and remain read-only, including when we import a copy.
     readonly property var own: store.customPlaylists
     readonly property var disk: store.playlists
+    property string providerFilter: ""
+    readonly property var providers: typeof store.unifiedLibraryProviders === "function"
+        ? store.unifiedLibraryProviders() : []
+    readonly property bool unified: providers.length > 1
+        || (store.streamingSources || []).length > 0
+    readonly property var providerChoices: unified
+        ? [{ id: "", name: qsTr("Todo"), lossless: false }].concat(providers) : []
+    readonly property bool showLocalLists: !providerFilter || providerFilter === "local"
+    readonly property bool showRemoteLists: providerFilter !== "local"
+    readonly property var unifiedPlaylists: typeof store.unifiedLibraryCollections === "function"
+        ? store.unifiedLibraryCollections("playlist", providerFilter) : []
+    readonly property var remotePlaylists: unifiedPlaylists.filter(item => item && item.local === false)
     readonly property string chosenId: store.selectedPlaylistPath
-    readonly property var external: disk.find(p => p.path === chosenId) || null
-    readonly property var custom: !chosenId ? own[0] || null : own.find(p => p.id === chosenId) || null
+    readonly property var external: showLocalLists
+        ? (disk.find(p => p.path === chosenId) || null) : null
+    readonly property var custom: !showLocalLists ? null
+        : (!chosenId ? own[0] || null : own.find(p => p.id === chosenId) || null)
     readonly property var current: external || custom
     readonly property string currentKey: external?.path || custom?.id || ""
     property bool picking: false
@@ -42,21 +56,33 @@ Item {
     }
     readonly property var songs: external ? store.playlistTracks : resolve(custom)
     readonly property var entries: {
-        const rows = own.map(list => ({
-            list, key:list.id, count:(list.trackPaths || []).filter(p => byPath.has(pathKey(p))).length
-        }));
-        if (disk.length) {
-            rows.push({divider:true});
+        const rows = [];
+        if (showLocalLists) {
+            for (const list of own)
+                rows.push({list, key:list.id,
+                    count:(list.trackPaths || []).filter(p => byPath.has(pathKey(p))).length});
             for (const list of disk)
                 rows.push({list, key:list.path, count:list.trackCount, external:true});
         }
+        if (showRemoteLists) for (const list of remotePlaylists) {
+            rows.push({
+                list, key: "plugin:" + (list.source?.id || "") + ":" + (list.remoteId || ""),
+                count: list.trackCount || 0, remote: true
+            });
+        }
         return rows;
     }
+    readonly property real providerBarSpace: unified && providerChoices.length > 1 ? 38 : 0
     function countText(n) {
         return n === 1 ? qsTr("1 canción") : qsTr("%1 canciones").arg(n);
     }
     function countLabel(n, group) {
         return countText(n) + (group ? ", " + group : "");
+    }
+    function entryMeta(row) {
+        if (!row?.list) return "";
+        const counts = root.countLabel(row.count, row.list.folderName);
+        return row.remote && row.list._metaLabel ? row.list._metaLabel + " · " + counts : counts;
     }
     function artist(t) {
         return t.artists?.join(", ") || t.albumArtists?.join(", ") || qsTr("Artista desconocido");
@@ -89,6 +115,10 @@ Item {
     }
     function choose(list) {
         picking = false;
+        if (list?.remote && list.source?.id) {
+            store.openPluginHomeDetail(list.source.id, list);
+            return;
+        }
         store.openPlaylist(list);
     }
     function create() {
@@ -227,6 +257,32 @@ Item {
                 : pill.hovered ? root.ink : Theme.border
         }
     }
+    component Chip: Action {
+        id: chip
+        textCue: false
+        property bool selected: false
+        property string providerId: ""
+        height: 28
+        width: caption.implicitWidth + 20
+        Accessible.role: Accessible.Button
+        Accessible.name: text
+        Accessible.selected: selected
+        onClicked: root.providerFilter = chip.providerId
+        contentItem: LabelText {
+            id: caption
+            text: chip.text
+            horizontalAlignment: Text.AlignHCenter
+            font.pixelSize: 12; font.weight: chip.selected ? Font.DemiBold : Font.Medium
+            color: chip.selected ? root.ink : Theme.textSecondary
+        }
+        background: Rectangle {
+            radius: 14
+            color: chip.selected ? root.selected
+                : chip.hovered ? Theme.hover : "transparent"
+            border.width: chip.visualFocus ? 1 : 0
+            border.color: Theme.focusRing
+        }
+    }
 
     component Rise: Translate {
         id: rise
@@ -262,7 +318,7 @@ Item {
                 text: qsTr("Listas"); height: 26
                 font.pixelSize: 21; font.weight: Font.Bold; font.letterSpacing: -0.59
             }
-            Count { text: root.own.length; height: 26 }
+            Count { text: root.entries.length; height: 26 }
         }
         ActionButton {
             objectName: "catalogueFrom-playlists"
@@ -276,11 +332,35 @@ Item {
             y: 27
             onClicked: root.store.browseCatalogue("playlist")
         }
-        Rectangle { x: 10; y: 68; width: pane.width - 20; height: 1; color: Theme.border }
+        Flickable {
+            id: providerScroll
+            objectName: "playlistProviders"
+            visible: root.unified && root.providerChoices.length > 1
+            x: 14; y: 68; width: pane.width - 28; height: 28
+            contentWidth: providerRow.width; contentHeight: height
+            clip: true; boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.HorizontalFlick
+            Row {
+                id: providerRow
+                spacing: 6
+                Repeater {
+                    model: root.providerChoices
+                    Chip {
+                        required property var modelData
+                        selected: root.providerFilter === modelData.id
+                        providerId: modelData.id
+                        objectName: "playlistProvider-" + (modelData.id || "all")
+                        text: (modelData.name || qsTr("Fuente"))
+                            + (modelData.lossless ? "  Lossless" : "")
+                    }
+                }
+            }
+        }
+        Rectangle { x: 10; y: 68 + root.providerBarSpace; width: pane.width - 20; height: 1; color: Theme.border }
         Field {
             id: input
             objectName: "playlistCreateName"
-            x: 14; y: 79; width: createButton.x - x - 6; height: 32
+            x: 14; y: 79 + root.providerBarSpace; width: createButton.x - x - 6; height: 32
             placeholderText: qsTr("Nombre de la nueva lista…")
             Accessible.name: qsTr("Nombre de la nueva lista")
             onAccepted: root.create()
@@ -313,7 +393,7 @@ Item {
         ListView {
             id: lists
             objectName: "playlistIndex"
-            x: 10; y: 121
+            x: 10; y: 121 + root.providerBarSpace
             width: pane.width - 20; height: Math.max(0, pane.height - y - 14)
             boundsBehavior: Flickable.StopAtBounds
             clip: true; spacing: 2
@@ -326,17 +406,10 @@ Item {
                 required property int index
                 readonly property var dataRow: root.entries[index]
                 readonly property bool selected: !!dataRow?.key && dataRow.key === root.currentKey
-                width: lists.width; height: dataRow?.divider ? 31.5 : 51.7
+                width: lists.width; height: 51.7
                 function reveal() { lists.positionViewAtIndex(index, ListView.Contain); }
                 HoverHandler { id: over }
 
-                LabelText {
-                    visible: !!entry.dataRow?.divider
-                    x: 8; y: 12
-                    text: qsTr("LISTAS DE LA BIBLIOTECA")
-                    font.pixelSize: 10; font.weight: Font.DemiBold; font.letterSpacing: 1
-                    color: root.muted
-                }
                 Action {
                     id: choice
                     textCue: false
@@ -364,19 +437,20 @@ Item {
                             id: title
                             x: 35; y: 6; height: 20
                             width: parent.width - x - (erase.visible ? 43 : 10) - (quickPlay.opacity ? 28 : 0)
-                            text: choice.text; font.weight: Font.Bold; font.letterSpacing: -0.14
+                        text: entry.dataRow?.list?.name || entry.dataRow?.list?.title || ""
+                        font.weight: Font.Bold; font.letterSpacing: -0.14
                             color: entry.selected ? root.ink : over.hovered ? Theme.text : Theme.textSecondary
                         }
                         LabelText {
                             id: subtitle
                             x: title.x; y: 25; width: title.width; height: 20
-                            text: entry.dataRow?.list ? root.countLabel(entry.dataRow.count, entry.dataRow.list.folderName) : ""
+                            text: root.entryMeta(entry.dataRow)
                             color: Theme.textSecondary
                         }
                     }
                     onClicked: if (entry.dataRow?.list) root.choose(entry.dataRow.list)
                     onDoubleClicked: {
-                        if (!entry.dataRow?.list || entry.dataRow.external) return;
+                        if (!entry.dataRow?.list || entry.dataRow.external || entry.dataRow.remote) return;
                         const tracks = root.resolve(entry.dataRow.list);
                         if (tracks.length) root.store.playTracksList(tracks, 0);
                     }
@@ -395,6 +469,7 @@ Item {
                     onClicked: {
                         const row = entry.dataRow;
                         if (row.external) root.store.playPlaylistPath(row.key);
+                        else if (row.remote) root.choose(row.list);
                         else root.store.playTracksList(root.resolve(row.list), 0);
                     }
                 }
@@ -404,7 +479,7 @@ Item {
                     objectName: "playlistDelete-" + entry.index
                     anchors.right: parent.right; anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: !!entry.dataRow?.list && !entry.dataRow.external
+                    visible: !!entry.dataRow?.list && !entry.dataRow.external && !entry.dataRow.remote
                     opacity: over.hovered || choice.activeFocus || activeFocus ? 1 : 0
                     icon: "trash"; buttonSize: 24; baseColor: Theme.danger
                     tooltip: qsTr("Eliminar %1").arg(choice.text)
@@ -430,10 +505,11 @@ Item {
             objectName: "playlistHeader"
             visible: !!root.current
             width: detail.width
-            height: label.height + 11
+            readonly property bool stackedActions: width - actions.width < 168
+            height: Math.max(label.height, actions.y + actions.height) + 11
             Item {
                 id: label
-                width: Math.max(0, actions.x - 12)
+                width: head.stackedActions ? head.width : Math.max(0, actions.x - 12)
                 height: 61 + (root.renameTarget ? 12.6 : Math.max(0, heading.lineCount - 1) * 25.3)
                 LabelText {
                     text: qsTr("LISTA"); color: root.ink
@@ -479,7 +555,7 @@ Item {
                 id: actions
                 objectName: "playlistActions"
                 anchors.right: parent.right
-                anchors.verticalCenter: label.verticalCenter
+                y: head.stackedActions ? label.height + 10 : Math.round((label.height - height) / 2)
                 spacing: 8
                 Tool {
                     id: renameButton
@@ -560,7 +636,8 @@ Item {
                     CoverArt {
                         x: 6; anchors.verticalCenter: parent.verticalCenter
                         width: 30; height: 30; radius: 5
-                        source: option.song?.artworkId ? root.store.fileUrl(option.song.artworkId) : ""
+                        source: typeof root.store.coverUrlForTrack === "function"
+                            ? root.store.coverUrlForTrack(option.song) : ""
                         title: trackName.text
                     }
                     LabelText {

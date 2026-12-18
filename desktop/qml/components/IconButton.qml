@@ -22,6 +22,8 @@ Control {
     property bool timerMenuOpen: false
     property bool panelOpen: timerMenuOpen
     property string favoriteKey: ""
+    // Callers with recycled delegates can invalidate an outstanding pointer press.
+    property int gestureRevision: 0
     readonly property alias gesture: score
     readonly property bool hovering: glyphHover.hovered
     readonly property bool gestureMotion: Theme.motion && enabled && visible
@@ -446,7 +448,10 @@ Control {
         enabled: root.enabled
         hoverEnabled: false
         cursorShape: Qt.PointingHandCursor
+        property int pressedRevision: 0
+        onPressed: pressedRevision = root.gestureRevision
         onClicked: {
+            if (pressedRevision !== root.gestureRevision) return;
             root.forceActiveFocus(Qt.MouseFocusReason);
             root.pointerFocus = true;
             root.keyboardFocus = false;

@@ -10,10 +10,19 @@ Item {
 
     // v4 keeps this preference in the view, not in the shared home collection.
     property string sortBy: "title"
+    property string providerFilter: ""
+    readonly property var providers: typeof store.unifiedLibraryProviders === "function"
+        ? store.unifiedLibraryProviders() : []
+    readonly property bool unified: (store.streamingSources || []).length > 0
+        || providers.length > 1
+    readonly property var providerChoices: unified
+        ? [{ id: "", name: qsTr("Todo"), lossless: false }].concat(providers) : []
+    readonly property var unifiedAlbums: typeof store.unifiedLibraryCollections === "function"
+        ? store.unifiedLibraryCollections("album", providerFilter) : store.albums
     readonly property bool spanishCollation: Qt.locale().name.startsWith("es")
     readonly property var orderedAlbums: {
         const mode = sortBy;
-        const rows = store.albums.map((item, index) => ({
+        const rows = unifiedAlbums.map((item, index) => ({
             item, index,
             key: mode === "dateAdded" ? "" : sortKey(mode === "artist" ? artist(item) : item.title)
         }));
@@ -42,6 +51,17 @@ Item {
     readonly property var tracks: !album ? [] : album === store.selectedAlbum
                                   ? store.selectedAlbumTracks : store.albumTracks(album.albumKey)
     readonly property string selectedKey: album?.albumKey || ""
+    readonly property var linkedRemoteSource: album
+        ? (album.remoteSource || album.source || null) : null
+    readonly property bool remoteAlbum: !!album && !!linkedRemoteSource?.id
+        && !!album.remoteId
+    readonly property var albumDownload: remoteAlbum
+        ? store.albumDownloadState(linkedRemoteSource.id, album.remoteId) : null
+    readonly property string albumArtwork: {
+        if (!album) return "";
+        if (typeof store.coverUrlForTrack === "function") return store.coverUrlForTrack(album);
+        return album.artworkId ? store.fileUrl(album.artworkId) : (album.artworkUrl || "");
+    }
     // A sleeve pulled out of the stack, then laid flat. Drive the two
     // backing layers, artwork and tracklist from one clock per inspector.
     StageMotion {
@@ -62,6 +82,10 @@ Item {
         if (item?.albumArtists?.length) return item.albumArtists.join(", ");
         if (item?.artists?.length) return item.artists.join(", ");
         return qsTr("Artista desconocido");
+    }
+    function credit(item) {
+        const base = artist(item);
+        return item?.local === false && item?._metaLabel ? base + " · " + item._metaLabel : base;
     }
 
     component LabelText: Text {
@@ -109,7 +133,7 @@ Item {
                 LabelText {
                     id: caption
                     width: Math.min(implicitWidth, action.width - 24)
-                    text: action.text
+                    text: action ? action.text : ""
                     font.pixelSize: 12
                     font.weight: action.primary ? Font.DemiBold : Font.Medium
                     color: action.primary ? Theme.accentText : Theme.textSecondary
@@ -183,13 +207,63 @@ Item {
             onClicked: root.store.browseCatalogue("album")
         }
 
+        Flow {
+            id: providerBar
+            objectName: "albumProviders"
+            visible: root.unified && root.providerChoices.length > 1
+            x: 20
+            y: 63
+            width: Math.max(0, parent.width - 40 - (sort.width + 12))
+            height: visible ? 28 : 0
+            spacing: 6
+
+            Repeater {
+                model: root.providerChoices
+
+                GestureButton {
+                    id: providerChip
+                    required property var modelData
+                    readonly property bool selected: root.providerFilter === modelData.id
+                    objectName: "albumProvider-" + (modelData.id || "all")
+                    text: (modelData.name || qsTr("Fuente")) + (modelData.lossless ? "  Lossless" : "")
+                    width: Math.min(implicitWidth + 22, providerBar.width)
+                    height: 28
+                    hoverEnabled: true
+                    focusPolicy: Qt.StrongFocus
+                    textCue: false
+                    padding: 0
+                    horizontalPadding: 11
+                    Accessible.role: Accessible.Button
+                    Accessible.name: text
+                    Accessible.selected: selected
+                    Keys.onReturnPressed: clicked()
+                    onClicked: root.providerFilter = modelData.id
+                    background: Rectangle {
+                        radius: 14
+                        color: providerChip.selected ? Theme.accentSoft
+                            : providerChip.hovered ? Theme.hover : Theme.glassCard
+                        border.width: 1
+                        border.color: providerChip.visualFocus ? Theme.focusRing
+                            : providerChip.selected ? Theme.accentGlow : Theme.glassBorder
+                    }
+                    contentItem: LabelText {
+                        text: providerChip ? providerChip.text : ""
+                        font.pixelSize: 12
+                        font.weight: providerChip.selected ? Font.DemiBold : Font.Medium
+                        color: providerChip.selected ? Theme.text : Theme.textSecondary
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+                }
+            }
+        }
+
         ComboBox {
             id: sort
             objectName: "albumSort"
             anchors.right: parent.right
             anchors.rightMargin: 20
             y: 29
-            width: Math.min(240, Math.max(128, Math.ceil(menuFont.advanceWidth(displayText)) + 42))
+            width: Math.min(240, Math.max(128, Math.ceil(menuFont.boundingRect(displayText).width) + 48))
             height: 30
             model: [
                 { key: "title", label: qsTr("Por título") },
@@ -236,7 +310,7 @@ Item {
                     held: choice.down
                 }
                 contentItem: LabelText {
-                    text: choice.text
+                    text: choice ? choice.text : ""
                     font.pixelSize: 12
                     font.weight: choice.current ? Font.Medium : Font.Normal
                     color: choice.current || choice.highlighted ? root.accentInk : Theme.text
@@ -257,8 +331,8 @@ Item {
             popup: Popup {
                 x: sort.width - width
                 y: sort.height + 4
-                readonly property real longest: Math.max(...sort.model.map(item => menuFont.advanceWidth(item.label)))
-                width: Math.min(240, collection.width - 40, Math.max(164, Math.ceil(longest) + 51))
+                readonly property real longest: Math.max(...sort.model.map(item => Math.max(menuFont.advanceWidth(item.label), menuFont.boundingRect(item.label).width)))
+                width: Math.min(240, collection.width - 40, Math.max(164, Math.ceil(longest) + 61))
                 padding: 5
                 contentItem: ListView {
                     implicitHeight: contentHeight
@@ -296,7 +370,7 @@ Item {
         }
 
         Rectangle {
-            x: 20; y: 69
+            x: 20; y: providerBar.visible ? 96 : 69
             width: parent.width - 40
             height: 1
             color: Theme.border
@@ -305,7 +379,7 @@ Item {
         GridView {
             id: grid
             objectName: "albumGrid"
-            x: 24; y: 74
+            x: 24; y: providerBar.visible ? 102 : 74
             width: parent.width - 48 + gap
             height: parent.height - y
             readonly property int gap: 20
@@ -341,13 +415,18 @@ Item {
                     x: 7; y: 7
                     store: root.store
                     album: cell.sleeve
-                    credit: root.artist(album)
+                    credit: root.credit(album)
                     albumBrowser: true
                     rounded: true
                     openOnClick: true
                     cardWidth: Math.max(1, grid.cellWidth - grid.gap - 14)
                     Accessible.selected: cell.selected
-                    onActivated: if (album) root.store.openAlbum(album.albumKey)
+                    onActivated: if (album) {
+                        if (album.local === false && album.source?.id)
+                            root.store.openPluginHomeDetail(album.source.id, album);
+                        else
+                            root.store.openAlbum(album.albumKey);
+                    }
                     onActiveFocusChanged: if (activeFocus) grid.positionViewAtIndex(cell.index, GridView.Contain)
                 }
             }
@@ -398,7 +477,7 @@ Item {
         anchors.right: parent.right
         width: Math.max(320, parent.width * 0.4)
         height: parent.height
-        color: Theme.side
+        color: Theme.accentWash(Theme.side, Theme.ambientColor, Theme.dark ? 0.22 : 0.14, 0.9)
 
         LabelText {
             anchors.centerIn: parent
@@ -411,7 +490,7 @@ Item {
         Item {
             id: hero
             visible: !!root.album
-            width: parent.width; height: 142
+            width: parent.width; height: root.remoteAlbum ? 176 : 142
 
             Item {
                 id: sleeve
@@ -438,11 +517,11 @@ Item {
                     masked: true
                     animateReveal: !sleeveTurn.running
                     visible: !!source.toString()
-                    source: root.album?.artworkId ? root.store.fileUrl(root.album.artworkId) : ""
+                    source: root.albumArtwork
                 }
                 Rectangle {
                     anchors.fill: parent
-                    visible: !root.album?.artworkId
+                    visible: !root.albumArtwork
                     radius: 5; color: Theme.coverBg
                     AppIcon { anchors.centerIn: parent; width: 30; height: 30; name: "album"; color: Theme.muted }
                 }
@@ -496,7 +575,12 @@ Item {
                         glyph: "play"
                         width: Math.ceil((parent.width - parent.spacing) * 0.54)
                         text: qsTr("Reproducir")
-                        onClicked: root.store.playAlbum(root.album)
+                        onClicked: {
+                            if (root.album?.local === false && root.album?.source?.id)
+                                root.store.openPluginHomeDetail(root.album.source.id, root.album);
+                            else
+                                root.store.playAlbum(root.album);
+                        }
                     }
                     AlbumAction {
                         objectName: "albumShuffle"
@@ -505,6 +589,19 @@ Item {
                         text: qsTr("Aleatorio")
                         onClicked: root.store.shuffleTracksList(root.tracks)
                     }
+                }
+
+                AlbumAction {
+                    objectName: "albumSave"
+                    visible: root.remoteAlbum
+                    enabled: visible && root.albumDownload?.state !== "running"
+                    y: 132
+                    width: Math.min(parent.width, 207)
+                    glyph: root.albumDownload?.state === "done" ? "check" : "download"
+                    text: root.albumDownload?.state === "running" ? qsTr("Guardando…")
+                        : root.albumDownload?.state === "done" ? qsTr("Guardado") : qsTr("Guardar")
+                    onClicked: root.store.savePluginAlbum(
+                        root.linkedRemoteSource.id, root.album.remoteId, root.album.title || "")
                 }
             }
         }

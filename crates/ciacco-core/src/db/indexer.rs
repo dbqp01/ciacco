@@ -20,17 +20,18 @@ use lofty::config::ParseOptions;
 use lofty::picture::PictureType;
 use lofty::prelude::*;
 use lofty::probe::Probe;
+use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::db::schema::{
     compute_album_key, deterministic_artwork_id, format_delimited, is_path_under_folder, safe_path,
-    PER_TRACK_ART_PREFIX,
+    COVER_ART_ID_PREFIX, PER_TRACK_ART_PREFIX,
 };
 use crate::db::{Database, DbError, DbResult};
 use crate::jobs::CancelToken;
 
 const SUPPORTED_EXTENSIONS: &[&str] = &[
-    "flac", "mp3", "ogg", "opus", "wav", "m4a", "mp4", "aac", "wma",
+    "flac", "mp3", "ogg", "opus", "wav", "m4a", "mp4", "aac", "wma", "webm",
 ];
 
 const FOLDER_COVER_CANDIDATES: &[&str] = &[
@@ -48,11 +49,11 @@ const FOLDER_COVER_CANDIDATES: &[&str] = &[
     "front.webp",
 ];
 
-const COVER_MAX_DIMENSION: u32 = 360;
+const COVER_MAX_DIMENSION: u32 = 1024;
 /// Sources above this are rejected before decoding: `image` otherwise accepts up to a
 /// 512 MiB allocation per artwork worker.
 const MAX_COVER_SOURCE_DIMENSION: u32 = 4096;
-const COVER_JPEG_QUALITY: u8 = 80;
+const COVER_JPEG_QUALITY: u8 = 88;
 const MAX_SCAN_THREADS: usize = 6;
 
 #[derive(Debug, Clone)]
@@ -163,7 +164,7 @@ fn map_scan_jobs<T: Sync, R: Send>(
         let mut handles = Vec::with_capacity(count);
         let mut error = None;
         for _ in 0..count {
-            match std::thread::Builder::new().spawn_scoped(scope, &run) {
+            match std::thread::Builder::new().spawn_scoped(scope, run) {
                 Ok(handle) => handles.push(handle),
                 Err(err) => {
                     error = Some(DbError::Io(err));
@@ -454,6 +455,35 @@ pub fn is_supported_audio_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct AudioMetadataSidecar {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub artists: Vec<String>,
+    #[serde(default)]
+    pub album: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+}
+
+pub(crate) fn metadata_sidecar_path(audio_path: &Path) -> PathBuf {
+    let file_name = audio_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    audio_path.with_file_name(format!("{file_name}.ciacco.json"))
+}
+
+fn read_metadata_sidecar(audio_path: &Path) -> Option<AudioMetadataSidecar> {
+    let raw = fs::read(metadata_sidecar_path(audio_path)).ok()?;
+    let sidecar: AudioMetadataSidecar = serde_json::from_slice(&raw).ok()?;
+    let has_metadata = !sidecar.title.trim().is_empty()
+        || !sidecar.artists.is_empty()
+        || !sidecar.album.trim().is_empty();
+    has_metadata.then_some(sidecar)
+}
+
 fn mime_type_for_path(path: &Path) -> &'static str {
     match path
         .extension()
@@ -469,6 +499,7 @@ fn mime_type_for_path(path: &Path) -> &'static str {
         Some("m4a") | Some("mp4") => "audio/mp4",
         Some("aac") => "audio/aac",
         Some("wma") => "audio/x-ms-wma",
+        Some("webm") => "audio/webm",
         _ => "application/octet-stream",
     }
 }
@@ -569,6 +600,21 @@ fn extract_track_metadata(
                 "[Indexer] lofty could not parse tags for {} (using filename fallback): {err}",
                 path.display()
             );
+        }
+    }
+
+    if let Some(sidecar) = read_metadata_sidecar(path) {
+        if !sidecar.title.trim().is_empty() {
+            track_title = sidecar.title.trim().to_string();
+        }
+        if !sidecar.artists.is_empty() {
+            artists = sidecar.artists;
+        }
+        if !sidecar.album.trim().is_empty() {
+            album_title = sidecar.album.trim().to_string();
+        }
+        if duration_ms == 0 && sidecar.duration_ms > 0 {
+            duration_ms = sidecar.duration_ms as i64;
         }
     }
 
@@ -673,7 +719,7 @@ fn extract_album_cover(album_key: &str, paths: &[PathBuf], cover_art_dir: &Path)
 }
 
 /// Extracts embedded cover art (or folder cover art `cover.jpg`/`folder.jpg`/`front.jpg`),
-/// resizes to max 360px JPEG (quality 80) using fast `FilterType::Triangle`, writes
+/// resizes to max 1024px JPEG (quality 88) using fast `FilterType::Triangle`, writes
 /// `<cover_art_dir>/<ArtworkID>.jpg`, and returns `<ArtworkID>`.
 #[cfg(test)]
 pub(crate) fn extract_and_save_cover_art(
@@ -728,7 +774,7 @@ fn save_cover_bytes(raw_bytes: &[u8], album_key: &str, cover_art_dir: &Path) -> 
         .ok()?;
 
     fs::create_dir_all(cover_art_dir).ok()?;
-    let artwork_id = deterministic_artwork_id("album", album_key);
+    let artwork_id = deterministic_artwork_id(COVER_ART_ID_PREFIX, album_key);
     let out_path = cover_art_dir.join(format!("{artwork_id}.jpg"));
     // Write-then-rename with a per-write temp name so concurrent scans of case-differing
     // albums cannot race on the same `.tmp` file.
@@ -791,4 +837,54 @@ fn system_time_to_millis(time: Option<SystemTime>) -> i64 {
     time.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webm_is_indexable_and_uses_metadata_sidecar() {
+        assert!(is_supported_audio_file(Path::new("track.webm")));
+        assert_eq!(mime_type_for_path(Path::new("track.webm")), "audio/webm");
+
+        let dir = std::env::temp_dir().join(format!(
+            "ciacco-indexer-webm-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let audio = dir.join("Una cancion.webm");
+        fs::write(&audio, b"not-real-audio-but-enough-for-fallback").unwrap();
+        let sidecar = AudioMetadataSidecar {
+            title: "Una canción".into(),
+            artists: vec!["Artista Uno".into(), "Artista Dos".into()],
+            album: "Álbum de prueba".into(),
+            duration_ms: 198_000,
+        };
+        fs::write(
+            metadata_sidecar_path(&audio),
+            serde_json::to_vec(&sidecar).unwrap(),
+        )
+        .unwrap();
+
+        let indexed = extract_track_metadata(&audio, 42, 1, 2);
+        assert_eq!(indexed.track_title, "Una canción");
+        assert_eq!(indexed.artists_delimited, ";Artista Uno;;Artista Dos;");
+        assert_eq!(indexed.album_title, "Álbum de prueba");
+        assert_eq!(indexed.duration_ms, 198_000);
+        assert_eq!(indexed.mime_type, "audio/webm");
+        assert_eq!(
+            indexed.album_key,
+            compute_album_key(
+                "Álbum de prueba",
+                &[],
+                &["Artista Uno".into(), "Artista Dos".into()]
+            )
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

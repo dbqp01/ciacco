@@ -26,6 +26,8 @@ set(CIACCO_CORE_SOURCES
     src/startup_problem.cpp
     src/core_bridge.h
     src/core_bridge.cpp
+    src/profile_network.h
+    src/profile_network.cpp
     src/shell_controller.h
     src/shell_controller.cpp
     src/synesthesia_pass.h
@@ -57,12 +59,15 @@ set(CIACCO_QML_FILES
         qml/components/SeekBar.qml
         qml/components/SyncedLyrics.qml
         qml/components/LyricsAssistant.qml
+        qml/components/JamHostLab.qml
         qml/components/AlbumCard.qml
         qml/components/HomeShelves.qml
         qml/components/HomeContext.qml
         qml/components/PluginHomeFeed.qml
         qml/components/PluginBrowser.qml
         qml/components/PluginEntry.qml
+        qml/components/PluginAccountPanel.qml
+        qml/components/UnifiedLibraryShowcase.qml
         qml/components/TrackRow.qml
         qml/components/ToggleSwitch.qml
         qml/components/SettingsColors.qml
@@ -104,6 +109,7 @@ set(CIACCO_QML_FILES
         qml/views/NowPlayingView.qml
         qml/views/EqualizerView.qml
         qml/views/LyricsStudio.qml
+        qml/views/LyricsCompare.qml
         qml/views/OnboardingView.qml
         qml/views/OnboardingJourney.qml
         qml/views/OnboardingScene.qml
@@ -122,9 +128,21 @@ set(CIACCO_QML_FILES
         qml/windows/FloatingPlayer.qml
 )
 
+# Iteration only: embed the same sources but skip compiling each QML/JS file
+# into its own C++ translation unit. Never use this for Release or benchmarks.
+option(CIACCO_DEV_QML "Skip ahead-of-time QML compilation in single-config Debug builds" OFF)
+set(_ciacco_app_qml_options)
+if(CIACCO_DEV_QML)
+    if(CMAKE_CONFIGURATION_TYPES OR NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+        message(FATAL_ERROR "CIACCO_DEV_QML requires a single-config Debug build")
+    endif()
+    list(APPEND _ciacco_app_qml_options NO_CACHEGEN)
+endif()
+
 qt_add_qml_module(ciacco_desktop
     URI Ciacco.Desktop
     VERSION 5.0
+    ${_ciacco_app_qml_options}
     QML_FILES ${CIACCO_QML_FILES}
 )
 
@@ -193,18 +211,27 @@ set_target_properties(ciacco_desktop PROPERTIES
 
 include(CTest)
 if(BUILD_TESTING)
+    configure_file("tests/fixtures/offscreen-screen.json" "ciacco-test-screen.json" COPYONLY)
+    set(CIACCO_TEST_ENV "QT_QUICK_BACKEND=software;QT_QPA_PLATFORM=offscreen:configfile=ciacco-test-screen.json")
+    # Qt's Windows offscreen adapter does not reliably find Segoe UI itself.
+    # Measure the real system fonts instead of a one-em fallback glyph.
+    if(WIN32 AND IS_DIRECTORY "$ENV{WINDIR}/Fonts")
+        list(APPEND CIACCO_TEST_ENV "QT_QPA_FONTDIR=$ENV{WINDIR}/Fonts")
+    endif()
     option(CIACCO_UI_TESTS "Build the isolated Qt Quick UI integration tests" OFF)
     if(CIACCO_UI_TESTS)
         find_package(Qt6 6.12 REQUIRED COMPONENTS QuickTest Test)
+        find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
         qt_add_executable(ciacco_startup_tests tests/startup.cpp src/startup_problem.cpp)
         target_include_directories(ciacco_startup_tests PRIVATE src)
         target_link_libraries(ciacco_startup_tests PRIVATE Qt6::Test Qt6::Widgets Qt6::Network)
         target_compile_definitions(ciacco_startup_tests PRIVATE
             CIACCO_EXECUTABLE="$<TARGET_FILE:ciacco_desktop>")
         add_dependencies(ciacco_startup_tests ciacco_desktop)
-        add_test(NAME desktop_startup COMMAND ciacco_startup_tests)
+        add_test(NAME desktop_startup COMMAND ciacco_startup_tests
+            -o "${CMAKE_CURRENT_BINARY_DIR}/desktop-startup-results.txt,txt")
         set_tests_properties(desktop_startup PROPERTIES
-            ENVIRONMENT "QT_QUICK_BACKEND=software;QT_QPA_PLATFORM=offscreen"
+            ENVIRONMENT "${CIACCO_TEST_ENV}"
             TIMEOUT 180)
 
         qt_add_executable(ciacco_ui_tests tests/quick_main.cpp ${CIACCO_CORE_SOURCES})
@@ -224,10 +251,15 @@ if(BUILD_TESTING)
         target_link_libraries(ciacco_ui_tests PRIVATE Qt6::QuickTest)
         target_compile_definitions(ciacco_ui_tests PRIVATE
             QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/quick")
-        add_test(NAME desktop_ui COMMAND ciacco_ui_tests)
+        add_test(NAME desktop_ui
+            COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/run_native_ui.py"
+                "$<TARGET_FILE:ciacco_ui_tests>"
+                -o "${CMAKE_CURRENT_BINARY_DIR}/desktop-ui-results.txt,txt")
+        # Allow the full suite on loaded CI hosts without changing per-case deadlines.
         set_tests_properties(desktop_ui PROPERTIES
-            ENVIRONMENT "QT_QUICK_BACKEND=software;QT_QPA_PLATFORM=offscreen"
-            TIMEOUT 120)
+            ENVIRONMENT "${CIACCO_TEST_ENV}"
+            TIMEOUT 330)
     endif()
 
     set(smoke_profile "${CMAKE_CURRENT_BINARY_DIR}/smoke-profile")
@@ -240,7 +272,7 @@ if(BUILD_TESTING)
                 --app-data "${smoke_profile}" --playlists "${smoke_profile}/Playlists"
     )
     set_tests_properties(desktop_smoke PROPERTIES
-        ENVIRONMENT "QT_QUICK_BACKEND=software;QT_QPA_PLATFORM=offscreen"
+        ENVIRONMENT "${CIACCO_TEST_ENV}"
         TIMEOUT 180
     )
 endif()

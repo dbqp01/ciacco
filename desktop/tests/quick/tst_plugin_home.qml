@@ -166,10 +166,10 @@ Item {
         }
 
         function test_plugin_shelves_replace_empty_home_and_play_natively() {
-            verify(!findChild(view, "homeEmpty").visible);
+            compare(findChild(view, "homeEmpty"), null);
             verify(findChild(view, "homePluginFeed").visible);
-            verify(findChild(view, "homeLead") === null || !findChild(view, "homeLead").visible);
-            verify(findChild(view, "homeCollections") === null || !findChild(view, "homeCollections").visible);
+            compare(findChild(view, "homeLead"), null);
+            compare(findChild(view, "homeCollections"), null);
             verify(findChild(view, "pluginHomeShelf0").visible);
 
             const track = findChild(view, "pluginHomeItem0-0");
@@ -195,7 +195,7 @@ Item {
             verify(findChild(view, "homePluginFeed").visible);
             verify(findChild(view, "homeLead").visible);
             verify(findChild(view, "homeCollections").visible);
-            verify(!findChild(view, "homeEmpty").visible);
+            compare(findChild(view, "homeEmpty"), null);
         }
 
         function test_respects_permissions_and_forgets_inactive_source() {
@@ -213,7 +213,7 @@ Item {
             fixture.pluginHomeSourceId = "new-source";
             tryVerify(() => !findChild(view, "pluginHomeItem0-0"));
             fixture.pluginHomeSourceId = "";
-            tryVerify(() => findChild(view, "homeEmpty").visible);
+            tryVerify(() => findChild(view, "homeEmpty")?.visible === true);
             verify(!findChild(view, "homePluginFeed")?.visible);
         }
 

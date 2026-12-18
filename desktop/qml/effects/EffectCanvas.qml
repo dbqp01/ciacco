@@ -30,6 +30,8 @@ Item {
                                        ? store.currentQueueIndex + "/" + store.playbackInteractionKey : ""
     readonly property string meterKey: canRun && store.playing ? entryKey : ""
     readonly property var visualMeters: sampleClock.sample
+    // The glass follows produced frames, not just a running transport.
+    readonly property bool animating: renderer.animating
 
     visible: surfaceAvailable && store.settings.bloomIntensity !== "off" && !highContrast
     clip: true
@@ -51,6 +53,7 @@ Item {
     }
 
     SynesthesiaField {
+        id: renderer
         objectName: root.fullSurface ? "synesthesiaFull" : "synesthesiaShell"
         anchors.fill: parent
         presenting: root.foreground && root.visible

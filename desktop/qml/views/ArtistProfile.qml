@@ -46,6 +46,7 @@ Column {
         nowPlaying ? .11 : .19, 1), surfaces, 4.5, Theme.text)
     readonly property color accent: Theme.foregroundOn(Theme.accent, surfaces, 3, Theme.text)
     readonly property bool allowed: !restricted && !!artist && !!store
+    readonly property bool offline: store.internetEnabled === false
     readonly property bool loading: allowed && store.artistInfoLoading?.toLowerCase() === artist.toLowerCase()
     property bool manualRefresh: false
     onLoadingChanged: if (!loading) manualRefresh = false
@@ -72,7 +73,8 @@ Column {
         .filter(Boolean).join("  ·  ") : ""
     readonly property var discography: local ? store.albumsForArtist(artist) : []
     readonly property var coverAlbum: nowPlaying ? discography.find(a =>
-        !!a.albumKey && typeof a.artworkId === "string" && !!a.artworkId) : null
+        !!a.albumKey && ((typeof a.artworkId === "string" && !!a.artworkId)
+            || (typeof a.artworkUrl === "string" && !!a.artworkUrl))) : null
     readonly property var sleeves: {
         if (!nowPlaying || !discography.length) return [];
         // Newest first, keeping guest appearances separate from own albums.
@@ -271,6 +273,7 @@ Column {
             hero: true; sleeve: true
             localPhoto: root.allowed && visible
             libraryArtwork: root.coverAlbum?.artworkId || ""
+            libraryArtworkUrl: root.coverAlbum?.artworkUrl || ""
             lift: coverLink.gesture.approach - .5 * coverLink.gesture.press
             store: root.store; artist: root.artist; accent: root.accent
         }
@@ -367,16 +370,21 @@ Column {
                 Touch {
                     id: refresh
                     objectName: root.nowPlaying ? "nowArtistRefresh" : "artistRefresh"
-                    text: qsTr("Actualizar")
+                    text: root.offline ? qsTr("Ir a Ajustes") : qsTr("Actualizar")
                     visible: !root.restricted
                     enabled: root.allowed && !root.manualRefresh
                     opacity: enabled ? 1 : .55
                     width: caption.visible ? caption.implicitWidth + 51 : height
                     height: root.compact ? 36 : 42
-                    Accessible.name: qsTr("Actualizar información del artista")
+                    Accessible.name: root.offline ? qsTr("Abrir Ajustes de acceso a Internet")
+                                                  : qsTr("Actualizar información del artista")
                     ToolTip.visible: hovered
                     ToolTip.text: Accessible.name
                     onClicked: {
+                        if (root.offline) {
+                            root.store.openInternetSettings();
+                            return;
+                        }
                         root.store.loadArtistInfo(root.artist, true);
                         root.manualRefresh = root.loading;
                     }
@@ -490,6 +498,7 @@ Column {
                       : root.biography || (root.loading ? qsTr("Buscando información del artista…")
                         : !root.artist ? qsTr("Esta pista no tiene un artista acreditado.")
                         : root.record ? qsTr("Sin biografía verificada")
+                        : root.offline ? qsTr("Ficha local. Ciacco está sin acceso a Internet.")
                         : root.local ? qsTr("Ficha local · Sin biografía verificada")
                         : qsTr("Pulsa Actualizar para buscar una biografía y un retrato."))
             }
@@ -638,7 +647,9 @@ Column {
                                 active: gallery.albums
                                 sourceComponent: CoverArt {
                                     title: card.text
-                                    source: photo.fileSource(card.modelData.artworkId)
+                                    source: typeof root.store.coverUrlForTrack === "function"
+                                        ? root.store.coverUrlForTrack(card.modelData)
+                                        : photo.fileSource(card.modelData.artworkId)
                                     radius: 8; masked: true
                                 }
                             }

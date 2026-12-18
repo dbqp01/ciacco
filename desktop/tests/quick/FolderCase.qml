@@ -18,7 +18,7 @@ TestCase {
     // Repeater and ListView delegates need not be QObject children of their
     // visual parents. Walk the visible item tree, as the user would see it.
     function visibleItem(predicate, item = win.contentItem) {
-        if (!item.visible) return null
+        if (!item || !item.visible) return null
         if (predicate(item)) return item
         for (const child of item.children) {
             const found = visibleItem(predicate, child)

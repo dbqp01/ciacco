@@ -529,6 +529,8 @@ fn to_player_snapshot(state: &PlaybackState) -> PlayerSnapshot {
         artist: track.map(|t| t.artists.join(", ")).unwrap_or_default(),
         album: track.map(|t| t.album_title.clone()).unwrap_or_default(),
         artwork_id: track.and_then(|t| t.artwork_id.clone()),
+        artwork_url: track.and_then(|t| t.artwork_url.clone()),
+        lossless: track.is_some_and(|t| t.lossless),
         playing: state.is_playing,
         paused: state.is_paused,
         position_ms: state.position_ms,
@@ -1687,12 +1689,18 @@ impl ActiveCrossfade {
                         self.next_decoder.sample_rate(),
                         self.next_decoder.channels(),
                     );
+                    let before = self.next_resampled_buf.len();
                     if rate != self.next_resampler.src_rate()
                         || channels != self.next_resampler.src_channels()
                     {
-                        self.next_resampler.reconfigure(rate, channels);
+                        self.next_resampler.reconfigure_with_tail(
+                            rate,
+                            channels,
+                            &mut self.next_resampled_buf,
+                        );
                     }
-                    let before = self.next_resampled_buf.len();
+                    self.next_resampler
+                        .set_source_layout(self.next_decoder.channel_layout());
                     self.next_resampler
                         .process(&self.next_raw_buf, &mut self.next_resampled_buf);
                     apply_gain(
@@ -1700,7 +1708,16 @@ impl ActiveCrossfade {
                         self.next_replay_gain.linear_gain(mode),
                     );
                 }
-                Ok(false) | Err(_) => {
+                Ok(false) => {
+                    let before = self.next_resampled_buf.len();
+                    self.next_resampler.finish(&mut self.next_resampled_buf);
+                    apply_gain(
+                        &mut self.next_resampled_buf[before..],
+                        self.next_replay_gain.linear_gain(mode),
+                    );
+                    self.next_eof = true;
+                }
+                Err(_) => {
                     self.next_eof = true;
                 }
             }
@@ -2649,12 +2666,17 @@ impl WorkerContext {
         match dec.decode_next(&mut self.raw_buf) {
             Ok(true) => {
                 let (dec_rate, dec_channels) = (dec.sample_rate(), dec.channels());
+                self.resampled_buf.clear();
                 if dec_rate != self.resampler.src_rate()
                     || dec_channels != self.resampler.src_channels()
                 {
-                    self.resampler.reconfigure(dec_rate, dec_channels);
+                    self.resampler.reconfigure_with_tail(
+                        dec_rate,
+                        dec_channels,
+                        &mut self.resampled_buf,
+                    );
                 }
-                self.resampled_buf.clear();
+                self.resampler.set_source_layout(dec.channel_layout());
                 self.resampler
                     .process(&self.raw_buf, &mut self.resampled_buf);
                 apply_gain(
@@ -2728,6 +2750,24 @@ impl WorkerContext {
                 true
             }
             Ok(false) => {
+                self.resampled_buf.clear();
+                self.resampler.finish(&mut self.resampled_buf);
+                if !self.resampled_buf.is_empty() {
+                    apply_gain(
+                        &mut self.resampled_buf,
+                        self.replay_gain.linear_gain(self.replay_gain_mode),
+                    );
+                    let ch = self.output_channels.max(1);
+                    let frames = (self.resampled_buf.len() / ch) as u64;
+                    if let Some(cf) = self.active_crossfade.as_mut() {
+                        cf.mix_in_place(&mut self.resampled_buf, ch, self.replay_gain_mode);
+                    }
+                    self.decoded_frames_in_track =
+                        self.decoded_frames_in_track.saturating_add(frames);
+                    self.push_resampled_to_ring();
+                    // The tail must be queued before publishing a gapless boundary.
+                    return true;
+                }
                 if self.active_crossfade.is_some() {
                     self.decoder_eof = true;
                     return true;
@@ -4853,6 +4893,64 @@ mod tests {
         drop(ctx);
         let _ = fs::remove_file(wav_a);
         let _ = fs::remove_file(wav_b);
+    }
+
+    fn write_eof_impulse(name: &str) -> PathBuf {
+        use std::io::{Seek, SeekFrom};
+        let wav = write_test_wav(name, 44_100, 2, 0.05, 0.0);
+        let mut file = fs::OpenOptions::new().write(true).open(&wav).unwrap();
+        file.seek(SeekFrom::End(-8)).unwrap();
+        for _ in 0..2 {
+            file.write_all(&26_214i16.to_le_bytes()).unwrap();
+        }
+        wav
+    }
+
+    #[test]
+    fn resampled_eof_gapless_boundary_keeps_the_previous_tail() {
+        let wav = write_eof_impulse("resampled_tail_gapless");
+        let next = write_test_wav("resampled_tail_next", 48_000, 2, 0.05, 660.0);
+        let mut ctx = test_worker_context();
+        let dec = SymphoniaDecoder::open(&wav.to_string_lossy()).unwrap();
+        ctx.resampler = Resampler::new(dec.sample_rate(), dec.channels(), 48_000, 2);
+        ctx.decoder = Some(dec);
+        ctx.current_track_duration_ms = 50;
+        ctx.shared.stream_active.store(true, Ordering::Release);
+        ctx.handle_preload_next(Some(preload_track(&next))).unwrap();
+        for _ in 0..128 {
+            assert!(ctx.pump_decoder_once());
+            if ctx.pending_gapless_track.is_some() {
+                break;
+            }
+        }
+        assert!(ctx.pending_gapless_track.is_some());
+        assert_eq!(
+            ctx.shared.gapless_boundary_frames.load(Ordering::Acquire),
+            2_400
+        );
+        let mut pcm = vec![0.0; 2_400 * 2];
+        assert_eq!(ctx.shared.pcm_ring.pop_slice(&mut pcm, 2), pcm.len());
+        assert!(pcm[(2_400 - 30) * 2..]
+            .iter()
+            .any(|&sample| sample.abs() > 0.5));
+        drop(ctx);
+        let _ = fs::remove_file(wav);
+        let _ = fs::remove_file(next);
+    }
+
+    #[test]
+    fn crossfade_resample_drains_the_incoming_clean_eof() {
+        let wav = write_eof_impulse("resampled_tail_crossfade");
+        let dec = SymphoniaDecoder::open(&wav.to_string_lossy()).unwrap();
+        let mut crossfade = ActiveCrossfade::new(dec, preload_track(&wav), 48_000, 2, 3_000);
+        crossfade.ensure_next_samples(7_200, ReplayGainMode::Off);
+        assert!(crossfade.next_eof);
+        assert_eq!(crossfade.next_resampled_buf.len(), 2_400 * 2);
+        assert!(crossfade.next_resampled_buf[(2_400 - 30) * 2..]
+            .iter()
+            .any(|&sample| sample.abs() > 0.5));
+        drop(crossfade);
+        let _ = fs::remove_file(wav);
     }
 
     #[test]

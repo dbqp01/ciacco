@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import "." as Guided
 import QtQuick.Controls
+import QtQml.Models
 import Ciacco.Desktop
 import "OnboardingPlan.js" as Plan
 
@@ -53,6 +54,24 @@ Rectangle {
     readonly property var align: store.localAlignStatus || ({})
     readonly property var stations: (store.plugins || []).find(p => p.manifest?.id === "internet-radio")
     readonly property bool radioBundled: (store.bundledPlugins || []).some(p => p.id === "internet-radio")
+    property string selectedStreamingId: ""
+    property string streamingConsentId: ""
+    readonly property var streamingProviders: {
+        if (!root.store) return [];
+        if (root.store.streamingCatalog !== undefined) return root.store.streamingCatalog || [];
+        return root.fallbackStreamingCatalog();
+    }
+    readonly property var activeStreamingProvider: {
+        const list = root.streamingProviders || [];
+        for (let i = 0; i < list.length; ++i) {
+            if (list[i] && list[i].id === root.selectedStreamingId) return list[i];
+        }
+        return list.length > 0 ? list[0] : null;
+    }
+    readonly property string streamingFocusId: {
+        if (root.selectedStreamingId === "__offline__") return "__offline__";
+        return root.activeStreamingProvider ? root.activeStreamingProvider.id : "__offline__";
+    }
     property bool reviewingRadio: false
     property string warning: ""
     property string proposal: ""
@@ -79,10 +98,10 @@ Rectangle {
         ["#fb7185", qsTr("Rubí")]
     ]
     readonly property var engines: [
-        ["lite", qsTr("Lite"), qsTr("Ya tienes la letra. Lite sigue la voz para colocar los tiempos.")],
+        ["lite", qsTr("Lite"), qsTr("Alinea una letra existente o crea una nueva desde el audio con Whisper compacto.")],
         ["basic", qsTr("Turbo"), qsTr("Whisper transcribe el audio y alinea la letra. Revisa el resultado al terminar.")],
         ["medium", qsTr("Studio"), qsTr("Usa el modelo grande de Whisper. Necesita más memoria de vídeo.")],
-        ["auto", qsTr("Smart"), qsTr("Elige entre los motores preparados para alinear. Sin texto, intenta transcribir con Studio o Turbo.")]
+        ["auto", qsTr("Smart"), qsTr("Elige entre los motores preparados para alinear. Sin texto, intenta transcribir con Studio, Turbo o Lite.")]
     ]
     readonly property string planName: settings.localSyncPlan || "lite"
     readonly property var summaryRows: [
@@ -98,7 +117,7 @@ Rectangle {
             + (settings.saveLyricsToLrc ? qsTr("  ·  Guarda .lrc") : "") },
         { key: "alignment", step: 5, icon: "sparkle", value: align.supported ? label(engines, planName)
             + (align.ready ? qsTr("  ·  Disponible") : qsTr("  ·  Por preparar")) : qsTr("Motor no disponible") },
-        { key: "sources", step: 6, icon: "radio", value: (store.streamingSources || []).map(p => p.name || p.id).join(", ") || qsTr("Ninguna activa") }
+        { key: "sources", step: 6, icon: "radio", value: root.streamingSummary() }
     ]
 
     function label(list, value) {
@@ -118,6 +137,210 @@ Rectangle {
         const next = Object.assign({}, settings, { accentColor: value, followAlbumCoverColor: false });
         warning = store.saveSettings(next) ? "" : qsTr("No se pudo cambiar el color.");
     }
+    function fallbackStreamingCatalog() {
+        const rows = [];
+        const seen = {};
+        const supports = function (manifest) {
+            const caps = manifest?.capabilities || [];
+            return ["home", "search", "stream", "download", "import_playlists",
+                    "import_likes", "import_subscriptions"].some(cap => caps.includes(cap));
+        };
+        const append = function (manifest, entry, installed, origin) {
+            if (!manifest || !manifest.id || seen[manifest.id] || !supports(manifest)) return;
+            seen[manifest.id] = true;
+            rows.push({
+                id: manifest.id,
+                origin: origin,
+                entry: entry || null,
+                installed: installed || null,
+                manifest: manifest,
+                service: manifest.service || entry?.service || null,
+                name: manifest.name || manifest.id,
+                version: manifest.version || "0.1.0",
+                description: manifest.description || "",
+                author: manifest.author || "",
+                license: manifest.license || "",
+                icon: manifest.icon || entry?.icon || "",
+                accentColor: manifest.accentColor || entry?.accentColor || "",
+                capabilities: manifest.capabilities || [],
+                allowLocalhost: manifest.allowLocalhost === true
+            });
+        };
+        for (const entry of (root.store.marketplacePlugins || [])) {
+            const installed = root.pluginForId(entry.id);
+            append(installed?.manifest || entry, entry, installed, "catalogue");
+        }
+        for (const manifest of (root.store.bundledPlugins || [])) {
+            append(manifest, null, root.pluginForId(manifest.id), "bundled");
+        }
+        for (const info of (root.store.plugins || [])) {
+            if (info?.manifest) append(info.manifest, null, info, "local");
+        }
+        return rows;
+    }
+    function pluginForId(pluginId) {
+        if (!pluginId || !root.store) return null;
+        if (typeof root.store.pluginById === "function") {
+            const found = root.store.pluginById(pluginId);
+            if (found) return found;
+        }
+        for (const info of (root.store.plugins || [])) {
+            if (info?.manifest?.id === pluginId) return info;
+        }
+        return null;
+    }
+    function providerInfo(provider) {
+        return root.pluginForId(provider?.id) || provider?.installed || null;
+    }
+    function providerInstalled(provider) {
+        return !!root.providerInfo(provider);
+    }
+    function providerConnected(provider) {
+        const info = root.providerInfo(provider);
+        if (!info) return false;
+        if (typeof root.store.pluginServiceConnected === "function")
+            return root.store.pluginServiceConnected(info);
+        return info.enabled === true;
+    }
+    function providerUpdateAvailable(provider) {
+        if (!provider) return false;
+        if (provider.updateAvailable === true) return true;
+        const info = root.providerInfo(provider);
+        return !!(info && provider.entry && info.manifest?.version && provider.version
+            && info.manifest.version !== provider.version);
+    }
+    function providerStateLabel(provider) {
+        const info = root.providerInfo(provider);
+        if (typeof root.store.pluginStateLabel === "function")
+            return root.store.pluginStateLabel(info);
+        return info ? (info.enabled ? qsTr("Activa") : qsTr("Desactivada")) : qsTr("No instalada");
+    }
+    function providerBusy(provider) {
+        if (!provider || !provider.id) return false;
+        return (root.store.pluginInstalling === true && root.store.pluginInstallingId === provider.id)
+            || (root.store.pluginConnecting === true && root.store.pluginConnectingId === provider.id);
+    }
+    function providerNeedsConsent(provider) {
+        if (!provider) return false;
+        if (root.providerUpdateAvailable(provider)) return true;
+        if (root.providerInstalled(provider)) return false;
+        const hasService = provider.service != null || provider.manifest?.service != null
+            || provider.entry?.service != null;
+        return hasService || !!provider.entry;
+    }
+    function providerActionLabel(provider) {
+        if (!provider) return "";
+        const update = root.providerUpdateAvailable(provider);
+        if (root.providerBusy(provider)) return update ? qsTr("Actualizando…") : qsTr("Conectando…");
+        if (update) return root.providerConnected(provider)
+            ? qsTr("Actualizar") : qsTr("Actualizar y conectar");
+        if (!root.providerInstalled(provider)) return qsTr("Instalar y conectar");
+        const state = root.providerInfo(provider)?.service?.state;
+        return state === "failed" ? qsTr("Reintentar") : qsTr("Conectar");
+    }
+    function providerMonogram(provider) {
+        if (root.store && typeof root.store.pluginMonogram === "function")
+            return root.store.pluginMonogram(provider?.name || provider?.id || "");
+        const words = String(provider?.name || provider?.id || "?").trim().split(/\s+/).filter(Boolean);
+        if (words.length === 0) return "?";
+        if (words.length === 1) return Array.from(words[0]).slice(0, 2).join("").toUpperCase();
+        return (Array.from(words[0])[0] + Array.from(words[1])[0]).toUpperCase();
+    }
+    function providerAccent(provider) {
+        const color = String(provider?.accentColor || "");
+        return /^#[0-9a-fA-F]{6}/.test(color) ? color : root.violet;
+    }
+    function providerMeta(provider) {
+        if (!provider) return "";
+        const parts = ["v" + (provider.version || "0.1.0")];
+        if (provider.author) parts.push(provider.author);
+        if (provider.license) parts.push(provider.license);
+        if (provider.service) parts.push(qsTr("Servicio externo"));
+        return parts.join(" · ");
+    }
+    function providerSubtitle(provider) {
+        if (!provider) return "";
+        if (root.providerUpdateAvailable(provider)) {
+            const parts = [qsTr("Actualización disponible"), "v" + (provider.version || "0.1.0")];
+            const current = root.providerInfo(provider)?.manifest?.version;
+            if (current) parts.push(qsTr("instalada v%1").arg(current));
+            return parts.join(" · ");
+        }
+        const parts = [root.providerStateLabel(provider)];
+        if (provider.version) parts.push("v" + provider.version);
+        if (provider.license) parts.push(provider.license);
+        return parts.join(" · ");
+    }
+    function providerCapabilitiesText(provider) {
+        const caps = provider?.capabilities || [];
+        if (caps.length === 0) return "";
+        const labels = root.store && typeof root.store.pluginCapabilityLabels === "function"
+            ? root.store.pluginCapabilityLabels(caps) : caps;
+        return labels.join(" · ");
+    }
+    function providerConsentText(provider) {
+        if (!provider) return "";
+        const name = provider.name || provider.id;
+        const license = provider.license || qsTr("licencia del proveedor");
+        const hasService = provider.service != null || provider.manifest?.service != null
+            || provider.entry?.service != null;
+        if (hasService) {
+            return qsTr("Acepto descargar y ejecutar el servicio externo de %1 (%2). Ciacco verifica su SHA-256, lo instala aparte del núcleo MIT y lo supervisa en este equipo. No se usa el conector oficial.")
+                .arg(name).arg(license);
+        }
+        return qsTr("Acepto descargar y verificar %1 (%2) desde el catálogo. Se instala aparte del núcleo MIT.")
+            .arg(name).arg(license);
+    }
+    function providerError(provider) {
+        return root.providerInfo(provider)?.service?.error || "";
+    }
+    function streamingInstallAllowed() {
+        return root.settings.internetEnabled !== false
+            && root.settings.pluginCatalogueOnline !== false;
+    }
+    function streamingSummary() {
+        const names = (root.streamingProviders || [])
+            .filter(p => root.providerConnected(p))
+            .map(p => p.name || p.id);
+        return names.length ? names.join(", ") : qsTr("Solo biblioteca local");
+    }
+    function selectStreaming(id) {
+        if (root.selectedStreamingId === id) return;
+        root.selectedStreamingId = id;
+        root.streamingConsentId = "";
+    }
+    function toggleStreamingConsent(id) {
+        root.streamingConsentId = root.streamingConsentId === id ? "" : id;
+    }
+    function connectStreamingProvider(provider) {
+        if (!provider || !root.store) return;
+        if (typeof root.store.connectStreamingProvider === "function") {
+            root.store.connectStreamingProvider(provider);
+            return;
+        }
+        if (root.providerInstalled(provider)) {
+            if (typeof root.store.connectPlugin === "function") root.store.connectPlugin(provider.id);
+            else if (typeof root.store.setPluginEnabled === "function")
+                root.store.setPluginEnabled(provider.id, true);
+        } else if (provider.entry && typeof root.store.installMarketplacePlugin === "function") {
+            if (typeof root.store.installCatalogueAndConnect === "function")
+                root.store.installCatalogueAndConnect(provider.entry);
+            else
+                root.store.installMarketplacePlugin(provider.entry);
+        } else if (typeof root.store.installBundledPlugin === "function") {
+            root.store.installBundledPlugin(provider.id);
+        }
+    }
+    function requestStreamingCatalog() {
+        if (!root.store || root.browsing || root.reviewing || root.exploring) return;
+        if (!root.streamingInstallAllowed()) return;
+        if ((root.store.marketplacePlugins || []).length > 0) return;
+        if (typeof root.store.openPluginCatalog !== "function") return;
+        Qt.callLater(function () {
+            if (root.step === 6 && !root.browsing && !root.exploring && !root.reviewing)
+                root.store.openPluginCatalog();
+        });
+    }
     function goStep(target) {
         if (target === step) return;
         browsing = false;
@@ -127,6 +350,7 @@ Rectangle {
         page.cancelFlick();
         step = target;
         page.contentY = 0;
+        if (target === 6) root.requestStreamingCatalog();
         if (motion) reveal.restart();
     }
     function start(shortcut) {
@@ -434,6 +658,126 @@ Rectangle {
         }
     }
 
+    component StreamingCard: GestureButton {
+        id: streamingCard
+        required property var provider
+        required property bool selected
+        property real cardWidth: 360
+        readonly property bool offline: provider === null || provider === undefined
+        readonly property bool connected: offline ? false : root.providerConnected(provider)
+        readonly property string titleText: offline ? qsTr("Sin conexión") : (provider.name || provider.id)
+        readonly property string subtitleText: offline
+            ? qsTr("Música local y radio")
+            : root.providerSubtitle(provider)
+        objectName: offline ? "onboardingStreamingOffline" : "onboardingStreamingCard-" + provider.id
+        width: cardWidth
+        height: 70
+        padding: 0
+        textCue: false
+        focusPolicy: Qt.StrongFocus
+        Accessible.role: Accessible.RadioButton
+        Accessible.name: titleText
+        Accessible.description: subtitleText
+        Accessible.checkable: true
+        Accessible.checked: selected
+        onClicked: offline ? root.selectStreaming("__offline__") : root.selectStreaming(provider.id)
+        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) click(); }
+        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) click(); }
+        Keys.onSpacePressed: event => {
+            if (!event.isAutoRepeat) click();
+            event.accepted = true;
+        }
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        background: Rectangle {
+            radius: 14
+            color: streamingCard.hovered ? Theme.hover : (streamingCard.selected ? Theme.glassCard : Theme.glassInput)
+            border.width: streamingCard.selected || streamingCard.visualFocus ? 2 : 1
+            border.color: streamingCard.visualFocus ? Theme.focusRing
+                : streamingCard.selected ? root.violet : Theme.glassBorder
+            Behavior on color { ColorAnimation { duration: root.motion ? 120 : 0 } }
+        }
+        contentItem: Item {
+            Row {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                spacing: 10
+
+                Rectangle {
+                    id: providerDisc
+                    width: 40
+                    height: 40
+                    radius: 20
+                    anchors.verticalCenter: parent.verticalCenter
+                    readonly property color accent: streamingCard.offline
+                        ? Theme.textSecondary : root.providerAccent(streamingCard.provider)
+                    color: streamingCard.offline
+                        ? Theme.hover : Qt.rgba(accent.r, accent.g, accent.b, 0.20)
+                    border.width: 1
+                    border.color: streamingCard.offline
+                        ? Theme.glassBorder : Qt.rgba(accent.r, accent.g, accent.b, 0.55)
+
+                    Text {
+                        visible: !streamingCard.offline
+                        anchors.centerIn: parent
+                        text: root.providerMonogram(streamingCard.provider)
+                        color: providerDisc.accent
+                        font.family: Theme.font
+                        font.pixelSize: 13
+                        font.weight: 700
+                    }
+                    AppIcon {
+                        visible: streamingCard.offline
+                        anchors.centerIn: parent
+                        width: 18
+                        height: 18
+                        name: "wifi"
+                        color: Theme.textSecondary
+                    }
+                }
+
+                Column {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.max(40, parent.width - 122)
+                    spacing: 2
+
+                    Text {
+                        width: parent.width
+                        text: streamingCard.titleText
+                        textFormat: Text.PlainText
+                        color: Theme.text
+                        font.family: Theme.font
+                        font.pixelSize: 14
+                        font.weight: 650
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        width: parent.width
+                        text: streamingCard.subtitleText
+                        textFormat: Text.PlainText
+                        color: streamingCard.connected ? Theme.success : Theme.textSecondary
+                        font.family: Theme.font
+                        font.pixelSize: 11
+                        elide: Text.ElideRight
+                    }
+                }
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 52
+                    horizontalAlignment: Text.AlignRight
+                    text: streamingCard.offline ? qsTr("Elegir")
+                        : streamingCard.connected ? qsTr("Conectada") : qsTr("Conectar")
+                    color: streamingCard.connected ? Theme.success : Theme.muted
+                    font.family: Theme.font
+                    font.pixelSize: 10
+                    font.weight: 600
+                    elide: Text.ElideRight
+                }
+            }
+        }
+    }
+
     component SwitchRow: GestureButton {
         id: toggle
         required property string key
@@ -528,7 +872,7 @@ Rectangle {
         id: header
         visible: !root.browsing && (!root.exploring || root.guided)
         x: root.gutter
-        y: Theme.titlebarHeight + (root.compact ? 3 : 13)
+        y: Math.max(44, Theme.titlebarHeight) + (root.compact ? 3 : 13)
         width: root.width - 2 * x
         height: 43
         Row {
@@ -607,6 +951,37 @@ Rectangle {
             }
         }
         Route {
+            id: chapterJump
+            objectName: "onboardingChapters"
+            anchors.right: skipRoute.left
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            visible: !root.reviewing && !root.browsing && (!root.exploring || root.guided)
+            compact: true
+            text: qsTr("Capítulos")
+            glyph: "chevron-down"
+            Accessible.name: qsTr("Ir a un capítulo de la guía")
+            onClicked: chapterMenu.open()
+            Menu {
+                id: chapterMenu
+                y: chapterJump.height + 4
+                Instantiator {
+                    model: [0, 1, 2, 7, 10, 14, 15, map.last]
+                    onObjectAdded: (index, object) => chapterMenu.insertItem(index, object)
+                    onObjectRemoved: (index, object) => chapterMenu.removeItem(object)
+                    delegate: MenuItem {
+                        required property int modelData
+                        objectName: "onboardingChapter-" + modelData
+                        text: map.score[modelData].name
+                        checkable: true
+                        checked: root.marker === modelData
+                        onTriggered: root.openMarker(modelData)
+                    }
+                }
+            }
+        }
+        Route {
+            id: skipRoute
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             objectName: "onboardingSkip"
@@ -637,10 +1012,12 @@ Rectangle {
         width: header.width
         height: (root.home ? root.height - (root.compact ? 23 : 42) : footer.y - 12) - y
         readonly property real gap: root.compact ? 29 : 56
+        readonly property bool wide: root.step === 6 && !root.reviewing && !root.summary && !root.home
         Flickable {
             id: page
             objectName: "onboardingPage"
-            width: Math.floor((stage.width - stage.gap) * (root.home ? .47 : .48))
+            width: stage.wide ? stage.width
+                : Math.floor((stage.width - stage.gap) * (root.home ? .47 : .48))
             height: parent.height
             contentWidth: width
             contentHeight: Math.max(height, lesson.height + 16)
@@ -651,7 +1028,7 @@ Rectangle {
             Loader {
                 id: lesson
                 x: 3
-                width: page.width - 16
+                width: page.width - (stage.wide ? 12 : 16)
                 y: 0
                 transform: Translate { y: Math.max(8, Math.round((page.height - lesson.height) / 2)) }
                 sourceComponent: root.reviewing ? assistant : root.home ? welcome
@@ -667,6 +1044,7 @@ Rectangle {
         }
 
         Item {
+            visible: !stage.wide
             anchors.left: page.right
             anchors.leftMargin: stage.gap
             anchors.right: parent.right
@@ -675,7 +1053,7 @@ Rectangle {
                 id: firstScore
                 anchors.fill: parent
                 fieldHost: wholeSurface
-                visible: !root.summary && !root.reviewing
+                visible: !root.summary && !root.reviewing && !stage.wide
                 chapter: root.step
                 settings: root.settings
                 strong: root.strong
@@ -1061,74 +1439,393 @@ Rectangle {
     Component {
         id: sources
         Column {
-            spacing: root.compact ? 14 : 18
-            Title { text: qsTr("Más allá de tus discos.") }
-            Route {
-                objectName: "onboardingConnections"
-                compact: true
-                glyph: "discord"
-                text: qsTr("Probar Discord, Windows y red local")
-                outlined: true
-                onClicked: root.rehearse("links")
-            }
-            Copy { text: qsTr("En Fuentes puedes revisar qué necesita cada complemento y desactivarlo después. Prueba con una emisora de radio.") }
-            Route {
-                visible: root.hasCatalog
-                objectName: "onboardingCatalog"
-                glyph: "radio"
-                outlined: true
-                text: qsTr("Ver complementos y permisos")
-                onClicked: root.openCatalog()
-            }
-            Hint {
-                visible: root.hasCatalog && (root.settings.pluginRegistries || []).length > 0
-                text: qsTr("Descubre plugins del catálogo de Ciacco. Consultarlo no instala nada y puedes desactivar las consultas en línea.")
-            }
-            Column {
-                visible: !root.hasCatalog && (!!root.stations || root.radioBundled)
+            id: streamingStep
+            width: parent.width
+            spacing: root.compact ? 9 : 12
+            objectName: "onboardingStreamingStep"
+
+            readonly property bool focusOffline: root.streamingFocusId === "__offline__"
+            readonly property var focusProvider: focusOffline ? null : root.activeStreamingProvider
+            readonly property int columns: width >= 760 ? 2 : 1
+            readonly property real streamingCardWidth: Math.max(230,
+                Math.floor((width - (columns - 1) * 10) / columns))
+
+            Row {
                 width: parent.width
-                spacing: 8
-                Hint {
-                    visible: root.reviewingRadio
-                    text: qsTr("Internet Radio puede buscar en de1.api.radio-browser.info y reproducir emisoras. No necesita una cuenta.")
+                spacing: 10
+
+                Column {
+                    width: Math.max(180, parent.width - streamingRoutes.width - 10)
+                    spacing: 2
+
+                    Title {
+                        text: qsTr("Servicios de streaming")
+                        font.pixelSize: root.compact ? 29 : 35
+                    }
+                    Copy {
+                        width: parent.width
+                        text: qsTr("Conecta tus cuentas o catálogos comunitarios y escúchalos con el motor de audio de Ciacco. También puedes seguir solo con tu música local.")
+                        font.pixelSize: 13
+                        lineHeight: 1.24
+                    }
                 }
-                Flow {
-                    width: parent.width
-                    spacing: 8
+
+                Row {
+                    id: streamingRoutes
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 6
+
                     Route {
-                        objectName: "onboardingRadio"
-                        glyph: "radio"
+                        objectName: "onboardingConnections"
+                        compact: true
                         outlined: true
-                        enabled: !root.stations?.enabled && !root.store.pluginInstalling
-                        text: root.stations?.enabled ? qsTr("Radio activa")
-                            : root.store.pluginInstalling ? qsTr("Instalando…")
-                            : !root.reviewingRadio ? qsTr("Revisar Internet Radio")
-                            : root.stations ? qsTr("Activar radio") : qsTr("Instalar radio")
-                        onClicked: {
-                            if (!root.reviewingRadio) { root.reviewingRadio = true; return; }
-                            if (root.stations) root.store.setPluginEnabled("internet-radio", true);
-                            else root.store.installBundledPlugin("internet-radio");
-                            root.reviewingRadio = false;
+                        glyph: "discord"
+                        text: qsTr("Conexiones")
+                        onClicked: root.rehearse("links")
+                    }
+                    Route {
+                        objectName: "onboardingCatalog"
+                        visible: root.hasCatalog
+                        compact: true
+                        outlined: true
+                        glyph: "grid"
+                        text: qsTr("Catálogo")
+                        onClicked: root.openCatalog()
+                    }
+                }
+            }
+
+            // Selected provider summary, similar to a streaming account hero.
+            Row {
+                width: parent.width
+                spacing: 12
+
+                Rectangle {
+                    id: selectedDisc
+                    width: 46
+                    height: 46
+                    radius: 23
+                    anchors.verticalCenter: parent.verticalCenter
+                    readonly property color accent: streamingStep.focusOffline
+                        ? Theme.textSecondary
+                        : root.providerAccent(streamingStep.focusProvider)
+                    color: streamingStep.focusOffline
+                        ? Theme.hover : Qt.rgba(accent.r, accent.g, accent.b, 0.20)
+                    border.width: 1
+                    border.color: streamingStep.focusOffline
+                        ? Theme.glassBorder : Qt.rgba(accent.r, accent.g, accent.b, 0.55)
+
+                    Text {
+                        visible: !streamingStep.focusOffline && !!streamingStep.focusProvider
+                        anchors.centerIn: parent
+                        text: root.providerMonogram(streamingStep.focusProvider)
+                        color: selectedDisc.accent
+                        font.family: Theme.font
+                        font.pixelSize: 15
+                        font.weight: 700
+                    }
+                    AppIcon {
+                        visible: streamingStep.focusOffline
+                        anchors.centerIn: parent
+                        width: 20
+                        height: 20
+                        name: "wifi"
+                        color: Theme.textSecondary
+                    }
+                }
+
+                Column {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.max(120, parent.width - 150)
+                    spacing: 1
+
+                    Text {
+                        width: parent.width
+                        text: streamingStep.focusOffline
+                            ? qsTr("Sin conexión")
+                            : (streamingStep.focusProvider?.name || qsTr("Sin proveedores"))
+                        textFormat: Text.PlainText
+                        color: Theme.text
+                        font.family: Theme.font
+                        font.pixelSize: 19
+                        font.weight: 700
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        width: parent.width
+                        text: streamingStep.focusOffline
+                            ? qsTr("Solo biblioteca local y radio incluida")
+                            : streamingStep.focusProvider
+                                ? root.providerSubtitle(streamingStep.focusProvider)
+                                : qsTr("El catálogo aún no ha devuelto proveedores")
+                        textFormat: Text.PlainText
+                        color: Theme.textSecondary
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                        elide: Text.ElideRight
+                    }
+                }
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: !streamingStep.focusOffline && !!streamingStep.focusProvider
+                    width: 74
+                    horizontalAlignment: Text.AlignRight
+                    text: streamingStep.focusProvider && root.providerUpdateAvailable(streamingStep.focusProvider)
+                        ? (root.providerConnected(streamingStep.focusProvider)
+                           ? qsTr("Actualizar") : qsTr("Actualizar y conectar"))
+                        : streamingStep.focusProvider && root.providerConnected(streamingStep.focusProvider)
+                            ? qsTr("Conectada") : qsTr("Lista para conectar")
+                    color: streamingStep.focusProvider && root.providerUpdateAvailable(streamingStep.focusProvider)
+                        ? Theme.warning
+                        : streamingStep.focusProvider && root.providerConnected(streamingStep.focusProvider)
+                            ? Theme.success : Theme.muted
+                    font.family: Theme.font
+                    font.pixelSize: 11
+                    font.weight: 600
+                    wrapMode: Text.WordWrap
+                }
+            }
+
+            // Provider grid built from the live catalogue, bundled manifests and
+            // installed plugins. New streaming providers appear here without UI edits.
+            Flow {
+                id: streamingGrid
+                width: parent.width
+                spacing: 10
+
+                Repeater {
+                    model: root.streamingProviders
+                    StreamingCard {
+                        required property var modelData
+                        provider: modelData
+                        selected: !streamingStep.focusOffline
+                            && streamingStep.focusProvider
+                            && modelData.id === streamingStep.focusProvider.id
+                        cardWidth: streamingStep.streamingCardWidth
+                    }
+                }
+                StreamingCard {
+                    provider: null
+                    selected: streamingStep.focusOffline
+                    cardWidth: streamingStep.streamingCardWidth
+                }
+            }
+
+            Rectangle {
+                width: parent.width
+                height: streamingDetail.implicitHeight + 24
+                radius: 14
+                color: Theme.glassCard
+                border.width: 1
+                border.color: Theme.glassBorder
+
+                Column {
+                    id: streamingDetail
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 13
+                    spacing: 8
+
+                    Column {
+                        visible: streamingStep.focusOffline
+                        width: parent.width
+                        spacing: 4
+
+                        Text {
+                            text: qsTr("Tu biblioteca funciona sin conexión")
+                            color: Theme.text
+                            font.family: Theme.font
+                            font.pixelSize: 14
+                            font.weight: 600
+                        }
+                        Text {
+                            width: parent.width
+                            text: qsTr("No necesitas cuenta para escuchar tus archivos locales. Cuando quieras, vuelve a Fuentes para conectar un proveedor de streaming.")
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
                         }
                     }
-                    Route {
-                        visible: root.reviewingRadio
-                        text: qsTr("Cancelar")
-                        onClicked: root.reviewingRadio = false
+
+                    Column {
+                        visible: !streamingStep.focusOffline && !!streamingStep.focusProvider
+                        width: parent.width
+                        spacing: 7
+
+                        Text {
+                            visible: text.length > 0
+                            width: parent.width
+                            text: streamingStep.focusProvider?.description || ""
+                            textFormat: Text.PlainText
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                            maximumLineCount: 3
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            width: parent.width
+                            text: root.providerMeta(streamingStep.focusProvider)
+                            textFormat: Text.PlainText
+                            color: Theme.muted
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
+                        Text {
+                            visible: text.length > 0
+                            width: parent.width
+                            text: root.providerCapabilitiesText(streamingStep.focusProvider)
+                            textFormat: Text.PlainText
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
+                        Text {
+                            objectName: "onboardingStreamingError-" + root.streamingFocusId
+                            visible: text.length > 0
+                            width: parent.width
+                            text: root.providerError(streamingStep.focusProvider)
+                            textFormat: Text.PlainText
+                            color: Theme.warning
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
+
+                        GestureButton {
+                            id: consentButton
+                            visible: root.providerNeedsConsent(streamingStep.focusProvider)
+                            objectName: "onboardingStreamingConsent-" + root.streamingFocusId
+                            width: parent.width
+                            height: consentCopy.implicitHeight + 12
+                            padding: 0
+                            textCue: false
+                            focusPolicy: Qt.StrongFocus
+                            Accessible.role: Accessible.CheckBox
+                            Accessible.name: qsTr("Aceptar la descarga y ejecución del servicio externo")
+                            Accessible.checkable: true
+                            Accessible.checked: root.streamingConsentId === root.streamingFocusId
+                            onClicked: root.toggleStreamingConsent(root.streamingFocusId)
+                            Keys.onSpacePressed: event => {
+                                if (!event.isAutoRepeat) click();
+                                event.accepted = true;
+                            }
+                            Keys.onReturnPressed: event => { if (!event.isAutoRepeat) click(); }
+                            Keys.onEnterPressed: event => { if (!event.isAutoRepeat) click(); }
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            background: Rectangle {
+                                radius: 9
+                                color: consentButton.hovered ? Theme.hover : "transparent"
+                                border.width: consentButton.visualFocus ? 2 : 0
+                                border.color: Theme.focusRing
+                            }
+                            contentItem: Row {
+                                spacing: 9
+                                Rectangle {
+                                    width: 18
+                                    height: 18
+                                    radius: 4
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: root.streamingConsentId === root.streamingFocusId
+                                        ? root.violet : "transparent"
+                                    border.width: 1
+                                    border.color: root.streamingConsentId === root.streamingFocusId
+                                        ? root.violet : root.quiet
+                                    AppIcon {
+                                        anchors.centerIn: parent
+                                        width: 12
+                                        height: 12
+                                        visible: root.streamingConsentId === root.streamingFocusId
+                                        name: "check"
+                                        color: Theme.bg
+                                    }
+                                }
+                                Text {
+                                    id: consentCopy
+                                    width: consentButton.width - 27
+                                    text: root.providerConsentText(streamingStep.focusProvider)
+                                    color: Theme.textSecondary
+                                    font.family: Theme.font
+                                    font.pixelSize: 11
+                                    lineHeight: 1.2
+                                    wrapMode: Text.WordWrap
+                                }
+                            }
+                        }
+
+                        Hint {
+                            visible: !root.providerInstalled(streamingStep.focusProvider)
+                                && !root.streamingInstallAllowed()
+                            text: qsTr("El catálogo en línea está desactivado o no hay conexión. Actívalo en Ajustes → Integraciones para instalar este proveedor.")
+                        }
+
+                        Row {
+                            spacing: 8
+
+                            Route {
+                                objectName: "onboardingStreamingAction-" + root.streamingFocusId
+                                visible: !!streamingStep.focusProvider
+                                    && (!root.providerConnected(streamingStep.focusProvider)
+                                        || root.providerUpdateAvailable(streamingStep.focusProvider))
+                                enabled: !root.providerBusy(streamingStep.focusProvider)
+                                    && (root.providerInstalled(streamingStep.focusProvider)
+                                        || root.streamingInstallAllowed())
+                                    && (!root.providerNeedsConsent(streamingStep.focusProvider)
+                                        || root.streamingConsentId === root.streamingFocusId)
+                                primary: true
+                                compact: true
+                                glyph: root.providerUpdateAvailable(streamingStep.focusProvider) ? "refresh"
+                                    : root.providerInstalled(streamingStep.focusProvider) ? "play" : "download"
+                                text: root.providerActionLabel(streamingStep.focusProvider)
+                                onClicked: root.connectStreamingProvider(streamingStep.focusProvider)
+                            }
+
+                            Route {
+                                objectName: "onboardingStreamingStop-" + root.streamingFocusId
+                                visible: !!streamingStep.focusProvider
+                                    && root.providerConnected(streamingStep.focusProvider)
+                                enabled: !root.providerBusy(streamingStep.focusProvider)
+                                compact: true
+                                outlined: true
+                                glyph: "pause"
+                                text: qsTr("Detener")
+                                onClicked: root.store.disconnectPlugin(streamingStep.focusProvider.id)
+                            }
+                        }
+
+                        Hint {
+                            visible: !!streamingStep.focusProvider
+                                && root.providerConnected(streamingStep.focusProvider)
+                                && !root.providerUpdateAvailable(streamingStep.focusProvider)
+                            text: qsTr("Proveedor conectado. Ya puedes explorarlo desde Inicio o continuar con el resumen.")
+                        }
+
+                        PluginAccountPanel {
+                            width: parent.width
+                            store: root.store
+                            pluginId: streamingStep.focusProvider ? streamingStep.focusProvider.id : ""
+                            compact: true
+                        }
+
+                        Hint {
+                            visible: !!streamingStep.focusProvider
+                                && root.providerUpdateAvailable(streamingStep.focusProvider)
+                            text: qsTr("Al confirmar se descargará la versión %1, se verificará su SHA-256 y se reiniciará el servicio. Se conservan la configuración y la sesión.")
+                                .arg(streamingStep.focusProvider?.version || "")
+                        }
                     }
                 }
             }
-            SwitchRow {
-                key: "autoCheckUpdates"
-                text: qsTr("Buscar actualizaciones al iniciar")
-                detail: qsTr("Comprueba en línea si existe una versión nueva.")
+
+            Hint {
+                text: qsTr("Cada proveedor se instala y ejecuta solo cuando lo confirmas. Consultar el catálogo no descarga ni inicia nada.")
             }
-            Copy {
-                text: qsTr("¿Más de un dispositivo?")
-                color: Theme.text
-                font.weight: 600
-            }
-            Hint { text: qsTr("La sincronización por red local se configura en Ajustes → Conexiones y Sistema. Este recorrido no la activa.") }
         }
     }
 

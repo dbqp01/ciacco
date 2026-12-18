@@ -9,6 +9,13 @@ Item {
     clip: true
     required property var store
     property int tab: 0
+
+    // A newly created StageMotion starts settled. Replay the same entry
+    // journey when this previously unopened layer is first requested.
+    function replayFirstEntry() { flight.replay(); }
+    function finishDeparture() {
+        if (!store.nowPlayingOpen && flight.running) flight.finish();
+    }
     function dismissLyricsAssistant() {
         return tab === 0 && lyricsAssistant.dismiss();
     }
@@ -91,17 +98,55 @@ Item {
     }
 
     readonly property var track: store.currentTrack
+    readonly property string fullTrackTitle: track?.title || track?.fileName || ""
+    readonly property var fullTrackArtists: {
+        const input = track?.artists?.length ? track.artists : track?.albumArtists || [];
+        const names = [];
+        for (const raw of input) {
+            const name = String(raw || "").trim();
+            if (name && !names.some(other => creditKey(other) === creditKey(name))) names.push(name);
+        }
+        return names;
+    }
+    readonly property string displayTrackTitle: abbreviatedTitle(fullTrackTitle, fullTrackArtists)
+    function creditKey(text) {
+        return text.trim().toLowerCase().replace(/\s+/g, " ");
+    }
+    function abbreviatedTitle(title, credits) {
+        // Strip only explicit, terminal feature credits already supplied as
+        // structured credits. Never split artist names or rewrite metadata.
+        const match = title.match(/\s+\((?:feat\.?|ft\.?|featuring)\s+([^()]+)\)\s*$/i)
+                   || title.match(/\s+\[(?:feat\.?|ft\.?|featuring)\s+([^\[\]]+)\]\s*$/i);
+        if (!match || !credits.length || !title.slice(0, match.index).trim()) return title;
+        let rest = creditKey(match[1]);
+        const candidates = credits.map(creditKey).sort((a, b) => b.length - a.length);
+        for (let i = 0; i < candidates.length && rest; ++i) {
+            const name = candidates.find(key => rest === key ||
+                (rest.startsWith(key) && /^\s*(?:,|&|;)\s*|^\s+and\s+/i.test(rest.slice(key.length))));
+            if (!name) return title;
+            rest = rest.slice(name.length);
+            if (!rest) return title.slice(0, match.index).replace(/\s+$/, "");
+            rest = rest.replace(/^(?:\s*[,;&]\s*|\s+and\s+)/i, "");
+        }
+        return title;
+    }
     // A queue advance is not another trip from the dock. The credit moves
     // with the direction of travel; only a different sleeve also tilts in.
     // Defer until the track, queue index and artwork are the same snapshot.
     readonly property string songKey: track ? (store.playbackInteractionKey || String(track.id)) : ""
     property string previousSong: ""
+    property int lyricPreviewOffsetMs: 0
+    property bool lyricLineOnly: false
+    function adjustLyricPreview(delta) {
+        lyricPreviewOffsetMs = Math.max(-2000, Math.min(2000, lyricPreviewOffsetMs + delta));
+    }
     property string previousArt: ""
     property int previousIndex: -1
     property int songDirection: 1
     property bool changedArt: false
     function cueSong() {
-        const nextArt = String(track?.artworkId || track?.albumKey || "");
+        const nextArt = String(track?.artworkUrl || track?.artworkId || track?.albumKey
+            || track?.path || "");
         const nextIndex = store.currentQueueIndex ?? -1;
         if (previousSong && songKey && songKey !== previousSong) {
             songDirection = nextIndex >= 0 && nextIndex < previousIndex ? -1 : 1;
@@ -113,6 +158,8 @@ Item {
         previousSong = songKey;
     }
     onSongKeyChanged: {
+        lyricPreviewOffsetMs = 0;
+        lyricLineOnly = false;
         selectedCredit = "";
         Qt.callLater(cueSong);
     }
@@ -201,8 +248,10 @@ Item {
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             source: root.visible && !root.store.settings.liteMode ? root.coverSource : ""
-            opacity: status === Image.Ready ? (Theme.dark ? 0.80 : 0.60) : 0
-            Behavior on opacity { NumberAnimation { duration: Theme.durSlow } }
+            opacity: status === Image.Ready
+                     ? (root.tab === 0 && lyricView.hasText && lyricView.motion && !lyricView.highContrast
+                        ? (Theme.dark ? 0.86 : 0.72) : (Theme.dark ? 0.80 : 0.60)) : 0
+            Behavior on opacity { NumberAnimation { duration: Theme.motion ? Theme.durSlow : 0 } }
             layer.enabled: source.toString().length > 0
             layer.effect: MultiEffect {
                 blurEnabled: true; blur: 1; blurMax: 48
@@ -244,21 +293,6 @@ Item {
 
     }
 
-    // Main owns the native titlebar. Keep Back in the left gutter below its
-    // drag surface without reserving another full toolbar across the window.
-    IconButton {
-        objectName: "nowBack"
-        opacity: root.contentReveal
-        anchors.top: parent.top
-        anchors.topMargin: Theme.titlebarHeight
-        x: Math.max(2, (body.gutter - width) / 2)
-        icon: "chevron-left"
-        tooltip: qsTr("Volver (Esc)")
-        buttonSize: 34
-        iconSize: 18
-        onClicked: root.store.nowPlayingOpen = false
-    }
-
     readonly property color secondary: Theme.dark ? Qt.rgba(1, 1, 1, 0.72) : Theme.textSecondary
     readonly property string coverSource: typeof root.store.coverUrlForTrack === "function"
         ? root.store.coverUrlForTrack(root.track)
@@ -266,13 +300,26 @@ Item {
     readonly property color detail: Theme.dark ? Qt.rgba(1, 1, 1, 0.58) : Theme.textSecondary
     readonly property string qualityLabel: {
         if (!track) return "";
+        const playerState = root.store.player || ({});
         const name = track.fileName || "";
         const extension = name.lastIndexOf(".");
+        const mime = playerState.streamMime || "";
         const sample = track.sampleRate || 0;
-        const rate = track.bitRate || 0;
-        return [extension >= 0 ? name.slice(extension + 1).toUpperCase() : "",
+        const rate = track.bitRate || playerState.streamBitrate || 0;
+        const format = mime
+            ? mime.split("/").pop().replace(/^x-/, "").toUpperCase()
+            : (extension >= 0 ? name.slice(extension + 1).toUpperCase() : "");
+        return [format,
                 sample ? (sample / 1000).toFixed(sample % 1000 === 0 ? 0 : 1) + " kHz" : "",
-                rate ? Math.round(rate) + " kbps" : ""].filter(Boolean).join(" · ");
+                rate ? Math.round(rate) + " kbps" : "",
+                root.pluginSourceName(track.path)].filter(Boolean).join(" · ");
+    }
+
+    function pluginSourceName(path) {
+        if (!path || path.indexOf("plugin://") !== 0) return "";
+        const id = path.slice(9).split("/")[0];
+        const info = (root.store.plugins || []).find(p => p.manifest && p.manifest.id === id);
+        return info && info.manifest.name ? info.manifest.name : id;
     }
 
     component MetadataLink: Text {
@@ -338,6 +385,7 @@ Item {
 
         Flickable {
             id: hero
+            WheelFlow { view: hero }
             objectName: "nowHero"
             width: Math.max(0, (parent.width - body.gap) / 2.1)
             height: parent.height
@@ -355,7 +403,7 @@ Item {
                 id: heroInner
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: Math.max(8, (hero.height - height) / 2)
-                width: Math.min(hero.width, Math.max(320, hero.coverSize))
+                width: Math.min(hero.width, Math.max(288, hero.coverSize))
                 spacing: 14
 
                 Item {
@@ -500,7 +548,7 @@ Item {
                                 anchors.fill: parent
                                 radius: 14
                                 color: "transparent"
-                                border.width: stage.activeFocus ? 2 : 1
+                                border.width: stage.activeFocus ? 2 : 0
                                 border.color: stage.activeFocus ? Theme.focusRing : Theme.border
                             }
                             // Inset rim highlight along the cover's top edge.
@@ -533,8 +581,9 @@ Item {
                         y: meta.descent + 9 * (1 - root.contentReveal)
                     }
                     objectName: "nowMetadata"
-                    width: parent.width
-                    height: Math.max(hero.height < 560 ? 110 : 120, details.implicitHeight)
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: Math.min(parent.width, Math.max(210, hero.coverSize))
+                    height: Math.max(80, details.implicitHeight)
 
                     Column {
                         id: details
@@ -545,17 +594,21 @@ Item {
                         Text {
                             objectName: "nowTrackTitle"
                             width: parent.width
-                            text: root.track ? root.track.title || root.track.fileName || "" : ""
+                            text: root.displayTrackTitle
+                            Accessible.name: root.fullTrackTitle
+                            HoverHandler { id: titleHover }
+                            ToolTip.visible: titleHover.hovered && (truncated || root.fullTrackTitle !== text)
+                            ToolTip.text: root.fullTrackTitle
                             textFormat: Text.PlainText
                             color: Theme.text
                             font.family: "Segoe UI"
-                            font.pixelSize: 30
+                            font.pixelSize: hero.width < 385 ? 23 : 29
                             font.letterSpacing: -0.36
                             font.weight: 600
                             wrapMode: Text.Wrap
-                            maximumLineCount: 3
+                            maximumLineCount: 2
                             lineHeightMode: Text.FixedHeight
-                            lineHeight: 39
+                            lineHeight: hero.width < 385 ? 28 : 35
                             elide: Text.ElideRight
                         }
 
@@ -585,20 +638,59 @@ Item {
                             }
                             Repeater {
                                 id: artists
-                                model: !root.track ? [] : root.track.artists?.length ? root.track.artists
-                                                       : root.track.albumArtists || []
+                                model: root.fullTrackArtists.slice(0, root.fullTrackArtists.length > 2 ? 1 : 2)
                                 delegate: MetadataLink {
                                     required property string modelData
                                     required property int index
                                     objectName: "nowArtist" + index
                                     navigable: !root.temporarySource
-                                    width: Math.min(implicitWidth, artistRow.width)
+                                    width: Math.min(implicitWidth, artistRow.width * (root.fullTrackArtists.length > 1 ? 0.62 : 0.82))
                                     height: 20
                                     font.pixelSize: 15
                                     color: Theme.text
                                     opacity: 0.82
                                     text: modelData + (index + 1 < artists.count ? "," : "")
                                     onActivated: if (navigable) root.store.openArtist(modelData)
+                                }
+                            }
+                            GestureButton {
+                                id: creditsButton
+                                objectName: "nowMoreCredits"
+                                visible: root.fullTrackArtists.length > artists.count
+                                text: qsTr("+%1").arg(root.fullTrackArtists.length - artists.count)
+                                width: 37
+                                height: 20
+                                padding: 0
+                                textCue: false
+                                background: Rectangle {
+                                    radius: height / 2
+                                    color: creditsButton.hovered ? Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.10) : "transparent"
+                                    border.width: creditsButton.visualFocus ? 2 : 0
+                                    border.color: Theme.focusRing
+                                }
+                                contentItem: Text {
+                                    text: creditsButton.text
+                                    color: Theme.text
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    font.family: Theme.font
+                                    font.pixelSize: 12
+                                    font.weight: 650
+                                }
+                                Accessible.name: qsTr("Créditos: %1").arg(root.fullTrackArtists.join(", "))
+                                onClicked: creditsMenu.open()
+                                Menu {
+                                    id: creditsMenu
+                                    y: creditsButton.height
+                                    Repeater {
+                                        model: root.fullTrackArtists
+                                        delegate: MenuItem {
+                                            required property string modelData
+                                            text: modelData
+                                            enabled: !root.temporarySource
+                                            onTriggered: root.store.openArtist(modelData)
+                                        }
+                                    }
                                 }
                             }
                             Text {
@@ -966,15 +1058,7 @@ Item {
             anchors.top: parent.top
             anchors.bottom: parent.bottom
 
-            Rectangle {
-                id: divider
-                objectName: "nowDivider"
-                x: -body.inset - 1
-                height: parent.height
-                width: 1
-                color: Theme.border
-            }
-
+            // One continuous stage; only the lyrics themselves use the feather mask.
             Row {
                 id: tabs
                 objectName: "nowPaneTabs"
@@ -1089,7 +1173,8 @@ Item {
                         objectName: "lyricsMetadataPanel"
                         x: 0
                         y: lyricsInfo.height + 6
-                        width: 225
+                        width: 250
+                        margins: 8
                         padding: 12
                         popupType: Popup.Item
                         focus: true
@@ -1100,17 +1185,100 @@ Item {
                             color: Theme.elevated
                             border.color: Theme.borderStrong
                         }
-                        contentItem: Text {
-                            objectName: "lyricsMetadataSource"
-                            text: lyricView.sourceLabel + (root.store.pluginLyricsTrack && root.store.lyricsData?.footer
-                                   ? "\n" + root.store.lyricsData.footer : "")
-                            color: Theme.textSecondary
-                            font.family: Theme.font
-                            font.pixelSize: 12
-                            wrapMode: Text.Wrap
-                            textFormat: Text.PlainText
-                            Accessible.role: Accessible.StaticText
-                            Accessible.name: text
+                        contentItem: Column {
+                            spacing: 10
+
+                            Text {
+                                objectName: "lyricsMetadataSource"
+                                width: parent.width
+                                text: lyricView.sourceLabel + (root.store.lyricsData?.footer
+                                       ? "\n" + root.store.lyricsData.footer : "")
+                                color: Theme.textSecondary
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: text
+                            }
+
+                            Text {
+                                objectName: "lyricsMetadataCoverage"
+                                width: parent.width
+                                visible: lyricView.anchorCoverageLabel.length > 0
+                                text: qsTr("%1. No mide la precisión.").arg(lyricView.anchorCoverageLabel)
+                                color: Theme.textSecondary
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: text
+                            }
+
+                            GestureButton {
+                                objectName: "lyricsLineReadingToggle"
+                                width: parent.width
+                                height: 34
+                                visible: lyricView.synced
+                                         && (root.lyricLineOnly || lyricView.wordsByLine.some(words => words.length > 0))
+                                text: root.lyricLineOnly ? qsTr("Volver a resaltar palabras") : qsTr("Leer por línea")
+                                Accessible.description: qsTr("Solo cambia la lectura durante esta reproducción. No edita la letra.")
+                                onClicked: root.lyricLineOnly = !root.lyricLineOnly
+                            }
+
+                            Column {
+                                width: parent.width
+                                visible: lyricView.synced
+                                spacing: 6
+
+                                Text {
+                                    text: qsTr("Desfase de escucha")
+                                    color: Theme.text
+                                    font.family: Theme.font
+                                    font.weight: 650
+                                    font.pixelSize: 13
+                                    Accessible.role: Accessible.StaticText
+                                    Accessible.name: text
+                                }
+                                Row {
+                                    width: parent.width
+                                    spacing: 4
+                                    Repeater {
+                                        model: [-50, 0, 50]
+                                        delegate: GestureButton {
+                                            required property int modelData
+                                            objectName: "lyricPreviewShift" + modelData
+                                            readonly property int shift: root.lyricPreviewOffsetMs
+                                            width: (parent.width - 8) / 3
+                                            height: 32
+                                            text: modelData === 0
+                                                  ? qsTr("%1 ms").arg(shift > 0 ? "+" + shift : shift)
+                                                  : modelData < 0 ? qsTr("−50 ms") : qsTr("+50 ms")
+                                            Accessible.name: modelData === 0
+                                                             ? qsTr("Restablecer el desfase de la letra (%1)").arg(text)
+                                                             : modelData < 0 ? qsTr("Retrasar la letra 50 milisegundos")
+                                                                             : qsTr("Adelantar la letra 50 milisegundos")
+                                            enabled: modelData === 0 ? shift !== 0
+                                                    : modelData < 0 ? shift > -2000 : shift < 2000
+                                            onClicked: {
+                                                if (modelData === 0) root.lyricPreviewOffsetMs = 0;
+                                                else root.adjustLyricPreview(modelData);
+                                            }
+                                        }
+                                    }
+                                }
+                                Text {
+                                    width: parent.width
+                                    text: qsTr("Solo en esta reproducción. No cambia la letra guardada.")
+                                    color: Theme.textSecondary
+                                    font.family: Theme.font
+                                    font.pixelSize: 11
+                                    wrapMode: Text.Wrap
+                                    Accessible.role: Accessible.StaticText
+                                    Accessible.name: text
+                                }
+                            }
                         }
                     }
                 }
@@ -1149,24 +1317,6 @@ Item {
                 hasReference: lyricView.hasText
             }
 
-            Text {
-                objectName: "nowLyricsUnavailable"
-                anchors.left: tools.right
-                anchors.leftMargin: 12
-                anchors.right: pane.right
-                anchors.rightMargin: 18
-                anchors.verticalCenter: tabs.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                visible: root.tab === 0 && root.sceneOpen && root.store.remoteLyricsUnavailable === true
-                          && root.store.pluginLyricsSupported !== true
-                text: root.store.pluginLyricsUnavailableMessage || qsTr("Esta fuente no ofrece letras")
-                elide: Text.ElideRight
-                font.family: Theme.font
-                font.pixelSize: 12
-                color: Theme.textSecondary
-                Accessible.role: Accessible.StaticText
-            }
-
             // Feedback is anchored to the header, never participates in the
             // position or size of the focal verse, even while a model loads.
             Item {
@@ -1197,8 +1347,7 @@ Item {
                     listeningLayout: true
                     showSourceBadge: false
                     retainViewport: root.sceneOpen
-                    visible: (root.store.pluginLyricsSupported || !root.store.remoteLyricsUnavailable)
-                             && (!root.store.lyricsAligning || hasText)
+                    visible: !!root.track && (!root.store.lyricsAligning || hasText)
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
@@ -1208,12 +1357,19 @@ Item {
                     lyrics: root.track ? root.store.lyricsData : null
                     loading: root.store.lyricsLoading
                     positionMs: root.store.positionMs
+                    seekRevision: root.store.seekRevision || 0
+                    previewOffsetMs: root.lyricPreviewOffsetMs
+                    lineOnly: root.lyricLineOnly
                     playing: root.store.playing && !root.store.studioOpen
-                    heuristic: root.store.pluginLyricsTrack !== true && root.store.settings.karaokeHeuristic !== false
-                    refreshAvailable: root.store.pluginLyricsTrack !== true || root.store.pluginLyricsSupported === true
-                    emptyText: root.store.pluginLyricsSupported ? root.store.lyricsError || "" : ""
-                    onSeekRequested: function(ms) { root.store.seekTo(ms); }
-                    onRefreshRequested: root.store.requestLyrics()
+                    heuristic: root.store.settings.karaokeHeuristic !== false
+                    refreshAvailable: true
+                    emptyText: root.store.lyricsError || ""
+                    onSeekRequested: function(ms) {
+                        const target = Math.max(0, ms - root.lyricPreviewOffsetMs);
+                        const duration = root.store.durationMs;
+                        root.store.seekTo(duration > 0 ? Math.min(duration, target) : target);
+                    }
+                    onRefreshRequested: root.store.openLyricsSearch()
                 }
             }
 

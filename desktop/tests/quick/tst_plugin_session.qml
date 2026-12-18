@@ -41,6 +41,7 @@ TestCase {
                 }
                 property var lookups: []
                 property var alignments: []
+                property var pluginConnectCalls: []
                 function requestLyrics(trackId, force) {
                     lookups = lookups.concat([trackId])
                     return lookups.length
@@ -48,6 +49,10 @@ TestCase {
                 function requestAlignment(trackId, payload) {
                     alignments = alignments.concat([trackId])
                     return {requestId: 100 + alignments.length}
+                }
+                function connectPlugin(pluginId) {
+                    pluginConnectCalls = pluginConnectCalls.concat([pluginId])
+                    return pluginConnectCalls.length
                 }
 
                 signal lyricsResponse(var requestId, var trackId, var kind, var lyrics, var error)
@@ -71,6 +76,8 @@ TestCase {
                 signal pluginDownloadFailed(var error)
                 signal pluginImportFinished(var kind, var summary)
                 signal pluginImportFailed(var kind, var error)
+                signal pluginConnected(var pluginId, var info)
+                signal pluginConnectionFailed(var pluginId, var error)
                 signal errorOccurred(var message)
             }
         }
@@ -176,8 +183,12 @@ TestCase {
         verify(!!dock && !!home && !!settings)
         const artist = () => item(dock, child => child.objectName === "dockArtist-0")
         const lead = () => item(home, child => child.objectName === "homeLeadArtist0")
-        const refresh = button(settings, "Actualizar artista actual")
-        tryVerify(() => !!artist() && !!lead() && !!refresh)
+        let refresh = null
+        tryVerify(() => {
+            refresh = button(settings, "Actualizar artista actual")
+            // Settings incubates its group asynchronously; assert the same permissions only when its controls are visible.
+            return !!artist() && !!lead() && refresh?.visible === true
+        })
         for (const slot of [0, 1, 0, 2]) {
             select(slot)
             tryVerify(() => !!artist() && !!lead())
@@ -195,5 +206,42 @@ TestCase {
         home.destroy()
         settings.destroy()
         wait(0)
+    }
+
+    function test_enabled_managed_services_resume_serially_once() {
+        api.plugins = [
+            {
+                manifest: { id: "svc-a", name: "Servicio A", capabilities: ["home"],
+                            service: { executable: "a.exe" } },
+                enabled: true,
+                service: { installed: true, state: "stopped", running: false }
+            },
+            {
+                manifest: { id: "svc-b", name: "Servicio B", capabilities: ["home"],
+                            service: { executable: "b.exe" } },
+                enabled: true,
+                service: { installed: true, state: "stopped", running: false }
+            },
+            {
+                manifest: { id: "svc-off", name: "Servicio apagado", capabilities: ["home"],
+                            service: { executable: "c.exe" } },
+                enabled: false,
+                service: { installed: true, state: "stopped", running: false }
+            }
+        ]
+        app.resumeEnabledServices()
+        compare(api.pluginConnectCalls.join(","), "svc-a")
+        compare(app.pluginConnectingId, "svc-a")
+        api.pluginConnected("svc-a", {
+            enabled: true,
+            manifest: { id: "svc-a", name: "Servicio A", service: { executable: "a.exe" } },
+            service: { installed: true, state: "running", running: true }
+        })
+        tryVerify(() => api.pluginConnectCalls.length === 2)
+        compare(api.pluginConnectCalls.join(","), "svc-a,svc-b")
+        api.pluginConnectionFailed("svc-b", "El servicio local no responde.")
+        compare(app.pluginConnecting, false)
+        app.resumeEnabledServices()
+        compare(api.pluginConnectCalls.length, 2)
     }
 }

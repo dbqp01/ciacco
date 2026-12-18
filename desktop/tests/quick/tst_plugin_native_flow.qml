@@ -84,7 +84,27 @@ Item {
             compare(app.lyricLines[0].timeMs, 200);
             compare(app.lyricLines[0].words.length, 0);
             compare(app.lyricLines[1].words[1].timeMs, 2400);
-
+            const originalLyric = app.lyricsData.text;
+            const version = {lrc: "[00:00.50]Alternativa", lyrics: {
+                source: "lrclib", text: "Alternativa", isSynced: true,
+                lines: [{timeMs: 500, text: "Alternativa", words: []}]
+            }};
+            // Matched provider result fixture; no online query or media upload.
+            verify(app.canCompareRemoteLyrics);
+            app.lyricComparisonTrackId = 0;
+            app.lyricComparisonPath = app.currentTrack.path;
+            app.lyricComparisonVersions = [version];
+            app.lyricComparisonOpen = true;
+            verify(app.stageLyricVersion(version));
+            compare(app.stagedLyricVersion.path, app.currentTrack.path);
+            compare(app.studioOpen, true);
+            app.studioOpen = false;
+            app.lyricComparisonOpen = true;
+            verify(app.useLyricVersion(version, 0));
+            compare(app.lyricsData.text, "Alternativa");
+            compare(app.studioOpen, false);
+            app.restoreRemoteLyrics();
+            compare(app.lyricsData.text, originalLyric);
             app.next();
             tryVerify(() => !app.playing && app.currentTrack.path === "plugin://native-qa/gap", 10000);
             tryVerify(() => app.pluginPlaybackRetry?.remoteId === "gap", 10000);

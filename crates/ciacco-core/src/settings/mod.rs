@@ -9,6 +9,7 @@ use crate::audio::eq::normalize_eq_settings;
 use crate::audio::sanitize_volume;
 use crate::contracts::{AppPaths, CoreError, CoreEvent, CoreResult, EventSink, SettingsPatch};
 use crate::models::{AppSettings, EqSettings};
+use crate::network::InternetAccess;
 
 static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 const MAX_CROSSFADE_SECONDS: u32 = 10;
@@ -19,6 +20,7 @@ const MAX_PLUGIN_REGISTRIES: usize = 16;
 pub struct SettingsStore {
     paths: AppPaths,
     settings: Mutex<AppSettings>,
+    internet: InternetAccess,
     /// Name of the output device the audio engine actually opened (runtime only,
     /// never persisted). Used to route per-device EQ while a fallback is active.
     active_output_device: Mutex<Option<String>>,
@@ -31,6 +33,7 @@ impl SettingsStore {
         sanitize_app_settings(&mut loaded);
         Self {
             paths: paths.clone(),
+            internet: InternetAccess::new(loaded.internet_enabled),
             settings: Mutex::new(loaded),
             active_output_device: Mutex::new(None),
             sink,
@@ -39,6 +42,10 @@ impl SettingsStore {
 
     pub fn get(&self) -> AppSettings {
         self.lock_settings().clone()
+    }
+
+    pub fn internet(&self) -> &InternetAccess {
+        &self.internet
     }
 
     pub(crate) fn plugin_catalogue_online(&self) -> bool {
@@ -54,6 +61,7 @@ impl SettingsStore {
         {
             let mut guard = self.lock_settings();
             write_settings_atomic(&self.paths.settings_path(), &next)?;
+            self.internet.set_enabled(next.internet_enabled);
             *guard = next.clone();
         }
         self.sink.emit(CoreEvent::SettingsChanged);
@@ -68,6 +76,7 @@ impl SettingsStore {
             apply_patch(&mut next, patch, active_device.as_deref());
             sanitize_app_settings(&mut next);
             write_settings_atomic(&self.paths.settings_path(), &next)?;
+            self.internet.set_enabled(next.internet_enabled);
             *guard = next.clone();
             next
         };
@@ -288,6 +297,9 @@ fn apply_patch(settings: &mut AppSettings, patch: SettingsPatch, active_device: 
     if let Some(sync_enabled) = patch.sync_enabled {
         settings.sync_enabled = sync_enabled;
     }
+    if let Some(enabled) = patch.internet_enabled {
+        settings.internet_enabled = enabled;
+    }
     if let Some(eq_enabled) = patch.eq_enabled {
         let target = eq_target_device
             .as_deref()
@@ -446,6 +458,52 @@ mod tests {
                 self.count.fetch_add(1, Ordering::Relaxed);
             }
         }
+    }
+
+    #[test]
+    fn partial_profile_honors_offline_privacy_and_keeps_defaults() {
+        let temp = TempDir::new("partial-offline");
+        let paths = temp.paths();
+        fs::create_dir_all(&paths.app_data).unwrap();
+        fs::write(
+            paths.settings_path(),
+            r#"{"internetEnabled":false,"enableDiscordRichPresence":false,"onboardingVersion":1,"liteMode":true,"volume":0.0}"#,
+        )
+        .unwrap();
+        let store = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink));
+        let loaded = store.get();
+        assert!(!loaded.internet_enabled);
+        assert!(store.internet().lease().is_err());
+        assert!(!loaded.enable_discord_rich_presence);
+        assert_eq!(loaded.onboarding_version, 1);
+        assert!(loaded.lite_mode);
+        assert_eq!(loaded.volume, 0.0);
+        assert_eq!(loaded.theme, AppSettings::default().theme);
+        assert_eq!(loaded.equalizer, AppSettings::default().equalizer);
+    }
+
+    #[test]
+    fn internet_permission_defaults_on_for_existing_profiles_and_survives_restart() {
+        let temp = TempDir::new("settings-internet");
+        let paths = temp.paths();
+        paths.ensure_dirs().unwrap();
+        let mut legacy = serde_json::to_value(AppSettings::default()).unwrap();
+        legacy.as_object_mut().unwrap().remove("internetEnabled");
+        fs::write(paths.settings_path(), serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let store = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink));
+        assert!(store.internet().enabled());
+        let old = store.internet().lease().unwrap();
+        store
+            .patch(SettingsPatch {
+                internet_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(old.check().is_err());
+        let restarted = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink));
+        assert!(!restarted.get().internet_enabled);
+        assert!(restarted.internet().lease().is_err());
+        assert!(restarted.get().download_lyrics_online);
     }
 
     #[test]

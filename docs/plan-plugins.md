@@ -68,7 +68,7 @@ Cada plugin vive en `AppPaths::plugins_dir()` (`<app_data>/plugins/<plugin_id>/`
   "apiVersion": 1,
   "runtime": "js",
   "entry": "index.js",
-  "capabilities": ["search", "stream", "download", "import_playlists", "import_likes", "auth"],
+  "capabilities": ["search", "stream", "download", "import_playlists", "import_likes", "import_subscriptions", "auth"],
   "allowedDomains": ["music.example.com"],
   "allowLocalhost": true,
   "configSchema": [
@@ -125,6 +125,7 @@ No cambia `apiVersion` (sigue siendo 1).
 | `download` | Descargar una copia local. Usa el método `resolveStream` del proveedor, pero no concede reproducción por streaming. |
 | `import_playlists` | Leer e importar una lista remota con `getPlaylist`. |
 | `import_likes` | Leer e importar favoritos con `getLikes`. |
+| `import_subscriptions` | Leer artistas seguidos y novedades con `getSubscriptions`; crear una playlist local. |
 
 Un proveedor de radio normal declara `["search", "stream"]`, sin permisos de
 descarga ni importación. `auth` indica que usa autenticación y no concede las

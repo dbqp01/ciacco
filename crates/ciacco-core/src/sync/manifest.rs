@@ -520,6 +520,7 @@ fn mime_for_serve_path(serve_rel_path: &str, profile: SyncProfile) -> String {
         Some("m4a") | Some("mp4") => "audio/mp4",
         Some("aac") => "audio/aac",
         Some("wma") => "audio/x-ms-wma",
+        Some("webm") => "audio/webm",
         _ => "application/octet-stream",
     }
     .to_string()

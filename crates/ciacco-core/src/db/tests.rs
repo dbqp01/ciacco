@@ -55,7 +55,7 @@ fn recovery_preserves_valid_databases_on_schema_errors() {
 }
 
 #[test]
-fn initializes_v6_schema_and_all_tables() {
+fn initializes_current_schema_and_all_tables() {
     let tmp = unique_temp_dir("schema");
     let db = Database::open_at(tmp.clone()).expect("open db");
 
@@ -65,7 +65,7 @@ fn initializes_v6_schema_and_all_tables() {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
         assert_eq!(version, CURRENT_SCHEMA_VERSION);
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
 
         let expected_tables = [
             "Folder",
@@ -110,7 +110,62 @@ fn initializes_v6_schema_and_all_tables() {
         assert!(table_has_column(&conn, "TrackEqOverride", "AudioHash"));
         assert!(table_has_column(&conn, "TrackEqOverride", "SettingsJson"));
         assert!(table_has_column(&conn, "TrackEqOverride", "UpdatedAt"));
+        assert!(table_has_column(&conn, "PluginTrackMap", "MimeType"));
+        assert!(table_has_column(&conn, "PluginTrackMap", "Bitrate"));
+        assert!(table_has_column(&conn, "PluginTrackMap", "Lossless"));
     }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn migrates_v6_plugin_track_map_without_losing_rows() {
+    let tmp = unique_temp_dir("plugin_quality_migration");
+    {
+        let conn = rusqlite::Connection::open(tmp.join("ciacco-v5.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE PluginTrackMap (
+                PluginUri TEXT PRIMARY KEY,
+                LocalTrackID INTEGER,
+                Title TEXT NOT NULL DEFAULT '',
+                Artist TEXT NOT NULL DEFAULT '',
+                Album TEXT NOT NULL DEFAULT '',
+                DurationMs INTEGER NOT NULL DEFAULT 0,
+                ArtworkUrl TEXT,
+                UpdatedAt INTEGER NOT NULL DEFAULT 0
+            );
+            PRAGMA user_version = 6;
+            INSERT INTO PluginTrackMap (PluginUri, Title, Artist, Album, DurationMs, ArtworkUrl)
+            VALUES ('plugin://fixture/one', 'Uno', 'Artista', 'Album', 123000,
+                    'http://127.0.0.1:47910/v1/artwork/a');",
+        )
+        .unwrap();
+    }
+
+    let db = Database::open_at(tmp.clone()).expect("migrate db");
+    {
+        let conn = db.lock_conn().expect("lock");
+        assert!(table_has_column(&conn, "PluginTrackMap", "MimeType"));
+        assert!(table_has_column(&conn, "PluginTrackMap", "Bitrate"));
+        assert!(table_has_column(&conn, "PluginTrackMap", "Lossless"));
+        let version: i32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("user_version");
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+    }
+    let loaded = db
+        .get_plugin_track_map("plugin://fixture/one")
+        .expect("load migrated row")
+        .expect("row preserved");
+    assert_eq!(loaded.title, "Uno");
+    assert_eq!(loaded.mime_type, "");
+    assert_eq!(loaded.bitrate, 0);
+    assert!(!loaded.lossless);
+    let remote = db.get_plugin_track_map_remote().expect("remote rows");
+    assert_eq!(remote.len(), 1);
+    assert_eq!(remote[0].remote_id, "one");
+    assert_eq!(remote[0].mime_type, "");
+    assert!(!remote[0].lossless);
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -1028,7 +1083,7 @@ fn incremental_indexer_scans_skips_unchanged_and_prunes_deleted() {
 }
 
 #[test]
-fn extracts_and_resizes_folder_cover_art_to_max_360px_jpeg() {
+fn extracts_and_resizes_folder_cover_art_to_max_1024px_jpeg() {
     let tmp = unique_temp_dir("cover_art");
     let album_dir = tmp.join("Album");
     let cover_dir = tmp.join("Cache").join("Covers");
@@ -1037,7 +1092,8 @@ fn extracts_and_resizes_folder_cover_art_to_max_360px_jpeg() {
     let dummy_audio = album_dir.join("track.flac");
     fs::write(&dummy_audio, b"not-a-real-flac").expect("write dummy");
 
-    let img: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_pixel(600, 400, Rgb([20, 120, 220]));
+    let img: ImageBuffer<Rgb<u8>, Vec<u8>> =
+        ImageBuffer::from_pixel(1600, 1000, Rgb([20, 120, 220]));
     img.save(album_dir.join("folder.png"))
         .expect("save folder.png");
 
@@ -1052,9 +1108,9 @@ fn extracts_and_resizes_folder_cover_art_to_max_360px_jpeg() {
     );
 
     let decoded = image::open(&saved_path).expect("decode cached jpeg");
-    assert!(decoded.width() <= 360 && decoded.height() <= 360);
-    assert_eq!(decoded.width(), 360);
-    assert_eq!(decoded.height(), 240);
+    assert!(decoded.width() <= 1024 && decoded.height() <= 1024);
+    assert_eq!(decoded.width(), 1024);
+    assert_eq!(decoded.height(), 640);
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -2295,6 +2351,9 @@ fn plugin_state_and_track_map_round_trip() {
         album: "Live".into(),
         duration_ms: 180_000,
         artwork_url: Some("https://radio.example/cover.png".into()),
+        mime_type: "audio/flac".into(),
+        bitrate: 1411,
+        lossless: true,
         updated_at: 0,
     };
     db.upsert_plugin_track_map(&map).expect("upsert map");
@@ -2305,6 +2364,9 @@ fn plugin_state_and_track_map_round_trip() {
     assert_eq!(loaded.local_track_id, Some(42));
     assert_eq!(loaded.title, "Lofi Stream");
     assert_eq!(loaded.duration_ms, 180_000);
+    assert_eq!(loaded.mime_type, "audio/flac");
+    assert_eq!(loaded.bitrate, 1411);
+    assert!(loaded.lossless);
 
     db.delete_plugin_state("internet-radio")
         .expect("delete state");

@@ -12,8 +12,7 @@ FolderCase {
 
     function enterQuery(text) {
         win.focusSearch()
-        const field = itemNamed("railSearchField")
-        tryVerify(() => field && field.activeFocus)
+        tryVerify(() => itemNamed("railSearchField")?.activeFocus === true)
         keyClick(Qt.Key_A, Qt.ControlModifier)
         for (const letter of text) keyClick(letter)
         compare(app.trimmedQuery, text)
@@ -22,7 +21,8 @@ FolderCase {
 
     function reveal(control) {
         let scroll = control.parent
-        while (scroll && !("contentY" in scroll)) scroll = scroll.parent
+        while (scroll && (!("contentY" in scroll) || scroll.contentHeight <= scroll.height))
+            scroll = scroll.parent
         if (scroll) {
             const y = control.mapToItem(scroll.contentItem, 0, 0).y
             scroll.contentY = Math.max(0,Math.min(scroll.contentHeight - scroll.height,y - 28))
@@ -34,6 +34,21 @@ FolderCase {
     }
 
     function test_local_and_two_sources_then_refusal() {
+        verify(app.unifiedTrackIsLossless({ mimeType: "audio/flac" }))
+        verify(app.unifiedTrackIsFlac({ fileName: "tema.flac" }))
+        verify(!app.unifiedTrackIsLossless({ mimeType: "audio/mp4", bitrate: 131, lossless: false }))
+        verify(app.unifiedSourceIsLossless({ id: "tidal", name: "Tidal" }))
+        verify(app.unifiedSourceIsLossless({ id: "deezer", name: "Deezer" }))
+        const localFlac = app.unifiedLocalCandidate("track",
+            { title: "Tema", mimeType: "audio/flac", lossless: true }, 0, [])
+        const localMp3 = app.unifiedLocalCandidate("track",
+            { title: "Tema", mimeType: "audio/mpeg", bitrate: 320, lossless: false }, 0, [])
+        const remoteLossless = app.unifiedRemoteCandidate("track",
+            { id: "tidal", name: "Tidal", lossless: true },
+            { remoteId: "tema", title: "Tema", mimeType: "audio/flac", lossless: true }, 0)
+        verify(app.unifiedCandidateCompare(localFlac, remoteLossless) < 0)
+        verify(app.unifiedCandidateCompare(remoteLossless, localMp3) < 0)
+
         const first = fixture.createUnifiedLibraryFixture(false)
         const other = fixture.createUnifiedLibraryFixture(true)
         const refused = fixture.isolatedRefusedPort()
@@ -43,6 +58,8 @@ FolderCase {
         }
         win.width = 1390
         win.height = 940
+        win.requestActivate()
+        tryCompare(win, "active", true)
         verify(app.isReady)
         app.finishOnboarding()
         verify(app.setSetting("downloadArtistInformation", false))
@@ -61,7 +78,39 @@ FolderCase {
         tryVerify(() => !!app.pluginHomeFor(primary).feed.shelves.length
                          && !!app.pluginHomeFor(peer).feed.shelves.length, 9000)
         tryVerify(() => !!itemNamed("homeCollections"))
-        tryVerify(() => !!itemNamed("homePluginFeed-" + primary) && !!itemNamed("homePluginFeed-" + peer))
+        tryVerify(() => !!itemNamed("homePluginFeed")
+                         && !!itemNamed("homeLibraryProviders")
+                         && !!itemNamed("homeLibraryProvider-" + primary)
+                         && !!itemNamed("homeLibraryProvider-" + peer))
+        verify(itemNamed("homeLibraryProviders").visible)
+        const feed = itemNamed("homePluginFeed")
+        // One library bar: the shared Home chips replace the plugin's own tabs.
+        verify(!itemNamed("homeSelect-" + peer))
+        tryVerify(() => feed.shelves.some(shelf => shelf._sourceId === primary)
+                         && feed.shelves.some(shelf => shelf._sourceId === peer))
+        const mergedLocal = app.unifiedLibraryTracks("").find(row => row.id === app.tracks[0].id)
+        verify(!!mergedLocal)
+        verify(!mergedLocal.artworkId)
+        verify(mergedLocal.artworkUrl.endsWith("/art.svg"))
+        verify(app.coverUrlForTrack(mergedLocal).endsWith("/art.svg"))
+        const peerChip = itemNamed("homeLibraryProvider-" + peer)
+        verify(peerChip.visible && peerChip.enabled)
+        reveal(peerChip)
+        mouseClick(peerChip)
+        tryCompare(feed, "combinedSourceFilter", peer)
+        tryVerify(() => feed.shelves.length > 0
+                         && feed.shelves.every(shelf => shelf._sourceId === peer))
+        const localChip = itemNamed("homeLibraryProvider-local")
+        verify(localChip.visible && localChip.enabled)
+        reveal(localChip)
+        mouseClick(localChip)
+        tryVerify(() => !feed.visible)
+        const allChip = itemNamed("homeLibraryProvider-all")
+        reveal(allChip)
+        mouseClick(allChip)
+        tryVerify(() => feed.shelves.some(shelf => shelf._sourceId === primary)
+                         && feed.shelves.some(shelf => shelf._sourceId === peer))
+        capture("00-home-biblioteca-unificada")
         compare(app.pluginHomeFor(primary).feed.shelves[0].items[0].remoteId,
                 app.pluginHomeFor(peer).feed.shelves[0].items[0].remoteId)
         compare(app.pluginHomeFor(primary).feed.pluginId,primary)
@@ -83,16 +132,14 @@ FolderCase {
         app.go("home")
 
         win.focusSearch()
-        const field = itemNamed("railSearchField")
-        tryVerify(() => field && field.activeFocus)
+        tryVerify(() => itemNamed("railSearchField")?.activeFocus === true)
         for (const letter of "Primer") keyClick(letter)
         compare(app.trimmedQuery,"Primer")
-        verify(!app.catalogQuery && !app.pluginSearchQuery)
         verify(itemNamed("catalogAllSources").selected)
         compare(app.searchTrackResults.length,1)
-        keyClick(Qt.Key_Return)
         tryVerify(() => app.catalogRecord(primary)?.phase === "ready"
-                         && app.catalogRecord(peer)?.phase === "loading",8000)
+                         && app.catalogRecord(peer)?.phase === "loading", 8000)
+        verify(!app.pluginSearching && !app.pluginSearchQuery)
         tryVerify(() => !!itemNamed("catalogResult-" + primary + "-track-first"))
         compare(app.searchTrackResults.length,1)
         tryVerify(() => app.catalogRecord(peer)?.phase === "ready", 9000)
@@ -103,6 +150,13 @@ FolderCase {
         verify(one.providerLabel !== two.providerLabel)
         verify(withText("Primer acorde"))
         tryVerify(() => !itemNamed("appToast"), 3200)
+        const matched = itemNamed("catalogResult-" + primary + "-track-local-copy")
+        verify(matched && matched.badge === "En tu biblioteca")
+        verify(matched.localMatch && matched.localMatch.id === app.tracks[0].id)
+        reveal(matched)
+        mouseClick(matched.action)
+        tryVerify(() => app.playing && app.currentTrack?.path === app.tracks[0].path, 6000)
+        compare(app.queue.length, 1)
         capture("01-busqueda-local-y-dos-fuentes")
 
         const allow = itemNamed("pluginKind-album")
@@ -141,7 +195,8 @@ FolderCase {
         verify(withText("Primer acorde"))
         capture("02-caida-local-y-otra-fuente-intactas")
         compare(app.trackCount,1)
-        compare(app.queue.length,0)
+        compare(app.queue.length,1)
+        verify(app.playing && app.currentTrack?.path === app.tracks[0].path)
         verify(app.setPluginEnabled(peer,false))
         tryVerify(() => !itemNamed("catalogStatus-" + peer))
         verify(itemNamed("catalogResult-" + primary + "-track-first"))
@@ -170,5 +225,78 @@ FolderCase {
             verify(!app.trimmedQuery && !app.catalogQuery && !app.pluginSearching)
             app.closeSearch()
         }
+
+        const localPath = app.currentTrack.path
+        const localQueue = app.queue.map(entry => entry.entryId)
+        verify(app.setSetting("internetEnabled", false))
+        tryCompare(app, "internetEnabled", false)
+        verify(!app.refreshPluginHome(true, false, primary))
+        tryVerify(() => app.pluginHomeFor(primary).error.includes("Internet"))
+        compare(app.fileUrl("https://example.invalid/art.png"), "")
+        compare(app.currentTrack.path, localPath)
+        compare(app.queue.map(entry => entry.entryId), localQueue)
+        verify(app.setSetting("internetEnabled", true))
+        tryCompare(app, "internetEnabled", true)
+        tryVerify(() => !app.pluginHomeFor(primary).error && !app.pluginHomeFor(primary).loading, 9000)
+    }
+
+    function test_save_remote_album_downloads_tracks_and_reuses_them() {
+        const source = fixture.createUnifiedLibraryFixture(false)
+        if (!source) {
+            skip("Needs an opt-in ephemeral loopback fixture")
+            return
+        }
+        win.width = 1390
+        win.height = 940
+        win.requestActivate()
+        tryCompare(win, "active", true)
+        verify(app.isReady)
+        app.finishOnboarding()
+        verify(app.setSetting("downloadArtistInformation", false))
+        verify(app.setSetting("downloadLyricsOnline", false))
+        verify(app.setSetting("reducedMotion", true))
+        verify(app.installPluginPath(source))
+        tryCompare(app, "pluginInstalling", false, 8000)
+        verify(app.setPluginEnabled(primary, true))
+        tryVerify(() => {
+            const albums = app.unifiedLibraryCollections("album", primary)
+            return albums.some(item => item.remoteId === "saved")
+        }, 9000)
+        const album = app.unifiedLibraryCollections("album", primary)
+            .find(item => item.remoteId === "saved")
+        verify(album && album.local === false && !!album.source?.id)
+        app.go("albums")
+        app.openAlbum(album.albumKey)
+        waitForPolish(win)
+        tryVerify(() => {
+            const button = itemNamed("albumSave")
+            return button && button.visible && button.enabled && button.text === "Guardar"
+        }, 6000)
+        const before = app.trackCount
+        const save = itemNamed("albumSave")
+        reveal(save)
+        mouseClick(save)
+        tryVerify(() => app.albumDownloadState(primary, "saved")?.state === "done", 15000)
+        compare(app.trackCount, before + 2)
+        tryVerify(() => {
+            const saved = app.unifiedLibraryCollections("album", primary)
+                .find(item => item.remoteId === "saved")
+            return !!saved && saved.local === true && saved.albumKey.length > 0
+                && saved.source?.id === primary && saved.linkedRemoteId === "saved"
+        }, 5000)
+        const merged = app.unifiedLibraryCollections("album")
+            .filter(item => item.title === album.title)
+        compare(merged.length, 1)
+        compare(merged[0].remoteId, "saved")
+        compare(merged[0].local, true)
+        tryVerify(() => {
+            const button = itemNamed("albumSave")
+            return button && button.visible && button.text === "Guardado"
+        }, 5000)
+
+        mouseClick(itemNamed("albumSave"))
+        tryVerify(() => app.albumDownloadState(primary, "saved")?.state === "done", 10000)
+        wait(150)
+        compare(app.trackCount, before + 2)
     }
 }

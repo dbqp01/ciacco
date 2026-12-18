@@ -1,7 +1,9 @@
 package io.ciacco.app.ui
 
 import androidx.activity.compose.BackHandler
+import android.os.Build
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -39,6 +42,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,6 +58,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -91,6 +97,7 @@ fun LyricsScreen(
 ) {
     val repository = LocalRepository.current
     val context = LocalContext.current
+    val settings by repository.settings.collectAsStateWithLifecycle()
     val library by repository.library.collectAsStateWithLifecycle()
     val player by repository.player.collectAsStateWithLifecycle()
     val progress = repository.progress.collectAsStateWithLifecycle()
@@ -127,7 +134,19 @@ fun LyricsScreen(
     var highContrast by remember { mutableStateOf(prefs.lyricsHighContrast) }
     var reloadToken by remember { mutableStateOf(0) }
     var forceNext by remember { mutableStateOf(false) }
-    val reducedMotion = LocalReducedMotion.current
+    val reducedMotion = LocalReducedMotion.current || settings.reducedMotion
+    val veiled = following && !editing && !highContrast && !reducedMotion && !settings.liteMode &&
+        settings.bloomIntensity != "off"
+    val colors = MaterialTheme.colorScheme
+    val wash = remember(colors.background, colors.primary, colors.surface, veiled) {
+        Brush.verticalGradient(
+            if (veiled) listOf(
+                androidx.compose.ui.graphics.lerp(colors.background, colors.primary, 0.13f),
+                colors.background,
+                androidx.compose.ui.graphics.lerp(colors.background, colors.surface, 0.65f),
+            ) else listOf(colors.background, colors.background),
+        )
+    }
     val listState = key(displayedId) { rememberLazyListState() }
     val dragged by listState.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(dragged) { if (dragged) following = false }
@@ -191,7 +210,9 @@ fun LyricsScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(wash)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
     ) {
         CiaccoTopBar(
             title = stringResource(if (editing) R.string.action_lyrics_studio else R.string.action_lyrics),
@@ -326,12 +347,7 @@ fun LyricsScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
-                    if (!following && lyrics.isSynced) {
-                        Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { following = true }) {
-                            Text(stringResource(R.string.action_follow))
-                        }
-                    } else lyrics.alignmentQuality?.let { quality ->
+                    lyrics.alignmentQuality?.let { quality ->
                         Text(
                             text = " · ${(quality * 100).toInt()}%",
                             style = MaterialTheme.typography.labelSmall,
@@ -404,55 +420,73 @@ fun LyricsScreen(
                     editorTrackId = track.id
                 },
             )
-            lyrics.isSynced && lyrics.lines.isNotEmpty() -> LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 26.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                itemsIndexed(lyrics.lines, key = { index, line -> "$index-${line.timeMs}" }) { index, line ->
-                    val active = index == activeIndex
-                    val base = if (highContrast) {
-                        if (active) MaterialTheme.colorScheme.onSurface
-                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
-                    } else {
-                        if (active) MaterialTheme.colorScheme.onSurface
-                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f)
-                    }
-                    Text(
-                        text = if (line.words.isNotEmpty()) {
-                            wordAnnotated(
-                                words = line.words,
-                                positionMs = if (active) position else -1L,
-                                base = base,
-                                lineActive = active,
-                                highContrast = highContrast,
-                                activeColor = MaterialTheme.colorScheme.primary,
-                            )
+            lyrics.isSynced && lyrics.lines.isNotEmpty() -> Column(Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 26.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    itemsIndexed(lyrics.lines, key = { index, line -> "$index-${line.timeMs}" }) { index, line ->
+                        val active = index == activeIndex
+                        val blur = lyricVeilRadius(index, activeIndex, veiled && Build.VERSION.SDK_INT >= 31)
+                        val shape = RoundedCornerShape(20.dp)
+                        val base = if (highContrast) {
+                            if (active) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
                         } else {
-                            AnnotatedString(line.text)
-                        },
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = fontSp.sp,
-                            lineHeight = (fontSp * 1.42f).sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        ),
-                        color = if (line.words.isNotEmpty()) Color.Unspecified else base,
-                        textAlign = TextAlign.Start,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .semantics { selected = active }
-                            .clickable(
-                                role = Role.Button,
-                                onClickLabel = "Ir a ${formatDuration(line.timeMs)}",
-                                onClick = { repository.seek(line.timeMs.coerceAtLeast(0L)) },
-                            )
-                            .heightIn(min = 48.dp)
-                            .padding(vertical = 7.dp),
-                    )
+                            if (active) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f)
+                        }
+                        Text(
+                            text = if (line.words.isNotEmpty()) {
+                                wordAnnotated(
+                                    words = line.words,
+                                    positionMs = if (active) position else -1L,
+                                    base = base,
+                                    lineActive = active,
+                                    highContrast = highContrast,
+                                    activeColor = MaterialTheme.colorScheme.primary,
+                                )
+                            } else {
+                                AnnotatedString(line.text)
+                            },
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = fontSp.sp,
+                                lineHeight = (fontSp * 1.42f).sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (line.words.isNotEmpty()) Color.Unspecified else base,
+                            textAlign = TextAlign.Start,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (active && veiled) Modifier
+                                        .background(colors.surfaceVariant.copy(alpha = 0.46f), shape)
+                                        .border(1.dp, colors.outlineVariant.copy(alpha = 0.56f), shape)
+                                    else Modifier,
+                                )
+                                .semantics { selected = active }
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "Ir a ${formatDuration(line.timeMs)}",
+                                    onClick = { repository.seek(line.timeMs.coerceAtLeast(0L)) },
+                                )
+                                .heightIn(min = 48.dp)
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .then(if (blur > 0f) Modifier.blur(blur.dp) else Modifier),
+                        )
+                    }
+                    item {
+                        Spacer(Modifier.height(80.dp))
+                    }
                 }
-                item {
-                    Spacer(Modifier.height(80.dp))
+                if (!following && activeIndex >= 0) {
+                    FilledTonalButton(
+                        onClick = { following = true },
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                            .padding(12.dp).heightIn(min = 48.dp),
+                    ) { Text(stringResource(R.string.action_follow)) }
                 }
             }
             else -> LazyColumn(
@@ -588,6 +622,14 @@ private fun needsSpace(current: String, next: String): Boolean {
     }
     return !(cjk(last) || cjk(first))
 }
+
+/** At most four small render layers, with no effect on the current verse or manual reading. */
+internal fun lyricVeilRadius(index: Int, active: Int, enabled: Boolean): Float =
+    if (!enabled || active < 0) 0f else when (index - active) {
+        -1, 1 -> 1f
+        -2, 2 -> 1.6f
+        else -> 0f
+    }
 
 /** Inclusive upper bound so a duplicate timestamp activates the last matching line. */
 internal class LyricTimeline(private val lines: List<LyricsLine>) {

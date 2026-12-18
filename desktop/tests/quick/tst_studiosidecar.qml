@@ -43,8 +43,18 @@ FolderCase {
         const editor = itemNamed("lyricsStudio")
         tryCompare(editor, "activeFocus", true)
         tryVerify(() => editor.line !== null)
+        // Exercise save from the settled dialog, not from its translated entrance.
+        tryCompare(editor, "arrival", 1)
         verify(editor.saveSidecar)
-        mouseClick(itemNamed("studioNudge10"))
+        compare(itemNamed("studioNudge10"), null)
+        mouseClick(itemNamed("studioAdvanced"))
+        tryVerify(() => itemNamed("studioNudge10") !== null)
+        const nudge = itemNamed("studioNudge10")
+        let viewport = nudge.parent
+        while (viewport && viewport.contentY === undefined) viewport = viewport.parent
+        verify(!!viewport)
+        tryVerify(() => nudge.mapToItem(viewport, 0, nudge.height).y <= viewport.height + 1)
+        mouseClick(nudge)
         compare(editor.selectedTime, 110)
         const output = editor.buildLrc()
         const revision = store.lyricsRevision
@@ -53,6 +63,48 @@ FolderCase {
         tryCompare(store, "studioOpen", false)
         tryVerify(() => store.lyricsRevision > revision && !store.lyricsLoading)
         compare(store.lyricLines[0].words[0].timeMs, 110)
+        compare(fixture.studioFixtureSidecarHex(false), asciiHex(output))
+        compare(fixture.studioFixtureSidecarHex(true), asciiHex(original))
+
+        const version = {title: "Primera pista", artist: "QA", album: "Disco QA", durationMs: 4000,
+                         lrc: "[00:00.50]Otra versión",
+                         lyrics: {isSynced: true, text: "Otra versión", lines: [{timeMs: 500, text: "Otra versión", words: []}]}}
+        store.lyricComparisonVersions = [version]
+        store.lyricComparisonOpen = true
+        tryVerify(() => !!itemNamed("lyricsVersionPicker"))
+        capture("studio-compare-versions")
+        const toStudio = findChild(win, "lyricsVersionToStudio")
+        verify(toStudio && toStudio.enabled)
+        mouseClick(toStudio)
+        tryCompare(store, "studioOpen", true)
+        tryVerify(() => editor.dirty && editor.line?.text === "Otra versión")
+        tryCompare(editor, "arrival", 1)
+        const listen = itemNamed("studioPreviewLine")
+        verify(listen && listen.enabled)
+        mouseClick(listen)
+        tryCompare(store, "playing", true)
+        tryCompare(store, "playing", false, 4500)
+        verify(editor.dirty)
+        const copy = musicFolder.toString().replace(/\/$/, "") + "/export-copy.lrc"
+        verify(store.exportLyricsCopy(copy, editor.buildLrc()))
+        verify(!store.exportLyricsCopy(copy, editor.buildLrc()))
+        compare(fixture.studioFixtureSidecarHex(false), asciiHex(output))
+        compare(fixture.studioFixtureSidecarHex(true), asciiHex(original))
+
+        store.studioOpen = false
+        tryCompare(editor, "arrival", 0)
+        store.lyricComparisonTrackId = store.currentId
+        store.lyricComparisonVersions = [version]
+        store.lyricComparisonOpen = true
+        const use = findChild(win, "lyricsUseVersion")
+        tryVerify(() => use && use.visible && use.enabled)
+        mouseClick(use)
+        const confirm = findChild(win, "confirmUseLyric")
+        tryCompare(confirm, "opened", true)
+        confirm.accept()
+        tryCompare(store, "lyricComparisonOpen", false)
+        tryVerify(() => !store.lyricsLoading && store.lyricsData.text === "Otra versión")
+        compare(store.studioOpen, false)
         compare(fixture.studioFixtureSidecarHex(false), asciiHex(output))
         compare(fixture.studioFixtureSidecarHex(true), asciiHex(original))
     }

@@ -140,6 +140,8 @@ pub async fn fetch_remote_now_playing(db: &Database) -> Option<SyncNowPlaying> {
         .ok()
         .flatten()?;
     let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_millis(1200))
         .timeout(Duration::from_millis(2500))
         .build()
@@ -167,14 +169,37 @@ pub async fn fetch_remote_now_playing(db: &Database) -> Option<SyncNowPlaying> {
     None
 }
 
-/// LAN endpoint first, then the public one learned from the PC.
+fn is_lan_endpoint(base: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return false;
+    }
+    url.host_str().is_some_and(|host| {
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(crate::sync::is_lan_ip)
+    })
+}
+
+/// Legacy stored endpoints do not enable WAN connections in the LAN client.
 fn pairing_bases(pairing: &crate::sync::pairing_store::SyncPairing) -> Vec<String> {
-    let mut bases = vec![pairing.url.clone()];
+    let mut bases = if is_lan_endpoint(&pairing.url) {
+        vec![pairing.url.clone()]
+    } else {
+        vec![]
+    };
     if let Some(remote) = pairing
         .remote_url
         .as_deref()
         .map(str::trim)
-        .filter(|remote| !remote.is_empty() && *remote != pairing.url)
+        .filter(|remote| *remote != pairing.url && is_lan_endpoint(remote))
     {
         bases.push(remote.to_string());
     }
@@ -189,6 +214,8 @@ async fn post_paired_json(
     let pairing = crate::sync::pairing_store::load_pairing(db)?
         .ok_or_else(|| "No paired PC is configured".to_string())?;
     let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(8))
         .build()
@@ -227,8 +254,7 @@ async fn post_paired_json(
     Err(last_error)
 }
 
-/// Sends an authenticated transport command to the paired PC, falling back to
-/// the public endpoint when the LAN one is unreachable (e.g. outside home).
+/// Sends an authenticated transport command to the paired PC on the local network.
 pub async fn send_remote_control(
     db: &Database,
     action: &str,
@@ -770,6 +796,12 @@ pub(crate) async fn sync_with_settings(
     cancel_flag: Arc<AtomicBool>,
     settings: Option<&crate::settings::SettingsStore>,
 ) -> Result<SyncResult, String> {
+    let (base, _) = parse_pairing_input(&pairing_url, token.as_deref())?;
+    if !is_lan_endpoint(&base) {
+        return Err(
+            "La sincronización de esta versión requiere una dirección IP de la red local.".into(),
+        );
+    }
     if let Err(err) = crate::sync::pairing_store::begin_sync(&db, &pairing_url, token.as_deref()) {
         log::warn!("[SyncClient] Could not persist pairing before sync: {err}");
     }
@@ -847,35 +879,21 @@ async fn run_lan_sync_client_inner(
             .map_err(|e| format!("Failed building sync client headers: {e}"))?,
     );
     let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .default_headers(default_headers)
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(60))
         .build()
         .map_err(|e| format!("Failed creating HTTP client: {e}"))?;
 
-    if let Ok(ack) = client
+    let _ = client
         .post(format!("{base_url}/sync-request"))
         .header(AUTHORIZATION, format!("Bearer {token}"))
         .header("content-type", "application/json")
         .body("{}")
         .send()
-        .await
-    {
-        if ack.status().is_success() {
-            if let Some(bytes) = body_limited(ack, MAX_SYNC_JSON_BYTES).await {
-                if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                    if let Some(wan_url) = value.get("wanUrl").and_then(|v| v.as_str()) {
-                        if let Err(err) = crate::sync::pairing_store::learn_remote_url(db, wan_url)
-                        {
-                            log::warn!(
-                                "[SyncClient] Could not remember the PC's WAN endpoint: {err}"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
+        .await; // Older peers may advertise WAN; this client stays LAN-only.
 
     check_cancelled(cancel_flag)?;
     let manifest_url = format!("{base_url}/manifest");
@@ -891,7 +909,7 @@ async fn run_lan_sync_client_inner(
                 .ok()
                 .flatten()
                 .and_then(|pairing| pairing.remote_url)
-                .filter(|remote| *remote != base_url);
+                .filter(|remote| *remote != base_url && is_lan_endpoint(remote));
             match fallback {
                 Some(remote) => {
                     base_url = remote;

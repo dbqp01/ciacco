@@ -52,6 +52,10 @@ Item {
             sha256: "a".repeat(64)
         }]
         property var plugins: []
+        property var streamingCatalog: []
+        property var pluginAuth: ({})
+        property var pluginAuthBusy: ({})
+        property int authChecks: 0
         readonly property var streamingSources: []
 
         function setSetting(key, value) {
@@ -69,8 +73,55 @@ Item {
         function scanLibrary() {}
         function installBundledPlugin(id) { action = "install-bundled:" + id; return true; }
         function installMarketplacePlugin(entry) { action = "install-entry:" + entry.id; return true; }
+        function installCatalogueAndConnect(entry) { action = "install-and-connect:" + entry.id; return true; }
         function hasPinnedCataloguePackage(entry) { return /^[a-f0-9]{64}$/i.test(entry.sha256); }
         function catalogueRequiresService(manifest) { return manifest.runtime === "http" && manifest.allowLocalhost === true; }
+        function pluginById(id) {
+            for (let i = 0; i < plugins.length; ++i) {
+                if (plugins[i]?.manifest?.id === id) return plugins[i];
+            }
+            return null;
+        }
+        function pluginServiceConnected(info) {
+            if (!info || info.enabled !== true) return false;
+            if (info.manifest?.service == null) return true;
+            return info.service?.installed === true && info.service?.state === "running";
+        }
+        function pluginStateLabel(info) {
+            if (!info) return qsTr("Sin instalar");
+            if (info.manifest?.service == null) return info.enabled ? qsTr("Activa") : qsTr("Desactivada");
+            if (info.service?.state === "running" && info.enabled) return qsTr("Conectada");
+            if (info.service?.state === "failed") return qsTr("Error");
+            return info.service?.installed ? qsTr("Detenida") : qsTr("Sin instalar");
+        }
+        function connectPlugin(id) { action = "connect-plugin:" + id; return true; }
+        function disconnectPlugin(id) { action = "disconnect-plugin:" + id; return true; }
+        function connectStreamingProvider(provider) {
+            const info = pluginById(provider.id);
+            const outdated = !!(info && provider.entry
+                && info.manifest?.version !== provider.entry.version);
+            if (info && !outdated) return connectPlugin(provider.id);
+            if (provider.entry) return installCatalogueAndConnect(provider.entry);
+            action = "connect-provider:" + provider.id;
+            return true;
+        }
+        function pluginAuthFor(id) { return pluginAuth[id] || null; }
+        function checkPluginAuth(id, force) {
+            authChecks += 1;
+            return true;
+        }
+        function beginPluginAuth(id) {
+            action = "begin-auth:" + id;
+            return true;
+        }
+        function refreshPluginAuth(id) {
+            action = "refresh-auth:" + id;
+            return true;
+        }
+        function logoutPluginAuth(id) {
+            action = "logout-auth:" + id;
+            return true;
+        }
         function setPluginEnabled(id, enabled) {
             action = "toggle:" + id + ":" + enabled;
             return true;
@@ -124,6 +175,8 @@ Item {
             Theme.motion = false;
             tour.closeCatalog();
             tour.goStep(0);
+            tour.selectedStreamingId = "";
+            tour.streamingConsentId = "";
             fixture.settings = ({
                 theme: "dark",
                 accentColor: "#ededed",
@@ -131,6 +184,10 @@ Item {
                 localSyncPlan: "lite"
             });
             fixture.plugins = [];
+            fixture.streamingCatalog = [];
+            fixture.pluginAuth = ({});
+            fixture.pluginAuthBusy = ({});
+            fixture.authChecks = 0;
             fixture.pluginInstalling = false;
             fixture.pluginInstallingId = "";
             fixture.action = "";
@@ -308,8 +365,221 @@ Item {
             verify(!findChild(tour, "onboardingPluginAction-registry-demo").enabled);
         }
 
+        function streamingProvider(id, name, options) {
+            const provider = Object.assign({
+                id: id,
+                origin: "catalogue",
+                name: name,
+                version: "0.4.0",
+                author: "Comunidad",
+                license: "GPL-3.0-or-later",
+                description: name + " en Ciacco",
+                icon: "music",
+                accentColor: "#ff0033",
+                capabilities: ["home", "search", "stream"],
+                service: { artifacts: [], executable: "bridge.exe", args: [] },
+                entry: { id: id, version: "0.4.0", sha256: "b".repeat(64) }
+            }, options || {});
+            provider.entry = Object.assign({
+                id: id,
+                version: provider.version,
+                sha256: "b".repeat(64)
+            }, provider.entry || {});
+            return provider;
+        }
+
+        function test_streaming_step_is_dynamic_requires_consent_and_offers_offline() {
+            const ytm = streamingProvider("ytm-bridge", "YouTube Music");
+            const other = streamingProvider("other-service", "Otro servicio", {
+                accentColor: "#10b981"
+            });
+            fixture.streamingCatalog = [ytm, other];
+            tour.goStep(6);
+            waitForPolish(tour);
+            tryVerify(() => findChild(tour, "onboardingStreamingCard-ytm-bridge") !== null);
+            verify(findChild(tour, "onboardingStreamingCard-ytm-bridge").visible);
+            verify(findChild(tour, "onboardingStreamingCard-other-service").visible);
+            verify(findChild(tour, "onboardingStreamingOffline").visible);
+
+            const action = findChild(tour, "onboardingStreamingAction-ytm-bridge");
+            const consent = findChild(tour, "onboardingStreamingConsent-ytm-bridge");
+            verify(action && consent && consent.visible);
+            verify(!action.enabled, "Consent must be explicit before installing a service");
+            // The guided step animates before it owns the pointer target.
+            // Drive both halves of a real click after the card has rendered.
+            verify(waitForRendering(consent));
+            mouseMove(consent);
+            mousePress(consent);
+            tryCompare(consent, "down", true);
+            mouseRelease(consent);
+            tryVerify(() => action.enabled);
+            mousePress(consent);
+            tryCompare(consent, "down", true);
+            mouseRelease(consent);
+            tryVerify(() => !action.enabled);
+            consent.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryVerify(() => action.enabled);
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(fixture.action, "install-and-connect:ytm-bridge");
+
+            fixture.plugins = [{
+                manifest: Object.assign({}, ytm, { service: ytm.service }),
+                enabled: true,
+                service: { installed: true, state: "running", running: true, health: "ok" }
+            }];
+            tryVerify(() => findChild(tour, "onboardingStreamingStop-ytm-bridge")?.visible);
+            verify(!findChild(tour, "onboardingStreamingAction-ytm-bridge").visible);
+            const stop = findChild(tour, "onboardingStreamingStop-ytm-bridge");
+            stop.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(fixture.action, "disconnect-plugin:ytm-bridge");
+
+            // Choosing another provider clears any consent from the previous one.
+            tour.selectStreaming("other-service");
+            waitForPolish(tour);
+            verify(!findChild(tour, "onboardingStreamingAction-other-service").enabled);
+            const otherConsent = findChild(tour, "onboardingStreamingConsent-other-service");
+            otherConsent.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryVerify(() => findChild(tour, "onboardingStreamingAction-other-service").enabled);
+
+            // A provider published later appears without editing the step.
+            fixture.streamingCatalog = [ytm, other,
+                streamingProvider("late-provider", "Servicio tardío")];
+            tryVerify(() => findChild(tour, "onboardingStreamingCard-late-provider") !== null);
+
+            const offline = findChild(tour, "onboardingStreamingOffline");
+            offline.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryVerify(() => findChild(tour, "onboardingStreamingOffline").selected);
+            verify(withTextHelper("Tu biblioteca funciona sin conexión") !== null);
+        }
+
+        function test_connected_auth_provider_shows_account_panel_and_pending_code() {
+            const ytm = streamingProvider("ytm-bridge", "YouTube Music", {
+                capabilities: ["home", "search", "stream", "auth"]
+            });
+            fixture.streamingCatalog = [ytm];
+            fixture.plugins = [{
+                manifest: Object.assign({}, ytm, { service: ytm.service }),
+                enabled: true,
+                service: { installed: true, state: "running", running: true, health: "ok" }
+            }];
+            tour.goStep(6);
+            waitForPolish(tour);
+            tryVerify(() => !!findChild(tour, "pluginAuthStart-ytm-bridge"), 5000);
+            tryVerify(() => fixture.authChecks >= 1);
+            const start = findChild(tour, "pluginAuthStart-ytm-bridge");
+            verify(start.visible && start.enabled);
+            start.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(fixture.action, "begin-auth:ytm-bridge");
+
+            fixture.pluginAuth = ({
+                "ytm-bridge": {
+                    authenticated: false,
+                    state: "pending",
+                    userCode: "ABCD-EFGH",
+                    verificationUrl: "https://www.google.com/device",
+                    error: ""
+                }
+            });
+            tryVerify(() => findChild(tour, "pluginAuthCode-ytm-bridge")?.visible);
+            compare(findChild(tour, "pluginAuthCode-ytm-bridge").text, "ABCD-EFGH");
+            verify(findChild(tour, "pluginAuthOpen-ytm-bridge").visible);
+            verify(!findChild(tour, "pluginAuthStart-ytm-bridge").visible);
+            const cancel = findChild(tour, "pluginAuthCancel-ytm-bridge");
+            verify(cancel.visible && cancel.enabled);
+            cancel.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(fixture.action, "logout-auth:ytm-bridge");
+
+            fixture.pluginAuth = ({
+                "ytm-bridge": {
+                    authenticated: true,
+                    method: "oauth",
+                    state: "connected",
+                    userCode: "",
+                    verificationUrl: "",
+                    error: ""
+                }
+            });
+            tryVerify(() => findChild(tour, "pluginAuthLogout-ytm-bridge")?.visible);
+            verify(!findChild(tour, "pluginAuthStart-ytm-bridge").visible);
+            verify(withTextContaining("Sesión iniciada con Google") !== null);
+            const logout = findChild(tour, "pluginAuthLogout-ytm-bridge");
+            logout.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(fixture.action, "logout-auth:ytm-bridge");
+        }
+
+        function test_installed_streaming_service_shows_error_and_reconnects_without_consent() {
+            const ytm = streamingProvider("ytm-bridge", "YouTube Music");
+            fixture.streamingCatalog = [ytm];
+            fixture.plugins = [{
+                manifest: Object.assign({}, ytm, { service: ytm.service }),
+                enabled: true,
+                service: {
+                    installed: true,
+                    state: "failed",
+                    running: false,
+                    error: "El servicio local no responde."
+                }
+            }];
+            tour.goStep(6);
+            waitForPolish(tour);
+            const error = findChild(tour, "onboardingStreamingError-ytm-bridge");
+            verify(error && error.visible);
+            compare(error.text, "El servicio local no responde.");
+            const action = findChild(tour, "onboardingStreamingAction-ytm-bridge");
+            verify(action && action.enabled, "An installed failed service can be retried directly");
+            compare(action.text, "Reintentar");
+            verify(!findChild(tour, "onboardingStreamingConsent-ytm-bridge").visible);
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(fixture.action, "connect-plugin:ytm-bridge");
+        }
+
+        function test_outdated_streaming_provider_requires_update_consent_and_offers_update() {
+            const ytm = streamingProvider("ytm-bridge", "YouTube Music");
+            fixture.streamingCatalog = [ytm];
+            fixture.plugins = [{
+                manifest: Object.assign({}, ytm, { version: "0.3.0", service: null }),
+                enabled: true,
+                service: null
+            }];
+            tour.goStep(6);
+            waitForPolish(tour);
+
+            const action = findChild(tour, "onboardingStreamingAction-ytm-bridge");
+            const consent = findChild(tour, "onboardingStreamingConsent-ytm-bridge");
+            verify(action && action.visible);
+            verify(consent && consent.visible, "Updating a service requires fresh consent");
+            compare(action.text, "Actualizar");
+            verify(!action.enabled, "Update cannot run before explicit consent");
+            verify(findChild(tour, "onboardingStreamingStop-ytm-bridge").visible);
+            verify(withTextContaining("Actualización disponible") !== null);
+
+            consent.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryVerify(() => action.enabled);
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(fixture.action, "install-and-connect:ytm-bridge");
+
+            fixture.plugins = [Object.assign({}, fixture.plugins[0], { enabled: false })];
+            tryVerify(() => action.text === "Actualizar y conectar");
+            verify(!findChild(tour, "onboardingStreamingStop-ytm-bridge").visible);
+        }
+
         function withTextHelper(label) {
             return visibleItem(item => item.text === label, tour);
+        }
+
+        function withTextContaining(part) {
+            return visibleItem(item => typeof item.text === "string" && item.text.includes(part), tour);
         }
 
         function visibleItem(predicate, item = tour) {

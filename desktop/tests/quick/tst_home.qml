@@ -193,7 +193,8 @@ Item {
             fixture.currentTrack = null;
             fixture.empty = true;
             wait(40);
-            verify(!findChild(view, "homeLead").visible);
+            compare(findChild(view, "homeLead"), null);
+            compare(findChild(view, "homeCollections"), null);
             expect("AddFolder", "folders");
         }
 
@@ -250,7 +251,7 @@ Item {
             expect("Retry", "retry");
             expect("AddFolder", "folders");
             fixture.empty = false;
-            tryVerify(() => !findChild(view, "homeEmpty").visible);
+            tryVerify(() => findChild(view, "homeEmpty") === null);
             verify(target("Lead").visible);
         }
 
@@ -316,7 +317,7 @@ Item {
             wait(60);
             const context = target("Context");
             compare(context.active, 3);
-            compare(context.preview.length, 6);
+            compare(context.preview.length, 5);
             compare(context.preview[0], "Verso 2");
             fixture.positionMs = 4500;
             compare(context.active, 4);

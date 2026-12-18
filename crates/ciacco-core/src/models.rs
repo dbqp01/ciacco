@@ -10,6 +10,7 @@ pub enum LyricsSource {
     Embedded,
     Lrc,
     Lrclib,
+    Plugin,
     #[default]
     None,
 }
@@ -52,6 +53,10 @@ pub struct Track {
     pub date_last_played: i64,
     pub has_lyrics: bool,
     pub artwork_id: Option<String>,
+    #[serde(default)]
+    pub artwork_url: Option<String>,
+    #[serde(default)]
+    pub lossless: bool,
     pub replay_gain_track_gain: Option<f64>,
     pub replay_gain_track_peak: Option<f64>,
     pub replay_gain_album_gain: Option<f64>,
@@ -189,6 +194,29 @@ pub struct CustomPlaylist {
     pub created_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteLibraryTrack {
+    pub plugin_id: String,
+    pub remote_id: String,
+    pub plugin_uri: String,
+    pub title: String,
+    #[serde(default)]
+    pub artists: Vec<String>,
+    #[serde(default)]
+    pub album: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub artwork_url: Option<String>,
+    #[serde(default)]
+    pub mime_type: String,
+    #[serde(default)]
+    pub bitrate: u32,
+    #[serde(default)]
+    pub lossless: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct LibrarySnapshot {
@@ -201,6 +229,8 @@ pub struct LibrarySnapshot {
     pub custom_playlists: Vec<CustomPlaylist>,
     #[serde(default)]
     pub mood_track_count: u64,
+    #[serde(default)]
+    pub remote_tracks: Vec<RemoteLibraryTrack>,
 }
 
 /// Lock-free meter snapshot including instrument separation channels for Bokeh.
@@ -286,6 +316,8 @@ pub struct LyricWord {
     pub time_ms: u64,
     #[serde(default)]
     pub end_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub end_inferred: bool,
     pub text: String,
     #[serde(default)]
     pub synthetic: bool,
@@ -316,6 +348,19 @@ pub struct LyricsResult {
     pub created_lyrics: bool,
     #[serde(default)]
     pub used_plan: Option<LocalSyncPlan>,
+}
+
+/// A provider recording candidate. Looking it up never changes the active lyric.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsCandidate {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_ms: Option<u64>,
+    /// Original validated timing file; not reconstructed from display guesses.
+    pub lrc: Option<String>,
+    pub lyrics: LyricsResult,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -595,7 +640,7 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
     pub theme: String,
     pub accent_color: String,
@@ -655,6 +700,9 @@ pub struct AppSettings {
     pub auto_analyze_library: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    /// Master permission for Ciacco's external network access; independent of LAN.
+    #[serde(default = "default_true")]
+    pub internet_enabled: bool,
     #[serde(default)]
     pub output_device: Option<String>,
     #[serde(default)]
@@ -742,6 +790,7 @@ impl Default for AppSettings {
             lite_mode: false,
             auto_analyze_library: false,
             auto_check_updates: true,
+            internet_enabled: true,
             output_device: None,
             sync_enabled: false,
             sync_profile: SyncProfile::Original,

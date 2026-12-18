@@ -24,13 +24,16 @@ use crate::player::queue::{
     queue_window, remove_queue_index, resolve_queue_advance, same_queue_item,
     shuffle_preserving_current, NextPlan, PrevPlan, MAX_STORED_QUEUE,
 };
-use crate::plugins::{is_session_only_uri, PluginManager};
+use crate::plugins::{is_session_only_uri, parse_plugin_uri, PluginCapability, PluginManager};
 use crate::settings::SettingsStore;
 use crate::sync::server::SyncControlCommand;
 
 static SESSION_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 static QUEUE_ENTRY_NONCE: OnceLock<u64> = OnceLock::new();
 static QUEUE_ENTRY_COUNTER: AtomicU64 = AtomicU64::new(0);
+const PLUGIN_PREFETCH_MIN_TRACK_MS: u64 = 15_000;
+const AUTO_RADIO_BATCH: usize = 20;
+const AUTO_RADIO_RETRY: Duration = Duration::from_secs(45);
 
 fn queue_entry_id() -> String {
     let nonce = QUEUE_ENTRY_NONCE.get_or_init(entropy_seed);
@@ -43,6 +46,49 @@ fn queue_item(track: &Track) -> QueueItem {
         entry_id: queue_entry_id(),
         ..QueueItem::from(track)
     }
+}
+
+fn preferred_plugin_stream_quality(plugins: &PluginManager, uri: &str) -> Option<&'static str> {
+    let (plugin_id, _) = parse_plugin_uri(uri)?;
+    plugins
+        .get_plugin(plugin_id)
+        .ok()
+        .filter(|info| info.manifest.lossless)
+        .map(|_| "lossless")
+}
+
+fn plugin_queue_item(plugin_id: &str, meta: crate::plugins::PluginTrack) -> Option<QueueItem> {
+    let remote_id = meta.remote_id.trim();
+    if remote_id.is_empty() || remote_id.len() > 512 || remote_id.chars().any(char::is_control) {
+        return None;
+    }
+    let title = meta.title.trim();
+    let title = if title.is_empty() {
+        remote_id.to_string()
+    } else {
+        title.chars().take(512).collect()
+    };
+    let track = Track {
+        id: 0,
+        path: crate::plugins::format_plugin_uri(plugin_id, remote_id),
+        file_name: remote_id.to_string(),
+        title,
+        artists: meta
+            .artists
+            .into_iter()
+            .take(16)
+            .map(|artist| artist.trim().chars().take(256).collect::<String>())
+            .filter(|artist| !artist.is_empty())
+            .collect(),
+        album_title: meta.album.trim().chars().take(512).collect(),
+        duration_ms: meta.duration_ms,
+        artwork_url: meta.artwork_url,
+        mime_type: meta.mime_type.unwrap_or_default(),
+        bit_rate: meta.bitrate.unwrap_or(0),
+        lossless: meta.lossless.unwrap_or(false),
+        ..Track::default()
+    };
+    Some(queue_item(&track))
 }
 
 /// Match legacy rows by track/path and occurrence order. Old shuffled
@@ -123,6 +169,9 @@ struct PlayerState {
     paused: bool,
     position_ms: u64,
     duration_ms: u64,
+    /// Quality of the last resolved provider stream; cleared for local tracks.
+    stream_bitrate: Option<u32>,
+    stream_mime: Option<String>,
     volume: f32,
     /// Output-device preference last sent to the engine; `None` = never applied.
     /// Unrelated settings patches must not touch (and reopen) the output stream.
@@ -142,6 +191,8 @@ impl PlayerState {
         self.paused = keep_paused && self.current_item().is_some();
         self.position_ms = 0;
         self.duration_ms = self.current_item().map_or(0, |item| item.duration_ms);
+        self.stream_bitrate = None;
+        self.stream_mime = None;
         self.restored_pending_seek_ms = if self.paused {
             self.current_item().map(|item| (item.path.clone(), 0))
         } else {
@@ -181,6 +232,8 @@ impl PlayerState {
             artist: current.map(|item| item.artist.clone()).unwrap_or_default(),
             album: current.map(|item| item.album.clone()).unwrap_or_default(),
             artwork_id: current.and_then(|item| item.artwork_id.clone()),
+            artwork_url: current.and_then(|item| item.artwork_url.clone()),
+            lossless: current.is_some_and(|item| item.lossless),
             playing: self.playing,
             paused: self.paused,
             position_ms: if duration_ms > 0 {
@@ -196,6 +249,8 @@ impl PlayerState {
             sleep_timer_remaining_sec: self.remaining_sleep_sec(),
             queue_index: self.queue_index.unwrap_or(0),
             queue_len: self.queue.len(),
+            stream_bitrate: self.stream_bitrate,
+            stream_mime: self.stream_mime.clone(),
         }
     }
 }
@@ -225,7 +280,37 @@ struct PlayerInner {
     // because output-device callbacks can read state on the audio worker.
     transport: Mutex<u64>,
     plugin_preparations: AtomicU8,
+    plugin_prefetch: Mutex<PluginPrefetchState>,
+    prefetch_tx: mpsc::Sender<PluginPrefetchJob>,
+    queue_extend: Mutex<PluginExtendState>,
+    extend_tx: mpsc::Sender<PluginExtendJob>,
     state: Mutex<PlayerState>,
+}
+
+struct PluginPrefetchJob {
+    sequence: u64,
+    uri: String,
+}
+
+struct PluginExtendJob {
+    sequence: u64,
+    current_path: String,
+    plugin_id: String,
+    remote_id: String,
+}
+
+#[derive(Default)]
+struct PluginPrefetchState {
+    sequence: u64,
+    last_uri: String,
+    last_started: Option<Instant>,
+}
+
+#[derive(Default)]
+struct PluginExtendState {
+    sequence: u64,
+    last_key: String,
+    last_started: Option<Instant>,
 }
 
 impl Drop for PlayerInner {
@@ -261,7 +346,7 @@ enum PluginPlayPlan {
     Existing {
         index: usize,
         entry_id: String,
-        advance: Option<PluginAdvance>,
+        advance: Option<Box<PluginAdvance>>,
     },
 }
 
@@ -299,6 +384,12 @@ impl Drop for PluginPreparation<'_> {
 const PLUGIN_PLAY_PENDING: u8 = 0;
 const PLUGIN_PLAY_CANCELLED: u8 = 1;
 const PLUGIN_PLAY_COMMITTING: u8 = 2;
+
+#[derive(Debug, Clone, Default)]
+struct StreamQuality {
+    bitrate: Option<u32>,
+    mime: Option<String>,
+}
 
 #[derive(Clone, Default)]
 pub struct PluginPlayCancellation(Arc<AtomicU8>);
@@ -370,26 +461,55 @@ impl PluginPlayRequest {
                 )
             })?;
         let needs_provider = track.path.starts_with("plugin://");
+        let timing = std::env::var_os("CIACCO_QA_PLAY_TIMING")
+            .is_some_and(|value| value == "1")
+            .then(std::time::Instant::now);
+        let mark = |stage| {
+            if let Some(start) = timing {
+                eprintln!(
+                    "CIACCO_PLAY_TIMING stage={stage} elapsed_ms={}",
+                    start.elapsed().as_millis()
+                );
+            }
+        };
+        mark("prepare_begin");
         let resolve = (|| {
             if needs_provider {
                 player.check_remote_playback(&source_uri)?;
             }
+            mark("authorized");
             let resolved = player.resolve_playback_input(track);
+            mark("source_resolved");
             cancellation.check()?;
             player.check_plugin_play(generation)?;
-            let (track, options) = resolved?;
+            let (track, options, quality) = resolved?;
             let result = PreparedPlayback::open(&track.path, options);
+            if result.is_ok() {
+                mark("first_packet_decoded");
+            }
             cancellation.check()?;
             player.check_plugin_play(generation)?;
             let prepared = result.map_err(|err| CoreError::Internal(err.to_string()))?;
             if needs_provider {
                 player.check_remote_playback(&source_uri)?;
             }
-            Ok((track, prepared))
+            Ok((track, prepared, quality))
         })();
         match resolve {
-            Ok((track, prepared)) => {
-                player.commit_plugin_play(generation, epoch, plan, track, prepared, cancellation)
+            Ok((track, prepared, quality)) => {
+                let result = player.commit_plugin_play(
+                    generation,
+                    epoch,
+                    plan,
+                    track,
+                    prepared,
+                    quality,
+                    cancellation,
+                );
+                if result.is_ok() {
+                    mark("transport_committed");
+                }
+                result
             }
             Err(err) => match plan {
                 // An ordinary click preserves old playback. Manual Next, an
@@ -403,7 +523,7 @@ impl PluginPlayRequest {
                     epoch,
                     index,
                     &entry_id,
-                    advance,
+                    *advance,
                     cancellation,
                 ),
                 _ => Err(err),
@@ -441,6 +561,8 @@ impl Player {
             },
             ..PlayerState::default()
         };
+        let (prefetch_tx, prefetch_rx) = mpsc::channel::<PluginPrefetchJob>();
+        let (extend_tx, extend_rx) = mpsc::channel::<PluginExtendJob>();
         let inner = Arc::new(PlayerInner {
             audio: Arc::clone(&audio),
             db,
@@ -450,8 +572,36 @@ impl Player {
             plugins: Mutex::new(None),
             transport: Mutex::new(0),
             plugin_preparations: AtomicU8::new(0),
+            plugin_prefetch: Mutex::new(PluginPrefetchState::default()),
+            prefetch_tx,
+            queue_extend: Mutex::new(PluginExtendState::default()),
+            extend_tx,
             state: Mutex::new(state),
         });
+
+        let weak = Arc::downgrade(&inner);
+        let _ = std::thread::Builder::new()
+            .name("ciacco-plugin-prefetch".into())
+            .spawn(move || {
+                while let Ok(job) = prefetch_rx.recv() {
+                    let Some(inner) = weak.upgrade() else {
+                        break;
+                    };
+                    Player { inner }.run_plugin_prefetch(job);
+                }
+            });
+
+        let weak = Arc::downgrade(&inner);
+        let _ = std::thread::Builder::new()
+            .name("ciacco-plugin-radio".into())
+            .spawn(move || {
+                while let Ok(job) = extend_rx.recv() {
+                    let Some(inner) = weak.upgrade() else {
+                        break;
+                    };
+                    Player { inner }.run_plugin_queue_extend(job);
+                }
+            });
 
         let weak = Arc::downgrade(&inner);
         audio.set_transport_eof_callback(Arc::new(move |epoch| {
@@ -563,6 +713,63 @@ impl Player {
         guard.snapshot_with_position(pos)
     }
 
+    /// Public recording metadata for the *current* remote occurrence only.
+    /// Its path is an internal guard, never part of the returned metadata.
+    pub fn current_remote_recording_metadata(&self, expected_path: &str) -> Option<Track> {
+        let guard = self.lock_state();
+        let item = guard.current_item()?;
+        if item.track_id != 0
+            || item.path != expected_path
+            || !item.path.starts_with("plugin://")
+            || item.duration_ms < 1_000
+            || item.title.trim().is_empty()
+            || item.artist.trim().is_empty()
+            || [&item.title, &item.artist, &item.album]
+                .iter()
+                .any(|s| s.len() > 512 || s.chars().any(char::is_control))
+        {
+            return None;
+        }
+        Some(Track {
+            title: item.title.clone(),
+            artists: item.artist.split(", ").map(str::to_owned).collect(),
+            album_title: item.album.clone(),
+            duration_ms: item.duration_ms,
+            ..Default::default()
+        })
+    }
+
+    /// The current remote occurrence as a minimal track for local audio
+    /// analysis. Unlike lyric-provider matching, generation does not require
+    /// complete title/artist/duration metadata.
+    pub fn current_remote_playback_track(&self, expected_path: &str) -> Option<Track> {
+        let guard = self.lock_state();
+        let item = guard.current_item()?;
+        if item.track_id != 0 || item.path != expected_path || !item.path.starts_with("plugin://") {
+            return None;
+        }
+        let clean = |value: &str| {
+            value
+                .chars()
+                .filter(|character| !character.is_control())
+                .take(512)
+                .collect::<String>()
+        };
+        let artist = clean(&item.artist);
+        Some(Track {
+            title: clean(&item.title),
+            artists: artist
+                .split(", ")
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            album_title: clean(&item.album),
+            duration_ms: item.duration_ms,
+            ..Default::default()
+        })
+    }
+
     pub fn queue(&self) -> Vec<QueueItem> {
         self.lock_state().queue.clone()
     }
@@ -624,15 +831,20 @@ impl Player {
                 "La pista no está en esta lista".into(),
             ));
         };
-        let provider = crate::plugins::parse_plugin_uri(&track.path).map(|(p, _)| p);
+        let valid_rows = tracks.iter().all(|t| {
+            if let Some((plugin_id, remote_id)) = crate::plugins::parse_plugin_uri(&t.path) {
+                crate::plugins::validate_plugin_id(plugin_id).is_ok()
+                    && !remote_id.trim().is_empty()
+            } else {
+                !t.path.trim().is_empty()
+            }
+        });
         if tracks.len() > MAX_STORED_QUEUE
-            || provider.is_none()
-            || tracks
-                .iter()
-                .any(|t| crate::plugins::parse_plugin_uri(&t.path).map(|(p, _)| p) != provider)
+            || crate::plugins::parse_plugin_uri(&track.path).is_none()
+            || !valid_rows
         {
             return Err(CoreError::InvalidArgument(
-                "Elige una lista de pistas de una sola fuente".into(),
+                "Elige una lista de pistas válida".into(),
             ));
         }
         let mut transport = self.try_plugin_transport()?;
@@ -730,7 +942,7 @@ impl Player {
             plan: PluginPlayPlan::Existing {
                 index,
                 entry_id: item.entry_id,
-                advance: Some(advance),
+                advance: Some(Box::new(advance)),
             },
             generation: *transport,
             epoch: self.inner.audio.transport_epoch(),
@@ -801,6 +1013,7 @@ impl Player {
         plan: PluginPlayPlan,
         track: Track,
         prepared: PreparedPlayback,
+        quality: Option<StreamQuality>,
         cancellation: PluginPlayCancellation,
     ) -> CoreResult<PlayerSnapshot> {
         // A stale completion must not bump the counter and invalidate a newer
@@ -888,10 +1101,12 @@ impl Player {
             state.paused = paused;
             state.position_ms = 0;
             state.duration_ms = duration_ms;
+            state.stream_bitrate = quality.as_ref().and_then(|q| q.bitrate);
+            state.stream_mime = quality.as_ref().and_then(|q| q.mime.clone());
             state.restored_pending_seek_ms = None;
         }
-        // Only a local successor is preloaded. The rest of a remote list
-        // must not trigger resolver or media traffic before its turn.
+        // Preload local successors in the engine and warm remote successors in
+        // the background without changing the commit/cancellation contract.
         self.refresh_preload();
         self.persist_session();
         Ok(self.emit_snapshot())
@@ -982,12 +1197,30 @@ impl Player {
     }
 
     pub fn enqueue(&self, tracks: Vec<Track>) -> CoreResult<PlayerSnapshot> {
+        self.enqueue_checked(tracks, true)
+    }
+
+    #[cfg(feature = "jam-loopback")]
+    pub(crate) fn enqueue_jam_offer(&self, track: Track) -> CoreResult<PlayerSnapshot> {
+        self.enqueue_checked(vec![track], false)
+    }
+
+    fn enqueue_checked(
+        &self,
+        tracks: Vec<Track>,
+        allow_autoplay: bool,
+    ) -> CoreResult<PlayerSnapshot> {
         let _transport = self.lock_transport();
         if tracks.is_empty() {
             return Ok(self.snapshot());
         }
         let empty = self.lock_state().queue.is_empty();
         if empty {
+            if !allow_autoplay {
+                return Err(CoreError::Conflict(
+                    "Start the host queue before approving requests".into(),
+                ));
+            }
             return self.replace_queue(tracks, 0);
         }
 
@@ -1010,7 +1243,7 @@ impl Player {
         enum Action {
             Unchanged,
             Clear,
-            PlayNext(QueueItem),
+            PlayNext(Box<QueueItem>),
             Stopped,
             Updated,
         }
@@ -1043,7 +1276,7 @@ impl Player {
                     let paused = guard.paused;
                     guard.reset_selection(paused);
                     if let Some(play_idx) = res.play_index.filter(|_| was_playing) {
-                        Action::PlayNext(guard.queue[play_idx].clone())
+                        Action::PlayNext(Box::new(guard.queue[play_idx].clone()))
                     } else {
                         Action::Stopped
                     }
@@ -1537,6 +1770,7 @@ impl Player {
     fn finish_stop(&self) -> CoreResult<PlayerSnapshot> {
         let _ = self.inner.audio.stop();
         let _ = self.inner.audio.preload_next(None);
+        self.schedule_plugin_prefetch(None);
         self.persist_session();
         Ok(self.emit_snapshot())
     }
@@ -1714,6 +1948,9 @@ impl Player {
         } else {
             state.queue[idx].duration_ms
         };
+        // Gapless promotion only preloads local files; drop the remote stream's label.
+        state.stream_bitrate = None;
+        state.stream_mime = None;
         state.restored_pending_seek_ms = None;
         true
     }
@@ -1912,13 +2149,15 @@ impl Player {
     fn resolve_playback_input(
         &self,
         mut track: Track,
-    ) -> CoreResult<(Track, Option<HttpStreamOptions>)> {
+    ) -> CoreResult<(Track, Option<HttpStreamOptions>, Option<StreamQuality>)> {
         let mut http_options = None;
+        let mut quality = None;
         if track.path.starts_with("plugin://") {
             let resolved_local = self.resolve_plugin_local_track(&track.path);
             if let Some(local) = resolved_local {
                 track = local;
             } else {
+                let internet = self.inner.settings.internet().lease()?;
                 let plugins = self
                     .inner
                     .plugins
@@ -1930,17 +2169,24 @@ impl Player {
                             "Plugin manager unavailable for plugin:// stream".into(),
                         )
                     })?;
-                let resolved = plugins.resolve_uri(&track.path, None)?;
+                let preferred = preferred_plugin_stream_quality(plugins.as_ref(), &track.path);
+                let resolved = plugins.resolve_uri(&track.path, preferred)?;
+                internet.check()?;
+                quality = Some(StreamQuality {
+                    bitrate: resolved.bitrate,
+                    mime: resolved.mime.clone(),
+                });
                 track.path = resolved.url;
                 http_options = Some(HttpStreamOptions {
                     headers: resolved.headers.into_iter().collect(),
                     mime_hint: resolved.mime,
                     extension_hint: None,
+                    internet: Some(internet),
                 });
             }
         }
 
-        Ok((track, http_options))
+        Ok((track, http_options, quality))
     }
 
     fn apply_track_audio_settings(&self, track_id: i64) {
@@ -1952,7 +2198,7 @@ impl Player {
     }
 
     fn try_start_track(&self, track: Track, seek_ms: u64) -> CoreResult<PlayerSnapshot> {
-        let (track, http_options) = self.resolve_playback_input(track)?;
+        let (track, http_options, quality) = self.resolve_playback_input(track)?;
         self.apply_track_audio_settings(track.id);
         let (playing, paused, position_ms, duration_ms) = match self
             .inner
@@ -1992,6 +2238,8 @@ impl Player {
             guard.paused = paused;
             guard.position_ms = position_ms;
             guard.duration_ms = duration_ms;
+            guard.stream_bitrate = quality.as_ref().and_then(|q| q.bitrate);
+            guard.stream_mime = quality.as_ref().and_then(|q| q.mime.clone());
             if let Some(idx) = guard.queue_index {
                 if let Some(item) = guard.queue.get_mut(idx) {
                     if item.duration_ms == 0 && duration_ms > 0 {
@@ -2008,9 +2256,9 @@ impl Player {
 
     fn refresh_preload(&self) {
         let cfg = self.inner.settings.get();
-        let next_item = {
+        let (next_item, remote_next_item) = {
             let guard = self.lock_state();
-            preload_index(
+            let next_item = preload_index(
                 guard.queue_index,
                 guard.queue.len(),
                 guard.loop_mode,
@@ -2018,13 +2266,307 @@ impl Player {
                 cfg.crossfade_seconds,
                 guard.sleep_timer_mode,
             )
-            .and_then(|idx| guard.queue.get(idx).cloned())
+            .and_then(|idx| guard.queue.get(idx).cloned());
+            let current_idx = guard.queue_index;
+            let remote_next_item = preload_index(
+                guard.queue_index,
+                guard.queue.len(),
+                guard.loop_mode,
+                true,
+                0,
+                guard.sleep_timer_mode,
+            )
+            .filter(|idx| Some(*idx) != current_idx)
+            .and_then(|idx| guard.queue.get(idx).cloned());
+            (next_item, remote_next_item)
         };
-        let next_track = next_item
+        let resolved_next = next_item.as_ref().map(|item| self.resolve_track(item));
+        let local_next = resolved_next
+            .as_ref()
+            .filter(|track| !track.path.starts_with("plugin://"))
+            .cloned();
+        let _ = self.inner.audio.preload_next(local_next);
+
+        let remote_next = remote_next_item
             .as_ref()
             .map(|item| self.resolve_track(item))
-            .filter(|track| !track.path.starts_with("plugin://"));
-        let _ = self.inner.audio.preload_next(next_track);
+            .filter(|track| track.path.starts_with("plugin://"))
+            .map(|track| track.path);
+        let prefetch_worthy = {
+            let guard = self.lock_state();
+            guard.playing
+                && guard.current_item().is_some_and(|current| {
+                    current.duration_ms == 0 || current.duration_ms >= PLUGIN_PREFETCH_MIN_TRACK_MS
+                })
+        };
+        self.schedule_plugin_prefetch(if prefetch_worthy { remote_next } else { None });
+        self.schedule_queue_extension();
+    }
+
+    fn schedule_plugin_prefetch(&self, uri: Option<String>) {
+        let mut state = match self.inner.plugin_prefetch.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let Some(uri) = uri.filter(|value| value.starts_with("plugin://")) else {
+            state.sequence = state.sequence.wrapping_add(1);
+            state.last_uri.clear();
+            state.last_started = None;
+            return;
+        };
+        if state.last_uri == uri
+            && state
+                .last_started
+                .is_some_and(|started| started.elapsed() < Duration::from_secs(30))
+        {
+            return;
+        }
+        state.sequence = state.sequence.wrapping_add(1);
+        let sequence = state.sequence;
+        state.last_uri = uri.clone();
+        state.last_started = Some(Instant::now());
+        drop(state);
+        let _ = self
+            .inner
+            .prefetch_tx
+            .send(PluginPrefetchJob { sequence, uri });
+    }
+
+    fn plugin_prefetch_current(&self, job: &PluginPrefetchJob) -> bool {
+        self.inner
+            .plugin_prefetch
+            .lock()
+            .is_ok_and(|state| state.sequence == job.sequence && state.last_uri == job.uri)
+    }
+
+    fn run_plugin_prefetch(&self, job: PluginPrefetchJob) {
+        if !self.plugin_prefetch_current(&job) {
+            return;
+        }
+        let Some(plugins) = self
+            .inner
+            .plugins
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+        else {
+            return;
+        };
+        let Some((plugin_id, _)) = parse_plugin_uri(&job.uri) else {
+            return;
+        };
+        if plugins
+            .check_capability(plugin_id, PluginCapability::Stream)
+            .is_err()
+        {
+            return;
+        }
+        let internet = match self.inner.settings.internet().lease() {
+            Ok(lease) => lease,
+            Err(_) => return,
+        };
+        if !self.plugin_prefetch_current(&job) {
+            return;
+        }
+        let preferred = preferred_plugin_stream_quality(plugins.as_ref(), &job.uri);
+        let resolved = match plugins.resolve_uri(&job.uri, preferred) {
+            Ok(resolved) => resolved,
+            Err(err) => {
+                log::debug!("[Player] Remote next prefetch could not resolve: {err}");
+                return;
+            }
+        };
+        if !self.plugin_prefetch_current(&job) {
+            return;
+        }
+        let options = HttpStreamOptions {
+            headers: resolved.headers.into_iter().collect(),
+            mime_hint: resolved.mime,
+            extension_hint: None,
+            internet: Some(internet),
+        };
+        if let Err(err) = crate::audio::http_source::warm_first_chunk(&resolved.url, &options) {
+            log::debug!("[Player] Remote next prefetch could not warm audio: {err}");
+        }
+    }
+
+    /// When a remote track is the last playable row, keep the listening session
+    /// going with the provider's track radio (related tracks as fallback).
+    /// Appended rows are ordinary `plugin://` queue rows, deduplicated against
+    /// the queue, and only committed while this exact row is still last.
+    fn schedule_queue_extension(&self) {
+        let seed = {
+            let state = self.lock_state();
+            if !state.playing || state.paused {
+                return;
+            }
+            if state.loop_mode != LoopMode::Off || state.sleep_timer_mode != SleepTimerMode::Off {
+                return;
+            }
+            let Some(index) = state.queue_index else {
+                return;
+            };
+            let Some(current) = state.current_item() else {
+                return;
+            };
+            if index + 1 < state.queue.len() || state.queue.len() >= MAX_STORED_QUEUE {
+                return;
+            }
+            let Some((plugin_id, remote_id)) = parse_plugin_uri(&current.path) else {
+                return;
+            };
+            if remote_id.trim().is_empty() {
+                return;
+            }
+            let key = format!("{}\x1f{index}\x1f{}", current.path, state.queue.len());
+            (
+                key,
+                current.path.clone(),
+                plugin_id.to_string(),
+                remote_id.to_string(),
+            )
+        };
+        let Some(plugins) = self
+            .inner
+            .plugins
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+        else {
+            return;
+        };
+        if plugins
+            .check_capability(&seed.2, PluginCapability::Search)
+            .is_err()
+        {
+            return;
+        }
+        let mut extend = match self.inner.queue_extend.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if extend.last_key == seed.0
+            && extend
+                .last_started
+                .is_some_and(|started| started.elapsed() < AUTO_RADIO_RETRY)
+        {
+            return;
+        }
+        extend.sequence = extend.sequence.wrapping_add(1);
+        let sequence = extend.sequence;
+        extend.last_key = seed.0;
+        extend.last_started = Some(Instant::now());
+        drop(extend);
+        let _ = self.inner.extend_tx.send(PluginExtendJob {
+            sequence,
+            current_path: seed.1,
+            plugin_id: seed.2,
+            remote_id: seed.3,
+        });
+    }
+
+    fn plugin_extend_current(&self, job: &PluginExtendJob) -> bool {
+        self.inner
+            .queue_extend
+            .lock()
+            .is_ok_and(|state| state.sequence == job.sequence)
+    }
+
+    fn run_plugin_queue_extend(&self, job: PluginExtendJob) {
+        if !self.plugin_extend_current(&job) {
+            return;
+        }
+        let Some(plugins) = self
+            .inner
+            .plugins
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+        else {
+            return;
+        };
+        if plugins
+            .check_capability(&job.plugin_id, PluginCapability::Search)
+            .is_err()
+            || plugins
+                .check_capability(&job.plugin_id, PluginCapability::Stream)
+                .is_err()
+        {
+            return;
+        }
+        let radio = plugins
+            .get_radio(&job.plugin_id, "track", &job.remote_id, 0)
+            .map(|page| page.tracks)
+            .unwrap_or_default();
+        if !self.plugin_extend_current(&job) {
+            return;
+        }
+        let tracks = if radio.is_empty() {
+            plugins
+                .get_related(&job.plugin_id, &job.remote_id)
+                .map(|related| related.tracks)
+                .unwrap_or_default()
+        } else {
+            radio
+        };
+        if tracks.is_empty() || !self.plugin_extend_current(&job) {
+            return;
+        }
+        let transport = self.lock_transport();
+        if !self.plugin_extend_current(&job) {
+            return;
+        }
+        let appended = {
+            let mut state = self.lock_state();
+            if state.loop_mode != LoopMode::Off || state.sleep_timer_mode != SleepTimerMode::Off {
+                return;
+            }
+            if !state.playing && !state.paused {
+                return;
+            }
+            let Some(index) = state.queue_index else {
+                return;
+            };
+            let Some(current) = state.current_item() else {
+                return;
+            };
+            if current.path != job.current_path || index + 1 != state.queue.len() {
+                return;
+            }
+            let capacity = MAX_STORED_QUEUE.saturating_sub(state.queue.len());
+            let limit = AUTO_RADIO_BATCH.min(capacity);
+            if limit == 0 {
+                return;
+            }
+            let mut seen: HashSet<String> =
+                state.queue.iter().map(|item| item.path.clone()).collect();
+            let mut next_items = Vec::new();
+            for meta in tracks {
+                if next_items.len() >= limit {
+                    break;
+                }
+                let Some(item) = plugin_queue_item(&job.plugin_id, meta) else {
+                    continue;
+                };
+                if item.path == job.current_path || !seen.insert(item.path.clone()) {
+                    continue;
+                }
+                next_items.push(item);
+            }
+            if next_items.is_empty() {
+                return;
+            }
+            state.queue.extend(next_items.iter().cloned());
+            if !state.original_queue.is_empty() {
+                state.original_queue.extend(next_items);
+            }
+            state.queue.len()
+        };
+        drop(transport);
+        log::debug!("[Player] Auto radio extended queue to {appended} rows");
+        self.refresh_preload();
+        self.persist_session();
+        let _ = self.emit_snapshot();
     }
 
     fn resolve_plugin_local_track(&self, plugin_uri: &str) -> Option<Track> {
@@ -2076,6 +2618,11 @@ impl Player {
             album_title: item.album.clone(),
             duration_ms: item.duration_ms,
             artwork_id: item.artwork_id.clone(),
+            artwork_url: item.artwork_url.clone(),
+            mime_type: item.mime_type.clone(),
+            bit_rate: item.bit_rate,
+            sample_rate: item.sample_rate,
+            lossless: item.lossless,
             ..Track::default()
         }
     }
@@ -2368,6 +2915,35 @@ mod tests {
             sink,
             player,
         }
+    }
+
+    #[test]
+    fn remote_comparison_only_reads_metadata_for_the_current_recording() {
+        let env = setup_env("remote-recording-metadata");
+        let item = QueueItem::from(&Track {
+            path: "plugin://fixture/one".into(),
+            title: "Public title".into(),
+            artists: vec!["Public artist".into()],
+            album_title: "Public album".into(),
+            duration_ms: 120_000,
+            ..Default::default()
+        });
+        {
+            let mut state = env.player.lock_state();
+            state.queue = vec![item];
+            state.queue_index = Some(0);
+        }
+        assert!(env
+            .player
+            .current_remote_recording_metadata("plugin://fixture/two")
+            .is_none());
+        let info = env
+            .player
+            .current_remote_recording_metadata("plugin://fixture/one")
+            .unwrap();
+        assert!(info.path.is_empty() && info.file_name.is_empty());
+        assert_eq!(info.artists, vec!["Public artist"]);
+        assert_eq!(info.duration_ms, 120_000);
     }
 
     fn insert_db_tracks(env: &TestEnv, count: usize) -> Vec<Track> {
@@ -2698,6 +3274,89 @@ mod tests {
     }
 
     #[test]
+    fn list_playback_skips_failed_rows_with_warning_and_keeps_queue_intact() {
+        let env = setup_env("skip-warning");
+        let tracks = insert_db_tracks(&env, 2);
+        env.settings
+            .patch(SettingsPatch {
+                gapless_playback: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        let broken = Track {
+            path: "plugin://unavailable/row".into(),
+            title: "Broken remote".into(),
+            duration_ms: 12_000,
+            ..Track::default()
+        };
+        env.player
+            .play_queue(vec![tracks[0].clone(), broken, tracks[1].clone()], 0)
+            .unwrap();
+        let before = env.player.queue();
+
+        let after_eof = env.player.handle_eof().unwrap();
+        assert!(after_eof.playing);
+        assert_eq!(after_eof.queue_index, 2);
+        assert_eq!(after_eof.track_id, Some(tracks[1].id));
+        assert_eq!(env.player.queue(), before, "queue order must be untouched");
+        let warnings: Vec<_> = env
+            .sink
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                CoreEvent::PlaybackWarning { title, skipped, .. } => {
+                    Some((title.clone(), *skipped))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].0, "Broken remote");
+        assert!(warnings[0].1);
+
+        // Manual selection still fails loudly and keeps the row selected for retry.
+        assert!(env.player.play_queue_index(1).is_err());
+        let manual = env.player.snapshot();
+        assert!(!manual.playing);
+        assert_eq!(manual.queue_index, 1);
+        assert_eq!(env.player.queue(), before);
+    }
+
+    #[test]
+    fn list_playback_stops_when_every_row_fails_without_dropping_rows() {
+        let env = setup_env("skip-all-fail");
+        let tracks = insert_db_tracks(&env, 1);
+        env.player.play_queue(tracks, 0).unwrap();
+        let before = env.player.queue();
+        {
+            let mut state = env.player.lock_state();
+            state.loop_mode = LoopMode::All;
+            for item in &mut state.queue {
+                item.track_id = 0;
+                item.path = "plugin://unavailable/row".into();
+                item.title = "Broken".into();
+            }
+            state.playing = true;
+            state.paused = false;
+        }
+        let stopped = env.player.handle_eof().unwrap();
+        assert!(!stopped.playing);
+        assert_eq!(stopped.queue_len, 1);
+        assert_eq!(env.player.queue().len(), before.len());
+        let warnings = env
+            .sink
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| matches!(event, CoreEvent::PlaybackWarning { .. }))
+            .count();
+        assert_eq!(warnings, 1, "a single failing row is attempted once");
+    }
+
+    #[test]
     fn failed_plugin_resolution_publishes_a_stopped_selection() {
         let env = setup_env("failed-plugin");
         env.player.play_queue(insert_db_tracks(&env, 1), 0).unwrap();
@@ -2715,6 +3374,77 @@ mod tests {
         let last = events.last().unwrap();
         assert!(!last.playing);
         assert_eq!(last.title, "Unavailable");
+    }
+
+    #[test]
+    fn last_remote_track_extends_queue_with_unique_radio_tracks() {
+        let env = setup_env("auto-radio");
+        let package = env.root.join("radio-package");
+        fs::create_dir_all(&package).unwrap();
+        let manifest = serde_json::json!({
+            "id": "radio-fixture",
+            "name": "Radio fixture",
+            "version": "1.0.0",
+            "apiVersion": 1,
+            "runtime": "js",
+            "entry": "index.js",
+            "capabilities": ["search", "stream"]
+        });
+        fs::write(
+            package.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            package.join("index.js"),
+            r#"
+            globalThis.plugin = {
+                search() { return { items: [] }; },
+                getRadio(kind, id, page) {
+                    return { tracks: [
+                        { remoteId: "seed", title: "Seed again", durationMs: 180000 },
+                        { remoteId: "next-1", title: "Next one", artists: ["B"], durationMs: 200000 },
+                        { remoteId: "next-1", title: "Duplicate", durationMs: 200000 },
+                        { remoteId: "next-2", title: "Next two", artists: ["C"], durationMs: 210000 }
+                    ] };
+                }
+            };
+            "#,
+        )
+        .unwrap();
+        let manager = Arc::new(PluginManager::new(
+            env.paths.plugins_dir(),
+            env.paths.plugin_registry_cache_dir(),
+            Arc::clone(&env.db),
+            Arc::clone(&env.settings),
+        ));
+        manager.install_from_dir(&package).unwrap();
+        manager.set_enabled("radio-fixture", true).unwrap();
+        env.player.set_plugins(manager);
+        {
+            let mut state = env.player.lock_state();
+            state.queue = vec![queue_item(&Track {
+                path: "plugin://radio-fixture/seed".into(),
+                title: "Seed".into(),
+                duration_ms: 180_000,
+                ..Track::default()
+            })];
+            state.queue_index = Some(0);
+            state.playing = true;
+            state.paused = false;
+        }
+        env.player.refresh_preload();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while env.player.queue().len() < 3 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let queue = env.player.queue();
+        assert_eq!(queue.len(), 3, "radio should append only new unique tracks");
+        assert_eq!(queue[0].path, "plugin://radio-fixture/seed");
+        assert_eq!(queue[1].path, "plugin://radio-fixture/next-1");
+        assert_eq!(queue[1].title, "Next one");
+        assert_eq!(queue[2].path, "plugin://radio-fixture/next-2");
+        assert!(queue.iter().all(|item| !item.entry_id.is_empty()));
     }
 
     #[test]

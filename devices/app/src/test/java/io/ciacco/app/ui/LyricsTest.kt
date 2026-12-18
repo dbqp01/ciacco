@@ -21,6 +21,14 @@ class LyricsTest {
     }
 
     @Test
+    fun veilOnlySoftensNearbyVersesInFollowMode() {
+        assertEquals(listOf(0f, 1.6f, 1f, 0f, 1f, 1.6f, 0f),
+            (0..6).map { lyricVeilRadius(it, 3, true) })
+        assertEquals(0f, lyricVeilRadius(1, 0, false))
+        assertEquals(0f, lyricVeilRadius(1, -1, true))
+    }
+
+    @Test
     fun studioDoesNotInventTimestampsForUnsyncedText() {
         val lyrics = LyricsResult.EMPTY.copy(
             lines = listOf(line(0L, "Hola"), line(61_270L, "Ciacco")),

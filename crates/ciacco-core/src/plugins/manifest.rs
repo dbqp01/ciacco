@@ -16,6 +16,32 @@ pub enum PluginRuntimeKind {
     Http,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginServiceArtifact {
+    pub url: String,
+    pub sha256: String,
+    /// Path relative to the installed service directory.
+    pub file: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginServiceSpec {
+    pub artifacts: Vec<PluginServiceArtifact>,
+    /// Relative path inside the installed service directory, or a bare
+    /// executable name resolved through PATH.
+    pub executable: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default = "default_service_startup_timeout_ms")]
+    pub startup_timeout_ms: u64,
+}
+
+fn default_service_startup_timeout_ms() -> u64 {
+    15_000
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginCapability {
@@ -27,6 +53,7 @@ pub enum PluginCapability {
     Download,
     ImportPlaylists,
     ImportLikes,
+    ImportSubscriptions,
     Auth,
 }
 
@@ -41,6 +68,7 @@ impl PluginCapability {
             Self::Download => "download",
             Self::ImportPlaylists => "import_playlists",
             Self::ImportLikes => "import_likes",
+            Self::ImportSubscriptions => "import_subscriptions",
             Self::Auth => "auth",
         }
     }
@@ -78,6 +106,9 @@ pub struct PluginManifest {
     pub endpoint: Option<String>,
     #[serde(default)]
     pub capabilities: Vec<PluginCapability>,
+    /// Optional presentation hint: the provider can deliver lossless audio.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lossless: bool,
     /// Provider content can be used only in the current app session.
     #[serde(default)]
     pub session_only: bool,
@@ -95,6 +126,14 @@ pub struct PluginManifest {
     pub license: Option<String>,
     #[serde(default)]
     pub homepage: Option<String>,
+    /// Optional presentation identity for source cards; never executable logic.
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub accent_color: Option<String>,
+    /// External executable downloaded separately from the descriptor package.
+    #[serde(default)]
+    pub service: Option<PluginServiceSpec>,
     /// Experimental/opt-in plugins install disabled until the user enables them.
     #[serde(default = "default_true")]
     pub default_enabled: bool,
@@ -124,6 +163,7 @@ impl PluginManifest {
             && self.endpoint == other.endpoint
             && self.session_only == other.session_only
             && self.allow_localhost == other.allow_localhost
+            && self.service == other.service
             && self.secret_keys() == other.secret_keys()
             && domains(self) == domains(other)
             && self.capabilities.iter().collect::<HashSet<_>>()
@@ -150,6 +190,31 @@ impl PluginManifest {
         }
         if self.runtime == PluginRuntimeKind::Js {
             validate_relative_entry(&self.entry)?;
+        }
+        if let Some(icon) = &self.icon {
+            if icon.is_empty()
+                || icon.len() > 32
+                || !icon
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            {
+                return Err(CoreError::InvalidArgument(
+                    "Plugin icon must use 1..=32 lowercase letters, digits or '-'".into(),
+                ));
+            }
+        }
+        if let Some(color) = &self.accent_color {
+            let hex = color.strip_prefix('#');
+            if !hex.is_some_and(|h| {
+                (h.len() == 6 || h.len() == 8) && h.bytes().all(|b| b.is_ascii_hexdigit())
+            }) {
+                return Err(CoreError::InvalidArgument(
+                    "Plugin accentColor must be #RRGGBB or #RRGGBBAA".into(),
+                ));
+            }
+        }
+        if let Some(service) = &self.service {
+            validate_service_spec(service)?;
         }
         for domain in &self.allowed_domains {
             let trimmed = domain.trim();
@@ -180,6 +245,101 @@ impl PluginManifest {
             .map(|f| f.key.as_str())
             .collect()
     }
+}
+
+fn validate_service_spec(service: &PluginServiceSpec) -> CoreResult<()> {
+    if service.artifacts.is_empty() {
+        return Err(CoreError::InvalidArgument(
+            "Managed service requires at least one artifact".into(),
+        ));
+    }
+    if service.artifacts.len() > 16 {
+        return Err(CoreError::InvalidArgument(
+            "Managed service cannot declare more than 16 artifacts".into(),
+        ));
+    }
+    if service.args.len() > 32
+        || service
+            .args
+            .iter()
+            .any(|arg| arg.len() > 1024 || arg.chars().any(char::is_control))
+    {
+        return Err(CoreError::InvalidArgument(
+            "Managed service arguments are invalid".into(),
+        ));
+    }
+    if !(500..=120_000).contains(&service.startup_timeout_ms) {
+        return Err(CoreError::InvalidArgument(
+            "Managed service startupTimeoutMs must be 500..=120000".into(),
+        ));
+    }
+    let mut files = HashSet::new();
+    for artifact in &service.artifacts {
+        validate_relative_entry(&artifact.file)?;
+        if !files.insert(artifact.file.replace('\\', "/")) {
+            return Err(CoreError::InvalidArgument(format!(
+                "Duplicate managed service artifact '{}'",
+                artifact.file
+            )));
+        }
+        if artifact.sha256.len() != 64 || !artifact.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(CoreError::InvalidArgument(
+                "Managed service artifact requires a 64-character SHA-256".into(),
+            ));
+        }
+        validate_artifact_url(&artifact.url)?;
+    }
+    let executable = service.executable.as_str();
+    if executable.is_empty() {
+        return Err(CoreError::InvalidArgument(
+            "Managed service requires an executable".into(),
+        ));
+    }
+    if executable.contains(['/', '\\', ':']) {
+        validate_relative_entry(executable)?;
+        let normalized = executable.replace('\\', "/");
+        if !files.contains(&normalized) {
+            return Err(CoreError::InvalidArgument(format!(
+                "Managed service executable '{executable}' is not one of its artifacts"
+            )));
+        }
+    } else if !executable
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(CoreError::InvalidArgument(
+            "Managed service executable name is invalid".into(),
+        ));
+    }
+    if !files.contains(&executable.replace('\\', "/")) {
+        return Err(CoreError::InvalidArgument(format!(
+            "Managed service executable '{executable}' must be one of its SHA-256-pinned artifacts"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_artifact_url(raw: &str) -> CoreResult<()> {
+    let invalid = || {
+        CoreError::InvalidArgument(
+            "Managed service artifacts require a direct HTTPS URL (HTTP loopback only for local fixtures)"
+                .into(),
+        )
+    };
+    if raw.len() > 2048 || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(invalid());
+    }
+    let url = reqwest::Url::parse(raw).map_err(|_| invalid())?;
+    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+        return Err(invalid());
+    }
+    let loopback = matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+        && url.port().is_some()
+        && url.scheme() == "http";
+    if url.scheme() != "https" && !loopback {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 pub fn validate_plugin_id(id: &str) -> CoreResult<()> {

@@ -6,7 +6,7 @@ use rusqlite::Connection;
 
 use crate::db::DbResult;
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 6;
+pub const CURRENT_SCHEMA_VERSION: i32 = 7;
 pub const COLUMN_VALUE_DELIMITER: char = ';';
 
 /// Initializes a new or existing Ciacco v5 SQLite connection with WAL mode,
@@ -33,10 +33,30 @@ pub fn initialize_database(conn: &Connection) -> DbResult<()> {
     }
 
     conn.execute_batch(V5_SCHEMA_SQL)?;
+    ensure_plugin_track_quality_columns(conn)?;
     if user_version < CURRENT_SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
     }
 
+    Ok(())
+}
+
+fn ensure_plugin_track_quality_columns(conn: &Connection) -> DbResult<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(PluginTrackMap)")?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<HashSet<_>, _>>()?;
+    for (name, definition) in [
+        ("MimeType", "TEXT NOT NULL DEFAULT ''"),
+        ("Bitrate", "INTEGER NOT NULL DEFAULT 0"),
+        ("Lossless", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !columns.contains(name) {
+            conn.execute_batch(&format!(
+                "ALTER TABLE PluginTrackMap ADD COLUMN {name} {definition};"
+            ))?;
+        }
+    }
     Ok(())
 }
 
@@ -243,6 +263,9 @@ CREATE TABLE IF NOT EXISTS PluginTrackMap (
     Album TEXT NOT NULL DEFAULT '',
     DurationMs INTEGER NOT NULL DEFAULT 0,
     ArtworkUrl TEXT,
+    MimeType TEXT NOT NULL DEFAULT '',
+    Bitrate INTEGER NOT NULL DEFAULT 0,
+    Lossless INTEGER NOT NULL DEFAULT 0,
     UpdatedAt INTEGER NOT NULL DEFAULT 0
 );
 
@@ -471,3 +494,8 @@ pub fn deterministic_artwork_id(prefix: &str, key: &str) -> String {
     }
     format!("{prefix}-{hash:016x}")
 }
+
+/// Versioned prefix for generated covers. Bump it when resize/quality rules
+/// change so existing profiles regenerate cached artwork once instead of
+/// keeping the old low-resolution JPEG forever.
+pub const COVER_ART_ID_PREFIX: &str = "album-hi";

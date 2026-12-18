@@ -46,6 +46,13 @@ TestCase {
                 property string coreVersion: "offline"
                 property bool systemDark: true
                 property var requests: []
+                property var motorRequests: []
+                property var localAlignStatus: ({ supported: true, ready: false, state: "error",
+                    error: "conflict: Internet desactivado en Ciacco." })
+                function prepareLocalAlign(plan) {
+                    motorRequests = motorRequests.concat([plan])
+                    return motorRequests.length
+                }
                 property var replies: ({})
                 function coverPalette(key) {
                     requests = requests.concat([key])
@@ -57,6 +64,8 @@ TestCase {
 
                 signal lyricsResponse(var requestId, var trackId, var kind, var lyrics, var error)
                 signal lyricsSaved(var trackId, var savedPath)
+                signal localAlignPrepareFinished(var error)
+                signal localAlignRemoveFinished(var error)
                 signal artistInfoReady(var artist, var info)
                 signal artistInfoFailed(var artist, var error)
                 signal autoEqSearchReady(var models)
@@ -164,6 +173,48 @@ TestCase {
         api.player = {trackId: 3}
         api.coverPaletteReady(realCover, {accent: "#112233"})
         accent("#f78f1e")
+    }
+
+    function test_pending_local_cover_does_not_flash_fallback() {
+        api.player = {trackId: 1}
+        patch({followAlbumCoverColor: true})
+        const previous = String(Theme.accent).toLowerCase()
+        api.replies[otherCover] = {accent: "#445566"}
+        api.player = {trackId: 2}
+        accent(previous)
+        tryVerify(() => String(Theme.accent).toLowerCase() === "#445566")
+        api.player = {trackId: 3}
+        accent("#88c0d0")
+    }
+
+    Component {
+        id: aiPage
+        LyricsAiView { width: 1100; height: 680 }
+    }
+
+    function test_download_permission_not_metering() {
+        compare(app.internetEnabled, true);
+        patch({internetEnabled: false})
+        const page = createTemporaryObject(aiPage, cover.contentItem, {store: app})
+        verify(page)
+        const start = findChild(page, "downloadLyricsEngine")
+        const options = findChild(page, "openLyricsInternetSettings")
+        verify(start && options)
+        compare(start.visible, false)
+        verify(options.visible)
+        compare(page.stateLabel, "Internet desactivado en Ciacco")
+        verify(!app.prepareLocalAlignModel("lite"))
+        compare(api.motorRequests.length, 0)
+        options.triggerAction()
+        compare(app.section, "settings")
+        compare(app.settingsTab, 6)
+        compare(app.internetEnabled, false)
+        patch({internetEnabled: true})
+        api.localAlignStatus = {supported: true, ready: false, state: "idle"}
+        verify(start.visible && start.enabled)
+        compare(options.visible, false)
+        start.triggerAction()
+        compare(api.motorRequests, ["lite"])
     }
 
     function test_do_not_open_network_sources() {

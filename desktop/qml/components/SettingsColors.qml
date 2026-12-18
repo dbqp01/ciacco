@@ -34,6 +34,7 @@ Column {
                                     "#f78f1e", "#10b981", "#3fdcdd", "#88c0d0"]
         .map(hex => ({ label: hex, value: hex, chip: hex }))
     property bool customOpen: false
+    onVisibleChanged: if (!visible) customOpen = false
     spacing: 13
 
     function chooseAccent(hex) {

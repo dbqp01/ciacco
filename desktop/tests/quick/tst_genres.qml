@@ -74,12 +74,12 @@ FolderCase {
         const page = createTemporaryObject(browser, win.contentItem)
         verify(page)
         verify(waitForRendering(page))
+        tryCompare(page, "genreContentReady", true)
         return page
     }
     function child(page, name) {
-        const item = visibleItem(i => i.objectName === name, page)
-        verify(item !== null, name)
-        return item
+        tryVerify(() => !!visibleItem(i => i.objectName === name, page), 1500, name)
+        return visibleItem(i => i.objectName === name, page)
     }
 
     function test_layout_data() {
@@ -239,6 +239,7 @@ FolderCase {
         compare(store.selectedGenre, "Soul")
         compare(page.songs.length, 1)
         compare(page.albums.length, 1)
+        tryVerify(() => !!itemNamed("genreTile-0"), 1800)
         const tile = itemNamed("genreTile-0")
         mouseClick(tile, 20, 20)
         compare(page.albumKey, album.albumKey)

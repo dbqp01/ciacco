@@ -152,7 +152,8 @@ FolderCase {
         keyClick(Qt.Key_B)
         tryCompare(app, "trimmedQuery", "b")
         verify(itemNamed("catalogAllSources").selected)
-        verify(!app.pluginSearching && !app.pluginSearchQuery && !app.catalogQuery)
+        tryVerify(() => app.catalogQuery === "b", 3000)
+        verify(!app.pluginSearching && !app.pluginSearchQuery)
         for (const local of ["artist:Test", "ALBUM:Test", "genre:Test", ">Test"]) {
             app.searchQuery = local
             verify(!itemNamed("pluginBrowser"))

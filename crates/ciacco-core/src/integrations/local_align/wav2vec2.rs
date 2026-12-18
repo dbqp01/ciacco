@@ -97,6 +97,8 @@ pub(super) fn align(
                         delimiter,
                         start_s,
                         token_range.start,
+                        &lines[first_line..next_line],
+                        &line_starts[first_line..=next_line],
                         &mut anchors,
                     )?;
                 }
@@ -226,6 +228,8 @@ fn align_window(
     delimiter: i64,
     offset_s: f32,
     token_offset: usize,
+    lines: &[RefLine],
+    line_starts: &[usize],
     anchors: &mut [Option<Anchor>],
 ) -> Result<(), String> {
     let first = ((start_s * SAMPLE_RATE) as usize).min(samples.len());
@@ -238,9 +242,37 @@ fn align_window(
     if targets.is_empty() {
         return Ok(());
     }
-    let path = ctc_align(&logits, frames, classes, &targets)?;
+    let hints = line_hints(lines, line_starts, &words, offset_s, frames);
+    let path = ctc_align(&logits, frames, classes, &targets, &hints)?;
     fill_anchors(&path, &words, frames, offset_s, anchors);
     Ok(())
+}
+
+/// Seek the first word actually represented by the model on each line. An
+/// unknown first word or an entirely unrepresentable line must not shift cues
+/// to the following line.
+fn line_hints(
+    lines: &[RefLine],
+    starts: &[usize],
+    words: &[TargetWord],
+    offset_s: f32,
+    frames: usize,
+) -> Vec<(usize, f32)> {
+    lines
+        .iter()
+        .zip(starts.windows(2))
+        .filter_map(|(line, range)| {
+            let time = line.start_ms? as f32 / 1000.0 - offset_s;
+            if !(0.0..(frames as f32 * FRAME_SECONDS)).contains(&time) {
+                return None;
+            }
+            let first = words.partition_point(|word| word.token_index < range[0]);
+            let word = words
+                .get(first)
+                .filter(|word| word.token_index < range[1])?;
+            Some((word.token_start, time))
+        })
+        .collect()
 }
 
 /// Plain references: infer fixed overlapping windows, stitch their logits and
@@ -288,7 +320,7 @@ fn align_full(
     if targets.is_empty() {
         return Ok(());
     }
-    let path = ctc_align(&logits_all, total_frames, classes, &targets)?;
+    let path = ctc_align(&logits_all, total_frames, classes, &targets, &[])?;
     fill_anchors(&path, &words, total_frames, 0.0, anchors);
     Ok(())
 }
@@ -367,6 +399,7 @@ fn ctc_align(
     frames: usize,
     classes: usize,
     targets: &[i64],
+    hints: &[(usize, f32)],
 ) -> Result<Vec<usize>, String> {
     if targets.is_empty() || frames == 0 {
         return Ok(Vec::new());
@@ -379,6 +412,7 @@ fn ctc_align(
                 .to_string(),
         );
     }
+    let mut entry_cost = vec![0.0f32; states];
     let mut back = vec![0u8; frames * states];
     let mut emissions = vec![0f32; classes];
     let mut prev = vec![f32::NEG_INFINITY; states];
@@ -387,7 +421,11 @@ fn ctc_align(
     fill_emissions(&logits[..classes], &mut emissions);
     prev[0] = emissions[BLANK as usize];
     if states > 1 {
-        prev[1] = emissions[targets[0] as usize];
+        let cost = hints
+            .first()
+            .filter(|(target, _)| *target == 0)
+            .map_or(0.0, |(_, hint_s)| line_entry_cost(0.0, *hint_s));
+        prev[1] = emissions[targets[0] as usize] - cost;
     }
 
     for frame in 1..frames {
@@ -395,19 +433,24 @@ fn ctc_align(
             &logits[frame * classes..(frame + 1) * classes],
             &mut emissions,
         );
+        let frame_s = frame as f32 * FRAME_SECONDS;
+        for &(target, hint_s) in hints {
+            entry_cost[2 * target + 1] = line_entry_cost(frame_s, hint_s);
+        }
         for state in 0..states {
             let mut best = prev[state];
             let mut movement = 0u8;
-            if state > 0 && prev[state - 1] > best {
-                best = prev[state - 1];
+            let cost = entry_cost[state];
+            if state > 0 && prev[state - 1] - cost > best {
+                best = prev[state - 1] - cost;
                 movement = 1;
             }
             if !state.is_multiple_of(2)
                 && state > 1
                 && targets[state / 2] != targets[state / 2 - 1]
-                && prev[state - 2] > best
+                && prev[state - 2] - cost > best
             {
-                best = prev[state - 2];
+                best = prev[state - 2] - cost;
                 movement = 2;
             }
             let token = if state.is_multiple_of(2) {
@@ -431,6 +474,12 @@ fn ctc_align(
         state -= back[frame * states + state] as usize;
     }
     Ok(path)
+}
+
+/// Human line marks can be approximate. Give nearby candidate entries a
+/// modest advantage, but do not evaluate a held syllable more than once.
+fn line_entry_cost(frame_s: f32, hint_s: f32) -> f32 {
+    (((frame_s - hint_s).abs() - 0.08).max(0.0) * 14.0).min(25.0)
 }
 
 fn fill_emissions(row: &[f32], emissions: &mut [f32]) {
@@ -524,13 +573,61 @@ mod tests {
     }
 
     #[test]
+    fn line_hints_break_ties_but_do_not_override_strong_audio() {
+        let mut logits = Vec::new();
+        for frame in 0..41 {
+            logits.extend([
+                0.0,
+                if frame == 5 || frame == 35 {
+                    1.0
+                } else {
+                    -20.0
+                },
+            ]);
+        }
+        let first = |path: &[usize]| path.iter().position(|&state| state == 1);
+        let cues = [(0, 0.7)];
+        assert_eq!(
+            first(&ctc_align(&logits, 41, 2, &[1], &[]).unwrap()),
+            Some(5)
+        );
+        assert_eq!(
+            first(&ctc_align(&logits, 41, 2, &[1], &cues).unwrap()),
+            Some(35)
+        );
+        logits[5 * 2 + 1] = 20.0;
+        assert_eq!(
+            first(&ctc_align(&logits, 41, 2, &[1], &cues).unwrap()),
+            Some(5)
+        );
+    }
+
+    #[test]
+    fn line_cue_does_not_charge_held_vowels() {
+        let mut logits = Vec::new();
+        for frame in 0..41 {
+            logits.extend([
+                0.0,
+                if (12..32).contains(&frame) {
+                    10.0
+                } else {
+                    -20.0
+                },
+            ]);
+        }
+        let path = ctc_align(&logits, 41, 2, &[1], &[(0, 0.24)]).unwrap();
+        assert_eq!(path.iter().position(|&state| state == 1), Some(12));
+        assert_eq!(path.iter().rposition(|&state| state == 1), Some(31));
+    }
+
+    #[test]
     fn viterbi_places_words_on_their_frames() {
         let classes = 5;
         let mut logits = vec![-9.0f32; 5 * classes];
         for (frame, token) in [(0usize, 1usize), (4, 2)] {
             logits[frame * classes + token] = 12.0;
         }
-        let path = ctc_align(&logits, 5, classes, &[1, 2]).expect("align");
+        let path = ctc_align(&logits, 5, classes, &[1, 2], &[]).expect("align");
         let mut anchors: [Option<Anchor>; 2] = [None, None];
         let words = [
             TargetWord {

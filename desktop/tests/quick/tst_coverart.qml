@@ -22,6 +22,18 @@ Item {
         function initTestCase() { previousBlur = Theme.glassBlur; }
         function cleanupTestCase() { Theme.glassBlur = previousBlur; }
 
+        function test_physical_decode_budget_rounds_up() {
+            for (const pixels of [32, 59, 119, 256, 400, 790, 1080]) {
+                for (const dpr of [1, 1.25, 1.5, 2]) {
+                    const expected = Math.ceil(pixels * dpr * 1.06)
+                    const requested = Theme.rasterPixels(pixels, dpr, 1.06)
+                    verify(requested >= expected && requested < expected + 128)
+                }
+            }
+            compare(Theme.rasterPixels(57, 1, 1.06), Theme.rasterPixels(60, 1, 1.06))
+            verify(cover.decodeTarget.width >= cover.width * cover.coverDpr)
+        }
+
         function test_surface_data() {
             return [
                 { tag: "square", round: false, blur: true },

@@ -239,7 +239,7 @@ Window {
             name: "play",
             run: function () {
                 if (app.tracks.length > 0) {
-                    app.playTrack(app.sortedTracks[0] || app.tracks[0]);
+                    app.playTrack(app.sortedTracksForPlayback()[0] || app.tracks[0]);
                 }
                 return true;
             }
@@ -487,7 +487,7 @@ Window {
     // ----- Background ambience (captured by Sidebar & drawer GlassSurface) -----
     Item {
         id: stageBackdrop
-        readonly property bool backdropMoving: app.playing && backdropEffects.canRun
+        readonly property bool backdropMoving: backdropEffects.animating
         anchors.fill: parent
 
         Rectangle {
@@ -534,11 +534,11 @@ Window {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        height: 25
+        height: 44
         z: 90
 
         MouseArea {
-            anchors.left: parent.left
+            anchors.left: cornerBack.visible ? cornerBack.right : parent.left
             anchors.right: windowControlsRow.left
             anchors.top: parent.top
             height: 20
@@ -546,69 +546,73 @@ Window {
             onDoubleClicked: win.maximized ? win.showNormal() : win.showMaximized()
         }
 
+        component WindowAction: AbstractButton {
+            id: action
+            required property string glyph
+            property bool danger: false
+            width: 46
+            height: 44
+            hoverEnabled: true
+            focusPolicy: Qt.StrongFocus
+            Accessible.name: text
+            background: Rectangle {
+                anchors.margins: 4
+                radius: 7
+                color: action.down ? Theme.active : action.hovered ? Theme.hover : "transparent"
+                border.width: action.visualFocus ? 2 : 0
+                border.color: Theme.focusRing
+            }
+            contentItem: Item {
+                AppIcon {
+                    anchors.centerIn: parent
+                    width: 14
+                    height: 14
+                    name: action.glyph
+                    color: action.danger && action.hovered ? (Theme.dark ? "#ff6b6b" : "#c42b1c")
+                         : action.hovered || action.visualFocus ? Theme.text : Theme.textSecondary
+                }
+            }
+        }
+        WindowAction {
+            id: cornerBack
+            objectName: "windowCornerBack"
+            anchors.left: parent.left
+            anchors.top: parent.top
+            text: qsTr("Atrás")
+            glyph: "arrow-left"
+            visible: !app.onboardingOpen && !app.studioOpen && !app.eqOpen
+                     && !app.queueOpen && !app.similarOpen
+                     && (app.nowPlayingOpen || app.searchOpen || app.section === "settings")
+            onClicked: {
+                if (app.nowPlayingOpen) win.leavePlayer();
+                else if (app.searchOpen && app.pluginDetail) app.closePluginDetail();
+                else if (app.searchOpen) win.closeSearchAndRestoreFocus();
+                else if (app.section === "settings") app.toggleSettings();
+            }
+        }
         Row {
             id: windowControlsRow
+            objectName: "windowControls"
             anchors.right: parent.right
-            anchors.rightMargin: 2
             anchors.top: parent.top
-            anchors.topMargin: 1
-            spacing: 0
-
-            Item {
-                width: 32
-                height: 24
-                HoverHandler { id: minHover }
-                AppIcon {
-                    gesture: ButtonGesture { hovered: minHover.hovered; held: minPointer.pressed }
-                    anchors.centerIn: parent
-                    width: 11
-                    height: 11
-                    name: "minimize"
-                    color: minHover.hovered ? Theme.text : Theme.textSecondary
-                }
-                MouseArea {
-                    id: minPointer
-                    anchors.fill: parent
-                    onClicked: shell.minimize()
-                }
+            WindowAction {
+                objectName: "windowMinimize"
+                text: qsTr("Minimizar")
+                glyph: "minimize"
+                onClicked: shell.minimize()
             }
-
-            Item {
-                width: 32
-                height: 24
-                HoverHandler { id: maxHover }
-                AppIcon {
-                    gesture: ButtonGesture { hovered: maxHover.hovered; held: maxPointer.pressed }
-                    anchors.centerIn: parent
-                    width: 10
-                    height: 10
-                    name: win.maximized ? "restore" : "maximize"
-                    color: maxHover.hovered ? Theme.text : Theme.textSecondary
-                }
-                MouseArea {
-                    id: maxPointer
-                    anchors.fill: parent
-                    onClicked: shell.toggleMaximize()
-                }
+            WindowAction {
+                objectName: "windowMaximize"
+                text: win.maximized ? qsTr("Restaurar") : qsTr("Maximizar")
+                glyph: win.maximized ? "restore" : "maximize"
+                onClicked: shell.toggleMaximize()
             }
-
-            Item {
-                width: 32
-                height: 24
-                HoverHandler { id: closeHover }
-                AppIcon {
-                    gesture: ButtonGesture { hovered: closeHover.hovered; held: closePointer.pressed }
-                    anchors.centerIn: parent
-                    width: 11
-                    height: 11
-                    name: "close"
-                    color: closeHover.hovered ? (Theme.dark ? "#ff6b6b" : "#c42b1c") : Theme.textSecondary
-                }
-                MouseArea {
-                    id: closePointer
-                    anchors.fill: parent
-                    onClicked: shell.quit()
-                }
+            WindowAction {
+                objectName: "windowClose"
+                text: qsTr("Cerrar")
+                glyph: "close"
+                danger: true
+                onClicked: shell.quit()
             }
         }
     }
@@ -616,6 +620,7 @@ Window {
     // ----- Sidebar -----
     Sidebar {
         id: sidebar
+        cornerBackVisible: cornerBack.visible
         x: 0
         y: 0
         width: win.width <= 1000 ? 64 : implicitWidth
@@ -640,15 +645,21 @@ Window {
         id: highlightsViewComponent
         HighlightsView { store: app; windowWidth: win.width; windowHeight: win.height }
     }
-    Component { id: searchViewComponent; SearchView { store: app } }
-    Component { id: libraryViewComponent; LibraryView { store: app } }
+    Component { id: searchViewComponent; SearchView { chromeClearance: Math.max(0, titleBar.height - viewLoader.y); store: app } }
+    Component {
+        id: libraryViewComponent
+        LibraryView {
+            store: app
+            topControlInset: Math.max(0, Theme.titlebarHeight - viewLoader.y)
+        }
+    }
     Component { id: artistsViewComponent; ArtistsView { store: app } }
     Component { id: genresViewComponent; GenresView { store: app } }
     Component { id: lyricsAiViewComponent; LyricsAiView { store: app } }
-    Component { id: sourcesViewComponent; SourcesView { store: app; appDataDir: shell.appDataDir } }
-    Component { id: settingsViewComponent; SettingsView { store: app } }
+    Component { id: sourcesViewComponent; SourcesView { chromeClearance: Math.max(0, titleBar.height - viewLoader.y); store: app; appDataDir: shell.appDataDir } }
+    Component { id: settingsViewComponent; SettingsView { topInset: Math.max(25, titleBar.height + 4 - viewLoader.y); store: app } }
 
-    Loader {
+    Item {
         id: viewLoader
         objectName: "collectionStage"
         parent: glassScene
@@ -657,7 +668,29 @@ Window {
         width: Math.min(1600, win.width - sidebar.width)
         height: Math.max(0, win.height - y - footer.height)
         z: 1
-        asynchronous: false
+        // Reuse only the two expensive repeat destinations. Other routes continue
+        // to release their views on departure. Hidden pages can't take input.
+        property bool genresVisited: false
+        property bool settingsVisited: false
+        readonly property Item item: route === "genres" ? genreSlot.item
+                                   : route === "settings" ? settingsSlot.item : normalSlot.item
+        Loader {
+            id: genreSlot
+            anchors.fill: parent
+            active: viewLoader.genresVisited || viewLoader.route === "genres"
+            visible: viewLoader.route === "genres"
+            enabled: visible
+            sourceComponent: genresViewComponent
+        }
+        Loader {
+            id: settingsSlot
+            asynchronous: true
+            anchors.fill: parent
+            active: viewLoader.settingsVisited || viewLoader.route === "settings"
+            visible: viewLoader.route === "settings"
+            enabled: visible
+            sourceComponent: settingsViewComponent
+        }
 
         // The rail stays still. Search opens down from its field, Settings
         // comes from the side and browsing follows the order of the rail.
@@ -666,10 +699,9 @@ Window {
         property string lastRoute: ""
         property real offsetX: 0
         property real offsetY: 0
-        opacity: 1 - 0.32 * pageMotion.remaining
         transform: Translate {
-            x: viewLoader.offsetX * pageMotion.remaining
-            y: viewLoader.offsetY * pageMotion.remaining
+            x: viewLoader.offsetX * 0.42 * pageMotion.remaining
+            y: viewLoader.offsetY * 0.42 * pageMotion.remaining
         }
 
         StageMotion {
@@ -680,7 +712,10 @@ Window {
         onRouteChanged: {
             const previous = lastRoute;
             lastRoute = route;
+            if (route === "genres") genresVisited = true;
+            if (route === "settings") settingsVisited = true;
             if (!previous || previous === route) return;
+            nowPlayingLoader.item?.finishDeparture();
             // Picking a different destination instead of dismissing Buscar
             // must not restore a stale browsing position on a later visit.
             if (previous === "search") win.collectionBeforeSearch = null;
@@ -701,23 +736,27 @@ Window {
                       : route === "sources" ? 19 : 0;
             offsetY = search ? (route === "search" ? -11 : 8)
                       : offsetX || route === "highlights" ? 0 : direction * 15;
-            pageMotion.enterMs = search ? 155 : settings ? 215 : 195;
+            pageMotion.enterMs = search ? 125 : 135;
             pageMotion.replay();
         }
 
-        sourceComponent: {
-            if (app.searchOpen || app.section === "search") {
-                return searchViewComponent;
-            }
-            switch (app.section) {
-            case "highlights": return highlightsViewComponent;
-            case "library": return libraryViewComponent;
-            case "artists": return artistsViewComponent;
-            case "genres": return genresViewComponent;
-            case "lyrics": return lyricsAiViewComponent;
-            case "sources": return sourcesViewComponent;
-            case "settings": return settingsViewComponent;
-            default: return homeViewComponent;
+        Loader {
+            id: normalSlot
+            anchors.fill: parent
+            active: viewLoader.route !== "genres" && viewLoader.route !== "settings"
+            visible: active
+            sourceComponent: {
+                if (app.searchOpen || app.section === "search") {
+                    return searchViewComponent;
+                }
+                switch (app.section) {
+                case "highlights": return highlightsViewComponent;
+                case "library": return libraryViewComponent;
+                case "artists": return artistsViewComponent;
+                case "lyrics": return lyricsAiViewComponent;
+                case "sources": return sourcesViewComponent;
+                default: return homeViewComponent;
+                }
             }
         }
 
@@ -761,8 +800,23 @@ Window {
         }
     }
 
-    QueuePanel {
+    Loader {
         id: queuePanel
+        objectName: "queueDrawer"
+        // Keep the geometry and focus-return owner in the shell; construct the
+        // actual drawer only on first use and retain its scroll/editor state.
+        property bool instantiated: false
+        readonly property Item entryFocus: item?.entryFocus ?? null
+        active: app.queueOpen || instantiated
+        onLoaded: {
+            instantiated = true;
+            if (app.queueOpen && previousFocus && !activeFocus)
+                entryFocus?.forceActiveFocus(Qt.ShortcutFocusReason);
+        }
+        sourceComponent: QueuePanel {
+            objectName: "queueDrawerBody"
+            store: app
+        }
         property bool openedByPointer: false
         property Item previousFocus: null
         property string originSection: ""
@@ -778,12 +832,11 @@ Window {
         readonly property real slide: Theme.motion ? queueTravel.remaining * 36 : 0
         x: win.width - width + slide
         y: 0
-        width: implicitWidth
+        width: item?.implicitWidth ?? 326
         height: win.height - y - (app.nowPlayingOpen ? 0 : Theme.footerHeight)
         opacity: Math.min(1, queueTravel.progress * 1.5)
         visible: app.queueOpen || queueTravel.progress > 0
         enabled: app.queueOpen
-        store: app
         z: app.nowPlayingOpen ? 52 : 40
     }
 
@@ -806,7 +859,7 @@ Window {
         // Disabling the drawer releases its focus to the root before this
         // signal. Do not steal it from a control just clicked outside.
         if (!layer.activeFocus && !((layer === queuePanel || layer === nowPlayingLoader || layer === equalizerLoader)
-                && activeFocusItem === win.contentItem)) return;
+                && (!activeFocusItem || activeFocusItem === win.contentItem))) return;
         if (app.section === layer.originSection && previous && previous !== win.contentItem
                 && previous.visible && previous.enabled) {
             previous.forceActiveFocus(layer === queuePanel && queuePanel.openedByPointer
@@ -860,6 +913,18 @@ Window {
     Loader {
         id: equalizerLoader
         objectName: "eqDrawer"
+        // Keep the mixer out of the cold start. Once opened, retain its
+        // in-memory editing and focus state for the rest of the session.
+        property bool mixerLoaded: false
+        active: app.eqOpen || mixerLoaded
+        onLoaded: {
+            mixerLoaded = true;
+            Qt.callLater(restoreMixerFocus);
+        }
+        function restoreMixerFocus() {
+            if (app.eqOpen && item && !activeFocus)
+                item.forceActiveFocus(Qt.ShortcutFocusReason);
+        }
         readonly property bool sheet: win.width <= 768
         readonly property int bottomGap: sheet ? 0 : Theme.footerHeight + 14
         readonly property real limit: sheet ? win.height * 0.86 : win.height - bottomGap - 24
@@ -937,21 +1002,49 @@ Window {
     Loader {
         id: nowPlayingLoader
         objectName: "nowLayer"
+        property bool instantiated: false
+        active: app.nowPlayingOpen || instantiated
+        onLoaded: {
+            instantiated = true;
+            if (app.nowPlayingOpen) {
+                item.replayFirstEntry();
+                Qt.callLater(restoreInitialPlayerFocus);
+            }
+        }
         property Item previousFocus: null
         property string originSection: ""
         anchors.fill: parent
         z: 50
+        // Let the open handler remember the dock control before this fallback.
+        function restoreInitialPlayerFocus() {
+            if (app.nowPlayingOpen && item && !activeFocus)
+                item.forceActiveFocus(Qt.ShortcutFocusReason);
+        }
         // The actual cover travels above the backdrop. Scaling this loader
         // would bend the origin and also scale the lyrics and hit targets.
         visible: app.nowPlayingOpen || (item?.arrival ?? 0) > 0
+        // Keep the art flight, not a full-screen pointer grab during departure.
+        enabled: app.nowPlayingOpen
         sourceComponent: nowPlayingViewComponent
     }
 
     // ----- Lyrics Studio -----
+    Loader {
+        active: app.lyricComparisonOpen
+        sourceComponent: Component { LyricsCompare { parent: win.contentItem; store: app } }
+    }
+
     Component { id: lyricsStudioComponent; LyricsStudio { store: app } }
 
     Loader {
         id: studioLoader
+        objectName: "studioSlot"
+        property bool instantiated: false
+        active: app.studioOpen || instantiated
+        onLoaded: {
+            instantiated = true;
+            if (app.studioOpen) item.replayFirstEntry();
+        }
         anchors.fill: parent
         z: 55
         visible: app.studioOpen || (item?.arrival ?? 0) > 0
@@ -1077,7 +1170,8 @@ Window {
                         height: 36
                         anchors.verticalCenter: parent.verticalCenter
                         title: modelData.title
-                        source: modelData.artworkId ? app.fileUrl(modelData.artworkId) : ""
+                        source: typeof app.coverUrlForTrack === "function"
+                            ? app.coverUrlForTrack(modelData) : ""
                     }
 
                     Text {
@@ -1197,8 +1291,14 @@ Window {
     }
 
     // ----- Floating player window -----
-    FloatingPlayer {
-        store: app
+    Loader {
+        objectName: "floatingPlayerSlot"
+        // The mini is a separate native window. Do not allocate it or restore
+        // its bounds when the profile has never asked to open it this run.
+        active: app.settings.floatingPlayerEnabled === true || instantiated
+        property bool instantiated: false
+        onLoaded: instantiated = true
+        sourceComponent: FloatingPlayer { store: app }
     }
 
     // Subtle frameless window glass edge
@@ -1206,7 +1306,7 @@ Window {
         anchors.fill: parent
         color: "transparent"
         border.width: win.maximized ? 0 : 1
-        border.color: Theme.glassBorder
+        border.color: Theme.dark ? "#17201f" : "#d1d7dd"
         z: 100
     }
 

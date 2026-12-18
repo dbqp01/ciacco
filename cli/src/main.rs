@@ -337,7 +337,7 @@ enum PluginCommand {
         query: String,
         #[arg(long, default_value = "track")]
         kind: String,
-        #[arg(long, default_value_t = 1)]
+        #[arg(long, default_value_t = 0)]
         page: u32,
     },
     /// Resolver URL de stream para un elemento remoto
@@ -370,7 +370,13 @@ enum PluginCommand {
     /// Importar "Me gusta" / favoritos de un plugin
     ImportLikes {
         id: String,
-        #[arg(long, default_value_t = 1)]
+        #[arg(long, default_value_t = 0)]
+        page: u32,
+    },
+    /// Importar artistas seguidos y sus novedades como playlist local
+    ImportSubscriptions {
+        id: String,
+        #[arg(long, default_value_t = 0)]
         page: u32,
     },
 }
@@ -1621,6 +1627,13 @@ fn plugin(agent: &Agent, command: PluginCommand, json: bool) -> Result<(), CliEr
             )?;
             print_import_likes_report(&res, json)
         }
+        PluginCommand::ImportSubscriptions { id, page } => {
+            let res = agent.post(
+                &format!("/v1/plugins/{}/import/subscriptions", api::encode(&id)),
+                json!({ "page": page }),
+            )?;
+            print_import_subscriptions_report(&res, json)
+        }
     }
 }
 
@@ -1705,6 +1718,7 @@ fn headless_plugin(core: &CiaccoCore, command: PluginCommand, json: bool) -> Res
                 album: album.unwrap_or_default(),
                 duration_ms: 0,
                 artwork_url: None,
+                ..Default::default()
             };
             let res = to_json(
                 &core
@@ -1728,6 +1742,14 @@ fn headless_plugin(core: &CiaccoCore, command: PluginCommand, json: bool) -> Res
         PluginCommand::ImportLikes { id, page } => {
             let res = to_json(&core.import_plugin_likes(&id, page).map_err(cli_err)?)?;
             print_import_likes_report(&res, json)
+        }
+        PluginCommand::ImportSubscriptions { id, page } => {
+            let res = to_json(
+                &core
+                    .import_plugin_subscriptions(&id, page)
+                    .map_err(cli_err)?,
+            )?;
+            print_import_subscriptions_report(&res, json)
         }
     }
 }
@@ -1843,6 +1865,9 @@ fn print_import_playlist_report(res: &Value, json: bool) -> Result<(), CliError>
         res["matchedLocal"].as_u64().unwrap_or(0),
         res["remoteOnly"].as_u64().unwrap_or(0),
     );
+    if res["incomplete"].as_bool() == Some(true) {
+        println!("Aviso: la fuente no devolvió todas las páginas; se conservó lo importado.");
+    }
     Ok(())
 }
 
@@ -1856,6 +1881,27 @@ fn print_import_likes_report(res: &Value, json: bool) -> Result<(), CliError> {
         res["lovedLocal"].as_u64().unwrap_or(0),
         res["remoteOnly"].as_u64().unwrap_or(0),
     );
+    if res["incomplete"].as_bool() == Some(true) {
+        println!("Aviso: la fuente falló antes del final; se conservó lo importado.");
+    }
+    Ok(())
+}
+
+fn print_import_subscriptions_report(res: &Value, json: bool) -> Result<(), CliError> {
+    if json {
+        return print_json(res);
+    }
+    println!(
+        "Suscripciones \"{}\" ({} artistas, {} pistas: {} locales, {} remotas)",
+        res["playlistName"].as_str().unwrap_or("?"),
+        res["artistCount"].as_u64().unwrap_or(0),
+        res["totalTracks"].as_u64().unwrap_or(0),
+        res["matchedLocal"].as_u64().unwrap_or(0),
+        res["remoteOnly"].as_u64().unwrap_or(0),
+    );
+    if res["incomplete"].as_bool() == Some(true) {
+        println!("Aviso: la fuente falló antes del final; se conservó lo importado.");
+    }
     Ok(())
 }
 

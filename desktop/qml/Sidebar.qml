@@ -5,6 +5,7 @@ import Ciacco.Desktop
 
 Item {
     id: root
+    property bool cornerBackVisible: false
 
     required property var store
     objectName: "collectionRail"
@@ -78,7 +79,8 @@ Item {
         height: 62
 
         BrandMark {
-            x: root.compact ? (parent.width - width - 1) / 2 : 24
+            visible: !root.compact || !root.cornerBackVisible
+            x: root.compact ? (parent.width - width - 1) / 2 : root.cornerBackVisible ? 48 : 24
             y: root.compact ? 16 : 18
             size: 30
             live: root.store.playing
@@ -91,7 +93,7 @@ Item {
         HoverHandler { id: brandHover }
 
         Text {
-            x: 52
+            x: root.cornerBackVisible ? 76 : 52
             y: 33 - height / 2
             visible: !root.compact
             text: "iacco"

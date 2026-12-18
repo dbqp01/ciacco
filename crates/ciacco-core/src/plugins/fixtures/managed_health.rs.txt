@@ -1,0 +1,49 @@
+// Loopback-only service used to verify the managed Windows process path.
+use std::{
+    env, fs,
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+    path::PathBuf,
+};
+
+fn main() -> std::io::Result<()> {
+    let port: u16 = env::args().nth(1).unwrap().parse().unwrap();
+    let id = env::var("CIACCO_PLUGIN_ID").unwrap();
+    let token_root = PathBuf::from(env::var_os("CIACCO_PLUGIN_TOKEN_DIR").unwrap());
+    let dir = token_root.join(&id);
+    let host = format!("127.0.0.1:{port}");
+    const TOKEN: &str = "synthetic-service-test-token";
+    fs::create_dir_all(&dir)?;
+    fs::write(
+        dir.join("sidecar.json"),
+        format!(r#"{{"pluginId":"{id}","origin":"http://{host}","token":"{TOKEN}"}}"#),
+    )?;
+    let listener = TcpListener::bind(host)?;
+    for request in listener.incoming() {
+        let mut stream = request?;
+        let mut lines = BufReader::new(&stream).lines();
+        let first = lines.next().transpose()?.unwrap_or_default();
+        let path = first.split_whitespace().nth(1).unwrap_or_default();
+        let mut authorized = false;
+        for line in lines {
+            let line = line?;
+            if line.is_empty() {
+                break;
+            }
+            authorized |= line.eq_ignore_ascii_case(&format!("Authorization: Bearer {TOKEN}"));
+        }
+        let (status, body) = match (authorized, path) {
+            (false, _) => ("401 Unauthorized", r#"{"error":"unauthorized"}"#),
+            (_, "/v1/health") => ("200 OK", r#"{"status":"ok"}"#),
+            (_, "/v1/home") => ("200 OK", r#"{"shelves":[]}"#),
+            _ => ("404 Not Found", r#"{"error":"not found"}"#),
+        };
+        write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )?;
+        stream.flush()?;
+    }
+    Ok(())
+}

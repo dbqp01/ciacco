@@ -12,7 +12,7 @@ Item {
     required property real availableWidth
     required property real clearanceBelow
 
-    width: Math.min(172, Math.max(0, availableWidth))
+    width: Math.min(196, Math.max(0, availableWidth))
     height: 34
     readonly property bool panelOpen: assistantPanel.visible || detailsExpanded
     property bool detailsExpanded: false
@@ -58,19 +58,27 @@ Item {
         default: return "";
         }
     }
+    readonly property bool remote: store.pluginLyricsTrack === true
     readonly property bool plugin: store.pluginLyricsSupported === true
+    readonly property bool remoteComparison: store.canCompareRemoteLyrics === true
     readonly property bool available: sceneOpen && !!store.currentTrack
-                                      && (plugin || !store.remoteLyricsUnavailable)
-    readonly property bool online: store.settings.downloadLyricsOnline !== false
-    readonly property bool canAlign: !plugin && (store.currentTrack?.id || 0) > 0
-    readonly property bool canGenerate: canAlign && (store.settings.localSyncPlan || "lite") !== "lite"
+    readonly property bool online: store.internetEnabled !== false && store.settings.downloadLyricsOnline !== false
+    readonly property bool canAlign: !!store.currentTrack
+        && ((store.currentTrack.id || 0) > 0
+            || (remote && String(store.currentTrack.path || "").startsWith("plugin://")))
+    readonly property bool canGenerate: canAlign
     readonly property bool timed: store.hasSyncedLyrics === true
     readonly property bool words: store.lyricsData?.hasWordTiming === true
     readonly property string errorText: alignState === "failed"
         ? (store.lyricsAlignmentError || store.lyricsAlignmentStatus || qsTr("No se pudo procesar la letra."))
         : (store.lyricsError || "")
     readonly property var install: store.localAlignStatus || ({})
-    readonly property bool installing: install.state === "downloading" || install.state === "extracting"
+    readonly property bool installing: store.localAlignPreparing === true || install.state === "downloading" || install.state === "extracting"
+    readonly property bool needsModel: install.supported === true && install.ready !== true
+    readonly property bool downloadIntent: lastAction?.track === trackKey
+        && ["sync", "repair", "generate"].includes(lastAction.id)
+    readonly property string modelAction: installing ? "cancel-model"
+        : store.internetEnabled === false ? "internet" : "download-model"
     readonly property string installLabel: {
         if (install.state === "extracting") return qsTr("Extrayendo los archivos del modelo.");
         if (install.state !== "downloading") return "";
@@ -81,7 +89,11 @@ Item {
     readonly property string alignToken: trackKey + ":" + String(store.currentLyricsAlignment?.requestId ?? "")
     readonly property string phaseToken: {
         if (processing) return "align:" + alignToken + ":" + reportedPhase;
-        if (searching) return "fetch:" + trackKey + ":" + String(store.lyricsFetches?.[store.currentTrack?.id]?.requestId ?? "");
+        if (searching) {
+            const compareId = store.lyricComparisonRequest > 0 ? "c" + store.lyricComparisonRequest : "";
+            return "fetch:" + trackKey + ":" + (compareId
+                || String(store.lyricsFetches?.[store.currentTrack?.id]?.requestId ?? ""));
+        }
         return "";
     }
     readonly property string alignSnapshot: alignToken + "|" + alignState
@@ -177,19 +189,27 @@ Item {
 
     readonly property var actions: {
         const result = [];
-        const search = {id: "search", icon: "refresh", label: plugin ? qsTr("Actualizar letra de la fuente")
-            : online ? qsTr("Buscar en LRCLIB") : qsTr("Actualizar letra local")};
-        if (plugin) return [search];
-        if (canAlign && !words && (hasReference || !canGenerate))
+        const search = {
+            id: "search",
+            icon: "search",
+            label: online
+                ? qsTr("Buscar mejor letra")
+                : (plugin ? qsTr("Actualizar letra de la fuente") : qsTr("Actualizar letra local"))
+        };
+        if (canAlign && !words && hasReference && (!remote || timed))
             result.push({id: "sync", icon: "sparkle", label: qsTr("Sincronizar letra")});
         if (timed)
             result.push({id: "studio", icon: "edit", label: qsTr("Ajustar tiempos en Studio")});
         if (words && canAlign)
-            result.push({id: "repair", icon: "sparkle", label: qsTr("Reparar sincronización")});
+            result.push({id: "repair", icon: "sparkle", label: qsTr("Corregir sincronización con el motor")});
         result.push(search);
+        if (online && (remote ? remoteComparison : canAlign))
+            result.push({id: "lrclib", icon: "search", label: qsTr("Ver versiones en LRCLIB")});
         if (canGenerate)
             result.push({id: "generate", icon: "sparkle", label: hasReference
                          ? qsTr("Regenerar letra desde el audio") : qsTr("Generar letra desde el audio")});
+        if (store.lyricsPreviousAvailable === true && !store.lyricsAligning)
+            result.push({id: "restore-source", icon: "refresh", label: qsTr("Restaurar letra anterior")});
         return result;
     }
 
@@ -197,8 +217,10 @@ Item {
         if (!errorText || !lastAction || lastAction.track !== trackKey) return null;
         return actions.find(item => item.id === lastAction.id) || null;
     }
-    readonly property var modelManagement: canAlign && installing && typeof store.go === "function"
-        ? [{id: "manage", icon: "settings", label: qsTr("Gestionar instalación del modelo")}] : []
+    readonly property var modelManagement: canAlign && needsModel && downloadIntent
+        ? [{id: modelAction, icon: "settings", label: installing ? qsTr("Cancelar descarga")
+            : store.internetEnabled === false ? qsTr("Abrir ajustes de Internet")
+            : qsTr("Descargar motor (%1)").arg(store.localAlignDownloadSize || "")}] : []
     readonly property var offeredActions: (phase ? [] : (retry
         ? [{id: retry.id, icon: "refresh", label: qsTr("Reintentar: %1").arg(retry.label)}]
           .concat(actions.filter(item => item.id !== retry.id))
@@ -206,45 +228,75 @@ Item {
 
     function runAction(action) {
         if (!available) return;
-        if (action === "manage" && modelManagement.length) {
-            assistantPanel.close();
-            store.nowPlayingOpen = false;
-            store.go("lyrics-ai");
+        if (action === modelAction && modelManagement.length) {
+            if (action === "cancel-model") store.cancelLocalAlignDownload();
+            else if (action === "internet") store.openInternetSettings();
+            else store.prepareLocalAlignModel();
             return;
         }
         if (phase || !actions.some(item => item.id === action)) return;
+        if (action === "lrclib" || action === "restore-source") {
+            assistantPanel.close();
+            if (action === "lrclib") store.compareCurrentLyrics();
+            else if (typeof store.restoreCurrentLyricsVersion === "function")
+                store.restoreCurrentLyricsVersion();
+            else store.restoreRemoteLyrics();
+            return;
+        }
         if (action === "studio") {
             lastAction = null;
             store.studioOpen = true;
             assistantPanel.close();
             return;
         }
-        assistantPanel.close();
         lastAction = {id: action, track: trackKey};
+        if (action !== "search" && needsModel && (hasReference || canGenerate)) {
+            // The alignment click exposes the download, but never starts it.
+            if (assistantPanel.visible)
+                panelScroll.forceActiveFocus(Qt.PopupFocusReason);
+            return;
+        }
+        assistantPanel.close();
+        const align = (repair, regenerate) => {
+            if (typeof store.alignForStudio === "function") store.alignForStudio(repair, regenerate);
+            else store.requestAlignment(repair, regenerate);
+        };
         switch (action) {
-        case "search": store.requestLyrics(!plugin && online); break;
-        case "sync": store.requestAlignment(false, false); break;
-        case "repair": store.requestAlignment(true, false); break;
-        case "generate": store.requestAlignment(false, hasReference || words); break;
+        case "search":
+            if (typeof store.openLyricsSearch === "function") store.openLyricsSearch();
+            else if (online && typeof store.compareCurrentLyrics === "function") store.compareCurrentLyrics();
+            else store.requestLyrics(false);
+            break;
+        case "sync": align(false, false); break;
+        case "repair": align(true, false); break;
+        case "generate": align(false, hasReference || words); break;
         }
     }
 
+    TextMetrics {
+        id: fullTitle
+        text: qsTr("Asistente de letras")
+        font.family: Theme.font
+        font.pixelSize: 12
+        font.weight: 550
+    }
     GestureButton {
         id: trigger
         panelOpen: root.panelOpen
         textCue: false
+        padding: 0
         objectName: "lyricsAssistantTrigger"
         anchors.fill: parent
         enabled: root.available
         visible: root.available && width > 30
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
-        text: width <= 164 && root.processing ? qsTr("En curso")
-              : width <= 164 && root.searching ? qsTr("Buscando…")
-              : root.stateLabel || (width > 164 ? qsTr("Asistente de letras") : qsTr("Asistente"))
+        text: root.width <= 164 && root.processing ? qsTr("En curso")
+              : root.width <= 164 && root.searching ? qsTr("Buscando…")
+              : root.stateLabel || (fullTitle.advanceWidth <= Math.max(0, root.width - 50) ? fullTitle.text : qsTr("Asistente"))
         Accessible.name: qsTr("Asistente de letras")
         Accessible.description: root.phaseLabel || root.stateLabel || qsTr("Buscar, generar o ajustar la letra de esta pista")
-        ToolTip.visible: hovered && width <= 164 && !root.stateLabel
+        ToolTip.visible: hovered && fullTitle.advanceWidth > Math.max(0, root.width - 50) && !root.stateLabel
         ToolTip.text: root.stateLabel ? qsTr("Asistente de letras · %1").arg(root.stateLabel) : qsTr("Asistente de letras")
         ToolTip.delay: 500
         Keys.onReturnPressed: clicked()
@@ -318,6 +370,8 @@ Item {
                 }
             }
             Text {
+                id: assistantLabel
+                objectName: "lyricsAssistantLabel"
                 anchors.left: symbol.right
                 anchors.leftMargin: 6
                 anchors.right: arrow.left
@@ -415,9 +469,11 @@ Item {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             height: 25
-            visible: root.phase ? root.modelManagement.length > 0 : !!root.errorText
+            readonly property var proposal: root.store.studioProposals?.[root.store.currentLyricsAlignment?.requestId]
+            readonly property bool discardable: root.processing && !!proposal && !proposal.discarded
+            visible: discardable || (root.phase ? root.modelManagement.length > 0 : !!root.errorText)
             padding: 4
-            text: root.phase ? qsTr("Modelo") : qsTr("Opciones")
+            text: discardable ? qsTr("Descartar propuesta") : root.phase ? qsTr("Modelo") : qsTr("Opciones")
             hoverEnabled: true
             focusPolicy: Qt.StrongFocus
             Accessible.name: root.phase ? qsTr("Gestionar instalación del modelo") : qsTr("Opciones y reintentar")
@@ -429,7 +485,8 @@ Item {
                 trigger.forceActiveFocus(Qt.PopupFocusReason);
             }
             onClicked: {
-                if (root.phase) root.runAction("manage");
+                if (discardable) root.store.discardAlignmentProposal();
+                else if (root.phase && root.modelManagement.length) root.runAction(root.modelAction);
                 else assistantPanel.open();
             }
             background: Rectangle {
@@ -510,6 +567,7 @@ Item {
 
         contentItem: Flickable {
             id: panelScroll
+            focus: true
             clip: true
             contentWidth: width
             contentHeight: body.implicitHeight
@@ -519,12 +577,28 @@ Item {
             Keys.onUpPressed: assistantPanel.focusAction(-1)
             Keys.onTabPressed: assistantPanel.focusAction(1)
             Keys.onBacktabPressed: assistantPanel.focusAction(-1)
+            Keys.onEscapePressed: event => {
+                event.accepted = true;
+                assistantPanel.close();
+            }
 
             Column {
                 id: body
                 width: panelScroll.width
                 spacing: 2
 
+                Text {
+                    width: parent.width - 9
+                    visible: root.downloadIntent && (root.needsModel || !!root.store.localAlignActionError)
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    font.pixelSize: 12
+                    color: root.menuTextInk
+                    text: root.installing ? (root.installLabel || qsTr("Preparando la descarga."))
+                        : root.store.localAlignActionError || (root.store.internetEnabled === false
+                          ? qsTr("El acceso a Internet está apagado.")
+                          : qsTr("El motor se guarda en este equipo, en los datos de Ciacco. Puedes editar sin instalarlo."))
+                }
                 Repeater {
                     id: rows
                     model: root.offeredActions
@@ -582,4 +656,5 @@ Item {
             }
         }
     }
+
 }

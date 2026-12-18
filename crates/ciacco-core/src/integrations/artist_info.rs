@@ -5,8 +5,9 @@
 mod identity;
 
 use std::collections::HashMap;
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -29,6 +30,7 @@ const PORTRAIT_MAX_DIM: u32 = 512;
 const PORTRAIT_JPEG_QUALITY: u8 = 85;
 const IMAGE_DIR_NAME: &str = "artist-images";
 const PORTRAIT_SWEEP_MARKER: &str = ".portraits-512";
+static PORTRAIT_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 const USER_AGENT: &str = concat!(
     "Ciacco/",
     env!("CARGO_PKG_VERSION"),
@@ -100,7 +102,7 @@ impl ArtistInfoCache {
             .name("portrait-shrink".into())
             .spawn(move || {
                 let marker = image_dir.join(PORTRAIT_SWEEP_MARKER);
-                if marker.exists() || !image_dir.is_dir() {
+                if marker.exists() || confined_image_dir(&image_dir).is_none() {
                     return;
                 }
                 let mut all_ok = true;
@@ -123,11 +125,10 @@ impl ArtistInfoCache {
                         let Some(smaller) = shrink_portrait(&bytes, ext) else {
                             continue;
                         };
-                        let tmp_path = path.with_extension("tmp");
-                        if std::fs::write(&tmp_path, &smaller).is_err() {
+                        let Some(tmp_path) = write_portrait_temp(&path, &smaller) else {
                             all_ok = false;
                             continue;
-                        }
+                        };
                         if std::fs::rename(&tmp_path, &path).is_err() {
                             let _ = std::fs::remove_file(&tmp_path);
                             all_ok = false;
@@ -135,7 +136,13 @@ impl ArtistInfoCache {
                     }
                 }
                 if all_ok {
-                    let _ = std::fs::write(&marker, b"1");
+                    if let Ok(mut file) = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&marker)
+                    {
+                        let _ = file.write_all(b"1");
+                    }
                 }
             });
         if let Err(error) = spawned {
@@ -194,6 +201,20 @@ impl ArtistInfoCache {
         self.get_with_ttl(artist_name, now_secs, self.inner.ttl_secs)
     }
 
+    pub(super) fn offline(&self, artist_name: &str) -> ArtistInfo {
+        let mut info = self
+            .get_with_ttl(artist_name, current_unix_secs(), u64::MAX)
+            .unwrap_or_else(|| ArtistInfo {
+                name: artist_name.trim().into(),
+                ..Default::default()
+            });
+        if !cached_portrait(&self.inner.image_dir, Path::new(&info.image_path)) {
+            info.image_path.clear();
+        }
+        info.image_url.clear();
+        info
+    }
+
     /// Returns stale entries as misses but keeps them on disk: a later refresh
     /// replaces the metadata and its photo, and untouched artists keep their image.
     pub fn get_with_ttl(
@@ -214,7 +235,13 @@ impl ArtistInfoCache {
 
         let cache = guard.as_mut()?;
         cache.entries.get(&key).and_then(|entry| {
-            (now_secs.saturating_sub(entry.fetched_at_secs) < ttl_secs).then(|| entry.info.clone())
+            (now_secs.saturating_sub(entry.fetched_at_secs) < ttl_secs).then(|| {
+                let mut info = entry.info.clone();
+                if !cached_portrait(&self.inner.image_dir, Path::new(&info.image_path)) {
+                    info.image_path.clear();
+                }
+                info
+            })
         })
     }
 
@@ -332,6 +359,35 @@ fn cached_portrait(image_dir: &Path, file: &Path) -> bool {
             .file_stem()
             .and_then(|s| s.to_str())
             .is_some_and(|name| name.len() == 16 && name.bytes().all(|ch| ch.is_ascii_hexdigit()))
+        && confined_portrait(image_dir, file)
+}
+
+// Reject links in both cache children and check the resolved paths as well:
+// on Windows a directory junction may redirect a syntactically valid path.
+fn confined_image_dir(image_dir: &Path) -> Option<PathBuf> {
+    let cache_dir = image_dir.parent()?;
+    let image_name = image_dir.file_name()?;
+    for dir in [cache_dir, image_dir] {
+        let metadata = std::fs::symlink_metadata(dir).ok()?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return None;
+        }
+    }
+    let cache = cache_dir.canonicalize().ok()?;
+    let images = image_dir.canonicalize().ok()?;
+    (images == cache.join(image_name)).then_some(images)
+}
+
+fn confined_portrait(image_dir: &Path, file: &Path) -> bool {
+    let (Some(images), Some(file_name), Ok(metadata), Ok(portrait)) = (
+        confined_image_dir(image_dir),
+        file.file_name(),
+        std::fs::symlink_metadata(file),
+        file.canonicalize(),
+    ) else {
+        return false;
+    };
+    !metadata.file_type().is_symlink() && metadata.is_file() && portrait == images.join(file_name)
 }
 
 fn remove_cached_image(image_dir: &Path, path: &str) {
@@ -341,13 +397,32 @@ fn remove_cached_image(image_dir: &Path, path: &str) {
     }
 }
 
+fn write_portrait_temp(path: &Path, payload: &[u8]) -> Option<PathBuf> {
+    let sequence = PORTRAIT_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_extension(format!("tmp-{}-{sequence}", std::process::id()));
+    let mut tmp = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .ok()?;
+    if tmp.write_all(payload).is_err() {
+        drop(tmp);
+        let _ = std::fs::remove_file(&tmp_path);
+        return None;
+    }
+    Some(tmp_path)
+}
+
 async fn cache_artist_image(http: &reqwest::Client, image_dir: &Path, image_url: &str) -> String {
     if !identity::portrait_allowed(image_url) {
         return String::new();
     }
     let path = image_dir.join(image_file_name(image_url));
-    if path.is_file() {
+    if cached_portrait(image_dir, &path) {
         return path.to_string_lossy().into_owned();
+    }
+    if std::fs::symlink_metadata(&path).is_ok() {
+        return String::new();
     }
 
     let Ok(resp) = http
@@ -377,17 +452,23 @@ async fn cache_artist_image(http: &reqwest::Client, image_dir: &Path, image_url:
     if std::fs::create_dir_all(image_dir).is_err() {
         return String::new();
     }
-    let shrunk = shrink_portrait(&bytes, image_ext(image_url));
-    let payload: &[u8] = shrunk.as_deref().unwrap_or(bytes.as_ref());
-    let tmp_path = path.with_extension("tmp");
-    if std::fs::write(&tmp_path, payload).is_err() {
+    if confined_image_dir(image_dir).is_none() {
         return String::new();
     }
+    let shrunk = shrink_portrait(&bytes, image_ext(image_url));
+    let payload: &[u8] = shrunk.as_deref().unwrap_or(bytes.as_ref());
+    let Some(tmp_path) = write_portrait_temp(&path, payload) else {
+        return String::new();
+    };
     if std::fs::rename(&tmp_path, &path).is_err() {
         let _ = std::fs::remove_file(&tmp_path);
         return String::new();
     }
-    path.to_string_lossy().into_owned()
+    if cached_portrait(image_dir, &path) {
+        path.to_string_lossy().into_owned()
+    } else {
+        String::new()
+    }
 }
 
 /// On-demand artist identity. The caller controls the online preference and

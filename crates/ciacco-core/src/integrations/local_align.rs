@@ -10,8 +10,9 @@
 //! Turbo/Studio also isolate the vocals first: Whisper and the CTC model hear
 //! quiet line openings in a stem that they miss in the full mix.
 //!
-//! Everything is downloaded once into app data by the app itself (~378 MB for
-//! Lite, ~1.1 GB for Turbo): no Python, ffmpeg or user setup.
+//! Everything is downloaded once into app data by the app itself (~470 MB for
+//! Lite with the compact Base model, ~1.1 GB for Turbo): no Python, ffmpeg or
+//! user setup.
 
 use std::io::Cursor;
 use std::os::windows::ffi::OsStrExt;
@@ -69,6 +70,18 @@ const MEDIUM_MODEL_URL: &str =
 const MEDIUM_MODEL_SHA256: &str =
     "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2";
 const MEDIUM_MODEL_FILE: &str = "ggml-large-v3.bin";
+const LITE_MODEL_FILE: &str = "ggml-base-q8_0.bin";
+const TINY_MODEL_FILE: &str = "ggml-tiny-q8_0.bin";
+const SMALL_MODEL_FILE: &str = "ggml-small-q8_0.bin";
+const TINY_MODEL_URL: &str =
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q8_0.bin";
+const TINY_MODEL_SHA256: &str = "c2085835d3f50733e2ff6e4b41ae8a2b8d8110461e18821b09a15c40c42d1cca";
+const LITE_MODEL_URL: &str =
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q8_0.bin";
+const LITE_MODEL_SHA256: &str = "c577b9a86e7e048a0b7eada054f4dd79a56bbfa911fbdacf900ac5b567cbb7d9";
+const SMALL_MODEL_URL: &str =
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q8_0.bin";
+const SMALL_MODEL_SHA256: &str = "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f";
 const SEPARATOR_MODEL_URL: &str =
     "https://huggingface.co/aaatmy/uvr-mdx-net-onnx/resolve/main/Kim_Vocal_2.onnx";
 const SEPARATOR_MODEL_SHA256: &str =
@@ -141,6 +154,9 @@ const MAX_WHISPER_ZIP_BYTES: usize = 15 * 1024 * 1024;
 const MAX_WHISPER_CUDA_ZIP_BYTES: usize = 800 * 1024 * 1024;
 const MAX_WHISPER_MODEL_BYTES: usize = 1000 * 1024 * 1024;
 const MAX_MEDIUM_MODEL_BYTES: usize = 3_400_000_000;
+const MAX_TINY_MODEL_BYTES: usize = 60 * 1024 * 1024;
+const MAX_LITE_MODEL_BYTES: usize = 110 * 1024 * 1024;
+const MAX_SMALL_MODEL_BYTES: usize = 320 * 1024 * 1024;
 const MAX_SEPARATOR_MODEL_BYTES: u64 = 80 * 1024 * 1024;
 const MAX_WHISPER_EXTRACT_BYTES: u64 = 40 * 1024 * 1024;
 const MAX_WHISPER_CUDA_EXTRACT_BYTES: u64 = 1_500 * 1024 * 1024;
@@ -450,7 +466,7 @@ struct WhisperModelSpec {
     max_bytes: usize,
 }
 
-const WHISPER_MODELS: [WhisperModelSpec; 2] = [
+const WHISPER_MODELS: [WhisperModelSpec; 5] = [
     WhisperModelSpec {
         id: WHISPER_MODEL_FILE,
         url: WHISPER_MODEL_URL,
@@ -464,6 +480,27 @@ const WHISPER_MODELS: [WhisperModelSpec; 2] = [
         sha256: MEDIUM_MODEL_SHA256,
         bytes: 3_095_033_483,
         max_bytes: MAX_MEDIUM_MODEL_BYTES,
+    },
+    WhisperModelSpec {
+        id: TINY_MODEL_FILE,
+        url: TINY_MODEL_URL,
+        sha256: TINY_MODEL_SHA256,
+        bytes: 43_537_433,
+        max_bytes: MAX_TINY_MODEL_BYTES,
+    },
+    WhisperModelSpec {
+        id: LITE_MODEL_FILE,
+        url: LITE_MODEL_URL,
+        sha256: LITE_MODEL_SHA256,
+        bytes: 81_768_585,
+        max_bytes: MAX_LITE_MODEL_BYTES,
+    },
+    WhisperModelSpec {
+        id: SMALL_MODEL_FILE,
+        url: SMALL_MODEL_URL,
+        sha256: SMALL_MODEL_SHA256,
+        bytes: 264_464_607,
+        max_bytes: MAX_SMALL_MODEL_BYTES,
     },
 ];
 
@@ -560,7 +597,13 @@ fn effective_model_file(plan: LocalSyncPlan, selected: &str, root: &Path) -> Str
         || (selected.starts_with("ggml-")
             && selected.ends_with(".bin")
             && root.join(selected).is_file());
-    if !selected.is_empty() && known {
+    if plan == LocalSyncPlan::Lite {
+        if model_spec(selected).is_some_and(|spec| spec.bytes <= MAX_SMALL_MODEL_BYTES as u64) {
+            return selected.to_string();
+        }
+        return LITE_MODEL_FILE.to_string();
+    }
+    if known {
         selected.to_string()
     } else {
         WHISPER_MODEL_FILE.to_string()
@@ -632,8 +675,8 @@ pub fn status(app_data: &Path, plan: LocalSyncPlan, selected_model: &str) -> Loc
     let whisper = whisper_root_for(app_data, backend);
     let model_file = effective_model_file(plan, selected_model, &whisper);
     let ready = wav2vec2_complete(&wav2vec2_root(app_data))
-        && (plan == LocalSyncPlan::Lite
-            || (whisper_complete(&whisper, &model_file, backend) && separator_present(&whisper)));
+        && whisper_complete(&whisper, &model_file, backend)
+        && separator_present(&whisper);
     let progress = PROGRESS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -725,9 +768,7 @@ pub async fn prepare_runtime(
     selected_model: &str,
 ) -> Result<LocalAlignStatus, String> {
     ensure_runtime(app_data).await?;
-    if plan != LocalSyncPlan::Lite {
-        ensure_whisper(app_data, plan, selected_model).await?;
-    }
+    ensure_whisper(app_data, plan, selected_model).await?;
     Ok(status(app_data, plan, selected_model))
 }
 
@@ -875,6 +916,29 @@ pub fn whisper_available(app_data: &Path, plan: LocalSyncPlan, selected_model: &
     whisper_complete(&root, &model_file, backend) && separator_present(&root)
 }
 
+fn check_whisper_requirements(
+    plan: LocalSyncPlan,
+    root: &Path,
+    model_file: &str,
+) -> Result<(), String> {
+    if plan == LocalSyncPlan::Medium && !medium_supported() {
+        return Err("El nivel Studio necesita una GPU NVIDIA dedicada de 5 GB o más.".into());
+    }
+    let model_bytes = model_spec(model_file)
+        .map(|spec| spec.bytes)
+        .unwrap_or_else(|| {
+            root.join(model_file)
+                .metadata()
+                .map_or(0, |meta| meta.len())
+        });
+    if let Some(reason) = model_block_reason(model_file, model_bytes, hardware()) {
+        return Err(format!(
+            "El modelo seleccionado no es viable en este equipo: {reason}"
+        ));
+    }
+    Ok(())
+}
+
 pub async fn ensure_whisper(
     app_data: &Path,
     plan: LocalSyncPlan,
@@ -883,24 +947,10 @@ pub async fn ensure_whisper(
     static ENSURE_WHISPER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = ENSURE_WHISPER.lock().await;
     CANCEL.store(false, Ordering::SeqCst);
-    if plan == LocalSyncPlan::Medium && !medium_supported() {
-        return Err("El nivel Studio necesita una GPU NVIDIA dedicada de 5 GB o más.".to_string());
-    }
     let backend = whisper_backend();
     let root = whisper_root_for(app_data, backend);
     let model_file = effective_model_file(plan, selected_model, &root);
-    let model_bytes = model_spec(&model_file)
-        .map(|spec| spec.bytes)
-        .unwrap_or_else(|| {
-            root.join(&model_file)
-                .metadata()
-                .map_or(0, |meta| meta.len())
-        });
-    if let Some(reason) = model_block_reason(&model_file, model_bytes, hardware()) {
-        return Err(format!(
-            "El modelo seleccionado no es viable en este equipo: {reason}"
-        ));
-    }
+    check_whisper_requirements(plan, &root, &model_file)?;
 
     if whisper_complete(&root, &model_file, backend) && separator_present(&root) {
         set_progress(Phase::Ready, 0, 0, None);
@@ -946,6 +996,7 @@ async fn install_whisper(
         (LocalSyncPlan::Medium, _) => {
             (model_bytes + 1_500 * 1024 * 1024).max(MIN_MEDIUM_FREE_BYTES)
         }
+        (LocalSyncPlan::Lite, _) => (model_bytes + 256 * 1024 * 1024).max(MIN_LITE_FREE_BYTES),
         (_, WhisperBackend::Cuda) => (model_bytes + 1_500 * 1024 * 1024).max(2_500 * 1024 * 1024),
         _ => (model_bytes + 512 * 1024 * 1024).max(MIN_BASIC_FREE_BYTES),
     };
@@ -1096,6 +1147,32 @@ fn extract_wheel_files(
     Ok(())
 }
 
+tokio::task_local! {
+    static DOWNLOAD_INTERNET: crate::network::InternetAccess;
+}
+
+pub(super) async fn with_internet<T>(
+    internet: crate::network::InternetAccess,
+    task: impl std::future::Future<Output = T>,
+) -> T {
+    DOWNLOAD_INTERNET.scope(internet, task).await
+}
+
+fn download_permission() -> Result<crate::network::InternetLease, String> {
+    DOWNLOAD_INTERNET
+        .try_with(|internet| internet.lease())
+        .map_err(|_| "Se necesita permiso de Internet para descargar el modelo.".to_string())?
+        .map_err(|error| error.to_string())
+}
+
+struct PartialModel(PathBuf);
+
+impl Drop for PartialModel {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 async fn download_verified(
     url: &str,
     expected_sha256: &str,
@@ -1104,16 +1181,17 @@ async fn download_verified(
     if CANCEL.load(Ordering::SeqCst) {
         return Err("Descarga cancelada.".to_string());
     }
+    let internet = download_permission()?;
     set_progress(Phase::Downloading, 0, 0, None);
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::limited(10))
         .timeout(Duration::from_secs(1800))
         .build()
         .map_err(|error| format!("No se pudo iniciar la descarga: {error}"))?;
-    let mut response = client
-        .get(url)
-        .send()
+    let mut response = internet
+        .run(client.get(url).send())
         .await
+        .map_err(|error| error.to_string())?
         .map_err(|error| format!("No se pudo descargar el modelo local: {error}"))?;
     if !response.status().is_success() {
         return Err(format!(
@@ -1130,9 +1208,10 @@ async fn download_verified(
     }
     let mut body = Vec::with_capacity(total.min(max_bytes as u64) as usize);
     let mut last_report = 0usize;
-    while let Some(chunk) = response
-        .chunk()
+    while let Some(chunk) = internet
+        .run(response.chunk())
         .await
+        .map_err(|error| error.to_string())?
         .map_err(|error| format!("La descarga se interrumpió: {error}"))?
     {
         if CANCEL.load(Ordering::SeqCst) {
@@ -1168,16 +1247,17 @@ async fn download_to_file_verified(
     if CANCEL.load(Ordering::SeqCst) {
         return Err("Descarga cancelada.".to_string());
     }
+    let internet = download_permission()?;
     set_progress(Phase::Downloading, 0, 0, None);
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::limited(10))
         .timeout(Duration::from_secs(3600))
         .build()
         .map_err(|error| format!("No se pudo iniciar la descarga: {error}"))?;
-    let mut response = client
-        .get(url)
-        .send()
+    let mut response = internet
+        .run(client.get(url).send())
         .await
+        .map_err(|error| error.to_string())?
         .map_err(|error| format!("No se pudo descargar el modelo local: {error}"))?;
     if !response.status().is_success() {
         return Err(format!(
@@ -1195,15 +1275,17 @@ async fn download_to_file_verified(
 
     let part = dest.with_extension("part");
     let _ = std::fs::remove_file(&part);
+    let _partial = PartialModel(part.clone());
     let mut file = tokio::fs::File::create(&part)
         .await
         .map_err(|error| format!("No se pudo crear el archivo del modelo: {error}"))?;
     let mut hasher = Sha256::new();
     let mut downloaded = 0u64;
     let mut last_report = 0u64;
-    while let Some(chunk) = response
-        .chunk()
+    while let Some(chunk) = internet
+        .run(response.chunk())
         .await
+        .map_err(|error| error.to_string())?
         .map_err(|error| format!("La descarga se interrumpió: {error}"))?
     {
         if CANCEL.load(Ordering::SeqCst) {
@@ -1241,6 +1323,7 @@ async fn download_to_file_verified(
         let _ = std::fs::remove_file(&part);
         return Err("El archivo descargado está dañado (SHA-256 no coincide).".to_string());
     }
+    internet.check().map_err(|error| error.to_string())?;
     std::fs::rename(&part, dest)
         .map_err(|error| format!("No se pudo instalar el modelo local: {error}"))?;
     Ok(())
@@ -1281,10 +1364,24 @@ async fn run_local_plan(
     selected_model: &str,
     repair: bool,
 ) -> Result<AlignOutput, String> {
-    let wants_whisper = plan != LocalSyncPlan::Lite
-        && (reference.trim().is_empty() || whisper_available(app_data, plan, selected_model));
+    let generating = reference.trim().is_empty();
+    let wants_whisper = generating
+        || (plan != LocalSyncPlan::Lite && whisper_available(app_data, plan, selected_model));
     let whisper = if wants_whisper {
-        Some(ensure_whisper(app_data, plan, selected_model).await?)
+        let backend = whisper_backend();
+        let root = whisper_root_for(app_data, backend);
+        let model_file = effective_model_file(plan, selected_model, &root);
+        check_whisper_requirements(plan, &root, &model_file)?;
+        if !whisper_complete(&root, &model_file, backend) || !separator_present(&root) {
+            return Err(if plan == LocalSyncPlan::Lite {
+                "Prepara el modelo compacto de transcripción en Letras e IA antes de generar la letra."
+                    .into()
+            } else {
+                "Prepara el modelo de transcripción en Letras e IA antes de generar la letra."
+                    .into()
+            });
+        }
+        Some(root)
     } else {
         None
     };
@@ -1325,7 +1422,7 @@ pub async fn align_track_local(
 ) -> Result<LyricsResult, String> {
     align_with_lrc(
         app_data,
-        db,
+        Some(db),
         track,
         lyrics_text,
         lyrics_lines,
@@ -1339,9 +1436,58 @@ pub async fn align_track_local(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub async fn preview_track_local(
+    app_data: &Path,
+    track: Track,
+    lyrics_text: String,
+    lyrics_lines: Vec<LyricsLine>,
+    plan: LocalSyncPlan,
+    selected_whisper_model: &str,
+) -> Result<LyricsResult, String> {
+    align_with_lrc(
+        app_data,
+        None,
+        track,
+        lyrics_text,
+        lyrics_lines,
+        false,
+        plan,
+        true,
+        selected_whisper_model,
+    )
+    .await
+    .map(|(result, _)| result)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn align_track_local_detached(
+    app_data: &Path,
+    track: Track,
+    lyrics_text: String,
+    lyrics_lines: Vec<LyricsLine>,
+    plan: LocalSyncPlan,
+    repair: bool,
+    selected_whisper_model: &str,
+) -> Result<LyricsResult, String> {
+    align_with_lrc(
+        app_data,
+        None,
+        track,
+        lyrics_text,
+        lyrics_lines,
+        false,
+        plan,
+        repair,
+        selected_whisper_model,
+    )
+    .await
+    .map(|(result, _)| result)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn align_with_lrc(
     app_data: &Path,
-    db: &Database,
+    db: Option<&Database>,
     track: Track,
     lyrics_text: String,
     lyrics_lines: Vec<LyricsLine>,
@@ -1352,37 +1498,51 @@ pub(crate) async fn align_with_lrc(
 ) -> Result<(LyricsResult, String), String> {
     let _analysis = begin_analysis();
     let _slot = lock_alignment().await;
-    let root = ensure_runtime(app_data).await?;
+    let root = wav2vec2_root(app_data);
+    if !wav2vec2_complete(&root) {
+        return Err("Prepara el motor de sincronización en Letras e IA. Buscar una letra no descarga modelos.".into());
+    }
     let repair = repair || plan == LocalSyncPlan::Auto;
     let (used_plan, output) = if plan == LocalSyncPlan::Auto {
         if lyrics_text.trim().is_empty() {
-            match run_local_plan(
-                app_data,
-                &track,
-                "",
-                &[],
-                &root,
+            let mut last_error = None;
+            let mut result = None;
+            for candidate in [
                 LocalSyncPlan::Medium,
-                selected_whisper_model,
-                true,
-            )
-            .await
-            {
-                Ok(output) => (LocalSyncPlan::Medium, output),
-                Err(_) => (
-                    LocalSyncPlan::Basic,
-                    run_local_plan(
-                        app_data,
-                        &track,
-                        "",
-                        &[],
-                        &root,
-                        LocalSyncPlan::Basic,
-                        selected_whisper_model,
-                        true,
-                    )
-                    .await?,
-                ),
+                LocalSyncPlan::Basic,
+                LocalSyncPlan::Lite,
+            ] {
+                if !whisper_available(app_data, candidate, selected_whisper_model) {
+                    continue;
+                }
+                match run_local_plan(
+                    app_data,
+                    &track,
+                    "",
+                    &[],
+                    &root,
+                    candidate,
+                    selected_whisper_model,
+                    true,
+                )
+                .await
+                {
+                    Ok(output) => {
+                        result = Some((candidate, output));
+                        break;
+                    }
+                    Err(error) => last_error = Some(error),
+                }
+            }
+            if let Some(result) = result {
+                result
+            } else if let Some(error) = last_error {
+                return Err(error);
+            } else {
+                return Err(
+                    "Prepara el motor de transcripción en Letras e IA antes de generar la letra."
+                        .into(),
+                );
             }
         } else {
             let align_plan = [LocalSyncPlan::Medium, LocalSyncPlan::Basic]
@@ -1419,7 +1579,8 @@ pub(crate) async fn align_with_lrc(
         )
     };
 
-    let saved_lrc_path = save_generated_lrc(&track, &output.lrc, save_lrc, Some(db));
+    let saved_lrc_path =
+        db.and_then(|db| save_generated_lrc(&track, &output.lrc, save_lrc, Some(db)));
     let lines = parse_lrc(&output.lrc);
     let text = lines
         .iter()
@@ -1463,12 +1624,6 @@ pub fn align_track(
     let lines = reference_lines(reference, timed_lines);
     let token_count: usize = lines.iter().map(|line| line.tokens.len()).sum();
     if token_count == 0 {
-        if plan == LocalSyncPlan::Lite {
-            return Err(
-                "Este nivel necesita una letra de referencia. Usa Turbo o Studio para crearla desde el audio."
-                    .to_string(),
-            );
-        }
         let whisper_root =
             whisper_root.ok_or("El motor Whisper no está instalado. Descárgalo en Letras.")?;
         let samples = alignment_samples(track, root, Some(whisper_root))?;
@@ -2852,6 +3007,35 @@ mod tests {
         assert_eq!(model_label(MEDIUM_MODEL_FILE), "Large v3 · f16");
         assert_eq!(model_label("ggml-medium-q5_0.bin"), "Medium · q5_0");
         assert_eq!(model_label("ggml-small.bin"), "Small · f16");
+    }
+
+    #[test]
+    fn lite_plan_keeps_compact_models_for_generation() {
+        let root = Path::new(".");
+        assert_eq!(
+            effective_model_file(LocalSyncPlan::Lite, "", root),
+            LITE_MODEL_FILE
+        );
+        assert_eq!(
+            effective_model_file(LocalSyncPlan::Lite, TINY_MODEL_FILE, root),
+            TINY_MODEL_FILE
+        );
+        assert_eq!(
+            effective_model_file(LocalSyncPlan::Lite, SMALL_MODEL_FILE, root),
+            SMALL_MODEL_FILE
+        );
+        assert_eq!(
+            effective_model_file(LocalSyncPlan::Lite, WHISPER_MODEL_FILE, root),
+            LITE_MODEL_FILE
+        );
+        assert_eq!(
+            effective_model_file(LocalSyncPlan::Basic, "", root),
+            WHISPER_MODEL_FILE
+        );
+        assert_eq!(
+            effective_model_file(LocalSyncPlan::Medium, TINY_MODEL_FILE, root),
+            MEDIUM_MODEL_FILE
+        );
     }
 
     #[test]

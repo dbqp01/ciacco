@@ -8,6 +8,7 @@ pub mod registry;
 mod registry_catalog;
 pub mod runtime_http;
 pub mod runtime_js;
+pub mod service;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -26,10 +27,11 @@ use crate::settings::SettingsStore;
 
 pub use manifest::{
     is_url_allowed, redact_config, validate_plugin_id, PluginCapability, PluginConfigField,
-    PluginManifest, PluginRuntimeKind,
+    PluginManifest, PluginRuntimeKind, PluginServiceArtifact, PluginServiceSpec,
 };
 pub use registry::RegistryEntry;
 pub use registry_catalog::{normalize_registry_address, RegistryCatalogue, RegistryRefresh};
+pub use service::{PluginServiceState, PluginServiceStatus};
 
 static PLUGIN_RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
 static PLUGIN_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
@@ -48,6 +50,12 @@ pub struct PluginTrack {
     pub duration_ms: u64,
     #[serde(default)]
     pub artwork_url: Option<String>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub bitrate: Option<u32>,
+    #[serde(default)]
+    pub lossless: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,9 +135,35 @@ pub struct PluginHealth {
     pub status: PluginHealthStatus,
 }
 
+fn allowed_public_origin(
+    manifest: &PluginManifest,
+    configured_base_url: Option<&str>,
+) -> Option<reqwest::Url> {
+    let raw = configured_base_url
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or(manifest.endpoint.as_deref())?;
+    if !is_url_allowed(raw, &manifest.allowed_domains, manifest.allow_localhost) {
+        return None;
+    }
+    let url = reqwest::Url::parse(raw).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    Some(url)
+}
+
 // QML loads cover URLs separately, without the provider's authenticated client.
-// Only publish public allowlisted images or the declared literal loopback origin.
-fn catalog_artwork(manifest: &PluginManifest, artwork: &mut Option<String>) {
+// Only publish public allowlisted images or the validated effective loopback origin.
+fn catalog_artwork_for(
+    manifest: &PluginManifest,
+    configured_base_url: Option<&str>,
+    artwork: &mut Option<String>,
+) {
     let Some(raw) = artwork.as_deref() else {
         return;
     };
@@ -140,7 +174,15 @@ fn catalog_artwork(manifest: &PluginManifest, artwork: &mut Option<String>) {
             || url.query_pairs().any(|(key, _)| {
                 !matches!(
                     key.as_ref(),
-                    "w" | "h" | "width" | "height" | "size" | "quality" | "fit" | "format" | "crop"
+                    "w" | "h"
+                        | "width"
+                        | "height"
+                        | "size"
+                        | "quality"
+                        | "fit"
+                        | "format"
+                        | "crop"
+                        | "v"
                 )
             })
             || !matches!(url.scheme(), "https" | "http")
@@ -149,16 +191,17 @@ fn catalog_artwork(manifest: &PluginManifest, artwork: &mut Option<String>) {
         }
         is_url_allowed(raw, &manifest.allowed_domains, false)
             || (manifest.allow_localhost
-                && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
-                && manifest
-                    .endpoint
-                    .as_deref()
-                    .and_then(|s| reqwest::Url::parse(s).ok())
+                && matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))
+                && allowed_public_origin(manifest, configured_base_url)
                     .is_some_and(|base| base.origin() == url.origin()))
     });
     if !permitted {
         *artwork = None;
     }
+}
+
+fn catalog_artwork(manifest: &PluginManifest, artwork: &mut Option<String>) {
+    catalog_artwork_for(manifest, None, artwork);
 }
 
 /// Recheck candidate artwork provided by a presentation client before giving
@@ -171,19 +214,36 @@ pub fn public_catalog_artwork(
     artwork
 }
 
-fn catalog_item_artwork(manifest: &PluginManifest, item: &mut PluginSearchItem) {
+pub fn public_catalog_artwork_for(
+    manifest: &PluginManifest,
+    configured_base_url: Option<&str>,
+    mut artwork: Option<String>,
+) -> Option<String> {
+    catalog_artwork_for(manifest, configured_base_url, &mut artwork);
+    artwork
+}
+
+fn catalog_item_artwork(
+    manifest: &PluginManifest,
+    configured_base_url: Option<&str>,
+    item: &mut PluginSearchItem,
+) {
     let artwork = match item {
         PluginSearchItem::Track(t) => &mut t.artwork_url,
         PluginSearchItem::Artist(a) => &mut a.artwork_url,
         PluginSearchItem::Album(a) => &mut a.artwork_url,
         PluginSearchItem::Playlist(p) => &mut p.artwork_url,
     };
-    catalog_artwork(manifest, artwork);
+    catalog_artwork_for(manifest, configured_base_url, artwork);
 }
 
-fn catalog_track_artwork(manifest: &PluginManifest, tracks: &mut [PluginTrack]) {
+fn catalog_track_artwork(
+    manifest: &PluginManifest,
+    configured_base_url: Option<&str>,
+    tracks: &mut [PluginTrack],
+) {
     for track in tracks {
-        catalog_artwork(manifest, &mut track.artwork_url);
+        catalog_artwork_for(manifest, configured_base_url, &mut track.artwork_url);
     }
 }
 
@@ -253,6 +313,17 @@ pub struct PluginTracksPage {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PluginSubscriptionsPage {
+    #[serde(default)]
+    pub artists: Vec<PluginArtist>,
+    #[serde(default)]
+    pub tracks: Vec<PluginTrack>,
+    #[serde(default)]
+    pub next_page: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PluginRelated {
     #[serde(default)]
     pub tracks: Vec<PluginTrack>,
@@ -289,6 +360,30 @@ pub struct PluginLyricDocument {
     pub has_word_timing: bool,
 }
 
+/// Account connection state exposed by providers with the `auth` capability.
+/// Only public device-flow material is ever carried here; tokens and cookies
+/// stay inside the provider process.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginAuthStatus {
+    #[serde(default)]
+    pub authenticated: bool,
+    #[serde(default)]
+    pub library_import_available: Option<bool>,
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub verification_url: Option<String>,
+    #[serde(default)]
+    pub user_code: Option<String>,
+    #[serde(default)]
+    pub expires_in: Option<u32>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedStream {
@@ -310,6 +405,8 @@ pub struct PluginInfo {
     pub enabled: bool,
     pub config: Map<String, Value>,
     pub installed_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<PluginServiceStatus>,
 }
 
 pub fn format_plugin_uri(plugin_id: &str, remote_id: &str) -> String {
@@ -331,6 +428,9 @@ pub fn is_session_only_uri(path: &str, sources: &HashSet<String>) -> bool {
 
 pub trait PluginProvider: Send + Sync {
     fn manifest(&self) -> &PluginManifest;
+    fn public_base_url(&self) -> Option<&str> {
+        None
+    }
     fn get_home(&self) -> CoreResult<PluginHomeFeed>;
     fn get_health(&self) -> CoreResult<PluginHealth>;
     fn search(&self, query: &str, kind: &str, page: u32) -> CoreResult<PluginSearchResult>;
@@ -343,11 +443,28 @@ pub trait PluginProvider: Send + Sync {
     fn get_lyrics(&self, remote_id: &str) -> CoreResult<PluginLyrics>;
     fn list_user_playlists(&self, page: u32) -> CoreResult<PluginPlaylistsPage>;
     fn get_likes(&self, page: u32) -> CoreResult<PluginTracksPage>;
+    fn get_subscriptions(&self, page: u32) -> CoreResult<PluginSubscriptionsPage>;
+    fn get_auth_status(&self) -> CoreResult<PluginAuthStatus> {
+        Err(CoreError::Conflict(
+            "Esta fuente no permite conectar una cuenta.".into(),
+        ))
+    }
+    fn begin_auth(&self) -> CoreResult<PluginAuthStatus> {
+        Err(CoreError::Conflict(
+            "Esta fuente no permite conectar una cuenta.".into(),
+        ))
+    }
+    fn logout_auth(&self) -> CoreResult<PluginAuthStatus> {
+        Err(CoreError::Conflict(
+            "Esta fuente no permite conectar una cuenta.".into(),
+        ))
+    }
 }
 
 pub struct PluginManager {
     plugins_dir: PathBuf,
     registry_cache_dir: PathBuf,
+    services: service::ManagedServices,
     db: Arc<Database>,
     settings: Arc<SettingsStore>,
     // Sticky for this process. Uninstalling or replacing a provider does not
@@ -364,7 +481,12 @@ impl PluginManager {
         db: Arc<Database>,
         settings: Arc<SettingsStore>,
     ) -> Self {
+        let services_root = plugins_dir
+            .parent()
+            .map(|parent| parent.join("services"))
+            .unwrap_or_else(|| plugins_dir.join(".services"));
         let manager = Self {
+            services: service::ManagedServices::new(services_root, plugins_dir.clone()),
             plugins_dir,
             registry_cache_dir,
             db,
@@ -459,11 +581,13 @@ impl PluginManager {
                 .unwrap_or_else(|| manifest.initially_enabled());
             let config_raw = state.map(|s| s.config_json.as_str()).unwrap_or("{}");
             let installed_at = state.as_ref().map(|s| s.installed_at).unwrap_or(0);
+            let service = self.services.status(&manifest);
             out.push(PluginInfo {
                 config: redact_config(&manifest, config_raw),
                 manifest,
                 enabled,
                 installed_at,
+                service,
             });
         }
         out.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
@@ -493,11 +617,13 @@ impl PluginManager {
             .map(|s| s.config_json.as_str())
             .unwrap_or("{}");
         let installed_at = state.as_ref().map(|s| s.installed_at).unwrap_or(0);
+        let service = self.services.status(&manifest);
         Ok(PluginInfo {
             config: redact_config(&manifest, config_raw),
             manifest,
             enabled,
             installed_at,
+            service,
         })
     }
 
@@ -544,42 +670,77 @@ impl PluginManager {
         url: &str,
         expected_sha256: Option<&str>,
     ) -> CoreResult<PluginInfo> {
-        let manifest =
-            registry::install_from_url_checked(url, expected_sha256, &self.plugins_dir, |new| {
+        let internet = self.settings.internet().lease()?;
+        let manifest = registry::install_from_url_checked(
+            url,
+            expected_sha256,
+            &self.plugins_dir,
+            Some(internet.clone()),
+            |new| {
+                internet.check()?;
                 self.before_publish(new)
-            })?;
+            },
+        )?;
         self.finish_install(&manifest)
     }
 
     /// Only the explicit action on a catalogue card calls this. The pinned
     /// artifact and the reviewed scope must match before publishing a plugin.
     /// A freshly installed entry stays off, even if its manifest opts in.
+    /// A different installed version is replaced atomically after verification.
     pub fn install_catalogue_entry(&self, entry: &RegistryEntry) -> CoreResult<PluginInfo> {
         if !self.settings.plugin_catalogue_online() {
-            return Err(CoreError::Conflict("El catálogo en línea está desactivado".into()));
+            return Err(CoreError::Conflict(
+                "El catálogo en línea está desactivado".into(),
+            ));
         }
         validate_plugin_id(&entry.id)?;
         entry.validate_pinned_download()?;
-        if self.plugins_dir.join(&entry.id).exists() {
-            return Err(CoreError::Conflict("El plugin ya está instalado".into()));
+        let dest = self.plugins_dir.join(&entry.id);
+        if dest.exists() {
+            let installed = load_manifest(&dest)?;
+            if installed.id != entry.id || installed.version == entry.version {
+                return Err(CoreError::Conflict("El plugin ya está instalado".into()));
+            }
         }
+        let internet = self.settings.internet().lease()?;
         let manifest = registry::install_catalogue_from_url(
             entry,
             &self.plugins_dir,
+            internet.clone(),
             |manifest| {
                 entry.check_reviewed_manifest(manifest)?;
                 let guard = self.installation.lock().unwrap_or_else(|e| e.into_inner());
+                internet.check()?;
                 if !self.settings.plugin_catalogue_online() {
-                    return Err(CoreError::Conflict("El catálogo en línea está desactivado".into()));
+                    return Err(CoreError::Conflict(
+                        "El catálogo en línea está desactivado".into(),
+                    ));
                 }
-                if self.plugins_dir.join(&entry.id).exists() {
-                    return Err(CoreError::Conflict("El plugin ya está instalado".into()));
+                let dest = self.plugins_dir.join(&entry.id);
+                if dest.exists() {
+                    let installed = load_manifest(&dest)?;
+                    if installed.id != entry.id {
+                        return Err(CoreError::Conflict("El id del plugin no coincide".into()));
+                    }
+                    if installed.version == manifest.version {
+                        return Err(CoreError::Conflict("El plugin ya está instalado".into()));
+                    }
                 }
                 // Write the off bit before the directory becomes visible to
                 // concurrent listings, regardless of manifest.default_enabled.
-                let previous = self.db.get_plugin_state(&entry.id).map_err(CoreError::from)?;
-                let config = previous.as_ref().map(|x| x.config_json.as_str()).unwrap_or("{}");
-                self.db.upsert_plugin_state(&entry.id, false, config).map_err(CoreError::from)?;
+                self.services.stop(&entry.id);
+                let previous = self
+                    .db
+                    .get_plugin_state(&entry.id)
+                    .map_err(CoreError::from)?;
+                let config = previous
+                    .as_ref()
+                    .map(|x| x.config_json.as_str())
+                    .unwrap_or("{}");
+                self.db
+                    .upsert_plugin_state(&entry.id, false, config)
+                    .map_err(CoreError::from)?;
                 Ok(guard)
             },
         )?;
@@ -662,6 +823,7 @@ impl PluginManager {
     pub fn uninstall(&self, plugin_id: &str) -> CoreResult<()> {
         let _guard = self.installation.lock().unwrap_or_else(|e| e.into_inner());
         validate_plugin_id(plugin_id)?;
+        self.services.remove(plugin_id);
         let dir = self.plugins_dir.join(plugin_id);
         if dir.exists() {
             fs::remove_dir_all(&dir)?;
@@ -670,6 +832,10 @@ impl PluginManager {
             .delete_plugin_state(plugin_id)
             .map_err(CoreError::from)?;
         Ok(())
+    }
+
+    pub fn stop_services(&self) {
+        self.services.stop_all();
     }
 
     pub fn set_enabled(&self, plugin_id: &str, enabled: bool) -> CoreResult<PluginInfo> {
@@ -683,8 +849,77 @@ impl PluginManager {
             .as_ref()
             .map(|s| s.config_json.as_str())
             .unwrap_or("{}");
+        if info.manifest.service.is_some() && enabled {
+            let config: HashMap<String, Value> =
+                serde_json::from_str(config_json).unwrap_or_default();
+            self.services.start(&info.manifest, &config)?;
+            if let Err(err) = self
+                .db
+                .upsert_plugin_state(&info.manifest.id, enabled, config_json)
+                .map_err(CoreError::from)
+            {
+                self.services.stop(plugin_id);
+                return Err(err);
+            }
+        } else {
+            self.db
+                .upsert_plugin_state(&info.manifest.id, enabled, config_json)
+                .map_err(CoreError::from)?;
+            if info.manifest.service.is_some() {
+                self.services.stop(plugin_id);
+            }
+        }
+        self.get_plugin(plugin_id)
+    }
+
+    /// Explicit connect action: downloads missing declared artifacts, verifies
+    /// their hashes, starts the sidecar, waits for health and only then enables
+    /// the provider. No work happens from discovery or list operations.
+    pub fn connect_plugin(&self, plugin_id: &str) -> CoreResult<PluginInfo> {
+        let _guard = self.installation.lock().unwrap_or_else(|e| e.into_inner());
+        validate_plugin_id(plugin_id)?;
+        let info = self.get_plugin(plugin_id)?;
+        if info.manifest.service.is_none() {
+            return self.enable_plain_plugin(plugin_id);
+        }
+        let config_json = raw_config_json(self.db.as_ref(), plugin_id)?;
+        let config: HashMap<String, Value> = serde_json::from_str(&config_json).unwrap_or_default();
+        let internet = self.settings.internet().lease()?;
+        if let Err(err) = self
+            .services
+            .ensure_installed(&info.manifest, Some(internet))
+        {
+            self.services.record_error(plugin_id, err.to_string());
+            return Err(err);
+        }
+        self.services.start(&info.manifest, &config)?;
+        if let Err(err) = self
+            .db
+            .upsert_plugin_state(plugin_id, true, &config_json)
+            .map_err(CoreError::from)
+        {
+            self.services.stop(plugin_id);
+            return Err(err);
+        }
+        self.get_plugin(plugin_id)
+    }
+
+    pub fn disconnect_plugin(&self, plugin_id: &str) -> CoreResult<PluginInfo> {
+        self.set_enabled(plugin_id, false)
+    }
+
+    fn enable_plain_plugin(&self, plugin_id: &str) -> CoreResult<PluginInfo> {
+        let info = self.get_plugin(plugin_id)?;
+        let existing = self
+            .db
+            .get_plugin_state(&info.manifest.id)
+            .map_err(CoreError::from)?;
+        let config_json = existing
+            .as_ref()
+            .map(|s| s.config_json.as_str())
+            .unwrap_or("{}");
         self.db
-            .upsert_plugin_state(&info.manifest.id, enabled, config_json)
+            .upsert_plugin_state(&info.manifest.id, true, config_json)
             .map_err(CoreError::from)?;
         self.get_plugin(plugin_id)
     }
@@ -727,9 +962,48 @@ impl PluginManager {
         }
         let serialized = serde_json::to_string(&Value::Object(merged))
             .map_err(|err| CoreError::Internal(err.to_string()))?;
-        self.db
+        let previous_enabled = existing.as_ref().is_some_and(|s| s.enabled);
+        let previous_config = existing
+            .as_ref()
+            .map(|s| s.config_json.as_str())
+            .unwrap_or("{}");
+        let changed = previous_config != serialized;
+        let service_was_running = info.manifest.service.is_some()
+            && self
+                .services
+                .status(&info.manifest)
+                .is_some_and(|status| status.state == PluginServiceState::Running);
+        let should_start = info.manifest.service.is_some()
+            && next_enabled
+            && ((changed && service_was_running) || !previous_enabled);
+        if should_start {
+            let config: HashMap<String, Value> =
+                serde_json::from_str(&serialized).unwrap_or_default();
+            if service_was_running {
+                self.services.stop(plugin_id);
+            }
+            if let Err(err) = self.services.start(&info.manifest, &config) {
+                if service_was_running {
+                    let previous: HashMap<String, Value> =
+                        serde_json::from_str(previous_config).unwrap_or_default();
+                    let _ = self.services.start(&info.manifest, &previous);
+                }
+                return Err(err);
+            }
+        }
+        if let Err(err) = self
+            .db
             .upsert_plugin_state(&info.manifest.id, next_enabled, &serialized)
-            .map_err(CoreError::from)?;
+            .map_err(CoreError::from)
+        {
+            if should_start {
+                self.services.stop(plugin_id);
+            }
+            return Err(err);
+        }
+        if info.manifest.service.is_some() && !next_enabled {
+            self.services.stop(plugin_id);
+        }
         self.get_plugin(plugin_id)
     }
 
@@ -747,7 +1021,10 @@ impl PluginManager {
         self.catalogue_with_default(refresh, None)
     }
 
-    pub fn discover_plugin_catalogue(&self, refresh: RegistryRefresh) -> CoreResult<RegistryCatalogue> {
+    pub fn discover_plugin_catalogue(
+        &self,
+        refresh: RegistryRefresh,
+    ) -> CoreResult<RegistryCatalogue> {
         self.catalogue_with_default(refresh, Some(registry_catalog::CIACCO_REGISTRY))
     }
 
@@ -773,9 +1050,19 @@ impl PluginManager {
             &self.registry_cache_dir,
             refresh,
             |candidate| {
-                official == Some(candidate) || self.settings.plugin_registries().iter().any(|url| url == candidate)
+                official == Some(candidate)
+                    || self
+                        .settings
+                        .plugin_registries()
+                        .iter()
+                        .any(|url| url == candidate)
             },
-            || self.settings.plugin_catalogue_online(),
+            || {
+                self.settings
+                    .plugin_catalogue_online()
+                    .then(|| self.settings.internet().lease().ok())
+                    .flatten()
+            },
         )
     }
 
@@ -795,7 +1082,7 @@ impl PluginManager {
         for shelf in &mut feed.shelves {
             shelf.items.truncate(48);
             for item in &mut shelf.items {
-                catalog_item_artwork(provider.manifest(), item);
+                catalog_item_artwork(provider.manifest(), provider.public_base_url(), item);
             }
         }
         Ok(feed)
@@ -813,7 +1100,7 @@ impl PluginManager {
             .into_provider()?;
         let mut result = provider.search(query, kind, page)?;
         for item in &mut result.items {
-            catalog_item_artwork(provider.manifest(), item);
+            catalog_item_artwork(provider.manifest(), provider.public_base_url(), item);
         }
         Ok(result)
     }
@@ -824,16 +1111,17 @@ impl PluginManager {
             .into_provider()?;
         let mut detail = provider.get_artist(remote_id)?;
         let manifest = provider.manifest();
-        catalog_artwork(manifest, &mut detail.artist.artwork_url);
-        catalog_track_artwork(manifest, &mut detail.tracks);
+        let base_url = provider.public_base_url();
+        catalog_artwork_for(manifest, base_url, &mut detail.artist.artwork_url);
+        catalog_track_artwork(manifest, base_url, &mut detail.tracks);
         for album in &mut detail.albums {
-            catalog_artwork(manifest, &mut album.artwork_url);
+            catalog_artwork_for(manifest, base_url, &mut album.artwork_url);
         }
         for playlist in &mut detail.playlists {
-            catalog_artwork(manifest, &mut playlist.artwork_url);
+            catalog_artwork_for(manifest, base_url, &mut playlist.artwork_url);
         }
         for artist in &mut detail.similar_artists {
-            catalog_artwork(manifest, &mut artist.artwork_url);
+            catalog_artwork_for(manifest, base_url, &mut artist.artwork_url);
         }
         Ok(detail)
     }
@@ -843,8 +1131,16 @@ impl PluginManager {
             .prepare_operation(plugin_id, PluginCapability::Search)?
             .into_provider()?;
         let mut detail = provider.get_album(remote_id)?;
-        catalog_artwork(provider.manifest(), &mut detail.album.artwork_url);
-        catalog_track_artwork(provider.manifest(), &mut detail.tracks);
+        catalog_artwork_for(
+            provider.manifest(),
+            provider.public_base_url(),
+            &mut detail.album.artwork_url,
+        );
+        catalog_track_artwork(
+            provider.manifest(),
+            provider.public_base_url(),
+            &mut detail.tracks,
+        );
         Ok(detail)
     }
 
@@ -857,8 +1153,16 @@ impl PluginManager {
             .prepare_operation(plugin_id, PluginCapability::Search)?
             .into_provider()?;
         let mut detail = provider.get_playlist(remote_id)?;
-        catalog_artwork(provider.manifest(), &mut detail.playlist.artwork_url);
-        catalog_track_artwork(provider.manifest(), &mut detail.tracks);
+        catalog_artwork_for(
+            provider.manifest(),
+            provider.public_base_url(),
+            &mut detail.playlist.artwork_url,
+        );
+        catalog_track_artwork(
+            provider.manifest(),
+            provider.public_base_url(),
+            &mut detail.tracks,
+        );
         Ok(detail)
     }
 
@@ -879,7 +1183,11 @@ impl PluginManager {
             .prepare_operation(plugin_id, PluginCapability::Search)?
             .into_provider()?;
         let mut result = provider.get_radio(&kind, remote_id, page)?;
-        catalog_track_artwork(provider.manifest(), &mut result.tracks);
+        catalog_track_artwork(
+            provider.manifest(),
+            provider.public_base_url(),
+            &mut result.tracks,
+        );
         Ok(result)
     }
 
@@ -889,16 +1197,17 @@ impl PluginManager {
             .into_provider()?;
         let mut result = provider.get_related(remote_id)?;
         let manifest = provider.manifest();
-        catalog_track_artwork(manifest, &mut result.tracks);
-        catalog_track_artwork(manifest, &mut result.other_versions);
+        let base_url = provider.public_base_url();
+        catalog_track_artwork(manifest, base_url, &mut result.tracks);
+        catalog_track_artwork(manifest, base_url, &mut result.other_versions);
         for album in &mut result.albums {
-            catalog_artwork(manifest, &mut album.artwork_url);
+            catalog_artwork_for(manifest, base_url, &mut album.artwork_url);
         }
         for artist in &mut result.artists {
-            catalog_artwork(manifest, &mut artist.artwork_url);
+            catalog_artwork_for(manifest, base_url, &mut artist.artwork_url);
         }
         for playlist in &mut result.playlists {
-            catalog_artwork(manifest, &mut playlist.artwork_url);
+            catalog_artwork_for(manifest, base_url, &mut playlist.artwork_url);
         }
         Ok(result)
     }
@@ -992,6 +1301,27 @@ impl PluginManager {
         self.resolve_stream(plugin_id, remote_id, quality)
     }
 
+    pub fn get_auth_status(&self, plugin_id: &str) -> CoreResult<PluginAuthStatus> {
+        let provider = self
+            .prepare_operation(plugin_id, PluginCapability::Auth)?
+            .into_provider()?;
+        Ok(sanitize_auth_status(provider.get_auth_status()?))
+    }
+
+    pub fn begin_auth(&self, plugin_id: &str) -> CoreResult<PluginAuthStatus> {
+        let provider = self
+            .prepare_operation(plugin_id, PluginCapability::Auth)?
+            .into_provider()?;
+        Ok(sanitize_auth_status(provider.begin_auth()?))
+    }
+
+    pub fn logout_auth(&self, plugin_id: &str) -> CoreResult<PluginAuthStatus> {
+        let provider = self
+            .prepare_operation(plugin_id, PluginCapability::Auth)?
+            .into_provider()?;
+        Ok(sanitize_auth_status(provider.logout_auth()?))
+    }
+
     /// Early rejection for callers scheduling asynchronous requests. The
     /// operation itself checks again before constructing a provider.
     pub fn check_capability(
@@ -999,13 +1329,23 @@ impl PluginManager {
         plugin_id: &str,
         capability: PluginCapability,
     ) -> CoreResult<()> {
-        self.prepare_operation(plugin_id, capability).map(|_| ())
+        self.authorize_operation(plugin_id, capability, false)
+            .map(|_| ())
     }
 
     fn prepare_operation(
         &self,
         plugin_id: &str,
         capability: PluginCapability,
+    ) -> CoreResult<AuthorizedPlugin> {
+        self.authorize_operation(plugin_id, capability, true)
+    }
+
+    fn authorize_operation(
+        &self,
+        plugin_id: &str,
+        capability: PluginCapability,
+        start_stopped: bool,
     ) -> CoreResult<AuthorizedPlugin> {
         validate_plugin_id(plugin_id)?;
         let dir = self.plugins_dir.join(plugin_id);
@@ -1022,6 +1362,7 @@ impl PluginManager {
                 PluginCapability::Download
                     | PluginCapability::ImportPlaylists
                     | PluginCapability::ImportLikes
+                    | PluginCapability::ImportSubscriptions
             )
         {
             return Err(CoreError::Conflict(
@@ -1048,12 +1389,96 @@ impl PluginManager {
                 capability.as_str()
             )));
         }
+        let internet = self.settings.internet().lease()?;
+        if manifest.service.is_some() {
+            let status = self
+                .services
+                .status(&manifest)
+                .ok_or_else(|| CoreError::Internal("Estado del servicio no disponible".into()))?;
+            match status.state {
+                PluginServiceState::Running => {}
+                PluginServiceState::Starting => {
+                    return Err(CoreError::Conflict(
+                        "El servicio externo se está iniciando. Inténtalo en unos segundos.".into(),
+                    ));
+                }
+                PluginServiceState::NotInstalled => {
+                    return Err(CoreError::Conflict(
+                        "El servicio externo aún no está instalado. Pulsa Conectar en Fuentes."
+                            .into(),
+                    ));
+                }
+                PluginServiceState::Failed => {
+                    return Err(CoreError::Conflict(status.error.unwrap_or_else(|| {
+                        "El servicio externo se detuvo. Pulsa Reintentar en Fuentes.".into()
+                    })));
+                }
+                PluginServiceState::Stopped => {
+                    if start_stopped {
+                        let config: HashMap<String, Value> = state
+                            .as_ref()
+                            .and_then(|s| serde_json::from_str(&s.config_json).ok())
+                            .unwrap_or_default();
+                        self.services.start(&manifest, &config).map_err(|err| {
+                            CoreError::Conflict(format!(
+                                "No se pudo iniciar el servicio externo: {err}"
+                            ))
+                        })?;
+                    }
+                }
+            }
+        }
         Ok(AuthorizedPlugin {
             dir,
             manifest,
             state,
+            internet,
+            token_root: self.plugins_dir.clone(),
         })
     }
+}
+
+fn sanitize_auth_status(mut status: PluginAuthStatus) -> PluginAuthStatus {
+    status.authenticated = status.authenticated || status.state.trim() == "connected";
+    status.state = if status.authenticated {
+        "connected".to_string()
+    } else {
+        match status.state.trim() {
+            "pending" => "pending",
+            "failed" => "failed",
+            _ => "idle",
+        }
+        .to_string()
+    };
+    status.method = status.method.and_then(|method| {
+        let cleaned = method
+            .trim()
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+            .take(24)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        (!cleaned.is_empty()).then_some(cleaned)
+    });
+    status.verification_url = status.verification_url.and_then(|raw| {
+        let url = reqwest::Url::parse(raw.trim()).ok()?;
+        if url.scheme() != "https" || url.host_str().is_none_or(str::is_empty) {
+            return None;
+        }
+        Some(url.into())
+    });
+    status.user_code = status.user_code.and_then(|code| {
+        let cleaned = code.trim().to_string();
+        (!cleaned.is_empty()
+            && cleaned.chars().count() <= 48
+            && !cleaned.chars().any(char::is_control))
+        .then_some(cleaned)
+    });
+    status.error = status.error.and_then(|message| {
+        let cleaned = message.trim();
+        (!cleaned.is_empty()).then(|| cleaned.chars().take(500).collect::<String>())
+    });
+    status
 }
 
 /// The manifest and state inspected for this one operation. No runtime or
@@ -1062,26 +1487,49 @@ struct AuthorizedPlugin {
     dir: PathBuf,
     manifest: PluginManifest,
     state: Option<PluginStateRow>,
+    internet: crate::network::InternetLease,
+    token_root: PathBuf,
 }
 
 impl AuthorizedPlugin {
+    fn configured_base_url(&self) -> Option<String> {
+        if self.manifest.runtime != PluginRuntimeKind::Http {
+            return None;
+        }
+        let config: HashMap<String, Value> = self
+            .state
+            .as_ref()
+            .and_then(|state| serde_json::from_str(&state.config_json).ok())
+            .unwrap_or_default();
+        config
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned)
+    }
+
     fn into_provider(self) -> CoreResult<Box<dyn PluginProvider>> {
         let Self {
             dir,
             manifest,
             state,
+            internet,
+            token_root,
         } = self;
         let config: HashMap<String, Value> = state
             .as_ref()
             .and_then(|s| serde_json::from_str(&s.config_json).ok())
             .unwrap_or_default();
         let provider: Box<dyn PluginProvider> = match manifest.runtime {
-            PluginRuntimeKind::Js => {
-                Box::new(runtime_js::JsPluginProvider::new(dir, manifest, config)?)
-            }
-            PluginRuntimeKind::Http => {
-                Box::new(runtime_http::HttpPluginAdapter::new(manifest, config)?)
-            }
+            PluginRuntimeKind::Js => Box::new(
+                runtime_js::JsPluginProvider::new(dir, manifest, config)?.with_internet(internet),
+            ),
+            PluginRuntimeKind::Http => Box::new(
+                runtime_http::HttpPluginAdapter::new(manifest, config)?
+                    .with_token_root(token_root)
+                    .with_internet(internet),
+            ),
         };
         Ok(provider)
     }
@@ -1160,6 +1608,14 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> CoreResult<()> {
     Ok(())
 }
 
+fn raw_config_json(db: &Database, plugin_id: &str) -> CoreResult<String> {
+    Ok(db
+        .get_plugin_state(plugin_id)
+        .map_err(CoreError::from)?
+        .map(|state| state.config_json)
+        .unwrap_or_else(|| "{}".to_string()))
+}
+
 pub(crate) fn plugin_runtime() -> CoreResult<&'static tokio::runtime::Runtime> {
     let res = PLUGIN_RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
@@ -1174,6 +1630,10 @@ pub(crate) fn plugin_runtime() -> CoreResult<&'static tokio::runtime::Runtime> {
 
 pub(crate) fn plugin_http_client() -> CoreResult<&'static reqwest::Client> {
     plugin_http_client_for(false)
+}
+
+fn plugin_http_timeout(loopback: bool) -> Duration {
+    Duration::from_secs(if loopback { 30 } else { 15 })
 }
 
 fn plugin_http_client_for(loopback: bool) -> CoreResult<&'static reqwest::Client> {
@@ -1192,7 +1652,7 @@ fn plugin_http_client_for(loopback: bool) -> CoreResult<&'static reqwest::Client
         };
         builder
             .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(15))
+            .timeout(plugin_http_timeout(loopback))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|err| format!("Failed creating plugin HTTP client: {err}"))

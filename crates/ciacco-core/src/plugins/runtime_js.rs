@@ -1,5 +1,6 @@
 //! Sandboxed JavaScript plugin provider powered by pure-Rust `boa_engine`.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,12 +18,13 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::contracts::{CoreError, CoreResult};
+use crate::network::{run_optional, InternetLease};
 
 use super::manifest::{is_safe_stream_url, is_url_allowed, PluginManifest};
 use super::{
     plugin_http_client, run_plugin_async, PluginAlbumDetail, PluginArtistDetail, PluginHealth,
     PluginHomeFeed, PluginLyrics, PluginPlaylistDetail, PluginPlaylistsPage, PluginProvider,
-    PluginRelated, PluginSearchResult, PluginTracksPage, ResolvedStream,
+    PluginRelated, PluginSearchResult, PluginSubscriptionsPage, PluginTracksPage, ResolvedStream,
 };
 
 const DEFAULT_LOOP_ITERATION_LIMIT: u64 = 200_000;
@@ -75,6 +77,20 @@ fn session_method_error(error: &JsError) -> CoreError {
 
 static STORAGE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
+// Boa invokes its host callbacks on the same thread as `call_method`.
+// Keep the Rust-only permission outside the VM's GC and restore any outer scope.
+thread_local! {
+    static INTERNET: RefCell<Option<InternetLease>> = const { RefCell::new(None) };
+}
+
+struct InternetScope(Option<InternetLease>);
+
+impl Drop for InternetScope {
+    fn drop(&mut self) {
+        INTERNET.replace(self.0.take());
+    }
+}
+
 fn storage_lock() -> &'static Mutex<()> {
     STORAGE_LOCK.get_or_init(|| Mutex::new(()))
 }
@@ -97,6 +113,7 @@ pub struct JsPluginProvider {
     script: String,
     encoded_config: BTreeMap<String, String>,
     loop_iteration_limit: u64,
+    internet: Option<InternetLease>,
 }
 
 impl JsPluginProvider {
@@ -125,7 +142,13 @@ impl JsPluginProvider {
             script,
             encoded_config,
             loop_iteration_limit: DEFAULT_LOOP_ITERATION_LIMIT,
+            internet: None,
         })
+    }
+
+    pub(super) fn with_internet(mut self, internet: InternetLease) -> Self {
+        self.internet = Some(internet);
+        self
     }
 
     #[cfg(test)]
@@ -147,6 +170,10 @@ impl JsPluginProvider {
         method: &str,
         args: &[Value],
     ) -> CoreResult<T> {
+        if let Some(internet) = &self.internet {
+            internet.check()?;
+        }
+        let _internet_scope = InternetScope(INTERNET.replace(self.internet.clone()));
         let mut ctx = Context::default();
         ctx.runtime_limits_mut()
             .set_loop_iteration_limit(self.loop_iteration_limit);
@@ -252,6 +279,9 @@ impl JsPluginProvider {
             })?
             .unwrap_or(Value::Null);
 
+        if let Some(internet) = &self.internet {
+            internet.check()?;
+        }
         serde_json::from_value(json).map_err(|err| {
             self.non_method_error(|| {
                 CoreError::Internal(format!(
@@ -345,6 +375,10 @@ impl PluginProvider for JsPluginProvider {
 
     fn get_likes(&self, page: u32) -> CoreResult<PluginTracksPage> {
         self.call_method("getLikes", &[Value::from(page)])
+    }
+
+    fn get_subscriptions(&self, page: u32) -> CoreResult<PluginSubscriptionsPage> {
+        self.call_method("getSubscriptions", &[Value::from(page)])
     }
 }
 
@@ -521,7 +555,8 @@ fn execute_sandboxed_fetch(
     let initial_url = url.to_string();
     let body = opts.body;
 
-    run_plugin_async(async move {
+    let internet = INTERNET.with_borrow(Clone::clone);
+    run_plugin_async(run_optional(internet, async move {
         let client = plugin_http_client()?;
         let mut current_url = initial_url;
         let mut current_method = method;
@@ -588,7 +623,7 @@ fn execute_sandboxed_fetch(
         }
 
         Err(CoreError::Internal("Unexpected redirect loop".into()))
-    })
+    }))
     .map_err(|err| JsNativeError::error().with_message(err.to_string()).into())
 }
 

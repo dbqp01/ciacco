@@ -1,22 +1,47 @@
 import QtQuick
 import QtQuick.Window
+import QtQuick.Effects
 import Ciacco.Desktop
 
 Window {
     id: root
+    objectName: "floatingPlayer"
 
     required property var store
 
     width: 380
-    height: 112
+    height: baseHeight + (showLyric ? 34 : 0)
     visible: store.settings.floatingPlayerEnabled === true
     color: "transparent"
     title: qsTr("Ciacco")
-    flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+    // As an owned tool window Windows restacks the main app with it.
+    // Only the explicit expand control may activate the main app.
+    transientParent: null
+    flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
     minimumWidth: 320
     minimumHeight: 104
 
     readonly property var track: store.currentTrack
+    property bool showLyric: false
+    property int baseHeight: 112
+    readonly property bool useGlass: !store.settings.liteMode
+        && GraphicsInfo.api !== GraphicsInfo.Software && GraphicsInfo.api !== GraphicsInfo.Unknown
+    readonly property string lyric: {
+        if (!showLyric || !track || store.lyricsTrackId !== track.id) return "";
+        const lines = store.lyricLines;
+        if (!store.hasSyncedLyrics || !lines?.length) return "";
+        let start = 0, end = lines.length;
+        while (start < end) {
+            const mid = (start + end) >> 1;
+            if (lines[mid].timeMs <= store.positionMs) start = mid + 1;
+            else end = mid;
+        }
+        return start > 0 ? lines[start - 1].text : "";
+    }
+    onShowLyricChanged: if (showLyric && track) store.ensureLyrics(false)
+    onTrackChanged: if (showLyric && track) Qt.callLater(() => {
+        if (root.showLyric && root.track) root.store.ensureLyrics(false);
+    })
 
     function closeFloating() {
         store.setSetting("floatingPlayerEnabled", false);
@@ -29,14 +54,14 @@ Window {
             x = bounds.x;
             y = bounds.y;
             width = Math.max(320, bounds.width);
-            height = Math.max(104, bounds.height);
+            baseHeight = Math.max(104, bounds.height);
         }
     }
 
     Timer {
         id: boundsTimer
         interval: 400
-        onTriggered: shell.saveBounds("floatingPlayer", root.x, root.y, root.width, root.height)
+        onTriggered: shell.saveBounds("floatingPlayer", root.x, root.y, root.width, root.baseHeight)
     }
 
     onXChanged: boundsTimer.restart()
@@ -47,19 +72,37 @@ Window {
     Rectangle {
         anchors.fill: parent
         radius: Theme.radiusLg
-        color: Theme.glassPanel
-        border.width: 1
-        border.color: Theme.glassBorderStrong
+        color: Theme.dark ? "#161e22" : "#eef2f6"
         clip: true
+        layer.enabled: root.useGlass
+        layer.effect: MultiEffect {
+            maskEnabled: true
+            maskSource: miniMask
+            maskThresholdMin: 0.5
+            maskSpreadAtMin: 0.7
+        }
 
+        Image {
+            anchors.centerIn: parent
+            width: 96; height: 48
+            scale: Math.max(root.width / width, root.height / height) * 1.08
+            source: root.useGlass ? cover.source : ""
+            sourceSize: Qt.size(96, 48)
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            opacity: status === Image.Ready ? (Theme.dark ? 0.43 : 0.33) : 0
+            layer.enabled: root.useGlass && status === Image.Ready
+            layer.effect: MultiEffect { blurEnabled: true; blur: 0.9; blurMax: 32 }
+        }
         Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.leftMargin: Theme.radiusLg
-            anchors.rightMargin: Theme.radiusLg
-            height: 1
-            color: Theme.glassHighlight
+            anchors.fill: parent
+            radius: Theme.radiusLg
+            gradient: Gradient {
+                GradientStop { position: 0; color: Theme.dark ? "#37252930" : "#70ffffff" }
+                GradientStop { position: 1; color: Theme.dark ? "#a114191e" : "#b6edf2f6" }
+            }
+            border.width: 1
+            border.color: Theme.dark ? "#5056686d" : "#6292a6af"
         }
 
         Rectangle {
@@ -73,10 +116,7 @@ Window {
             MouseArea {
                 anchors.fill: parent
                 onPressed: root.startSystemMove()
-                onDoubleClicked: {
-                    shell.showWindow();
-                    root.closeFloating();
-                }
+                cursorShape: Qt.OpenHandCursor
             }
 
             Text {
@@ -112,7 +152,9 @@ Window {
             height: 72
             radius: Theme.radiusSm
             title: root.track ? root.track.title : ""
-            source: root.track && root.track.artworkId ? root.store.fileUrl(root.track.artworkId) : ""
+            source: root.track && typeof root.store.coverUrlForTrack === "function"
+                ? root.store.coverUrlForTrack(root.track)
+                : (root.track?.artworkId ? root.store.fileUrl(root.track.artworkId) : "")
         }
 
         Column {
@@ -152,6 +194,7 @@ Window {
 
             Text {
                 width: parent.width
+                visible: !root.showLyric
                 text: root.store.formatTime(root.store.positionMs)
                       + qsTr(" / ") + root.store.formatTime(root.store.durationMs)
                 color: Theme.faint
@@ -216,6 +259,15 @@ Window {
             }
 
             IconButton {
+                icon: "lyrics"
+                tooltip: root.showLyric ? qsTr("Ocultar letra flotante") : qsTr("Mostrar letra flotante")
+                buttonSize: 26
+                iconSize: 13
+                anchors.verticalCenter: parent.verticalCenter
+                onClicked: root.showLyric = !root.showLyric
+            }
+
+            IconButton {
                 icon: "expand"
                 tooltip: qsTr("Abrir la app")
                 buttonSize: 26
@@ -226,5 +278,29 @@ Window {
                 }
             }
         }
+        Text {
+            visible: root.showLyric
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: 12
+            color: Theme.text
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            font.family: Theme.font
+            font.pixelSize: 14
+            font.weight: 600
+            text: root.lyric || (root.store.lyricsLoading ? qsTr("Buscando letra…")
+                                                         : qsTr("Sin verso sincronizado"))
+        }
+    }
+
+    Rectangle {
+        id: miniMask
+        width: root.width
+        height: root.height
+        radius: Theme.radiusLg
+        visible: false
+        layer.enabled: root.useGlass
     }
 }

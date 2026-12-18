@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs as Dialogs
 import Ciacco.Desktop
 
 // Native counterpart of 4.6.2 LyricsStudio.svelte + lyrics-timing.ts.
@@ -13,6 +14,7 @@ FocusScope {
     // The scrim stays fitted to the window. Only the editor unfolds from
     // the lyrics side, leaving draft, playhead and keyboard focus intact.
     readonly property real arrival: studioTravel.progress
+    function replayFirstEntry() { studioTravel.replay(); }
     StageMotion {
         id: studioTravel
         objectName: "studioTravel"
@@ -22,8 +24,13 @@ FocusScope {
     }
 
     readonly property var track: store.currentTrack
-    readonly property string trackKey: track && track.id > 0 ? track.id + ":" + (track.path || "") : ""
-    readonly property bool loaded: !!trackKey && track.id === store.lyricsTrackId
+    readonly property bool remoteTrack: !!track && track.id === 0
+        && String(track.path || "").startsWith("plugin://")
+    readonly property string trackKey: !track || (!remoteTrack && track.id <= 0) ? ""
+        : (remoteTrack ? "p:" + String(track.path || "") : "i:" + track.id)
+    readonly property bool loaded: !!trackKey && (remoteTrack
+        ? store.lyricsTrackId === 0 && store.pluginLyricPath === track.path && !!store.lyricsData?.text
+        : track.id === store.lyricsTrackId)
     readonly property bool busy: store.lyricsLoading || store.lyricsAligning
     readonly property bool editable: loaded && trackKey === draftKey && !busy && !stale
     readonly property var line: draft[selectedLine] || null
@@ -39,7 +46,43 @@ FocusScope {
     readonly property color selection: Theme.accent === Theme.defaultAccent && Theme.dark
                                        ? Qt.rgba(72 / 255, 131 / 255, 224 / 255, 0.11) : Theme.accentSoft
 
+    readonly property bool needsModel: store.localAlignSupported === true && !store.localAlignReady
+    readonly property bool downloading: store.localAlignPreparing === true || store.localAlignBusy === true
+    property bool advanced: false
+    property bool estimatedDraft: false
+    property bool editingEnd: false
+    readonly property real boundTime: editingEnd ? (marker?.endMs ?? marker?.timeMs ?? 0) : selectedTime
+    property int previewEnd: -1
+    property bool previewEntered: false
     property var draft: []
+    Timer {
+        id: previewLimit
+        repeat: false
+        onTriggered: root.stopPreview()
+    }
+
+    function previewLine(wordOnly = false) {
+        if (previewEnd >= 0) { stopPreview(); return; }
+        if (!line || !editable) return;
+        const start = wordOnly ? marker.timeMs : startOf(line);
+        const next = wordOnly ? marker.endMs : startOf(draft[selectedLine + 1]);
+        const end = next > start ? next : Math.max(start + 2500, lastMarker(line) + 800);
+        previewEnd = Math.min(store.durationMs || end, end, start + 12000);
+        if (previewEnd <= start) { previewEnd = -1; return; }
+        previewEntered = false;
+        // Pause even if a device stalls or a seek lands directly at EOF.
+        // When the media clock advances it stops the fragment at its real end.
+        previewLimit.interval = previewEnd - start + 700;
+        previewLimit.restart();
+        store.seekTo(start);
+        if (!store.playing) store.togglePlay();
+    }
+    function stopPreview() {
+        if (previewEnd < 0) return;
+        previewEnd = -1;
+        previewLimit.stop();
+        if (trackKey === draftKey && store.playing) store.pause();
+    }
     property string draftKey: ""
     property string initialJson: "[]"
     property var pending: ({})
@@ -52,12 +95,12 @@ FocusScope {
     property int windowStart: 0
     property int windowEnd: 4000
 
-    function snapshot() {
-        return store.lyricLines.map(row => {
+    function draftFromRows(rows) {
+        return rows.map(row => {
             // Display-only estimates are not edits. Never turn them into
             // permanent word timings when saving a different line.
             const words = (row.words || []).filter(word => !word.synthetic).map(word => ({
-                timeMs: word.timeMs, endMs: word.endMs ?? null, text: word.text.trim(), before: ""
+                timeMs: word.timeMs, endMs: word.endInferred ? null : (word.endMs ?? null), text: word.text.trim(), before: ""
             }));
             let rest = row.text.trim();
             for (const word of words) {
@@ -72,6 +115,23 @@ FocusScope {
             }
             return { timeMs: row.timeMs, text: row.text, words: rest.trim() ? [] : words };
         });
+    }
+
+    function snapshot() { return draftFromRows(store.lyricLines); }
+
+    function applyComparedDraft() {
+        const staged = store.stagedLyricVersion;
+        if (!loaded || !staged || staged.trackId !== track.id
+            || (staged.path && staged.path !== String(track.path || ""))) return;
+        store.stagedLyricVersion = null;
+        if (dirty) {
+            store.showToast(qsTr("Ya tienes un borrador. Guárdalo o descártalo antes de cargar otra versión."));
+            return;
+        }
+        estimatedDraft = staged.estimated === true;
+        draft = draftFromRows(Array.from(staged.lines));
+        dirty = JSON.stringify(draft) !== initialJson;
+        selectLine(lineAt(store.positionMs));
     }
 
     function joinSegments(tokens, render) {
@@ -94,10 +154,12 @@ FocusScope {
         const json = JSON.stringify(source);
         if (nextKey === draftKey && dirty) {
             stale = initialJson !== json;
+            applyComparedDraft();
             return;
         }
         if (nextKey !== draftKey) {
             rememberDraft();
+            estimatedDraft = false;
             confirmDiscard.close();
             options.close();
             dragging = false;
@@ -110,6 +172,7 @@ FocusScope {
         stale = dirty && initialJson !== json;
         selectLine(saved ? saved.row : lineAt(store.positionMs));
         if (saved) selectedWord = saved.word;
+        applyComparedDraft();
     }
 
     function lineAt(position) {
@@ -120,15 +183,16 @@ FocusScope {
 
     function selectLine(index) {
         selectedLine = index;
+        editingEnd = false;
         selectedWord = words.length ? 0 : -1;
         refreshWindow();
-        if (draft.length) lineList.positionViewAtIndex(index, ListView.Contain);
+        if (draft.length) lineList.positionViewAtIndex(index, ListView.Center);
     }
 
     function refreshWindow() {
         const first = startOf(line) || 0;
         const next = startOf(draft[selectedLine + 1]);
-        const end = next > first ? next : lastMarker(line) + 2500;
+        const end = next > first ? next : Math.max(lastMarker(line), line?.words?.[line.words.length - 1]?.endMs ?? 0) + 2500;
         const start = Math.max(0, first - 500);
         windowStart = Math.round(start / 100) * 100;
         windowEnd = Math.round(Math.min(start + 10000, Math.max(start + 2000, end + 250)) / 100) * 100;
@@ -192,24 +256,48 @@ FocusScope {
         const after = selectedWord >= 0 && selectedWord + 1 < words.length
                       ? words[selectedWord + 1].timeMs : startOf(draft[selectedLine + 1]);
         const lower = before + 30;
-        const upper = after === null ? Infinity : Math.max(lower, after - 30);
+        const trackEnd = store.durationMs > 0 ? store.durationMs : Infinity;
+        const wordEnd = selectedWord >= 0 && marker.endMs != null ? marker.endMs - 1 : Infinity;
+        const upper = Math.min(wordEnd, trackEnd, after == null ? trackEnd : after - 30);
+        if (upper < lower) return;
         const oldStart = marker.timeMs;
         marker.timeMs = Math.min(upper, Math.max(lower, Math.round(ms)));
         if (selectedWord > 0) {
             const prev = words[selectedWord - 1];
-            if (prev.endMs === oldStart || prev.endMs > marker.timeMs) prev.endMs = marker.timeMs;
+            if (prev.endMs != null && prev.endMs > marker.timeMs) prev.endMs = marker.timeMs;
         }
         if (selectedWord >= 0 && marker.endMs !== null && marker.endMs <= marker.timeMs) marker.endMs = null;
         if (selectedWord === 0) line.timeMs = Math.max(0, line.timeMs + marker.timeMs - oldStart);
         changed();
     }
 
+    function endLimit(index) {
+        const next = words[index + 1]?.timeMs ?? startOf(draft[selectedLine + 1]);
+        const cap = store.durationMs > 0 ? store.durationMs : Infinity;
+        return Math.min(next ?? cap, cap);
+    }
+
+    function moveEnd(ms) {
+        if (!editable || selectedWord < 0 || !marker || !Number.isFinite(ms)) return;
+        const lo = marker.timeMs + 1;
+        const hi = endLimit(selectedWord);
+        if (lo > hi) return;
+        marker.endMs = Math.max(lo, Math.min(hi, Math.round(ms)));
+        changed();
+    }
+
     function nudge(ms) {
-        moveMarker(selectedTime + ms);
+        if (editingEnd) moveEnd(boundTime + ms);
+        else moveMarker(selectedTime + ms);
         refreshWindow();
     }
 
     function markNow() {
+        if (editingEnd) {
+            moveEnd(store.positionMs);
+            refreshWindow();
+            return;
+        }
         moveMarker(store.positionMs);
         refreshWindow();
         if (selectedWord >= 0 && selectedWord + 1 < words.length) ++selectedWord;
@@ -285,13 +373,26 @@ FocusScope {
             store.showToast(qsTr("No hay líneas para guardar."));
             return;
         }
-        if (!store.saveLyrics(lrc, saveSidecar)) return;
+        if (!store.saveLyrics(lrc, saveSidecar && !remoteTrack)) return;
         dirty = false;
         delete pending[draftKey];
         store.studioOpen = false;
         // onLyricsSaved evicts the cache; a forced lookup would instead hit
         // LRCLIB and could replace the manual edit we just saved.
         store.ensureLyrics(false);
+    }
+
+    Dialogs.FileDialog {
+        id: exportCopy
+        title: qsTr("Exportar copia de la letra")
+        fileMode: Dialogs.FileDialog.SaveFile
+        defaultSuffix: "lrc"
+        nameFilters: [qsTr("Letra sincronizada (*.lrc)")]
+        property string expectedTrack: ""
+        onAccepted: {
+            if (root.editable && expectedTrack === root.trackKey)
+                if (!root.remoteTrack) root.store.exportLyricsCopy(selectedFile, root.buildLrc());
+        }
     }
 
     function requestClose() {
@@ -315,6 +416,7 @@ FocusScope {
             if (root.store.studioOpen) {
                 Qt.callLater(root.showStudio);
             } else {
+                root.stopPreview();
                 root.rememberDraft();
                 options.close();
                 confirmDiscard.close();
@@ -322,17 +424,28 @@ FocusScope {
                 root.focus = false;
             }
         }
+        function onStagedLyricVersionChanged() { if (root.store.studioOpen) Qt.callLater(root.loadDraft); }
         function onLyricsTrackIdChanged() { Qt.callLater(root.loadDraft); }
         function onLyricsRevisionChanged() { Qt.callLater(root.loadDraft); }
         function onPositionMsChanged() {
-            if (!root.store.studioOpen || !root.editable || root.dirty || root.dragging) return;
+            if (!root.store.studioOpen || !root.editable || root.dragging) return;
             const position = root.store.positionMs;
-            if (position < root.windowStart || position > root.windowEnd) return;
+            if (root.previewEnd >= 0) {
+                if (position < root.previewEnd && position >= (root.startOf(root.line) || 0) - 500)
+                    root.previewEntered = true;
+                if (root.previewEntered && position >= root.previewEnd) root.stopPreview();
+                return;
+            }
+            if (!root.store.playing || root.dirty) return;
             const row = root.lineAt(position);
             if (row !== root.selectedLine) root.selectLine(row);
         }
     }
-    onTrackKeyChanged: if (store.studioOpen) Qt.callLater(loadDraft)
+    onTrackKeyChanged: {
+        previewLimit.stop();
+        previewEnd = -1;
+        if (store.studioOpen) Qt.callLater(loadDraft);
+    }
     Keys.onShortcutOverride: function(event) {
         if (store.studioOpen && event.key === Qt.Key_Escape) event.accepted = true;
     }
@@ -502,7 +615,7 @@ FocusScope {
                 }
                 Tool {
                     objectName: "studioSave"
-                    text: root.saveSidecar ? qsTr("Guardar .lrc") : qsTr("Guardar")
+                    text: qsTr("Aplicar cambios")
                     primary: true
                     enabled: root.dirty && root.editable
                     onClicked: root.save()
@@ -618,6 +731,7 @@ FocusScope {
             boundsBehavior: Flickable.StopAtBounds
             clip: true
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            WheelFlow { view: editor }
             Column {
                 id: stack
                 y: 18
@@ -645,21 +759,99 @@ FocusScope {
                 }
                 Tool {
                     objectName: "studioAlign"
-                    visible: !root.store.lyricsData.hasWordTiming || root.store.lyricsAligning
-                    enabled: root.editable && !root.dirty
-                    text: root.store.lyricsAligning ? qsTr("Alineando…") : qsTr("Alinear a la palabra")
-                    tip: qsTr("La primera vez puede descargarse el modelo local.")
+                    visible: root.needsModel || !root.store.lyricsData.hasWordTiming || root.store.lyricsAligning
+                    enabled: root.needsModel || (root.editable && !root.dirty)
+                    text: root.downloading ? qsTr("Cancelar descarga")
+                        : root.needsModel ? (root.store.internetEnabled === false ? qsTr("Abrir ajustes de Internet")
+                            : qsTr("Descargar motor (%1)").arg(root.store.localAlignDownloadSize || ""))
+                        : root.store.lyricsAligning ? qsTr("Alineando…") : qsTr("Alinear a la palabra")
                     symbol: "sparkle"
                     subtle: true
-                    onClicked: root.store.requestAlignment()
+                    onClicked: {
+                        if (root.downloading) root.store.cancelLocalAlignDownload();
+                        else if (!root.needsModel) root.store.alignForStudio(true, false);
+                        else if (root.store.internetEnabled === false) root.store.openInternetSettings();
+                        else root.store.prepareLocalAlignModel();
+                    }
+                }
+                Caption {
+                    visible: root.needsModel
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    text: root.store.localAlignActionError || (root.downloading
+                        ? (root.store.localAlignState === "extracting" ? qsTr("Instalando el motor…")
+                        : root.store.localAlignStatus?.totalBytes > 0 ? qsTr("Descargando: %1 %").arg(Math.floor(root.store.localAlignProgress * 100))
+                        : qsTr("Preparando descarga…"))
+                        : qsTr("Opcional. Se guarda en los datos de Ciacco. Puedes editar sin instalarlo."))
                 }
 
+                Caption {
+                    width: parent.width
+                    visible: !!root.line
+                    color: root.secondary
+                    wrapMode: Text.Wrap
+                    text: root.estimatedDraft
+                          ? qsTr("Propuesta del motor: los tiempos son estimados. Revísalos antes de aplicar.")
+                          : qsTr("Elige una palabra. Mueve su inicio o su fin; los huecos son silencios sin marcar.")
+                }
+                Caption {
+                    width: parent.width
+                    visible: !!root.line
+                    color: Theme.text
+                    font.pixelSize: 17
+                    font.weight: 700
+                    text: root.line ? root.line.text : ""
+                    Accessible.name: text
+                }
+                Flow {
+                    id: guidedActions
+                    width: parent.width
+                    spacing: 6
+                    visible: !!root.line
+                    Tool {
+                        objectName: "studioPreviewLine"
+                        enabled: root.editable
+                        text: root.previewEnd >= 0 ? qsTr("Detener fragmento") : qsTr("Escuchar línea")
+                        onClicked: root.previewLine()
+                    }
+                    Tool {
+                        objectName: "studioPreviewWord"
+                        visible: root.selectedWord >= 0
+                        enabled: root.editable && (root.marker?.endMs ?? 0) > root.selectedTime
+                        text: qsTr("Escuchar palabra")
+                        onClicked: root.previewLine(true)
+                    }
+                    Tool {
+                        objectName: "studioGuidedExport"
+                        enabled: root.editable && root.draft.length > 0
+                        text: qsTr("Exportar copia")
+                        onClicked: {
+                            exportCopy.expectedTrack = root.trackKey;
+                            exportCopy.open();
+                        }
+                    }
+                    Tool {
+                        objectName: "studioAdvanced"
+                        text: root.advanced ? qsTr("Ocultar precisión") : qsTr("Ajustes de precisión")
+                        onClicked: {
+                            root.advanced = !root.advanced;
+                            if (root.advanced) Qt.callLater(() => {
+                                if (!root.advanced) return;
+                                guidedActions.forceLayout();
+                                stack.forceLayout();
+                                const lower = precision.mapToItem(editor.contentItem, 0, precision.height).y;
+                                editor.contentY = Math.min(Math.max(0, editor.contentHeight - editor.height),
+                                    Math.max(editor.contentY, lower + 8 - editor.height));
+                            });
+                        }
+                    }
+                }
                 Item {
                     id: workbench
                     visible: !!root.line
                     enabled: root.editable
                     width: parent.width
-                    height: 398
+                    height: root.advanced ? 436 : 356
                     Row {
                         height: 38
                         spacing: 6
@@ -754,6 +946,13 @@ FocusScope {
                             onClicked: function(mouse) { root.store.seekTo(ruler.msAt(mouse.x)); }
                         }
                         Rectangle {
+                            x: Math.max(0, (root.startOf(root.line) - root.windowStart) * ruler.width / root.spanMs)
+                            width: Math.max(0, ((root.startOf(root.draft[root.selectedLine + 1]) ?? root.windowEnd)
+                                - root.windowStart) * ruler.width / root.spanMs - x)
+                            height: ruler.height
+                            color: root.selection
+                        }
+                        Rectangle {
                             x: Math.round((root.store.positionMs - root.windowStart) * parent.width / root.spanMs)
                             width: 2
                             height: parent.height
@@ -768,6 +967,65 @@ FocusScope {
                             }
                         }
 
+                        Repeater {
+                            model: root.words.length
+                            delegate: Rectangle {
+                                id: range
+                                required property int index
+                                readonly property var word: root.words[index]
+                                readonly property bool hasEnd: word?.endMs != null
+                                readonly property real visualEnd: hasEnd ? word.endMs
+                                    : (root.words[index + 1]?.timeMs ?? Math.min(root.windowEnd, word.timeMs + 1200))
+                                x: (word.timeMs - root.windowStart) * ruler.width / root.spanMs
+                                width: Math.max(4, (visualEnd - word.timeMs) * ruler.width / root.spanMs - 2)
+                                y: 29; height: 34; radius: 5
+                                color: hasEnd ? root.selection : "transparent"
+                                border.color: root.selectedWord === index ? root.accent : Theme.borderStrong
+                                Text {
+                                    anchors.fill: parent; anchors.margins: 3
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    color: Theme.text; elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                    text: range.word?.text || ""
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: {
+                                        root.selectedWord = range.index;
+                                        root.editingEnd = false;
+                                    }
+                                }
+                            }
+                        }
+                        MouseArea {
+                            id: finishGrip
+                            objectName: "studioEndGrip"
+                            visible: root.selectedWord >= 0 && root.marker?.endMs != null
+                            x: ((root.marker?.endMs ?? 0) - root.windowStart) * ruler.width / root.spanMs - width / 2
+                            y: 53; width: 17; height: 40; z: 3
+                            preventStealing: true
+                            cursorShape: Qt.SizeHorCursor
+                            activeFocusOnTab: true
+                            Accessible.role: Accessible.Slider
+                            Accessible.name: qsTr("Fin de %1").arg(root.marker?.text ?? "")
+                            Accessible.description: root.clock(root.marker?.endMs ?? 0)
+                            onPressed: {
+                                root.editingEnd = true;
+                                root.dragging = true;
+                                forceActiveFocus(Qt.MouseFocusReason);
+                            }
+                            onPositionChanged: mouse => { if (pressed) root.moveEnd(ruler.msAt(x + mouse.x)); }
+                            onCanceled: root.endDrag()
+                            onReleased: root.endDrag()
+                            onActiveFocusChanged: if (activeFocus) root.editingEnd = true
+                            Keys.onLeftPressed: root.nudge(-10)
+                            Keys.onRightPressed: root.nudge(10)
+                            Rectangle {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                width: 3; height: parent.height - 4; color: root.accent
+                            }
+                        }
                         Repeater {
                             model: root.line ? Math.max(1, root.words.length) : 0
                             delegate: MouseArea {
@@ -793,6 +1051,7 @@ FocusScope {
                                 onPressed: {
                                     root.dragging = true;
                                     root.selectedWord = wordIndex;
+                                    root.editingEnd = false;
                                     forceActiveFocus(Qt.MouseFocusReason);
                                 }
                                 onPositionChanged: function(mouse) {
@@ -800,7 +1059,7 @@ FocusScope {
                                 }
                                 onCanceled: root.endDrag()
                                 onReleased: root.endDrag()
-                                onActiveFocusChanged: if (activeFocus) root.selectedWord = wordIndex
+                                onActiveFocusChanged: if (activeFocus) { root.selectedWord = wordIndex; root.editingEnd = false; }
                                 Keys.onLeftPressed: root.nudge(-10)
                                 Keys.onRightPressed: root.nudge(10)
                                 Rectangle {
@@ -832,7 +1091,7 @@ FocusScope {
                         Caption {
                             id: readout
                             objectName: "studioTime"
-                            text: root.clock(root.selectedTime)
+                            text: root.editingEnd && root.marker?.endMs == null ? qsTr("Sin fin") : root.clock(root.boundTime)
                             color: Theme.text
                             font.pixelSize: 26
                             font.weight: 600
@@ -841,12 +1100,14 @@ FocusScope {
                         Caption {
                             anchors.baseline: readout.baseline
                             text: root.selectedWord < 0 ? qsTr("Inicio de la línea")
-                                  : qsTr("Palabra %1 de %2").arg(root.selectedWord + 1).arg(root.words.length)
+                                  : (root.editingEnd ? qsTr("Fin · %1") : qsTr("Inicio · %1")).arg(root.marker?.text || "")
                         }
                     }
 
                     Row {
-                        y: 244
+                        id: precision
+                        y: 282
+                        visible: root.advanced
                         spacing: 6
                         Repeater {
                             model: [-100, -10, 10, 100]
@@ -865,23 +1126,32 @@ FocusScope {
                         }
                     }
                     Tool {
+                        objectName: "studioSetEnd"
+                        visible: root.selectedWord >= 0
+                        x: Math.min(parent.width - width, markNowAction.width + 8)
+                        y: 244
+                        text: root.editingEnd ? qsTr("Editar inicio") : qsTr("Editar fin")
+                        onClicked: root.editingEnd = !root.editingEnd
+                    }
+                    Tool {
+                        id: markNowAction
                         objectName: "studioMarkNow"
-                        anchors.right: parent.right
+                        x: 0
                         y: 244
                         primary: true
-                        text: qsTr("Marcar ahora")
+                        text: root.editingEnd ? qsTr("Marcar fin aquí") : qsTr("Marcar aquí")
                         onClicked: root.markNow()
                     }
 
                     Caption {
                         id: fieldLabel
-                        y: 291
+                        y: root.advanced ? 329 : 291
                         text: root.selectedWord < 0 ? qsTr("Texto de la línea") : qsTr("Texto de la palabra")
                     }
                     TextField {
                         id: textField
                         objectName: "studioText"
-                        y: 314
+                        y: root.advanced ? 352 : 314
                         width: parent.width
                         height: 38
                         leftPadding: 12
@@ -905,7 +1175,8 @@ FocusScope {
                     Tool {
                         id: wordAction
                         objectName: "studioWordAction"
-                        y: 368
+                        y: 406
+                        visible: root.advanced
                         height: 30
                         subtle: true
                         text: root.selectedWord < 0 ? qsTr("Dividir en palabras") : qsTr("Quitar palabra")
@@ -916,11 +1187,14 @@ FocusScope {
                         }
                     }
                     Caption {
+                        visible: root.advanced
                         anchors.left: wordAction.right
                         anchors.leftMargin: 10
                         anchors.verticalCenter: wordAction.verticalCenter
                         anchors.right: parent.right
-                        text: root.saveSidecar
+                        text: root.remoteTrack
+                              ? qsTr("Los cambios se guardan en la letra de esta pista remota.")
+                              : root.saveSidecar
                               ? qsTr("Se conservan los tiempos originales. Si se reemplaza tu .lrc, se guarda una copia .bak.")
                               : qsTr("Se conservan los tiempos originales de las palabras que no edites.")
                         font.pixelSize: 11
@@ -947,6 +1221,7 @@ FocusScope {
         contentItem: Column {
             spacing: 10
             Row {
+                visible: !root.remoteTrack
                 spacing: 10
                 ToggleSwitch {
                     objectName: "studioSidecar"
@@ -997,6 +1272,18 @@ FocusScope {
                 enabled: !!root.line && root.editable
                 Tool { text: qsTr("−0,1 s"); onClicked: root.shiftFollowing(-100) }
                 Tool { text: qsTr("+0,1 s"); onClicked: root.shiftFollowing(100) }
+            }
+            Tool {
+                width: parent.width
+                subtle: true
+                objectName: "studioExportCopy"
+                text: qsTr("Exportar copia .lrc")
+                enabled: !root.remoteTrack && root.editable && root.draft.length > 0
+                onClicked: {
+                    options.close();
+                    exportCopy.expectedTrack = root.trackKey;
+                    exportCopy.open();
+                }
             }
             Tool {
                 width: parent.width

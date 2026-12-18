@@ -30,6 +30,14 @@ QtObject {
     readonly property color accentText: readableInk(accent)
     readonly property color focusRing: dark ? "#f5f5f7" : "#20222b"
 
+    // Round up to cache-friendly physical pixels: never request less detail
+    // than the item may display. Do not reload a photo on each px of resize.
+    function rasterPixels(logical, dpr, overscan) {
+        const target = Math.max(1, Math.ceil(logical * Math.max(1, dpr || 1) * overscan));
+        const bucket = target <= 128 ? 16 : target <= 256 ? 32 : target <= 512 ? 64 : 128;
+        return Math.ceil(target / bucket) * bucket;
+    }
+
     function linearChannel(value) {
         return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
     }

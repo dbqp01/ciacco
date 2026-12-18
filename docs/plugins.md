@@ -58,7 +58,8 @@ Campos relevantes del manifiesto:
     en la biblioteca ni habilita Studio para una pista remota.
   - `stream`: resolver una pista para escuchar.
   - `download`: descargar una copia local (usa `resolveStream`, no concede streaming).
-  - `import_playlists`, `import_likes`: importar listas o favoritos.
+  - `import_playlists`, `import_likes`, `import_subscriptions`: importar listas,
+    favoritos o artistas seguidos y sus novedades.
   - `auth`: permite descubrir una credencial de sidecar local vinculada al origen;
     no concede las operaciones anteriores.
 - `allowedDomains` + `allowLocalhost`: allowlist de red; se comprueba en cada
@@ -66,6 +67,10 @@ Campos relevantes del manifiesto:
 - `sessionOnly` (opcional, por defecto falso): fuente que nunca descarga, importa,
   guarda filas en SQLite ni URLs; el audio vive en memoria. El JS ve
   `ciacco.sessionOnly === true` y debe comprobarlo.
+- `lossless` (opcional, por defecto falso): declara que el proveedor puede entregar
+  audio sin pérdida. Al reproducir o precargar una pista de esa fuente, Ciacco pide
+  `quality: "lossless"` a `resolveStream`; la calidad real sigue viajando en `mime`
+  y `bitrate`, y un ítem con `lossless: false` no se presenta como lossless.
 - `defaultEnabled` (opcional, por defecto `true`): con `false` el plugin se instala
   desactivado hasta que el usuario lo active. Guardar su configuración no lo activa y
   el host rechaza sus operaciones mientras siga apagado. Las fuentes `sessionOnly`
@@ -83,8 +88,8 @@ Operaciones del proveedor (todas opcionales según permisos):
 |---|---|
 | `getHome()` | `GET /v1/home` → `{ shelves: [{ id, title, subtitle?, items: [...] }] }` (requiere `home`; los ítems reutilizan el contrato de búsqueda) |
 | `getHealth()` | `GET /v1/health` → `{ status: "ok" \| "degraded" }` (requiere `health`) |
-| `search(query, kind, page)` | `GET /v1/search?q=&kind=&page=`; `kind` = `track`, `album`, `artist` o `playlist` |
-| `resolveStream(remoteId, quality)` | `POST /v1/streams/resolve` → `{ url, headers?, mime?, bitrate?, expiresAt? }` |
+| `search(query, kind, page)` | `GET /v1/search?q=&kind=&page=`; `kind` = `track`, `album`, `artist` o `playlist`; los sidecars HTTP con `home` reciben además `all` para devolver los cuatro tipos en una sola consulta, con reintento del host a `track` si `all` falla |
+| `resolveStream(remoteId, quality)` | `POST /v1/streams/resolve` con `{ remoteId, quality }` → `{ url, headers?, mime?, bitrate?, expiresAt? }`; `quality` es `"lossless"` si el manifiesto lo declara |
 | `getAlbum(remoteId)` | `GET /v1/albums/{id}` |
 | `getPlaylist(remoteId)` | `GET /v1/playlists/{id}` |
 | `getArtist(remoteId)` | `GET /v1/artists/{id}` → `{ artist, description?, tracks, albums, playlists, similarArtists?, radioId? }` |
@@ -93,23 +98,41 @@ Operaciones del proveedor (todas opcionales según permisos):
 | `getLyrics(remoteId)` | `GET /v1/lyrics/{id}` → `{ remoteId?, body?, lrc?, footer? }` (requiere `lyrics`) |
 | `listUserPlaylists(page)` | `GET /v1/user/playlists?page=` |
 | `getLikes(page)` | `GET /v1/user/likes?page=` |
+| `getSubscriptions(page)` | `GET /v1/user/subscriptions?page=` → `{ artists, tracks, nextPage? }` |
 
 Un ítem de búsqueda `kind: "artist"` es `{ remoteId, name, artworkUrl?, subscriberCount? }`.
 Si el proveedor no puede leer todas las páginas de una playlist, devuelve las pistas
 que sí obtuvo con `incomplete: true` y el detalle de la lista lo indica.
-En Buscar, los archivos locales aparecen al escribir. En «Todo», Enter o
-«Buscar en fuentes» consultan también los catálogos activos; los filtros locales
-`artist:`, `album:`, `genre:` y los comandos no salen de Ciacco. Cada resultado
-en línea conserva su proveedor y no añade archivos a la biblioteca. Se puede
-filtrar por origen y tipo, y la paginación `nextPage` sólo se usa a petición.
+En Buscar, los archivos locales aparecen al escribir, ordenados por coincidencia
+exacta, prefijo, palabra y contenido, sin distinguir diacríticos. Tras 260 ms de
+pausa, «Todo» consulta automáticamente los catálogos activos sin pulsar Enter y
+funciona también con la biblioteca vacía. Las coincidencias locales se muestran
+primero y los resultados en línea debajo, unificados en canciones, álbumes,
+artistas y listas. Una pista remota que coincide con una local se marca «En tu
+biblioteca» y al reproducirla usa el archivo local. Los chips de origen filtran
+la vista sin repetir la consulta; los filtros locales `artist:`, `album:`,
+`genre:` y los comandos no salen de Ciacco. Cada resultado en línea conserva su
+proveedor y no añade archivos a la biblioteca. Las respuestas de consultas
+anteriores se descartan, las consultas idénticas en curso se deduplican y las
+completas se cachean 5 minutos (48 entradas); la paginación `nextPage` sólo se
+usa a petición.
 Los detalles de colecciones, la radio de un artista y el contenido relacionado
 usan `search`. Volver desde un detalle abierto en Inicio recupera su estante.
 Explorar un catálogo con Inicio no envía consultas vacías; las fuentes que sólo
 ofrecen búsqueda, como Radio, conservan ese listado al abrirlas explícitamente.
 
+La importación conserva las pistas disponibles y avisa si no obtuvo todas.
+El host importa todas las páginas de «Me gusta» en escritorio y Android; la CLI
+y la API de agentes mantienen paginación explícita.
+
 Las pistas remotas usan URI `plugin://<plugin_id>/<remote_id>`. El audio resuelto
 entra por `HttpRangeSource` y el mismo motor Symphonia/DSP que un archivo local;
-no hay un segundo pipeline de audio. «Reproducir pista» sustituye la cola por
+no hay un segundo pipeline de audio. Los sidecars HTTP directos en loopback usan
+un cliente sin proxy con timeout de 30 s (15 s para destinos remotos), suficiente
+para resolver el proxy de audio sin cortar la reproducción. Tras confirmar una
+pista, el reproductor calienta en segundo plano la siguiente pista remota de la
+cola pidiendo su primer bloque Range de 64 KiB, aunque el gapless esté
+desactivado; la precarga no cambia la pista actual ni la cola. «Reproducir pista» sustituye la cola por
 esa pista; «Reproducir lista» prepara primero la pista elegida y recién entonces
 sustituye la cola. La selección fallida no interrumpe lo que ya sonaba ni carga
 un archivo local en la biblioteca. Si una fila remota falla al avanzar, las
@@ -117,7 +140,23 @@ filas no se reordenan ni se eliminan: se puede reintentar, elegir otra o
 continuar con la siguiente fila inmediata si es local. Siguiente prepara una
 fila remota de forma asíncrona; volver a pulsar Siguiente, parar o cambiar de
 pista descarta la transición pendiente. El seek sólo funciona
-cuando el medio y el servidor autorizan acceso por rangos.
+cuando el medio y el servidor autorizan acceso por rangos. El `bitrate` y `mime` reales de la fuente
+resuelta viajan en `PlayerSnapshot.streamBitrate`/`streamMime`; Now Playing muestra
+ese formato y el nombre de la fuente junto a la pista remota. La búsqueda del
+escritorio permite alternar `Pistas`, `Álbumes`, `Artistas` y `Playlists`; álbum,
+playlist, artista, radio y relacionados abren vistas de detalle con navegación hacia
+atrás. El artista muestra descripción, pistas, álbumes, playlists, artistas similares
+y radio. En Now Playing, las pistas remotas muestran la letra de la fuente (texto sin
+sincronizar, sin acciones de alineación local) y ofrecen Radio de esta pista,
+Contenido relacionado y Buscar artista en la fuente.
+
+No existe una operación de escritura remota de «Me gusta», suscripciones ni playlists:
+la importación solo lee datos y crea listas locales o marca coincidencias. Marcar
+favoritos en Ciacco nunca escribe en el proveedor. Las suscripciones se guardan como
+una playlist local `Suscripciones` con las pistas de novedades deduplicadas; los
+artistas seguidos se exponen para explorar en Inicio y se cuentan en el reporte. La
+radio del proveedor se identifica como radio generada por la fuente y nunca como
+biblioteca local; las letras externas no entran a la caché de alineación local.
 
 - `description`, `author`, `license`, `homepage` (opcionales): metadatos que la UI de
   Fuentes muestra en cada tarjeta (licencia, autor, enlaces legales).
@@ -161,7 +200,8 @@ cuando el medio y el servidor autorizan acceso por rangos.
   - **Fuentes** (`desktop/qml/views/SourcesView.qml`, ruta lateral `sources`): hub
     único para Internet Radio y los plugins instalados, con estado, permisos,
     licencia, activar/desactivar,
-    configuración, buscar, importar Me gustos y desinstalar con confirmación armada.
+    configuración, buscar, importar playlists/Me gustos/suscripciones y desinstalar con
+    confirmación armada.
   - **Avanzado** dentro de Fuentes: instalar `.zip` local, URL + SHA-256 y registros
     comunitarios con catálogo cacheado.
   - Ajustes → Integraciones apunta a Fuentes, donde se gestionan los proveedores.
@@ -178,7 +218,7 @@ cuando el medio y el servidor autorizan acceso por rangos.
     (`pluginRegistries`); permite añadir/quitar URLs `registry.json`, actualizar,
     instalar y activar fuentes sin hardcodear proveedores. El resumen enlaza a
     Fuentes y muestra las fuentes activas.
-- CLI: `ciacco plugin list|marketplace|install|uninstall|search|resolve|download|import-playlist|import-likes`.
+- CLI: `ciacco plugin list|marketplace|install|uninstall|search|resolve|download|import-playlist|import-likes|import-subscriptions`.
 - Esquema SQLite: `PluginState` y `PluginTrackMap`.
 
 ## Catálogo de repositorios
@@ -212,6 +252,9 @@ Un índice ausente o inaccesible no oculta los datos de una copia previa.
 El catálogo es anónimo: no se usan cuentas, cookies ni tokens. Si la versión
 del catálogo difiere de la instalada, la ficha muestra ambas; no se sustituye
 una instalación existente ni se actualizan plugins automáticamente.
+En el onboarding de servicios de streaming, **Actualizar y conectar** pide
+consentimiento explícito, descarga y verifica la versión publicada y reinicia
+el servicio conservando configuración y sesión; nunca actualiza en segundo plano.
 
 ## UX objetivo para que sea intuitivo
 
@@ -249,3 +292,123 @@ una instalación existente ni se actualizan plugins automáticamente.
 - `docs/plan-streaming-repo.md`: antecedente histórico del daemon `streamd`.
 - `docs/checklist-producto-1.0.md`: estado verificado de producto.
 - `docs/verificacion-v5.md`: cómo probar plugins y el smoke de radio.
+
+### Servicio gestionado: resolución del ejecutable y reparación
+
+El nombre de `service.executable` debe coincidir con un archivo de
+`service.artifacts`, también cuando es un nombre simple sin carpeta. El
+lanzador abre el archivo por ruta absoluta dentro de la versión gestionada
+y verifica de nuevo su SHA-256 antes de iniciar. No busca el nombre en el
+directorio de trabajo ni en PATH. La validación no inicia el proceso, no
+modifica los límites de red ni cambia su Job Object.
+
+La acción explícita **Conectar / Reintentar** verifica los archivos antes
+de reutilizar la instalación. Si falta un archivo o cambiaron sus bytes,
+vuelve a preparar la versión con los hashes del descriptor. No sustituye
+la instalación anterior hasta verificar la nueva preparación. No se
+desactiva la protección del equipo si un archivo sigue sin poder abrirse.
+
+La verificación local utiliza un perfil descartable, los artefactos de
+v0.4.0 con los hashes de la publicación, un servidor de archivos loopback
+y sólo el health del bridge local. No equivale a verificar una cuenta,
+consultar YouTube Music ni reproducir contenido.
+
+Evidencia del candidato Windows-QA-Conectar:
+
+- Rangos anterior: recibió ambos archivos exactos por loopback y devolvió
+  `No se pudo iniciar 'ciacco-ytm-bridge.exe': program not found`.
+- Release corregido, perfil de prueba con espacios y acentos: 4/4 pruebas Qt.
+  El bridge publicado v0.4.0 devolvió health `ok`; se detuvo, se apartó solo su
+  ejecutable gestionado de prueba y **Reintentar** descargó ambos archivos
+  del servidor de laboratorio; el mismo bridge volvió a dar `ok`.
+- Las 3 pruebas Rust focalizadas también aprobaron. No quedaron procesos del
+  bridge de laboratorio en segundo plano. No se usaron credenciales reales.
+- Lanzador: `desktop/build-release/Windows-QA-Conectar/Abrir-Ciacco-QA.cmd`
+  con perfil aislado de los candidatos previos. El bridge GPL y su helper
+  siguen siendo descargas separadas, no se incluyen en la carpeta de Ciacco.
+- SHA-256 del ejecutable de Ciacco:
+  `27BB882882ED05EA0847C15FF8AF9FF5EF40BD7D2A1C978884770497429F5DCF`.
+- Lanzador con 2 pistas sintéticas, arranque y smoke aprobados. Qt general:
+  690 aprobadas, 1 omitida y la intermitencia de Ajustes a 432 px. Su repetición
+  focal más onboarding: 7 aprobadas, sin fallos. No es una release pública.
+
+### Letras alternativas y arranque de reproducción de fuentes
+
+- En pistas remotas con título, artista y duración, **Buscar en LRCLIB** es
+  independiente de **Actualizar letra de la fuente** y siempre se inicia de
+  forma explícita. Sólo se usa la identidad pública de la grabación: título,
+  créditos, álbum si existe y duración; no se transmite URI, archivo de audio,
+  sesión, cuenta ni datos del perfil. Se conserva la comprobación estricta
+  de coincidencia y duración. Usar una alternativa remota cambia sólo la
+  sesión actual, sin editar el proveedor, y se puede volver a su letra.
+- HTTP Range pide primero 64 KiB para abrir la pista. Después vuelve a
+  bloques de 256 KiB con lectura anticipada. El caso 200 sin rangos conserva
+  el camino secuencial y un 206 incorrecto no pasa por un modo inseguro.
+- Diagnóstico voluntario: `CIACCO_QA_PLAY_TIMING=1` emite sólo nombres de
+  etapas y milisegundos en el proceso: autorización, resolución de fuente,
+  primer paquete decodificado y transporte confirmado. No registra
+  rutas, nombres, URLs, IDs ni credenciales. No es una medición del
+  instante en que suena el altavoz.
+
+Medición A/B Release, fuente HTTP Range local y sintética: fragmentos de
+16 KiB cada 125 ms (128 KiB/s) y 250 ms deliberados de resolución.
+Cuatro selecciones por versión; mediana desde la orden a que el transporte
+queda listo con el primer paquete decodificado: **2408 → 875 ms**.
+Primer intento en proceso: 2430 → 883 ms. No se abrió el dispositivo físico,
+no se accedió a YouTube ni se midió una demora de 20 segundos del proveedor.
+Las pruebas de alternativas simularon la respuesta LRCLIB; las reglas de
+identidad y el flujo remoto se probaron sin cuenta ni audio personal.
+
+Candidato local: `desktop/build-release/Windows-QA-Letras-Fuente/Abrir-Ciacco-QA.cmd`.
+SHA-256: `1070C6D96F0B5C9D9FCCA1DDB0ABDEF8DF8E56FEE6B24C5D4A7492ED29479E94`.
+
+### Proxy local, portadas, metadatos y Opus v0.5.2
+
+- `ciacco-ytm-bridge` v0.5.2 y su entrada en el catálogo público están
+  publicados. El bridge mantiene `rustypipe` como dependencia Cargo y expone
+  `/v1/audio/{remoteId}` con `Range`/`206`; `/v1/streams/resolve` devuelve una
+  URL local estable. El audio prefiere Opus 251 (WebM, ~160 kbps, 48 kHz) y
+  cae a AAC 140 (~130 kbps, 44.1 kHz) si Opus no está disponible. Las portadas
+  se sirven por `/v1/artwork/{id}?v=2` con lista blanca de hosts, caché
+  versionada y verificación de imagen; los temas se completan con
+  `music_details` (artistas, duración, portada y álbum cuando la fuente lo
+  publica). Un álbum ausente en un video o una mezcla queda vacío: no se inventa.
+- La capa de plugins de Ciacco acepta el parámetro de caché `v` en portadas
+  propias y el descargador acepta `.webm`: el audio Opus se decodifica y busca
+  nativamente con `Symphonia`, y las descargas sin etiquetas compatibles con
+  `Lofty` conservan título/artistas/álbum/duración en un sidecar
+  `<archivo>.ciacco.json` y la portada como `cover.jpg`/`cover.png` de carpeta,
+  incluso tras un reescaneo completo.
+- El puente ofrece OAuth device desde **Fuentes** (`Conectar cuenta`, código y
+  enlace de verificación); una petición repetida mientras el código sigue
+  pendiente reutiliza el mismo código sin bloquear el servidor. La interfaz
+  distingue OAuth de cookies web: las importaciones de playlists, Me gusta y
+  suscripciones siguen requiriendo `cookies.txt`.
+- Un plugin gestionado ya instalado y habilitado se reanuda automáticamente al
+  abrir Ciacco, sin descargar artefactos ni volver a pedir consentimiento. Los
+  plugins desactivados o sin instalar no se inician.
+- En la medición real de QA con 0.5.2, `resolve` en frío tardó 686 ms; el primer
+  rango `bytes=0-65535` respondió `206` en 122 ms y el seek
+  `bytes=3000000-3065535` respondió `206` en 8 ms. La prueba Rust descodificó
+  y buscó el WebM Opus por HTTP Range contra el proxy local en 30 ms. Una
+  descarga real de 6,1 MB se indexó como `.webm` y conservó artistas, álbum,
+  duración y portada (1080×1080) tras un escaneo completo; una segunda descarga
+  reutilizó el archivo sin duplicarlo.
+- La búsqueda `Si Supieras Daddy Yankee` devolvió artistas, álbum, duración y
+  portada proxificada `?v=2`; la portada midió 1080×1080 JPEG y quedó en
+  `cache/artwork-v2`. Frente al AAC 140, que corta en ~15,5 kHz, el Opus 251
+  medido conserva contenido hasta ~20 kHz y evita el remuestreo 44,1→48 kHz.
+  El tema medido es un máster caliente (-10,6 LUFS, pico muestral 1,1–1,19);
+  al volumen normal del perfil v5 (0,226) el limitador del motor no se activa.
+- La biblioteca única se activa en Inicio, canciones, álbumes, artistas y listas
+  cuando hay al menos una integración activa, incluso con la biblioteca local
+  vacía. Los filtros Todo/Local/fuentes comparten superficie; se prefiere
+  FLAC/lossless local y remoto cuando la fuente lo declara, y YouTube Music sigue
+  siendo audio con pérdida real (Opus 251 preferido, AAC 140 de respaldo).
+- La búsqueda automática con debounce de 260 ms, caché de 5 minutos, descarte
+  de respuestas obsoletas y coincidencia con la biblioteca local se cubre con
+  pruebas UI de biblioteca vacía y llena. La precarga en segundo plano de la
+  siguiente pista `plugin://` se cubre con una prueba Rust contra un servidor
+  HTTP Range local, con gapless desactivado. Las mediciones anteriores son del
+  bridge y del servicio real; no se abrió el dispositivo físico ni se usaron
+  cookies personales en estas pruebas.

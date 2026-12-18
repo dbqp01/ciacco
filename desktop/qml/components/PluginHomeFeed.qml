@@ -17,14 +17,62 @@ Column {
     property string onlyKind: ""
     property bool compactLoading: true
     property bool showExplore: true
+    property bool combinedSources: false
+    property string combinedSourceFilter: ""
+    property bool externallyFiltered: false
+    signal sourceFilterRequested(string sourceId)
     readonly property string sourceId: catalogueId || (root.store && root.store.pluginHomeSourceId) || ""
-    readonly property var state: typeof root.store?.pluginHomeFor === "function" ? root.store.pluginHomeFor(sourceId) : ({
-        feed: root.store.pluginHomeFeed, loading: root.store.pluginHomeLoading,
-        error: root.store.pluginHomeError, checked: root.store.pluginHomeChecked, health: root.store.pluginHomeHealth
-    })
+    readonly property bool combined: combinedSources && !catalogueId
+        && (sourceList.length > 1 || externallyFiltered || combinedSourceFilter !== "")
+    function stateFor(pluginId) {
+        return typeof root.store?.pluginHomeFor === "function" ? root.store.pluginHomeFor(pluginId) : ({
+            feed: root.store.pluginHomeFeed, loading: root.store.pluginHomeLoading,
+            error: root.store.pluginHomeError, checked: root.store.pluginHomeChecked,
+            health: root.store.pluginHomeHealth
+        });
+    }
+    readonly property var activeSources: combined
+        ? sourceList.filter(source => source && source.id
+            && (!combinedSourceFilter || source.id === combinedSourceFilter))
+        : sourceList.filter(source => source && source.id === sourceId)
+    readonly property var activeStates: activeSources.map(source => ({
+        source: source, state: stateFor(source.id)
+    }))
+    readonly property var state: combined ? {
+        feed: { pluginId: "", shelves: [] },
+        loading: activeStates.some(row => !!row.state.loading),
+        error: activeStates.find(row => !!row.state.error)?.state.error || "",
+        checked: activeStates.every(row => !!row.state.checked),
+        health: activeStates.every(row => row.state.health === "ok" || row.state.checked) ? "ok" : "degraded"
+    } : stateFor(sourceId)
     readonly property var source: sourceList.find(p => p && p.id === sourceId) || null
-    readonly property string sourceName: source ? (source.name || source.id) : sourceId
+    function sourceFor(pluginId) {
+        return sourceList.find(p => p && p.id === pluginId) || null;
+    }
+    readonly property string sourceName: combined
+        ? (combinedSourceFilter ? (sourceFor(combinedSourceFilter)?.name || combinedSourceFilter)
+            : qsTr("Fuentes conectadas"))
+        : (source ? (source.name || source.id) : sourceId)
     readonly property var shelves: {
+        if (combined) {
+            const out = [];
+            for (const row of activeStates) {
+                const feed = row.state.feed;
+                if (!feed || feed.pluginId !== row.source.id || !feed.shelves) continue;
+                for (const shelf of feed.shelves) {
+                    const list = shelf.items || [];
+                    const items = !onlyKind ? list : list.filter(item => item.kind === onlyKind);
+                    if (!items.length) continue;
+                    out.push(Object.assign({}, shelf, {
+                        _sourceId: row.source.id,
+                        _sourceName: row.source.name || row.source.id,
+                        _sourceState: row.state,
+                        items: items
+                    }));
+                }
+            }
+            return out;
+        }
         const feed = state.feed;
         const list = feed && feed.pluginId === sourceId && feed.shelves ? feed.shelves : [];
         if (!onlyKind) return list;
@@ -33,12 +81,18 @@ Column {
     }
     readonly property bool loading: !!state.loading
     readonly property string error: state.error || ""
-    readonly property bool active: sourceId.length > 0
+    readonly property bool active: combined ? activeSources.length > 0 : sourceId.length > 0
     readonly property bool hasShelves: shelves.length > 0
     readonly property bool busy: !!store.pendingPluginPlayback || store.pluginNextPending === true
-    readonly property bool preparingNext: active && store.pluginNextPending === true && store.pluginNextSourceId === sourceId
-    readonly property bool retryable: active && !busy && store.pluginPlaybackRetry?.pluginId === sourceId
-    readonly property bool preparing: active && store.pendingPluginPlayback?.pluginId === sourceId
+    readonly property var activeIds: activeSources.map(source => source.id)
+    readonly property bool preparingNext: active && store.pluginNextPending === true
+        && (combined ? activeIds.includes(store.pluginNextSourceId) : store.pluginNextSourceId === sourceId)
+    readonly property bool retryable: active && !busy
+        && (combined ? activeIds.includes(store.pluginPlaybackRetry?.pluginId)
+            : store.pluginPlaybackRetry?.pluginId === sourceId)
+    readonly property bool preparing: active
+        && (combined ? activeIds.includes(store.pendingPluginPlayback?.pluginId)
+            : store.pendingPluginPlayback?.pluginId === sourceId)
     readonly property bool healthy: !error && !["degraded", "unavailable"].includes(state.health)
         && (state.health === "ok" || state.checked === true)
     readonly property bool canExplore: showExplore && !!source && (source.capabilities || []).includes("search")
@@ -50,13 +104,19 @@ Column {
     spacing: 26
 
     function refresh() {
-        if (root.store && typeof root.store.refreshPluginHome === "function")
+        if (!root.store || typeof root.store.refreshPluginHome !== "function") return;
+        if (root.combined) {
+            for (const id of root.activeIds) root.store.refreshPluginHome(true, false, id);
+        } else {
             root.store.refreshPluginHome(true, false, root.sourceId);
+        }
     }
 
     function restore(location) {
-        if (!location || location.pluginId !== sourceId) return;
-        const shelf = shelves.findIndex(s => s.id === location.shelfId);
+        if (!location || !(combined ? activeIds.includes(location.pluginId) : location.pluginId === sourceId))
+            return;
+        const shelf = shelves.findIndex(s => s.id === location.shelfId
+            && (!combined || s._sourceId === location.pluginId));
         if (shelf >= 0) shelfRepeater.itemAt(shelf)?.restore(location);
     }
 
@@ -118,14 +178,16 @@ Column {
         signal leaving(bool keyboard)
 
         readonly property var item: modelData || ({})
+        readonly property var source: root.sourceFor(pluginId)
         readonly property string kind: item.kind || "track"
         readonly property bool collection: kind !== "track"
         readonly property string cardTitle: root.titleFor(item)
         readonly property string cardSubtitle: root.subtitleFor(item)
         readonly property string artwork: item.artworkUrl || ""
         readonly property bool highlighted: enabled && (pointer.containsMouse || activeFocus)
-        enabled: !!root.source && (collection || !root.busy)
-            && (root.source.capabilities || []).includes(collection ? "search" : "stream")
+        enabled: !!source && (root.combined ? root.activeIds.includes(pluginId) : pluginId === root.sourceId)
+            && (collection || !root.busy)
+            && (source.capabilities || []).includes(collection ? "search" : "stream")
         readonly property bool held: pointer.pressed
         readonly property bool round: kind === "artist"
         readonly property real artRadius: round ? width / 2 : 10
@@ -141,7 +203,9 @@ Column {
         Keys.onSpacePressed: activate(true)
 
         function activate(keyboard) {
-            if (!card.enabled || !card.pluginId || card.pluginId !== root.sourceId) return;
+            if (!card.enabled || !card.pluginId
+                    || !(root.combined ? root.activeIds.includes(card.pluginId)
+                        : card.pluginId === root.sourceId)) return;
             if (card.kind === "track") {
                 if (typeof root.store.playPluginTrack === "function")
                     root.store.playPluginTrack(card.pluginId, card.item);
@@ -277,7 +341,14 @@ Column {
 
         readonly property var items: (shelfData && shelfData.items) || []
         readonly property string shelfTitle: (shelfData && shelfData.title) || qsTr("Para ti")
-        readonly property string shelfSubtitle: (shelfData && shelfData.subtitle) || ""
+        readonly property string sourceId: (shelfData && shelfData._sourceId) || ""
+        readonly property string shelfId: (shelfData && shelfData.id) || ""
+        readonly property string shelfSubtitle: {
+            const subtitle = (shelfData && shelfData.subtitle) || "";
+            if (root.combined && shelfData && shelfData._sourceName)
+                return [shelfData._sourceName, subtitle].filter(Boolean).join(" · ");
+            return subtitle;
+        }
 
         HoverHandler { id: shelfHover }
 
@@ -394,9 +465,10 @@ Column {
 
             delegate: PluginCard {
                 objectName: "pluginHomeItem" + shelfRoot.shelfIndex + "-" + index
-                pluginId: root.sourceId
+                pluginId: shelfRoot.sourceId || root.sourceId
                 y: 5
-                onLeaving: keyboard => root.leaving({ pluginId: root.sourceId, shelfId: shelfRoot.shelfData.id,
+                onLeaving: keyboard => root.leaving({ pluginId: pluginId,
+                    shelfId: shelfRoot.shelfId,
                     remoteId: item.remoteId, kind, x: rail.contentX, keyboard })
                 onActiveFocusChanged: {
                     if (!activeFocus) return;
@@ -408,11 +480,19 @@ Column {
     }
 
     // Credit the source once, above its contents, never on each cover.
-    Row {
+    // When Home already renders the shared provider chips, this header steps
+    // aside so there is only one library bar and no duplicate source tabs.
+    Item {
         width: parent.width
-        spacing: 8
+        height: visible ? 30 : 0
+        visible: !root.externallyFiltered
+            || (root.hasShelves && !root.error) || root.canExplore
         Item {
-            width: Math.max(1, parent.width - commands.width - parent.spacing)
+            id: sourceHeader
+            visible: !root.externallyFiltered
+            anchors.left: parent.left
+            anchors.right: commands.left
+            anchors.rightMargin: 8
             height: 30
             Text {
                 visible: !!root.catalogueId || root.sourceList.length < 2
@@ -429,26 +509,36 @@ Column {
             }
             ListView {
                 anchors.fill: parent
-                visible: !root.catalogueId && root.sourceList.length > 1
+                visible: root.combined || (!root.catalogueId && root.sourceList.length > 1)
                 orientation: ListView.Horizontal
-                model: visible ? root.sourceList : []
+                model: visible
+                    ? (root.combined ? [{ id: "", name: qsTr("Todo") }] : []).concat(root.sourceList) : []
                 clip: true
                 spacing: 6
                 boundsBehavior: Flickable.StopAtBounds
-                currentIndex: root.sourceList.findIndex(s => s.id === root.sourceId)
+                currentIndex: root.combined
+                    ? (root.combinedSourceFilter ? root.sourceList.findIndex(s => s.id === root.combinedSourceFilter) + 1 : 0)
+                    : root.sourceList.findIndex(s => s.id === root.sourceId)
                 delegate: GestureButton {
                     id: tab
                     required property var modelData
                     required property int index
-                    readonly property bool chosen: modelData.id === root.sourceId
-                    objectName: "homeSelect-" + modelData.id
+                    readonly property bool chosen: root.combined
+                        ? root.combinedSourceFilter === modelData.id : modelData.id === root.sourceId
+                    objectName: modelData.id ? "homeSelect-" + modelData.id : "homeSelect-all"
                     width: Math.min(title.implicitWidth + 22, ListView.view?.width || 0)
                     height: 30
                     padding: 0
                     Accessible.name: modelData.name || modelData.id
                     Accessible.selected: chosen
                     Keys.onReturnPressed: clicked()
-                    onClicked: root.store.selectPluginHomeSource(modelData.id)
+                    onClicked: {
+                        if (root.combined) {
+                            if (root.externallyFiltered) root.sourceFilterRequested(modelData.id);
+                            else root.combinedSourceFilter = modelData.id;
+                        }
+                        else root.store.selectPluginHomeSource(modelData.id);
+                    }
                     onActiveFocusChanged: if (activeFocus)
                         ListView.view.positionViewAtIndex(index, ListView.Contain)
                     background: Rectangle {
@@ -474,6 +564,8 @@ Column {
         }
         Row {
             id: commands
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
             spacing: 6
             IconButton {
                 objectName: "pluginHomeRefresh"

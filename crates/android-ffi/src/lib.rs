@@ -126,6 +126,7 @@ fn build_plugin_track_model(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string),
+        ..Default::default()
     }
 }
 
@@ -877,7 +878,7 @@ impl CoreHandle {
     pub fn import_plugin_likes_json(&self, plugin_id: String) -> Result<String, FfiError> {
         let report = self
             .core
-            .import_plugin_likes(plugin_id.trim(), 0)
+            .import_plugin_likes_all(plugin_id.trim())
             .map_err(to_ffi_err)?;
         to_json(&report)
     }

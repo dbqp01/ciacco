@@ -703,9 +703,12 @@ mod tests {
     async fn clap_onnx_smoke() {
         let dir = PathBuf::from(std::env::var_os("CIACCO_MODELS_DIR").expect("CIACCO_MODELS_DIR"));
         if std::env::var("CIACCO_TEST_INSTALL_CLAP").as_deref() == Ok("1") {
-            crate::integrations::local_align::install_clap(&dir)
-                .await
-                .unwrap();
+            crate::integrations::with_internet_access(
+                &crate::network::InternetAccess::new(true),
+                crate::integrations::local_align::install_clap(&dir),
+            )
+            .await
+            .unwrap();
         }
         let samples: Vec<_> = (0..CLAP_SAMPLE_RATE)
             .map(|i| (440.0 * 2.0 * PI * i as f32 / CLAP_SAMPLE_RATE as f32).sin())

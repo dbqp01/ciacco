@@ -1,20 +1,37 @@
 #include <QApplication>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QSaveFile>
+#include <QSGRendererInterface>
 #include <QStandardPaths>
 #include <QStyleHints>
 #include <QTimer>
 
+#include <atomic>
 #include <memory>
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#endif
 
 #include "core_bridge.h"
 #include "desktop-ffi/src/lib.rs.h"
+#include "profile_network.h"
 #include "shell_controller.h"
 #include "synesthesia_pass.h"
 #include "startup_problem.h"
@@ -23,12 +40,15 @@ namespace {
 
 struct Options {
     QString appData;
+    QString legacyAppDataSpelling;
     QString playlists;
     QString captureDir;
     QString importFolder;
     QStringList files;
     bool tray = false;
     bool smoke = false;
+    bool qaFrameCount = false;
+    bool jamLab = false;
     bool audio = true;
     bool agentApi = true;
     bool sync = true;
@@ -41,7 +61,8 @@ Options parseArguments(const QStringList &arguments)
         const QString argument = arguments.at(i);
         const bool hasNext = i + 1 < arguments.size();
         if (argument == QStringLiteral("--app-data") && hasNext) {
-            options.appData = QFileInfo(arguments.at(++i)).absoluteFilePath();
+            options.legacyAppDataSpelling = arguments.at(++i);
+            options.appData = QFileInfo(options.legacyAppDataSpelling).absoluteFilePath();
         } else if (argument == QStringLiteral("--playlists") && hasNext) {
             options.playlists = QFileInfo(arguments.at(++i)).absoluteFilePath();
         } else if (argument == QStringLiteral("--capture-dir") && hasNext) {
@@ -52,6 +73,10 @@ Options parseArguments(const QStringList &arguments)
             options.tray = true;
         } else if (argument == QStringLiteral("--smoke")) {
             options.smoke = true;
+        } else if (argument == QStringLiteral("--qa-frame-count")) {
+            options.qaFrameCount = true;
+        } else if (argument == QStringLiteral("--jam-lab")) {
+            options.jamLab = true;
         } else if (argument == QStringLiteral("--no-audio")) {
             options.audio = false;
         } else if (argument == QStringLiteral("--no-agent-api")) {
@@ -78,10 +103,74 @@ rust::Str rustStr(const QByteArray &bytes)
     return rust::Str(bytes.constData(), size_t(bytes.size()));
 }
 
+void startFrameProbe(QQuickWindow *window, const QString &profile)
+{
+    const auto frames = std::make_shared<std::atomic<quint64>>(0);
+    QObject::connect(window, &QQuickWindow::afterFrameEnd, window, [frames] {
+        frames->fetch_add(1, std::memory_order_relaxed);
+    }, Qt::DirectConnection);
+    auto *timer = new QTimer(window);
+    const QString path = QDir(profile).filePath(QStringLiteral(".qa-frame-count.json"));
+    QObject::connect(timer, &QTimer::timeout, window, [window, frames, path] {
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly))
+            return;
+        QJsonArray clocks;
+        for (const QObject *object : window->findChildren<QObject *>()) {
+            const QString type = QString::fromLatin1(object->metaObject()->className());
+            if (!(type.contains(QStringLiteral("Animation")) || type.contains(QStringLiteral("Timer")))
+                || !object->property("running").toBool()) {
+                continue;
+            }
+            QStringList route;
+            for (const QObject *node = object; node != nullptr && node != window && route.size() < 8;
+                 node = node->parent()) {
+                route.append(node->objectName().isEmpty()
+                    ? QString::fromLatin1(node->metaObject()->className()) : node->objectName());
+            }
+            clocks.append(route.join(QLatin1Char('/')));
+            if (clocks.size() >= 40)
+                break;
+        }
+        const QJsonObject sample {
+            {QStringLiteral("activeClocks"), clocks},
+            {QStringLiteral("frames"), qint64(frames->load(std::memory_order_relaxed))},
+            {QStringLiteral("graphicsApi"), int(window->rendererInterface()->graphicsApi())},
+            {QStringLiteral("active"), window->isActive()},
+            {QStringLiteral("visible"), window->isVisible()},
+        };
+        file.write(QJsonDocument(sample).toJson(QJsonDocument::Compact));
+        file.commit();
+    });
+    timer->start(1000);
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
 {
+    const bool traceStartup = qEnvironmentVariableIntValue("CIACCO_QA_STARTUP_TIMING") == 1;
+    QElapsedTimer startup;
+    startup.start();
+    QString traceFile;
+    const auto traceStage = [&startup, &traceFile, traceStartup](const char *stage) {
+        if (!traceStartup || traceFile.isEmpty())
+            return;
+        const auto ms = startup.elapsed();
+        const QByteArray phase(stage);
+        QByteArray record = phase + ' ' + QByteArray::number(ms) + '\n';
+#ifdef Q_OS_WIN
+        PROCESS_MEMORY_COUNTERS_EX counters{};
+        if (K32GetProcessMemoryInfo(GetCurrentProcess(),
+                reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&counters), sizeof(counters))) {
+            record += phase + "_private_kib " + QByteArray::number(qulonglong(counters.PrivateUsage / 1024)) + '\n';
+            record += phase + "_resident_kib " + QByteArray::number(qulonglong(counters.WorkingSetSize / 1024)) + '\n';
+        }
+#endif
+        QFile output(traceFile);
+        if (output.open(QIODevice::WriteOnly | QIODevice::Append))
+            output.write(record);
+    };
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
 
@@ -113,7 +202,7 @@ int main(int argc, char *argv[])
     using Instance = ShellController::InstanceResult;
     constexpr int startupFailed = 6;
     for (;;) {
-        const auto result = shell.claimSingleInstance(options.files);
+        const auto result = shell.claimSingleInstance(options.files, options.legacyAppDataSpelling);
         if (result == Instance::Forwarded)
             return 0;
         if (result == Instance::Primary)
@@ -122,6 +211,14 @@ int main(int argc, char *argv[])
             ? StartupProblem::desktopBusy() : StartupProblem::profileUnavailable();
         if (!problem.retry(options.smoke))
             return startupFailed;
+    }
+
+    if (traceStartup && explicitAppData
+        && QFileInfo(options.appData).canonicalFilePath().compare(
+            QFileInfo(rustStringValue(::default_app_data_dir())).canonicalFilePath(),
+            Qt::CaseInsensitive) != 0) {
+        traceFile = QDir(options.appData).filePath(QStringLiteral(".qa-startup-timing.log"));
+        traceStage("profile_claimed");
     }
 
     // Never offer onboarding, tray commands or imports without a working core.
@@ -137,7 +234,9 @@ int main(int argc, char *argv[])
         if (!problem.retry(options.smoke))
             return startupFailed;
     }
+    traceStage("core_ready");
     CoreBridge &bridge = *instance;
+    bridge.setJamLabRequested(options.jamLab && explicitAppData && !options.sync && options.agentApi);
     if (!options.captureDir.isEmpty())
         QDir().mkpath(options.captureDir);
 
@@ -146,7 +245,20 @@ int main(int argc, char *argv[])
 
     qmlRegisterType<SynesthesiaPass>("Ciacco.Desktop", 5, 0, "SynesthesiaPass");
 
+    const auto internetEnabled = [&bridge] {
+        return bridge.settings().value(QStringLiteral("internetEnabled"), true).toBool();
+    };
+    ProfileNetworkPolicy profileNetwork(internetEnabled());
+    QObject::connect(&bridge, &CoreBridge::settingsChanged, &profileNetwork, [&] {
+        profileNetwork.setEnabled(internetEnabled());
+    });
+    ProfileNetworkFactory networkFactory(profileNetwork);
     QQmlApplicationEngine engine;
+    // The shell restores the user's actual bounds before the first show.
+    // Presenting eagerly creates a swap chain at Main.qml's fallback size
+    // and then resizes it, alongside the full-window effect textures.
+    engine.setInitialProperties({{QStringLiteral("visible"), false}});
+    engine.setNetworkAccessManagerFactory(&networkFactory);
     engine.rootContext()->setContextProperty(QStringLiteral("core"), &bridge);
     engine.rootContext()->setContextProperty(QStringLiteral("shell"), &shell);
     engine.rootContext()->setContextProperty(QStringLiteral("smokeMode"), options.smoke);
@@ -157,9 +269,29 @@ int main(int argc, char *argv[])
         &app,
         []() { QCoreApplication::exit(-1); },
         Qt::QueuedConnection);
+    if (traceStartup) {
+        QObject::connect(&engine, &QQmlApplicationEngine::objectCreated, &app,
+                         [&app, traceStage](QObject *object, const QUrl &) {
+            if (auto *window = qobject_cast<QQuickWindow *>(object)) {
+                QObject::connect(window, &QQuickWindow::frameSwapped, &app,
+                                 [traceStage] { traceStage("first_frame"); },
+                                 Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection));
+            }
+        });
+        traceStage("qml_begin");
+    }
     engine.loadFromModule(QStringLiteral("Ciacco.Desktop"), QStringLiteral("Main"));
+    traceStage("qml_return");
+    if (!engine.rootObjects().isEmpty()) {
+        shell.attachWindow(engine.rootObjects().constFirst());
+        traceStage("shell_attached");
+    }
 
-    QTimer::singleShot(350, &app, [&bridge, &shell, &engine, options]() {
+    const bool qaFrameProbe = options.qaFrameCount && explicitAppData
+                              && QDir::cleanPath(options.appData).compare(
+                                  QDir::cleanPath(rustStringValue(::default_app_data_dir())),
+                                  Qt::CaseInsensitive) != 0;
+    QTimer::singleShot(350, &app, [&bridge, &engine, options, qaFrameProbe]() {
         if (engine.rootObjects().isEmpty()) {
             return;
         }
@@ -167,7 +299,8 @@ int main(int argc, char *argv[])
         if (!window) {
             return;
         }
-        shell.attachWindow(window);
+        if (qaFrameProbe)
+            startFrameProbe(window, options.appData);
         bridge.initMediaControls(quint64(window->winId()));
         if (!options.importFolder.isEmpty()) {
             if (bridge.addFolder(options.importFolder)) {

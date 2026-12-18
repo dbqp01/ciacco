@@ -6,7 +6,7 @@
 
 Abrir una carpeta y escuchar con **Letras y Sinestesia**. Si la letra no coincide, comparar versiones, corregir una palabra y recuperar el original. Al día siguiente, encontrar la biblioteca, la cola y el trabajo intactos. El objetivo de fuentes es una biblioteca unificada: cada pista conserva su origen y su calidad real. Una fuente solo entra como reproducible en la cola común si admite reproducción dentro de Ciacco por una vía permitida y probada.
 
-**Decisión: conectado por defecto, con un interruptor real para Internet.** Al apagarlo no se inician consultas, descargas, streaming ni sincronizaciones externas, tampoco desde plugins, portadas, Discord o el actualizador. Cancelar solicitudes externas en curso y dejar las fuentes remotas identificadas como no disponibles sin vaciar la cola local. Siguen funcionando archivos, letras guardadas, Studio, Sinestesia y modelos compatibles ya instalados. La app debe recordar esta elección al reiniciar. LAN, si se ofrece, tiene su propio permiso. El primer inicio y Ajustes explican qué consulta Internet, qué escribe en disco y qué consume recursos. Conectarse no equivale a autorizar cuentas, envío de audio o análisis de la biblioteca. Este comportamiento es un criterio de salida, no una afirmación sobre Alpha 1.
+**Decisión: conectado por defecto, con un interruptor real para Internet.** Al apagarlo no se inician consultas, descargas, streaming ni sincronizaciones externas, tampoco desde plugins, portadas, Discord o el actualizador. Cancelar solicitudes externas en curso y dejar las fuentes remotas identificadas como no disponibles sin vaciar la cola local. Siguen funcionando archivos, letras guardadas, Studio, Sinestesia y modelos compatibles ya instalados. La app debe recordar esta elección al reiniciar. LAN, si se ofrece, tiene su propio permiso. El primer inicio lo explica, sin pedir permiso para conectarse ni exigir un paso adicional. El interruptor opcional está en Ajustes → Integraciones → Acceso a Internet. Los perfiles de pruebas automatizadas pueden desactivarlo de forma explícita; los lanzadores de prueba para personas usan el mismo valor por defecto que el producto. Conectarse no equivale a autorizar cuentas, envío de audio o análisis de la biblioteca. Este comportamiento es un criterio de salida, no una afirmación sobre Alpha 1.
 
 | Entrega | Límite |
 |---|---|
@@ -70,3 +70,7 @@ Medir tres veces el mismo recorrido Release con audio real en la laptop de refer
 Cero bloqueos de integridad, reproducción o entrega y ninguna función comprometida sin verificar. Registrar versión, plataforma, recorrido, resultado, evidencia y límites.
 
 **Después de 5.0.0:** contribuciones de letras con revisión, atribución y retirada antes de publicar; TUI, nuevas plataformas y conectores de Deezer, TIDAL y Qobuz. Priorizar FLAC cuando el proveedor lo ofrezca y autorice; mostrar siempre la calidad efectiva.
+
+La sincronización de esta entrega es LAN. La exposición automática de puertos
+para WAN no forma parte del cliente estable: requiere un transporte cifrado y
+pruebas separadas, no reenviar el servidor local HTTP a Internet.

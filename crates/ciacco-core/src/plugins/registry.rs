@@ -14,7 +14,7 @@ use zip::ZipArchive;
 
 use crate::contracts::{CoreError, CoreResult};
 
-use super::manifest::{PluginCapability, PluginManifest, PluginRuntimeKind};
+use super::manifest::{PluginCapability, PluginManifest, PluginRuntimeKind, PluginServiceSpec};
 use super::{load_manifest, run_plugin_async};
 
 const MAX_PACKAGE_BYTES: usize = 20 * 1024 * 1024;
@@ -57,32 +57,57 @@ pub struct RegistryEntry {
     pub allow_localhost: bool,
     #[serde(default)]
     pub session_only: bool,
+    #[serde(default)]
+    pub lossless: bool,
     pub download_url: String,
     #[serde(default)]
     pub sha256: String,
     #[serde(default)]
     pub homepage: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub accent_color: Option<String>,
+    #[serde(default)]
+    pub service: Option<PluginServiceSpec>,
 }
 
 impl RegistryEntry {
     pub(super) fn validate_pinned_download(&self) -> CoreResult<()> {
         if self.sha256.len() != 64 || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(CoreError::InvalidArgument("El catálogo no publicó un SHA-256 válido".into()));
+            return Err(CoreError::InvalidArgument(
+                "El catálogo no publicó un SHA-256 válido".into(),
+            ));
         }
         catalogue_package_url(&self.download_url).map(|_| ())
     }
 
     pub(super) fn check_reviewed_manifest(&self, manifest: &PluginManifest) -> CoreResult<()> {
         fn domains(values: &[String]) -> std::collections::HashSet<String> {
-            values.iter().map(|x| x.trim().to_ascii_lowercase()).collect()
+            values
+                .iter()
+                .map(|x| x.trim().to_ascii_lowercase())
+                .collect()
         }
-        let caps = |values: &[PluginCapability]| values.iter().copied().collect::<std::collections::HashSet<_>>();
-        if manifest.id != self.id || manifest.version != self.version || manifest.runtime != self.runtime
-            || manifest.session_only != self.session_only || manifest.allow_localhost != self.allow_localhost
+        let caps = |values: &[PluginCapability]| {
+            values
+                .iter()
+                .copied()
+                .collect::<std::collections::HashSet<_>>()
+        };
+        if manifest.id != self.id
+            || manifest.version != self.version
+            || manifest.runtime != self.runtime
+            || manifest.session_only != self.session_only
+            || manifest.allow_localhost != self.allow_localhost
+            || manifest.lossless != self.lossless
+            || manifest.service != self.service
             || domains(&manifest.allowed_domains) != domains(&self.allowed_domains)
             || caps(&manifest.capabilities) != caps(&self.capabilities)
         {
-            return Err(CoreError::Conflict("El paquete no coincide con la versión o los permisos revisados".into()));
+            return Err(CoreError::Conflict(
+                "El paquete no coincide con la versión o los permisos revisados".into(),
+            ));
         }
         Ok(())
     }
@@ -91,10 +116,13 @@ impl RegistryEntry {
 /// Catalogue packages are direct ZIP links. Do not follow redirects: the
 /// location approved on the card must remain the actual destination.
 fn catalogue_package_url(input: &str) -> CoreResult<(reqwest::Url, bool)> {
-    let invalid = || CoreError::InvalidArgument(
-        "El catálogo requiere un enlace directo HTTPS a un ZIP, sin credenciales".into(),
-    );
-    if input.len() > 2048 || input.contains(['\\', '#', '?', '%'])
+    let invalid = || {
+        CoreError::InvalidArgument(
+            "El catálogo requiere un enlace directo HTTPS a un ZIP, sin credenciales".into(),
+        )
+    };
+    if input.len() > 2048
+        || input.contains(['\\', '#', '?', '%'])
         || input.chars().any(|c| c.is_control() || c.is_whitespace())
     {
         return Err(invalid());
@@ -108,16 +136,26 @@ fn catalogue_package_url(input: &str) -> CoreResult<(reqwest::Url, bool)> {
             return false;
         }
         authority.strip_prefix(literal).is_some_and(|tail| {
-            tail.is_empty() || tail.strip_prefix(':')
-                .and_then(|port| port.parse::<u16>().ok()).is_some_and(|port| port > 0)
+            tail.is_empty()
+                || tail
+                    .strip_prefix(':')
+                    .and_then(|port| port.parse::<u16>().ok())
+                    .is_some_and(|port| port > 0)
         })
     });
-    let host_ok = loopback || (host.contains('.') && !host.ends_with('.')
-        && !host.ends_with(".localhost") && !host.ends_with(".local")
-        && host.parse::<std::net::IpAddr>().is_err());
+    let host_ok = loopback
+        || (host.contains('.')
+            && !host.ends_with('.')
+            && !host.ends_with(".localhost")
+            && !host.ends_with(".local")
+            && host.parse::<std::net::IpAddr>().is_err());
     let scheme_ok = url.scheme() == "https" || (loopback && url.scheme() == "http");
-    if !host_ok || !scheme_ok || authority.contains('@') || !url.username().is_empty()
-        || url.password().is_some() || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+    if !host_ok
+        || !scheme_ok
+        || authority.contains('@')
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || path.split('/').any(|part| matches!(part, "" | "." | ".."))
         || !path.to_ascii_lowercase().ends_with(".zip")
     {
         return Err(invalid());
@@ -128,28 +166,50 @@ fn catalogue_package_url(input: &str) -> CoreResult<(reqwest::Url, bool)> {
 pub(super) fn install_catalogue_from_url<G>(
     entry: &RegistryEntry,
     plugins_dir: &Path,
+    internet: crate::network::InternetLease,
     before_publish: impl FnOnce(&PluginManifest) -> CoreResult<G>,
 ) -> CoreResult<PluginManifest> {
     let (url, loopback) = catalogue_package_url(&entry.download_url)?;
-    let bytes = run_plugin_async(async move {
-        let slot = if loopback { &LOOPBACK_ZIP_CLIENT } else { &CATALOGUE_ZIP_CLIENT };
-        let client = slot.get_or_init(|| {
-            let builder = reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(25))
-                .redirect(reqwest::redirect::Policy::none());
-            let builder = if loopback { builder.no_proxy() } else { builder };
-            builder.build().map_err(|err| err.to_string())
-        }).as_ref().map_err(|_| CoreError::Internal("No se pudo iniciar la descarga del paquete".into()))?;
-        let response = client.get(url).send().await
-            .map_err(|_| CoreError::Internal("No se pudo descargar el paquete del catálogo".into()))?;
+    let bytes = run_plugin_async(crate::network::run_optional(Some(internet), async move {
+        let slot = if loopback {
+            &LOOPBACK_ZIP_CLIENT
+        } else {
+            &CATALOGUE_ZIP_CLIENT
+        };
+        let client = slot
+            .get_or_init(|| {
+                let builder = reqwest::Client::builder()
+                    .connect_timeout(Duration::from_secs(8))
+                    .timeout(Duration::from_secs(25))
+                    .redirect(reqwest::redirect::Policy::none());
+                let builder = if loopback {
+                    builder.no_proxy()
+                } else {
+                    builder
+                };
+                builder.build().map_err(|err| err.to_string())
+            })
+            .as_ref()
+            .map_err(|_| {
+                CoreError::Internal("No se pudo iniciar la descarga del paquete".into())
+            })?;
+        let response = client.get(url).send().await.map_err(|_| {
+            CoreError::Internal("No se pudo descargar el paquete del catálogo".into())
+        })?;
         if !response.status().is_success() {
-            return Err(CoreError::Internal(format!("El paquete no está disponible (HTTP {})", response.status().as_u16())));
+            return Err(CoreError::Internal(format!(
+                "El paquete no está disponible (HTTP {})",
+                response.status().as_u16()
+            )));
         }
-        crate::http_util::body_limited(response, MAX_PACKAGE_BYTES).await
+        crate::http_util::body_limited(response, MAX_PACKAGE_BYTES)
+            .await
             .ok_or_else(|| CoreError::InvalidArgument("El paquete supera 20 MiB".into()))
-    })?;
+    }))?;
     if !sha256_hex(&bytes).eq_ignore_ascii_case(&entry.sha256) {
-        return Err(CoreError::InvalidArgument("El SHA-256 no coincide con el catálogo".into()));
+        return Err(CoreError::InvalidArgument(
+            "El SHA-256 no coincide con el catálogo".into(),
+        ));
     }
     install_zip_bytes(&bytes, plugins_dir, before_publish)
 }
@@ -162,18 +222,19 @@ pub fn install_from_url(
     expected_sha256: Option<&str>,
     plugins_dir: &Path,
 ) -> CoreResult<PluginManifest> {
-    install_from_url_checked(url, expected_sha256, plugins_dir, |_| Ok(()))
+    install_from_url_checked(url, expected_sha256, plugins_dir, None, |_| Ok(()))
 }
 
 pub(super) fn install_from_url_checked<G>(
     url: &str,
     expected_sha256: Option<&str>,
     plugins_dir: &Path,
+    internet: Option<crate::network::InternetLease>,
     before_publish: impl FnOnce(&PluginManifest) -> CoreResult<G>,
 ) -> CoreResult<PluginManifest> {
     validate_http_url(url)?;
     let url_owned = url.to_string();
-    let bytes = run_plugin_async(async move {
+    let bytes = run_plugin_async(crate::network::run_optional(internet, async move {
         let client = registry_http_client()?;
         let resp = client
             .get(&url_owned)
@@ -189,7 +250,7 @@ pub(super) fn install_from_url_checked<G>(
         crate::http_util::body_limited(resp, MAX_PACKAGE_BYTES)
             .await
             .ok_or_else(|| CoreError::InvalidArgument("Plugin package exceeds 20 MiB limit".into()))
-    })?;
+    }))?;
 
     if let Some(expected) = expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
         let actual = sha256_hex(&bytes);

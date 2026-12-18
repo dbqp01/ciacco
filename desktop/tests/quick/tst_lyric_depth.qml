@@ -38,6 +38,26 @@ Item {
             }
         }
 
+        Component {
+            id: fixtureTransport
+            Timer {
+                required property var view
+                required property real initialPosition
+                required property double initialTime
+                interval: 100
+                repeat: true
+                running: !!view && view.playing
+                onTriggered: view.positionMs = initialPosition + Date.now() - initialTime
+            }
+        }
+
+        function startFixtureTransport(view) {
+            verify(createTemporaryObject(fixtureTransport, scene, {
+                view, initialPosition: view.positionMs, initialTime: Date.now()
+            }));
+            view.playing = true;
+        }
+
         function layerAndInteraction() {
             mouseMove(scene, 830, 16);
             const view = createTemporaryObject(lens, scene, {positionMs: 2100});
@@ -135,7 +155,7 @@ Item {
             verify(v);
             mouseMove(scene, 830, 16);
             wait(390);
-            v.playing = true;
+            startFixtureTransport(v);
             tryVerify(() => v.followedLine >= 4 && v.followSpeed > 0, 1000,
                       "adjacent rapid retarget must inherit non-zero velocity");
             compare(v.followVelocity(1), 0);
@@ -305,7 +325,7 @@ Item {
             mouseMove(scene, 800, 18);
             const staticY = ctx.neighbor.y;
             v.positionMs = 2160;
-            v.playing = true; // local clock only: no bridge or hardware output
+            startFixtureTransport(v); // synthetic 100 ms transport, no hardware output
             tryCompare(v, "activeLineIndex", 2, 1000);
             tryVerify(() => v.versePhase > 0.05 && v.versePhase < 0.90, 350,
                       "adjacent automatic hand-off has finite row motion");

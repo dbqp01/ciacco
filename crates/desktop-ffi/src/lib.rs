@@ -8,10 +8,11 @@ pub mod media_controls;
 pub mod studio_sidecar;
 mod updater;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ciacco_core::contracts::QueueItem;
 use ciacco_core::models::{AppSettings, EqSettings, Track};
@@ -24,12 +25,15 @@ use ciacco_core::{
 use discord::DiscordPresence;
 use media_controls::OsMediaControls;
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
 
 const MAX_BUFFERED_EVENTS: usize = 1024;
 const MAX_LRC_BYTES: usize = 2 * 1024 * 1024;
+const MAX_ANALYSIS_AUDIO_BYTES: u64 = 400 * 1024 * 1024;
 const MAX_AUTOEQ_IMPORT_BYTES: usize = 64 * 1024;
 const MAX_AUTOEQ_IMPORT_NAME_BYTES: usize = 255;
+static ANALYSIS_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default)]
 struct BufferedEventSink {
@@ -69,6 +73,7 @@ pub struct DesktopCore {
     responses: Arc<Mutex<VecDeque<AsyncResponse>>>,
     requests: AtomicU64,
     plugin_play_cancel: Mutex<Option<(u64, PluginPlayCancellation)>>,
+    plugin_covers: Mutex<BTreeMap<String, String>>,
     http: reqwest::Client,
     media_controls: Mutex<Option<OsMediaControls>>,
     discord: Arc<DiscordPresence>,
@@ -121,6 +126,8 @@ mod ffi {
         fn patch_settings_json(core: &DesktopCore, patch_json: &str) -> String;
         fn replace_settings_json(core: &DesktopCore, settings_json: &str) -> String;
         fn settings_json(core: &DesktopCore) -> String;
+        fn jam_available(core: &DesktopCore) -> bool;
+        fn jam_host_json(core: &DesktopCore, action: &str, body: &str) -> String;
         fn library_snapshot_json(core: &DesktopCore) -> String;
         fn library_add_folder_json(core: &DesktopCore, path: &str) -> String;
         fn library_remove_folder_json(core: &DesktopCore, folder_id: i64) -> String;
@@ -154,12 +161,45 @@ mod ffi {
         fn cover_palette_json(core: &DesktopCore, artwork_path: &str) -> String;
         fn similar_tracks_json(core: &DesktopCore, track_id: i64, limit: usize) -> String;
         fn lyrics_request(core: &DesktopCore, track_id: i64, force: bool) -> String;
+        fn compare_lyrics_request(core: &DesktopCore, track_id: i64, expected_path: &str)
+            -> String;
+        fn export_lyrics_copy_json(
+            core: &DesktopCore,
+            track_id: i64,
+            destination: &str,
+            lrc: &str,
+        ) -> String;
         fn align_lyrics_request(core: &DesktopCore, track_id: i64, options_json: &str) -> String;
         fn save_lyrics_json(
             core: &DesktopCore,
             track_id: i64,
             lrc: &str,
             save_sidecar: bool,
+        ) -> String;
+        fn apply_lyrics_version_json(
+            core: &DesktopCore,
+            track_id: i64,
+            expected_path: &str,
+            lrc: &str,
+            source: &str,
+        ) -> String;
+        fn restore_lyrics_version_json(
+            core: &DesktopCore,
+            track_id: i64,
+            expected_path: &str,
+        ) -> String;
+        fn saved_remote_lyrics_json(core: &DesktopCore, expected_path: &str) -> String;
+        fn save_remote_lyrics_json(
+            core: &DesktopCore,
+            expected_path: &str,
+            lrc: &str,
+            source: &str,
+        ) -> String;
+        fn restore_remote_lyrics_json(core: &DesktopCore, expected_path: &str) -> String;
+        fn lyrics_previous_available_json(
+            core: &DesktopCore,
+            track_id: i64,
+            expected_path: &str,
         ) -> String;
         fn artist_info_request(core: &DesktopCore, artist: &str, refresh_days: i32) -> String;
         fn autoeq_search_request(core: &DesktopCore, query: &str) -> String;
@@ -191,7 +231,7 @@ mod ffi {
         fn playlist_entries_json(core: &DesktopCore, playlist_path: &str) -> String;
         fn init_media_controls_json(core: &DesktopCore, hwnd: usize) -> String;
         fn update_discord_presence(core: &DesktopCore, is_playing: bool, position_ms: u64);
-        fn check_for_updates_shell_json(current_version: &str) -> String;
+        fn check_for_updates_request(core: &DesktopCore) -> String;
         fn verify_update_signature_json(pubkey_b64: &str, message: &str, signature: &str)
             -> String;
         fn plugins_list_json(core: &DesktopCore) -> String;
@@ -204,6 +244,14 @@ mod ffi {
             enabled: bool,
             config_json: &str,
         ) -> String;
+        fn plugin_set_config_request(
+            core: &DesktopCore,
+            plugin_id: &str,
+            enabled: bool,
+            config_json: &str,
+        ) -> String;
+        fn plugin_connect_request(core: &DesktopCore, plugin_id: &str) -> String;
+        fn plugin_disconnect_request(core: &DesktopCore, plugin_id: &str) -> String;
         fn plugin_uninstall_json(core: &DesktopCore, plugin_id: &str) -> String;
         fn plugin_play_request(
             core: &DesktopCore,
@@ -227,6 +275,12 @@ mod ffi {
             rows_json: &str,
             start_index: usize,
         ) -> String;
+        fn unified_play_queue_request(
+            core: &DesktopCore,
+            rows_json: &str,
+            start_index: usize,
+        ) -> String;
+        fn unified_enqueue_request(core: &DesktopCore, rows_json: &str) -> String;
         fn plugin_next_request(core: &DesktopCore) -> String;
         fn plugin_play_queue_index_request(
             core: &DesktopCore,
@@ -242,6 +296,9 @@ mod ffi {
         ) -> String;
         fn plugin_home_request(core: &DesktopCore, plugin_id: &str) -> String;
         fn plugin_health_request(core: &DesktopCore, plugin_id: &str) -> String;
+        fn plugin_auth_status_request(core: &DesktopCore, plugin_id: &str) -> String;
+        fn plugin_auth_start_request(core: &DesktopCore, plugin_id: &str) -> String;
+        fn plugin_auth_logout_request(core: &DesktopCore, plugin_id: &str) -> String;
         fn plugin_lyrics_request(core: &DesktopCore, plugin_id: &str, remote_id: &str) -> String;
         fn plugin_artist_request(core: &DesktopCore, plugin_id: &str, remote_id: &str) -> String;
         fn plugin_detail_request(
@@ -260,12 +317,18 @@ mod ffi {
             duration_ms: i64,
             artwork_url: &str,
         ) -> String;
+        fn plugin_download_album_request(
+            core: &DesktopCore,
+            plugin_id: &str,
+            remote_id: &str,
+        ) -> String;
         fn plugin_import_playlist_request(
             core: &DesktopCore,
             plugin_id: &str,
             remote_id: &str,
         ) -> String;
         fn plugin_import_likes_request(core: &DesktopCore, plugin_id: &str) -> String;
+        fn plugin_import_subscriptions_request(core: &DesktopCore, plugin_id: &str) -> String;
     }
 }
 
@@ -331,6 +394,7 @@ pub fn boot_core(
         responses: Arc::new(Mutex::new(VecDeque::new())),
         requests: AtomicU64::new(0),
         plugin_play_cancel: Mutex::new(None),
+        plugin_covers: Mutex::new(BTreeMap::new()),
         http,
         media_controls: Mutex::new(None),
         discord: Arc::new(DiscordPresence::new()),
@@ -455,7 +519,7 @@ pub fn patch_settings_json(core: &DesktopCore, patch_json: &str) -> String {
     };
     match core.inner.patch_settings(patch) {
         Ok(updated) => {
-            if !updated.enable_discord_rich_presence {
+            if !updated.enable_discord_rich_presence || !updated.internet_enabled {
                 let _ = core.discord.clear();
             }
             ok_json(updated)
@@ -473,13 +537,34 @@ pub fn replace_settings_json(core: &DesktopCore, settings_json: &str) -> String 
         Ok(updated) => {
             // `Player::sync_settings` applies the output device and its EQ fallback.
             core.inner.player.sync_settings();
-            if !updated.enable_discord_rich_presence {
+            if !updated.enable_discord_rich_presence || !updated.internet_enabled {
                 let _ = core.discord.clear();
             }
             ok_json(updated)
         }
         Err(err) => err_json(err),
     }
+}
+
+pub fn jam_available(_core: &DesktopCore) -> bool {
+    #[cfg(feature = "jam-loopback")]
+    {
+        _core.inner.agent_api_running()
+    }
+    #[cfg(not(feature = "jam-loopback"))]
+    {
+        false
+    }
+}
+
+pub fn jam_host_json(_core: &DesktopCore, _action: &str, _body: &str) -> String {
+    #[cfg(feature = "jam-loopback")]
+    match _core.inner.jam_host(_action, _body.as_bytes()) {
+        Ok(value) => ok_json(value),
+        Err(err) => err_json(err),
+    }
+    #[cfg(not(feature = "jam-loopback"))]
+    err_json("Sala de laboratorio desactivada")
 }
 
 pub fn settings_json(core: &DesktopCore) -> String {
@@ -489,7 +574,30 @@ pub fn settings_json(core: &DesktopCore) -> String {
 
 pub fn library_snapshot_json(core: &DesktopCore) -> String {
     match core.inner.db.get_library_snapshot() {
-        Ok(snapshot) => serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string()),
+        Ok(mut snapshot) => {
+            snapshot.remote_tracks.retain_mut(|track| {
+                let Ok(info) = core.inner.plugins.get_plugin(&track.plugin_id) else {
+                    return false;
+                };
+                if !info.enabled
+                    || !info
+                        .manifest
+                        .capabilities
+                        .contains(&PluginCapability::Stream)
+                {
+                    return false;
+                }
+                let configured_base_url =
+                    info.config.get("baseUrl").and_then(|value| value.as_str());
+                track.artwork_url = ciacco_core::plugins::public_catalog_artwork_for(
+                    &info.manifest,
+                    configured_base_url,
+                    track.artwork_url.take(),
+                );
+                !track.title.trim().is_empty() || !track.remote_id.trim().is_empty()
+            });
+            serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string())
+        }
         Err(err) => {
             log::warn!("[DesktopFFI] Failed to load library snapshot: {err}");
             "{}".to_string()
@@ -1075,10 +1183,13 @@ pub fn local_align_prepare_request(core: &DesktopCore, plan: &str) -> String {
         };
         let app_data = core.inner.paths.app_data.clone();
         let selected = settings.whisper_model_id.clone();
+        let internet = core.inner.settings.internet().clone();
         let result = spawn_async(core, "localAlignPrepare", async move {
-            let status =
-                ciacco_core::integrations::local_align::prepare_runtime(&app_data, plan, &selected)
-                    .await?;
+            let status = ciacco_core::integrations::with_internet_access(
+                &internet,
+                ciacco_core::integrations::local_align::prepare_runtime(&app_data, plan, &selected),
+            )
+            .await?;
             serde_json::to_value(status).map_err(|err| err.to_string())
         });
         match result {
@@ -1192,7 +1303,8 @@ pub fn start_local_align_library_json(core: &DesktopCore) -> String {
                                     skipped += 1;
                                 }
                                 Some(reference) => {
-                                    match ciacco_core::integrations::align_track_local(
+                                    match ciacco_core::integrations::with_internet_access(
+                                        inner.settings.internet(), ciacco_core::integrations::align_track_local(
                                         &inner.paths.app_data,
                                         inner.db.as_ref(),
                                         track,
@@ -1202,7 +1314,7 @@ pub fn start_local_align_library_json(core: &DesktopCore) -> String {
                                         plan,
                                         settings.local_lyrics_repair,
                                         &settings.whisper_model_id,
-                                    )
+                                    ))
                                     .await
                                     {
                                         Ok(result) => {
@@ -1354,28 +1466,85 @@ pub fn lyrics_request(core: &DesktopCore, track_id: i64, force: bool) -> String 
     }
 }
 
+pub fn compare_lyrics_request(core: &DesktopCore, track_id: i64, expected_path: &str) -> String {
+    let result = (|| {
+        core.inner
+            .settings
+            .internet()
+            .lease()
+            .map_err(|error| error.to_string())?;
+        if !core.inner.settings.get().download_lyrics_online {
+            return Err("Activa la búsqueda de letras en línea para comparar versiones.".into());
+        }
+        let track = if track_id == 0 {
+            core.inner.player.current_remote_recording_metadata(expected_path)
+                .ok_or_else(|| "La pista cambió o faltan el título, artista o duración para comparar la grabación.".to_string())?
+        } else {
+            core.inner
+                .db
+                .get_track_by_id(track_id)
+                .map_err(|error| error.to_string())?
+                .filter(|track| Path::new(&track.path).is_file())
+                .ok_or_else(|| "No se encontró la pista local para comparar.".to_string())?
+        };
+        let integrations = Arc::clone(&core.inner.integrations);
+        spawn_async(core, "compareLyrics", async move {
+            let candidates = integrations
+                .compare_lyrics(&track)
+                .await
+                .map_err(|error| error.to_string())?;
+            serde_json::to_value(candidates).map_err(|error| error.to_string())
+        })
+    })();
+    match result {
+        Ok(id) => request_started(id, "compareLyrics"),
+        Err(error) => err_json(error),
+    }
+}
+
+pub fn export_lyrics_copy_json(
+    core: &DesktopCore,
+    track_id: i64,
+    destination: &str,
+    lrc: &str,
+) -> String {
+    let result = core
+        .inner
+        .db
+        .get_track_by_id(track_id)
+        .map_err(|error| error.to_string())
+        .and_then(|track| track.ok_or_else(|| "No se encontró la pista para exportar.".into()))
+        .and_then(|track| {
+            ciacco_core::integrations::lyrics::export_lrc_copy(&track, Path::new(destination), lrc)
+        });
+    match result {
+        Ok(()) => ok_json(serde_json::Value::Null),
+        Err(error) => err_json(error),
+    }
+}
+
 #[derive(Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct DesktopAlignmentOptions {
     reference: Option<ciacco_core::models::LyricsResult>,
     repair_timing: bool,
     regenerate: bool,
+    proposal: bool,
+    expected_path: Option<String>,
 }
 
-async fn complete_desktop_alignment<F, Fut>(
+async fn complete_desktop_alignment_result<F, Fut>(
     reference: Option<ciacco_core::models::LyricsResult>,
     plan: ciacco_core::models::LocalSyncPlan,
-    allow_online: bool,
+    _allow_online: bool,
     repair_timing: bool,
     regenerate: bool,
     align: F,
-) -> Result<serde_json::Value, String>
+) -> Result<ciacco_core::models::LyricsResult, String>
 where
     F: FnOnce(String, Vec<ciacco_core::models::LyricsLine>) -> Fut,
     Fut: std::future::Future<Output = Result<ciacco_core::models::LyricsResult, String>>,
 {
-    use ciacco_core::models::LocalSyncPlan;
-
     let reference = if regenerate {
         None
     } else {
@@ -1392,20 +1561,39 @@ where
             // Plain lyrics are valid input. The aligner gives them timestamps.
             align(lyrics.text, lines).await?
         }
-        None if plan == LocalSyncPlan::Lite => {
-            let hint = if allow_online || regenerate {
-                "Lite necesita una letra de referencia. Elige Turbo, Studio o Smart para crearla desde el audio."
-            } else {
-                "Lite necesita una letra de referencia. Añade un .lrc, activa la búsqueda de letras o elige Turbo, Studio o Smart."
-            };
-            return Err(hint.into());
-        }
-        // Turbo, Studio and Smart can transcribe a track without a reference.
+        // Every plan can transcribe without a reference; Lite uses the compact
+        // model prepared explicitly by the user.
         None => align(String::new(), Vec::new()).await?,
     };
     if !aligned.is_synced || aligned.lines.is_empty() {
         return Err("El motor local no devolvió una letra sincronizada.".into());
     }
+    let _ = plan;
+    Ok(aligned)
+}
+
+#[cfg(test)]
+async fn complete_desktop_alignment<F, Fut>(
+    reference: Option<ciacco_core::models::LyricsResult>,
+    plan: ciacco_core::models::LocalSyncPlan,
+    allow_online: bool,
+    repair_timing: bool,
+    regenerate: bool,
+    align: F,
+) -> Result<serde_json::Value, String>
+where
+    F: FnOnce(String, Vec<ciacco_core::models::LyricsLine>) -> Fut,
+    Fut: std::future::Future<Output = Result<ciacco_core::models::LyricsResult, String>>,
+{
+    let aligned = complete_desktop_alignment_result(
+        reference,
+        plan,
+        allow_online,
+        repair_timing,
+        regenerate,
+        align,
+    )
+    .await?;
     serde_json::to_value(aligned).map_err(|err| err.to_string())
 }
 
@@ -1417,24 +1605,63 @@ pub fn align_lyrics_request(core: &DesktopCore, track_id: i64, options_json: &st
         Ok(options) => options,
         Err(_) => return err_json("No se pudo leer la referencia de la letra"),
     };
-    let track = match core.inner.db.get_track_by_id(track_id) {
-        Ok(Some(track)) => track,
-        Ok(None) => return err_json("La pista no existe en la biblioteca local"),
-        Err(err) => return err_json(err),
+    let expected_path = options.expected_path.clone().unwrap_or_default();
+    let remote = track_id == 0;
+    let track = if remote {
+        if ciacco_core::plugins::parse_plugin_uri(&expected_path).is_none() {
+            return err_json("La pista remota no es válida");
+        }
+        match core
+            .inner
+            .player
+            .current_remote_playback_track(&expected_path)
+        {
+            Some(track) => track,
+            None => return err_json("La pista remota cambió o ya no está reproduciéndose"),
+        }
+    } else {
+        match core.inner.db.get_track_by_id(track_id) {
+            Ok(Some(track)) => {
+                if !expected_path.is_empty() && track.path != expected_path {
+                    return err_json("La pista cambió mientras se preparaba la alineación");
+                }
+                track
+            }
+            Ok(None) => return err_json("La pista no existe en la biblioteca local"),
+            Err(err) => return err_json(err),
+        }
     };
+    let internet_access = core.inner.settings.internet().clone();
+    let internet_lease = if remote {
+        match internet_access.lease() {
+            Ok(lease) => Some(lease),
+            Err(err) => return err_json(err),
+        }
+    } else {
+        None
+    };
+    let repair_timing = options.repair_timing;
+    let regenerate = options.regenerate;
+    let proposal = options.proposal;
     let settings = core.inner.settings.get();
     let integrations = Arc::clone(&core.inner.integrations);
     let db = Arc::clone(&core.inner.db);
     let app_data = core.inner.paths.app_data.clone();
+    let cache_dir = core.inner.paths.cache.join("LyricsAnalysis");
+    let plugins = Arc::clone(&core.inner.plugins);
+    let http = core.http.clone();
+    let sink = Arc::clone(&core.inner.sink);
     let result = spawn_async(core, "align", async move {
-        let reference = if options.regenerate {
+        let reference = if regenerate {
             None
-        } else if options
+        } else if let Some(lyrics) = options
             .reference
-            .as_ref()
-            .is_some_and(|lyrics| !lyrics.text.trim().is_empty())
+            .take()
+            .filter(|lyrics| !lyrics.text.trim().is_empty())
         {
-            options.reference.take()
+            Some(lyrics)
+        } else if remote {
+            ciacco_core::integrations::lyrics::load_remote_lyrics(&db, &expected_path)
         } else {
             // Use the same source policy as the normal lyrics request, but
             // leave persistence to the aligned output.
@@ -1456,32 +1683,286 @@ pub fn align_lyrics_request(core: &DesktopCore, track_id: i64, options_json: &st
             }
         };
         let plan = settings.local_sync_plan;
-        complete_desktop_alignment(
+        let remote_track = remote.then(|| track.clone());
+        let aligned = complete_desktop_alignment_result(
             reference,
             plan,
-            settings.download_lyrics_online,
-            options.repair_timing,
-            options.regenerate,
-            |text, lines| async move {
-                ciacco_core::integrations::align_track_local(
-                    &app_data,
-                    &db,
-                    track,
-                    text,
-                    lines,
-                    settings.save_lyrics_to_lrc,
-                    plan,
-                    settings.local_lyrics_repair,
-                    &settings.whisper_model_id,
-                )
-                .await
+            settings.download_lyrics_online && internet_access.enabled(),
+            repair_timing,
+            regenerate,
+            |text, lines| {
+                let app_data = app_data.clone();
+                let db = Arc::clone(&db);
+                let settings = settings.clone();
+                let expected_path = expected_path.clone();
+                let cache_dir = cache_dir.clone();
+                let plugins = Arc::clone(&plugins);
+                let http = http.clone();
+                let internet_access = internet_access.clone();
+                async move {
+                    if let Some(mut remote_track) = remote_track {
+                        let lease = internet_lease
+                            .ok_or_else(|| "Internet está desactivado.".to_string())?;
+                        let allow_localhost =
+                            ciacco_core::plugins::parse_plugin_uri(&expected_path)
+                                .and_then(|(plugin_id, _)| plugins.get_plugin(plugin_id).ok())
+                                .is_some_and(|info| info.manifest.allow_localhost);
+                        let preferred = preferred_remote_stream_quality(&plugins, &expected_path);
+                        let resolved = plugins
+                            .resolve_uri(&expected_path, preferred)
+                            .map_err(|err| err.to_string())?;
+                        let audio_path = download_remote_audio_for_alignment(
+                            &http,
+                            &resolved,
+                            allow_localhost,
+                            lease,
+                            &cache_dir,
+                        )
+                        .await?;
+                        remote_track.path = audio_path.to_string_lossy().into_owned();
+                        remote_track.file_name = audio_path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or_default()
+                            .to_string();
+                        let outcome = if proposal {
+                            ciacco_core::integrations::with_internet_access(
+                                &internet_access,
+                                ciacco_core::integrations::local_align::preview_track_local(
+                                    &app_data,
+                                    remote_track,
+                                    text,
+                                    lines,
+                                    plan,
+                                    &settings.whisper_model_id,
+                                ),
+                            )
+                            .await
+                        } else {
+                            ciacco_core::integrations::with_internet_access(
+                                &internet_access,
+                                ciacco_core::integrations::align_track_local_detached(
+                                    &app_data,
+                                    remote_track,
+                                    text,
+                                    lines,
+                                    plan,
+                                    settings.local_lyrics_repair,
+                                    &settings.whisper_model_id,
+                                ),
+                            )
+                            .await
+                        };
+                        let _ = tokio::fs::remove_file(&audio_path).await;
+                        outcome
+                    } else if proposal {
+                        ciacco_core::integrations::with_internet_access(
+                            &internet_access,
+                            ciacco_core::integrations::local_align::preview_track_local(
+                                &app_data,
+                                track,
+                                text,
+                                lines,
+                                plan,
+                                &settings.whisper_model_id,
+                            ),
+                        )
+                        .await
+                    } else {
+                        ciacco_core::integrations::with_internet_access(
+                            &internet_access,
+                            ciacco_core::integrations::align_track_local(
+                                &app_data,
+                                &db,
+                                track,
+                                text,
+                                lines,
+                                settings.save_lyrics_to_lrc,
+                                plan,
+                                settings.local_lyrics_repair,
+                                &settings.whisper_model_id,
+                            ),
+                        )
+                        .await
+                    }
+                }
             },
         )
-        .await
+        .await?;
+        if remote && !proposal {
+            let lrc = ciacco_core::integrations::lyrics::lyrics_result_to_lrc(&aligned)
+                .ok_or_else(|| "El motor local no devolvió una letra válida.".to_string())?;
+            let saved = ciacco_core::integrations::lyrics::save_remote_lyrics(
+                &db,
+                &expected_path,
+                &lrc,
+                "ciacco",
+            )?;
+            sink.emit(CoreEvent::LibraryUpdated);
+            return serde_json::to_value(saved).map_err(|err| err.to_string());
+        }
+        serde_json::to_value(aligned).map_err(|err| err.to_string())
     });
     match result {
         Ok(id) => request_started(id, "align"),
         Err(err) => err_json(err),
+    }
+}
+
+fn preferred_remote_stream_quality(
+    plugins: &ciacco_core::plugins::PluginManager,
+    uri: &str,
+) -> Option<&'static str> {
+    ciacco_core::plugins::parse_plugin_uri(uri)
+        .and_then(|(plugin_id, _)| plugins.get_plugin(plugin_id).ok())
+        .filter(|info| info.manifest.lossless)
+        .map(|_| "lossless")
+}
+
+async fn download_remote_audio_for_alignment(
+    http: &reqwest::Client,
+    resolved: &ciacco_core::plugins::ResolvedStream,
+    allow_localhost: bool,
+    lease: ciacco_core::network::InternetLease,
+    cache_dir: &Path,
+) -> Result<PathBuf, String> {
+    if !ciacco_core::plugins::manifest::is_safe_stream_url(&resolved.url, allow_localhost) {
+        return Err("La fuente devolvió una URL de audio no permitida".into());
+    }
+    tokio::fs::create_dir_all(cache_dir)
+        .await
+        .map_err(|err| format!("No se pudo preparar la caché de análisis: {err}"))?;
+    let mut headers = reqwest::header::HeaderMap::new();
+    for (name, value) in &resolved.headers {
+        let header_name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| "La fuente devolvió una cabecera de audio no válida".to_string())?;
+        let header_value = reqwest::header::HeaderValue::from_str(value)
+            .map_err(|_| "La fuente devolvió una cabecera de audio no válida".to_string())?;
+        headers.insert(header_name, header_value);
+    }
+    let counter = ANALYSIS_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let stem = format!("lyrics-{}-{counter}-{nonce}", std::process::id());
+    let part = cache_dir.join(format!("{stem}.part"));
+    let result = lease
+        .run(async {
+            let mut current = reqwest::Url::parse(&resolved.url)
+                .map_err(|err| format!("URL de audio no válida: {err}"))?;
+            let mut response = None;
+            for hop in 0..=5 {
+                let candidate = http
+                    .get(current.clone())
+                    .headers(headers.clone())
+                    .send()
+                    .await
+                    .map_err(|err| format!("No se pudo descargar el audio remoto: {err}"))?;
+                if candidate.status().is_redirection() {
+                    if hop == 5 {
+                        return Err(
+                            "Demasiadas redirecciones al descargar el audio remoto".to_string()
+                        );
+                    }
+                    let location = candidate
+                        .headers()
+                        .get(reqwest::header::LOCATION)
+                        .and_then(|value| value.to_str().ok())
+                        .ok_or_else(|| {
+                            "Redirección sin destino al descargar el audio remoto".to_string()
+                        })?;
+                    let next = current
+                        .join(location)
+                        .map_err(|err| format!("Redirección de audio no válida: {err}"))?;
+                    if !ciacco_core::plugins::manifest::is_safe_stream_url(
+                        next.as_str(),
+                        allow_localhost,
+                    ) {
+                        return Err(
+                            "La fuente redirigió a una URL de audio no permitida".to_string()
+                        );
+                    }
+                    current = next;
+                    continue;
+                }
+                if !candidate.status().is_success() {
+                    return Err(format!(
+                        "La fuente de audio respondió {} al preparar la letra",
+                        candidate.status().as_u16()
+                    ));
+                }
+                response = Some(candidate);
+                break;
+            }
+            let response =
+                response.ok_or_else(|| "No se pudo abrir el audio remoto".to_string())?;
+            if response
+                .content_length()
+                .is_some_and(|len| len > MAX_ANALYSIS_AUDIO_BYTES)
+            {
+                return Err("El audio remoto es demasiado grande para analizarlo".into());
+            }
+            let content_type = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            let options = ciacco_core::audio::HttpStreamOptions {
+                mime_hint: resolved.mime.clone(),
+                ..Default::default()
+            };
+            let extension = ciacco_core::audio::http_source::infer_extension_hint(
+                &resolved.url,
+                &options,
+                content_type.as_deref(),
+            )
+            .unwrap_or_else(|| "bin".to_string());
+            let mut file = tokio::fs::File::create(&part)
+                .await
+                .map_err(|err| format!("No se pudo crear el audio temporal: {err}"))?;
+            let mut response = response;
+            let mut written = 0u64;
+            loop {
+                let next = tokio::time::timeout(Duration::from_secs(30), response.chunk())
+                    .await
+                    .map_err(|_| "Se agotó el tiempo al descargar el audio remoto".to_string())?
+                    .map_err(|err| format!("No se pudo leer el audio remoto: {err}"))?;
+                let Some(chunk) = next else {
+                    break;
+                };
+                written = written.saturating_add(chunk.len() as u64);
+                if written > MAX_ANALYSIS_AUDIO_BYTES {
+                    return Err("El audio remoto es demasiado grande para analizarlo".into());
+                }
+                file.write_all(&chunk)
+                    .await
+                    .map_err(|err| format!("No se pudo guardar el audio temporal: {err}"))?;
+            }
+            if written == 0 {
+                return Err("La fuente devolvió un audio vacío".into());
+            }
+            file.flush()
+                .await
+                .map_err(|err| format!("No se pudo cerrar el audio temporal: {err}"))?;
+            drop(file);
+            let final_path = cache_dir.join(format!("{stem}.{extension}"));
+            tokio::fs::rename(&part, &final_path)
+                .await
+                .map_err(|err| format!("No se pudo preparar el audio temporal: {err}"))?;
+            Ok(final_path)
+        })
+        .await;
+    match result {
+        Ok(Ok(path)) => Ok(path),
+        Ok(Err(error)) => {
+            let _ = tokio::fs::remove_file(&part).await;
+            Err(error)
+        }
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&part).await;
+            Err(error.to_string())
+        }
     }
 }
 
@@ -1499,27 +1980,9 @@ pub fn save_lyrics_json(
         Ok(None) => return err_json("La pista no existe"),
         Err(err) => return err_json(err),
     };
-    let audio_hash = match core
-        .inner
-        .db
-        .get_audio_hash(track_id)
-        .ok()
-        .flatten()
-        .filter(|hash| !hash.is_empty())
-    {
-        Some(hash) => hash,
-        None => {
-            let computed =
-                ciacco_core::sync::manifest::compute_partial_sha256(Path::new(&track.path))
-                    .map_err(err_json);
-            match computed {
-                Ok(hash) => {
-                    let _ = core.inner.db.set_audio_hash(track_id, &hash);
-                    hash
-                }
-                Err(envelope) => return envelope,
-            }
-        }
+    let audio_hash = match track_audio_hash(core, track_id, &track) {
+        Ok(hash) => hash,
+        Err(error) => return err_json(error),
     };
     let store_in_app = || {
         core.inner
@@ -1544,6 +2007,234 @@ pub fn save_lyrics_json(
         "audioHash": audio_hash,
         "savedPath": saved_path,
     }))
+}
+
+fn track_audio_hash(core: &DesktopCore, track_id: i64, track: &Track) -> Result<String, String> {
+    if let Some(hash) = core
+        .inner
+        .db
+        .get_audio_hash(track_id)
+        .ok()
+        .flatten()
+        .filter(|hash| !hash.is_empty())
+    {
+        return Ok(hash);
+    }
+    let hash = ciacco_core::sync::manifest::compute_partial_sha256(Path::new(&track.path))?;
+    let _ = core.inner.db.set_audio_hash(track_id, &hash);
+    Ok(hash)
+}
+
+fn validate_remote_lyrics_path(expected_path: &str) -> Result<(), String> {
+    if ciacco_core::plugins::parse_plugin_uri(expected_path).is_none() {
+        return Err("La pista remota no es válida".into());
+    }
+    Ok(())
+}
+
+pub fn saved_remote_lyrics_json(core: &DesktopCore, expected_path: &str) -> String {
+    if let Err(error) = validate_remote_lyrics_path(expected_path) {
+        return err_json(error);
+    }
+    ok_json(ciacco_core::integrations::lyrics::load_remote_lyrics(
+        &core.inner.db,
+        expected_path,
+    ))
+}
+
+pub fn save_remote_lyrics_json(
+    core: &DesktopCore,
+    expected_path: &str,
+    lrc: &str,
+    source: &str,
+) -> String {
+    if lrc.len() > MAX_LRC_BYTES {
+        return err_json("La letra supera el tamaño máximo");
+    }
+    match ciacco_core::integrations::lyrics::save_remote_lyrics(
+        &core.inner.db,
+        expected_path,
+        lrc,
+        source,
+    ) {
+        Ok(result) => {
+            core.inner.sink.emit(CoreEvent::LibraryUpdated);
+            ok_json(result)
+        }
+        Err(error) => err_json(error),
+    }
+}
+
+pub fn restore_remote_lyrics_json(core: &DesktopCore, expected_path: &str) -> String {
+    if let Err(error) = validate_remote_lyrics_path(expected_path) {
+        return err_json(error);
+    }
+    let key = ciacco_core::integrations::lyrics::remote_lyrics_key(expected_path);
+    match core
+        .inner
+        .db
+        .restore_previous_app_lyrics(&key, expected_path)
+    {
+        Ok(Some(stored)) => {
+            core.inner.sink.emit(CoreEvent::LibraryUpdated);
+            ok_json(
+                ciacco_core::integrations::lyrics::lyrics_result_from_content(
+                    &stored.lrc,
+                    &stored.source,
+                ),
+            )
+        }
+        Ok(None) => ok_json(serde_json::Value::Null),
+        Err(error) => err_json(error.to_string()),
+    }
+}
+
+pub fn apply_lyrics_version_json(
+    core: &DesktopCore,
+    track_id: i64,
+    expected_path: &str,
+    lrc: &str,
+    source: &str,
+) -> String {
+    if lrc.len() > MAX_LRC_BYTES || lrc.trim().is_empty() {
+        return err_json("La versión de letra no es válida");
+    }
+    let parsed = ciacco_core::integrations::lyrics::lyrics_result_from_content(lrc, source);
+    let Some(parsed) = parsed else {
+        return err_json("La versión de letra no es válida");
+    };
+    if track_id == 0 {
+        if let Err(error) = validate_remote_lyrics_path(expected_path) {
+            return err_json(error);
+        }
+        match ciacco_core::integrations::lyrics::save_remote_lyrics(
+            &core.inner.db,
+            expected_path,
+            lrc,
+            source,
+        ) {
+            Ok(result) => {
+                core.inner.sink.emit(CoreEvent::LibraryUpdated);
+                ok_json(result)
+            }
+            Err(error) => err_json(error),
+        }
+    } else {
+        let track = match core.inner.db.get_track_by_id(track_id) {
+            Ok(Some(track)) => track,
+            Ok(None) => return err_json("La pista no existe"),
+            Err(err) => return err_json(err),
+        };
+        if !expected_path.is_empty() && track.path != expected_path {
+            return err_json("La pista cambió mientras se aplicaba la letra");
+        }
+        let audio_hash = match track_audio_hash(core, track_id, &track) {
+            Ok(hash) => hash,
+            Err(error) => return err_json(error),
+        };
+        if let Err(error) = core
+            .inner
+            .db
+            .save_app_lyrics(&audio_hash, &track.path, lrc, source)
+        {
+            return err_json(error.to_string());
+        }
+        let _ = core.inner.db.set_has_lyrics(track_id, true);
+        core.inner.sink.emit(CoreEvent::LibraryUpdated);
+        ok_json(parsed)
+    }
+}
+
+pub fn restore_lyrics_version_json(
+    core: &DesktopCore,
+    track_id: i64,
+    expected_path: &str,
+) -> String {
+    if track_id == 0 {
+        if let Err(error) = validate_remote_lyrics_path(expected_path) {
+            return err_json(error);
+        }
+        let key = ciacco_core::integrations::lyrics::remote_lyrics_key(expected_path);
+        return match core
+            .inner
+            .db
+            .restore_previous_app_lyrics(&key, expected_path)
+        {
+            Ok(Some(stored)) => {
+                core.inner.sink.emit(CoreEvent::LibraryUpdated);
+                ok_json(
+                    ciacco_core::integrations::lyrics::lyrics_result_from_content(
+                        &stored.lrc,
+                        &stored.source,
+                    ),
+                )
+            }
+            Ok(None) => ok_json(serde_json::Value::Null),
+            Err(error) => err_json(error.to_string()),
+        };
+    }
+    let track = match core.inner.db.get_track_by_id(track_id) {
+        Ok(Some(track)) => track,
+        Ok(None) => return err_json("La pista no existe"),
+        Err(err) => return err_json(err),
+    };
+    if !expected_path.is_empty() && track.path != expected_path {
+        return err_json("La pista cambió mientras se restauraba la letra");
+    }
+    let audio_hash = match track_audio_hash(core, track_id, &track) {
+        Ok(hash) => hash,
+        Err(error) => return err_json(error),
+    };
+    match core
+        .inner
+        .db
+        .restore_previous_app_lyrics(&audio_hash, &track.path)
+    {
+        Ok(Some(stored)) => {
+            let _ = core.inner.db.set_has_lyrics(track_id, true);
+            core.inner.sink.emit(CoreEvent::LibraryUpdated);
+            ok_json(
+                ciacco_core::integrations::lyrics::lyrics_result_from_content(
+                    &stored.lrc,
+                    &stored.source,
+                ),
+            )
+        }
+        Ok(None) => ok_json(serde_json::Value::Null),
+        Err(error) => err_json(error.to_string()),
+    }
+}
+
+pub fn lyrics_previous_available_json(
+    core: &DesktopCore,
+    track_id: i64,
+    expected_path: &str,
+) -> String {
+    let hash = if track_id == 0 {
+        if let Err(error) = validate_remote_lyrics_path(expected_path) {
+            return err_json(error);
+        }
+        ciacco_core::integrations::lyrics::remote_lyrics_key(expected_path)
+    } else {
+        let track = match core.inner.db.get_track_by_id(track_id) {
+            Ok(Some(track)) => track,
+            Ok(None) => return err_json("La pista no existe"),
+            Err(err) => return err_json(err),
+        };
+        if !expected_path.is_empty() && track.path != expected_path {
+            return err_json("La pista cambió mientras se consultaba la letra");
+        }
+        match track_audio_hash(core, track_id, &track) {
+            Ok(hash) => hash,
+            Err(error) => return err_json(error),
+        }
+    };
+    match core.inner.db.get_previous_app_lyrics(&hash) {
+        Ok(previous) => ok_json(serde_json::json!({
+            "available": previous.is_some(),
+        })),
+        Err(error) => err_json(error.to_string()),
+    }
 }
 
 pub fn artist_info_request(core: &DesktopCore, artist: &str, refresh_days: i32) -> String {
@@ -1876,6 +2567,10 @@ pub fn update_discord_presence(core: &DesktopCore, is_playing: bool, position_ms
         let _ = core.discord.clear();
         return;
     }
+    let Ok(internet) = core.inner.settings.internet().lease() else {
+        let _ = core.discord.clear();
+        return;
+    };
     let snap = core.inner.snapshot();
     let track = snap
         .track_id
@@ -1894,15 +2589,15 @@ pub fn update_discord_presence(core: &DesktopCore, is_playing: bool, position_ms
     let discord = Arc::clone(&core.discord);
     let http = core.http.clone();
     rt.spawn(async move {
-        if let Err(err) = discord
-            .sync_with_settings(
+        if let Ok(Err(err)) = internet
+            .run(discord.sync_with_settings(
                 &http,
                 &settings,
                 track.as_ref(),
                 is_playing,
                 position_ms,
                 None,
-            )
+            ))
             .await
         {
             log::warn!("[Discord] Failed to update presence: {err}");
@@ -1910,9 +2605,24 @@ pub fn update_discord_presence(core: &DesktopCore, is_playing: bool, position_ms
     });
 }
 
-pub fn check_for_updates_shell_json(current_version: &str) -> String {
-    match updater::check_for_updates(current_version) {
-        Ok(info) => ok_json(info),
+pub fn check_for_updates_request(core: &DesktopCore) -> String {
+    let result = core
+        .inner
+        .settings
+        .internet()
+        .lease()
+        .map_err(|err| err.to_string())
+        .and_then(|lease| {
+            spawn_async(core, "checkUpdates", async move {
+                let info = lease
+                    .run(updater::check_for_updates(ciacco_core::core_version()))
+                    .await
+                    .map_err(|err| err.to_string())??;
+                serde_json::to_value(info).map_err(|err| err.to_string())
+            })
+        });
+    match result {
+        Ok(id) => request_started(id, "checkUpdates"),
         Err(err) => err_json(err),
     }
 }
@@ -1952,6 +2662,7 @@ fn build_plugin_track_model(
         album: album.trim().to_string(),
         duration_ms: u64::try_from(duration_ms.max(0)).unwrap_or(0),
         artwork_url: (!artwork.is_empty()).then(|| artwork.to_string()),
+        ..Default::default()
     }
 }
 
@@ -2019,17 +2730,90 @@ pub fn plugin_set_config_json(
             Err(err) => return err_json(format!("Configuración JSON inválida: {err}")),
         }
     };
-    match core
+    let result = core
         .inner
         .plugins
-        .set_config(plugin_id, config, Some(enabled))
-    {
+        .set_config(plugin_id, config, Some(enabled));
+    forget_plugin_covers(core, plugin_id);
+    match result {
         Ok(info) => ok_json(info),
         Err(err) => err_json(err),
     }
 }
 
+pub fn plugin_set_config_request(
+    core: &DesktopCore,
+    plugin_id: &str,
+    enabled: bool,
+    config_json: &str,
+) -> String {
+    let config: serde_json::Value = if config_json.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        match serde_json::from_str(config_json) {
+            Ok(value) => value,
+            Err(err) => return err_json(format!("Configuración JSON inválida: {err}")),
+        }
+    };
+    let plugin_id = plugin_id.trim().to_string();
+    forget_plugin_covers(core, &plugin_id);
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_config", async move {
+        let info = tokio::task::spawn_blocking(move || {
+            inner.plugins.set_config(&plugin_id, config, Some(enabled))
+        })
+        .await
+        .map_err(|_| "No se pudo guardar la configuración del plugin".to_string())?
+        .map_err(|err| err.to_string())?;
+        serde_json::to_value(info).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_config"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_connect_request(core: &DesktopCore, plugin_id: &str) -> String {
+    let plugin_id = plugin_id.trim().to_string();
+    if let Err(err) = ciacco_core::plugins::validate_plugin_id(&plugin_id) {
+        return err_json(err);
+    }
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_connect", async move {
+        let info = tokio::task::spawn_blocking(move || inner.plugins.connect_plugin(&plugin_id))
+            .await
+            .map_err(|_| "No se pudo iniciar la conexión con la fuente".to_string())?
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(info).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_connect"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_disconnect_request(core: &DesktopCore, plugin_id: &str) -> String {
+    let plugin_id = plugin_id.trim().to_string();
+    if let Err(err) = ciacco_core::plugins::validate_plugin_id(&plugin_id) {
+        return err_json(err);
+    }
+    forget_plugin_covers(core, &plugin_id);
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_disconnect", async move {
+        let info = tokio::task::spawn_blocking(move || inner.plugins.disconnect_plugin(&plugin_id))
+            .await
+            .map_err(|_| "No se pudo detener la fuente".to_string())?
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(info).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_disconnect"),
+        Err(err) => err_json(err),
+    }
+}
+
 pub fn plugin_uninstall_json(core: &DesktopCore, plugin_id: &str) -> String {
+    forget_plugin_covers(core, plugin_id);
     match core.inner.plugins.uninstall(plugin_id) {
         Ok(()) => ok_json(serde_json::Value::Null),
         Err(err) => err_json(err),
@@ -2054,7 +2838,7 @@ pub fn plugin_play_request(
     if trimmed_remote.is_empty() {
         return err_json("remoteId de pista vacío");
     }
-    let meta = build_plugin_track_model(
+    let mut meta = build_plugin_track_model(
         trimmed_remote,
         title,
         artist,
@@ -2062,7 +2846,14 @@ pub fn plugin_play_request(
         duration_ms,
         artwork_url,
     );
-    let covers = native_plugin_covers(core, plugin_id, &[meta.clone()]);
+    let covers = native_plugin_covers(core, plugin_id, std::slice::from_ref(&meta));
+    meta.artwork_url = covers
+        .get(&ciacco_core::plugins::format_plugin_uri(
+            plugin_id,
+            meta.remote_id.trim(),
+        ))
+        .cloned();
+    remember_plugin_covers(core, &covers);
     let track = match native_plugin_track(plugin_id, meta) {
         Ok(track) => track,
         Err(err) => return err_json(err),
@@ -2085,7 +2876,7 @@ pub fn plugin_play_queue_request(
     if rows_json.len() > 4 * 1024 * 1024 {
         return err_json("La lista remota supera el tamaño admitido");
     }
-    let rows: Vec<ciacco_core::plugins::PluginTrack> = match serde_json::from_str(rows_json) {
+    let mut rows: Vec<ciacco_core::plugins::PluginTrack> = match serde_json::from_str(rows_json) {
         Ok(rows) => rows,
         Err(_) => return err_json("La fuente no entregó una lista de pistas válida"),
     };
@@ -2093,6 +2884,15 @@ pub fn plugin_play_queue_request(
         return err_json("No se puede iniciar esa posición de la lista");
     }
     let covers = native_plugin_covers(core, plugin_id, &rows);
+    for row in &mut rows {
+        row.artwork_url = covers
+            .get(&ciacco_core::plugins::format_plugin_uri(
+                plugin_id,
+                row.remote_id.trim(),
+            ))
+            .cloned();
+    }
+    remember_plugin_covers(core, &covers);
     let tracks = rows
         .into_iter()
         .map(|row| native_plugin_track(plugin_id, row))
@@ -2105,11 +2905,206 @@ pub fn plugin_play_queue_request(
     schedule_plugin_play(core, request, Some(covers))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UnifiedQueueRow {
+    #[serde(default)]
+    local: bool,
+    #[serde(default)]
+    track_id: i64,
+    #[serde(default)]
+    plugin_id: String,
+    #[serde(default)]
+    remote_id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    artists: Vec<String>,
+    #[serde(default)]
+    album: String,
+    #[serde(default)]
+    duration_ms: i64,
+    #[serde(default)]
+    artwork_url: Option<String>,
+    #[serde(default)]
+    mime_type: Option<String>,
+    #[serde(default)]
+    bitrate: Option<u32>,
+    #[serde(default)]
+    lossless: Option<bool>,
+}
+
+enum UnifiedQueueTrack {
+    Local(Box<Track>),
+    Remote {
+        plugin_id: String,
+        meta: ciacco_core::plugins::PluginTrack,
+    },
+}
+
+type UnifiedQueueResult = (Vec<Track>, Vec<bool>, BTreeMap<String, String>);
+
+fn unified_queue_tracks(core: &DesktopCore, rows_json: &str) -> Result<UnifiedQueueResult, String> {
+    if rows_json.len() > 4 * 1024 * 1024 {
+        return Err("La lista supera el tamaño admitido".to_string());
+    }
+    let rows: Vec<UnifiedQueueRow> = serde_json::from_str(rows_json)
+        .map_err(|_| "La lista de pistas no es válida".to_string())?;
+    if rows.is_empty() {
+        return Err("No hay pistas que reproducir".to_string());
+    }
+    if rows.len() > ciacco_core::player::queue::MAX_STORED_QUEUE {
+        return Err("No se puede iniciar esa posición de la lista".to_string());
+    }
+
+    let mut resolved = Vec::with_capacity(rows.len());
+    let mut remote_by_plugin: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for row in rows {
+        let title = row.title.trim();
+        if row.local {
+            if row.track_id <= 0 {
+                return Err("La pista local no es válida".to_string());
+            }
+            let track = core
+                .inner
+                .db
+                .get_track_by_id(row.track_id)
+                .map_err(|err| err.to_string())?
+                .ok_or_else(|| "La pista local ya no existe en la biblioteca".to_string())?;
+            resolved.push(UnifiedQueueTrack::Local(Box::new(track)));
+            continue;
+        }
+
+        let plugin_id = row.plugin_id.trim();
+        ciacco_core::plugins::validate_plugin_id(plugin_id).map_err(|err| err.to_string())?;
+        let remote_id = row.remote_id.trim();
+        if remote_id.is_empty() || remote_id.len() > 512 || remote_id.chars().any(char::is_control)
+        {
+            return Err("Identificador remoto de pista inválido".to_string());
+        }
+        let meta = ciacco_core::plugins::PluginTrack {
+            remote_id: remote_id.to_string(),
+            title: if title.is_empty() {
+                remote_id.to_string()
+            } else {
+                title.chars().take(512).collect()
+            },
+            artists: row
+                .artists
+                .into_iter()
+                .take(16)
+                .map(|artist| artist.trim().chars().take(256).collect::<String>())
+                .filter(|artist| !artist.is_empty())
+                .collect(),
+            album: row.album.trim().chars().take(512).collect(),
+            duration_ms: u64::try_from(row.duration_ms.max(0)).unwrap_or(0),
+            artwork_url: row
+                .artwork_url
+                .and_then(|url| (!url.trim().is_empty()).then(|| url.trim().to_string())),
+            mime_type: row
+                .mime_type
+                .and_then(|mime| (!mime.trim().is_empty()).then(|| mime.trim().to_string())),
+            bitrate: row.bitrate,
+            lossless: row.lossless,
+        };
+        let index = resolved.len();
+        remote_by_plugin
+            .entry(plugin_id.to_string())
+            .or_default()
+            .push(index);
+        resolved.push(UnifiedQueueTrack::Remote {
+            plugin_id: plugin_id.to_string(),
+            meta,
+        });
+    }
+
+    let mut covers_by_plugin: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for (plugin_id, indices) in &remote_by_plugin {
+        let metas = indices
+            .iter()
+            .filter_map(|&index| match &resolved[index] {
+                UnifiedQueueTrack::Remote { meta, .. } => Some(meta.clone()),
+                UnifiedQueueTrack::Local(_) => None,
+            })
+            .collect::<Vec<_>>();
+        let covers = native_plugin_covers(core, plugin_id, &metas);
+        remember_plugin_covers(core, &covers);
+        covers_by_plugin.insert(plugin_id.clone(), covers);
+    }
+
+    let mut tracks = Vec::with_capacity(resolved.len());
+    let mut remote_flags = Vec::with_capacity(resolved.len());
+    for row in resolved {
+        match row {
+            UnifiedQueueTrack::Local(track) => {
+                tracks.push(*track);
+                remote_flags.push(false);
+            }
+            UnifiedQueueTrack::Remote {
+                plugin_id,
+                mut meta,
+            } => {
+                let uri =
+                    ciacco_core::plugins::format_plugin_uri(&plugin_id, meta.remote_id.trim());
+                meta.artwork_url = covers_by_plugin
+                    .get(&plugin_id)
+                    .and_then(|covers| covers.get(&uri))
+                    .cloned();
+                tracks.push(native_plugin_track(&plugin_id, meta)?);
+                remote_flags.push(true);
+            }
+        }
+    }
+    let covers = covers_by_plugin.into_values().flatten().collect();
+    Ok((tracks, remote_flags, covers))
+}
+
+pub fn unified_play_queue_request(
+    core: &DesktopCore,
+    rows_json: &str,
+    start_index: usize,
+) -> String {
+    let (tracks, remote_flags, covers) = match unified_queue_tracks(core, rows_json) {
+        Ok(result) => result,
+        Err(err) => return err_json(err),
+    };
+    if start_index >= tracks.len() {
+        return err_json("No se puede iniciar esa posición de la lista");
+    }
+    if remote_flags[start_index] {
+        let request = core.inner.player.begin_plugin_queue(tracks, start_index);
+        return schedule_plugin_play(core, request, Some(covers));
+    }
+    match core.inner.player.play_queue(tracks, start_index) {
+        Ok(snapshot) => ok_json(snapshot),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn unified_enqueue_request(core: &DesktopCore, rows_json: &str) -> String {
+    let (tracks, remote_flags, covers) = match unified_queue_tracks(core, rows_json) {
+        Ok(result) => result,
+        Err(err) => return err_json(err),
+    };
+    let queue_empty = core.inner.player.snapshot().queue_len == 0;
+    if queue_empty && remote_flags.first().copied().unwrap_or(false) {
+        let request = core.inner.player.begin_plugin_queue(tracks, 0);
+        return schedule_plugin_play(core, request, Some(covers));
+    }
+    match core.inner.player.enqueue(tracks) {
+        Ok(snapshot) => ok_json(snapshot),
+        Err(err) => err_json(err),
+    }
+}
+
 /// A blank reply means the ordinary local/stop path must be used. The
 /// request contains no resolved media URL or authentication metadata.
 pub fn plugin_next_request(core: &DesktopCore) -> String {
     match core.inner.player.begin_plugin_next() {
-        Ok(Some(request)) => schedule_plugin_play(core, Ok(request), None),
+        Ok(Some(request)) => {
+            let covers = plugin_cover_snapshot(core);
+            schedule_plugin_play(core, Ok(request), Some(covers))
+        }
         Ok(None) => String::new(),
         Err(err) => err_json(err),
     }
@@ -2119,7 +3114,8 @@ pub fn plugin_next_request(core: &DesktopCore) -> String {
 /// replacing the queue. An out-of-date index must never start a different row.
 pub fn plugin_play_queue_index_request(core: &DesktopCore, index: usize, entry_id: &str) -> String {
     let request = core.inner.player.begin_plugin_queue_index(index, entry_id);
-    schedule_plugin_play(core, request, None)
+    let covers = plugin_cover_snapshot(core);
+    schedule_plugin_play(core, request, Some(covers))
 }
 
 fn native_plugin_covers(
@@ -2133,10 +3129,12 @@ fn native_plugin_covers(
     if !info.enabled {
         return Default::default();
     }
+    let configured_base_url = info.config.get("baseUrl").and_then(|v| v.as_str());
     rows.iter()
         .filter_map(|row| {
-            let cover = ciacco_core::plugins::public_catalog_artwork(
+            let cover = ciacco_core::plugins::public_catalog_artwork_for(
                 &info.manifest,
+                configured_base_url,
                 row.artwork_url.clone(),
             )?;
             Some((
@@ -2145,6 +3143,39 @@ fn native_plugin_covers(
             ))
         })
         .collect()
+}
+
+const MAX_PLUGIN_COVER_CACHE: usize = 8192;
+
+fn remember_plugin_covers(core: &DesktopCore, covers: &BTreeMap<String, String>) {
+    if covers.is_empty() {
+        return;
+    }
+    let mut cache = core
+        .plugin_covers
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if cache.len().saturating_add(covers.len()) > MAX_PLUGIN_COVER_CACHE {
+        cache.clear();
+    }
+    for (uri, url) in covers {
+        cache.insert(uri.clone(), url.clone());
+    }
+}
+
+fn plugin_cover_snapshot(core: &DesktopCore) -> BTreeMap<String, String> {
+    core.plugin_covers
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone()
+}
+
+fn forget_plugin_covers(core: &DesktopCore, plugin_id: &str) {
+    let prefix = format!("plugin://{plugin_id}/");
+    core.plugin_covers
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .retain(|uri, _| !uri.starts_with(&prefix));
 }
 
 fn native_plugin_track(
@@ -2171,6 +3202,10 @@ fn native_plugin_track(
             .collect(),
         album_title: meta.album.trim().chars().take(512).collect(),
         duration_ms: meta.duration_ms,
+        artwork_url: meta.artwork_url,
+        mime_type: meta.mime_type.unwrap_or_default(),
+        bit_rate: meta.bitrate.unwrap_or(0),
+        lossless: meta.lossless.unwrap_or(false),
         ..Track::default()
     })
 }
@@ -2256,7 +3291,8 @@ pub fn normalize_plugin_registry_json(address: &str) -> String {
 
 pub fn plugins_catalogue_request(core: &DesktopCore, mode: &str, address: &str) -> String {
     use ciacco_core::plugins::RegistryRefresh;
-    let (mode, include_official) = mode.strip_prefix("configured:")
+    let (mode, include_official) = mode
+        .strip_prefix("configured:")
         .map_or((mode, true), |configured| (configured, false));
     let refresh = match mode {
         "cache" => RegistryRefresh::Cached,
@@ -2270,17 +3306,16 @@ pub fn plugins_catalogue_request(core: &DesktopCore, mode: &str, address: &str) 
     };
     let inner = Arc::clone(&core.inner);
     let result = spawn_async(core, "plugins_catalogue", async move {
-        let report =
-            tokio::task::spawn_blocking(move || {
-                if include_official {
-                    inner.plugins.discover_plugin_catalogue(refresh)
-                } else {
-                    inner.plugins.fetch_marketplace_catalogue(refresh)
-                }
-            })
-                .await
-                .map_err(|_| "No se pudo iniciar la consulta del catálogo".to_string())?
-                .map_err(|err| err.to_string())?;
+        let report = tokio::task::spawn_blocking(move || {
+            if include_official {
+                inner.plugins.discover_plugin_catalogue(refresh)
+            } else {
+                inner.plugins.fetch_marketplace_catalogue(refresh)
+            }
+        })
+        .await
+        .map_err(|_| "No se pudo iniciar la consulta del catálogo".to_string())?
+        .map_err(|err| err.to_string())?;
         serde_json::to_value(report).map_err(|err| err.to_string())
     });
     match result {
@@ -2296,10 +3331,11 @@ pub fn plugin_catalogue_install_request(core: &DesktopCore, entry_json: &str) ->
     };
     let inner = Arc::clone(&core.inner);
     let result = spawn_async(core, "plugin_install", async move {
-        let info = tokio::task::spawn_blocking(move || inner.plugins.install_catalogue_entry(&entry))
-            .await
-            .map_err(|_| "No se pudo iniciar la instalación del plugin".to_string())?
-            .map_err(|err| err.to_string())?;
+        let info =
+            tokio::task::spawn_blocking(move || inner.plugins.install_catalogue_entry(&entry))
+                .await
+                .map_err(|_| "No se pudo iniciar la instalación del plugin".to_string())?
+                .map_err(|err| err.to_string())?;
         serde_json::to_value(info).map_err(|err| err.to_string())
     });
     match result {
@@ -2375,6 +3411,55 @@ pub fn plugin_health_request(core: &DesktopCore, plugin_id: &str) -> String {
         Ok(id) => request_started(id, "plugin_health"),
         Err(err) => err_json(err),
     }
+}
+
+fn plugin_auth_request(
+    core: &DesktopCore,
+    plugin_id: &str,
+    kind: &'static str,
+    action: fn(
+        &ciacco_core::plugins::PluginManager,
+        &str,
+    ) -> ciacco_core::contracts::CoreResult<ciacco_core::plugins::PluginAuthStatus>,
+) -> String {
+    if let Err(err) = core
+        .inner
+        .plugins
+        .check_capability(plugin_id, PluginCapability::Auth)
+    {
+        return err_json(err);
+    }
+    let plugin_id = plugin_id.to_string();
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, kind, async move {
+        let status = tokio::task::spawn_blocking(move || action(&inner.plugins, &plugin_id))
+            .await
+            .map_err(|err| err.to_string())?
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(status).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, kind),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_auth_status_request(core: &DesktopCore, plugin_id: &str) -> String {
+    plugin_auth_request(core, plugin_id, "plugin_auth_status", |plugins, id| {
+        plugins.get_auth_status(id)
+    })
+}
+
+pub fn plugin_auth_start_request(core: &DesktopCore, plugin_id: &str) -> String {
+    plugin_auth_request(core, plugin_id, "plugin_auth_start", |plugins, id| {
+        plugins.begin_auth(id)
+    })
+}
+
+pub fn plugin_auth_logout_request(core: &DesktopCore, plugin_id: &str) -> String {
+    plugin_auth_request(core, plugin_id, "plugin_auth_logout", |plugins, id| {
+        plugins.logout_auth(id)
+    })
 }
 
 pub fn plugin_lyrics_request(core: &DesktopCore, plugin_id: &str, remote_id: &str) -> String {
@@ -2589,19 +3674,86 @@ pub fn plugin_download_request(
         return err_json("remoteId de pista vacío");
     }
     let plugin_id = plugin_id.to_string();
-    let track = build_plugin_track_model(remote, title, artist, album, duration_ms, artwork_url);
+    let sanitized_artwork = core
+        .inner
+        .plugins
+        .get_plugin(plugin_id.as_str())
+        .ok()
+        .filter(|info| info.enabled)
+        .and_then(|info| {
+            let configured_base_url = info.config.get("baseUrl").and_then(|value| value.as_str());
+            ciacco_core::plugins::public_catalog_artwork_for(
+                &info.manifest,
+                configured_base_url,
+                (!artwork_url.trim().is_empty()).then(|| artwork_url.trim().to_string()),
+            )
+        })
+        .unwrap_or_default();
+    let track = build_plugin_track_model(
+        remote,
+        title,
+        artist,
+        album,
+        duration_ms,
+        &sanitized_artwork,
+    );
     let inner = Arc::clone(&core.inner);
     let result = spawn_async(core, "plugin_download", async move {
+        let worker = Arc::clone(&inner);
         let outcome = tokio::task::spawn_blocking(move || {
-            inner.download_plugin_track(&plugin_id, &track, None)
+            worker.download_plugin_track(&plugin_id, &track, None)
         })
         .await
         .map_err(|err| err.to_string())?
         .map_err(|err| err.to_string())?;
+        inner.sink.emit(CoreEvent::LibraryUpdated);
         serde_json::to_value(outcome).map_err(|err| err.to_string())
     });
     match result {
         Ok(id) => request_started(id, "plugin_download"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_download_album_request(
+    core: &DesktopCore,
+    plugin_id: &str,
+    remote_id: &str,
+) -> String {
+    if let Err(err) = core
+        .inner
+        .plugins
+        .check_capability(plugin_id, PluginCapability::Download)
+    {
+        return err_json(err);
+    }
+    if let Err(err) = core
+        .inner
+        .plugins
+        .check_capability(plugin_id, PluginCapability::Search)
+    {
+        return err_json(err);
+    }
+    let remote = remote_id.trim();
+    if remote.is_empty() {
+        return err_json("remoteId de álbum vacío");
+    }
+    let plugin_id = plugin_id.to_string();
+    let remote = remote.to_string();
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_album_download", async move {
+        let worker = Arc::clone(&inner);
+        let outcome = tokio::task::spawn_blocking(move || {
+            worker.download_plugin_album(&plugin_id, &remote, None)
+        })
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
+        inner.sink.emit(CoreEvent::LibraryUpdated);
+        serde_json::to_value(outcome).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_album_download"),
         Err(err) => err_json(err),
     }
 }
@@ -2625,12 +3777,14 @@ pub fn plugin_import_playlist_request(
     let plugin_id = plugin_id.to_string();
     let inner = Arc::clone(&core.inner);
     let result = spawn_async(core, "plugin_import_playlist", async move {
+        let worker = Arc::clone(&inner);
         let report = tokio::task::spawn_blocking(move || {
-            inner.import_plugin_playlist(&plugin_id, &remote, None)
+            worker.import_plugin_playlist(&plugin_id, &remote, None)
         })
         .await
         .map_err(|err| err.to_string())?
         .map_err(|err| err.to_string())?;
+        inner.sink.emit(CoreEvent::LibraryUpdated);
         serde_json::to_value(report).map_err(|err| err.to_string())
     });
     match result {
@@ -2650,14 +3804,43 @@ pub fn plugin_import_likes_request(core: &DesktopCore, plugin_id: &str) -> Strin
     let plugin_id = plugin_id.to_string();
     let inner = Arc::clone(&core.inner);
     let result = spawn_async(core, "plugin_import_likes", async move {
-        let report = tokio::task::spawn_blocking(move || inner.import_plugin_likes(&plugin_id, 0))
-            .await
-            .map_err(|err| err.to_string())?
-            .map_err(|err| err.to_string())?;
+        let worker = Arc::clone(&inner);
+        let report =
+            tokio::task::spawn_blocking(move || worker.import_plugin_likes_all(&plugin_id))
+                .await
+                .map_err(|err| err.to_string())?
+                .map_err(|err| err.to_string())?;
+        inner.sink.emit(CoreEvent::LibraryUpdated);
         serde_json::to_value(report).map_err(|err| err.to_string())
     });
     match result {
         Ok(id) => request_started(id, "plugin_import_likes"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_import_subscriptions_request(core: &DesktopCore, plugin_id: &str) -> String {
+    if let Err(err) = core
+        .inner
+        .plugins
+        .check_capability(plugin_id, PluginCapability::ImportSubscriptions)
+    {
+        return err_json(err);
+    }
+    let plugin_id = plugin_id.to_string();
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_import_subscriptions", async move {
+        let worker = Arc::clone(&inner);
+        let report =
+            tokio::task::spawn_blocking(move || worker.import_plugin_subscriptions_all(&plugin_id))
+                .await
+                .map_err(|err| err.to_string())?
+                .map_err(|err| err.to_string())?;
+        inner.sink.emit(CoreEvent::LibraryUpdated);
+        serde_json::to_value(report).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_import_subscriptions"),
         Err(err) => err_json(err),
     }
 }
@@ -2773,22 +3956,35 @@ mod tests {
     }
 
     #[test]
-    fn desktop_alignment_without_reference_is_limited_to_generation_plans() {
+    fn desktop_alignment_without_reference_generates_with_every_plan() {
         use ciacco_core::models::LocalSyncPlan;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        let error = runtime
-            .block_on(complete_desktop_alignment(
-                None,
-                LocalSyncPlan::Lite,
-                false,
-                false,
-                false,
-                |_, _| panic_engine_called(),
-            ))
-            .unwrap_err();
-        assert!(error.contains("Lite necesita"));
+        for plan in [
+            LocalSyncPlan::Lite,
+            LocalSyncPlan::Basic,
+            LocalSyncPlan::Medium,
+            LocalSyncPlan::Auto,
+        ] {
+            let mut called = false;
+            let result = runtime
+                .block_on(complete_desktop_alignment(
+                    None,
+                    plan,
+                    false,
+                    false,
+                    false,
+                    |text, lines| {
+                        called = true;
+                        assert!(text.is_empty() && lines.is_empty());
+                        std::future::ready(Ok(alignment_fixture()))
+                    },
+                ))
+                .unwrap();
+            assert!(called);
+            assert_eq!(result["hasWordTiming"], true);
+        }
         for plan in [
             LocalSyncPlan::Auto,
             LocalSyncPlan::Basic,
@@ -2851,7 +4047,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_alignment_ffi_preserves_request_id_and_never_needs_models_for_lite_preflight() {
+    fn desktop_alignment_ffi_preserves_request_id_and_uses_compact_plan_when_models_are_missing() {
         let root = temp_root("align-preflight");
         let music = root.join("music");
         fs::create_dir_all(&music).unwrap();
@@ -2908,7 +4104,10 @@ mod tests {
 
         let failure = response_for("{}");
         assert!(failure["data"].is_null());
-        assert!(failure["error"].as_str().unwrap().contains("Lite necesita"));
+        assert!(failure["error"]
+            .as_str()
+            .unwrap()
+            .contains("Prepara el motor de sincronización"));
         let options = serde_json::json!({"reference": alignment_fixture()}).to_string();
         let ready = response_for(&options);
         assert!(ready["error"].is_null());
@@ -3915,6 +5114,65 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn remote_lyrics_versions_persist_and_restore() {
+        let root = temp_root("remote-lyrics");
+        let mut core =
+            boot_core(root.to_str().unwrap(), "", false, false, false).expect("boot headless");
+        let path = "plugin://ytm-bridge/dQw4w9WgXcQ";
+        let provider = "[00:01.00]Proveedor\n";
+        let chosen = "[00:01.50]<00:01.50>Hola <00:01.80>mundo\n";
+
+        let saved = ok_envelope(&save_remote_lyrics_json(&core, path, provider, "plugin"));
+        assert_eq!(saved["isSynced"], true);
+        assert_eq!(saved["text"], "Proveedor");
+        assert_eq!(
+            ok_envelope(&saved_remote_lyrics_json(&core, path))["text"],
+            "Proveedor"
+        );
+        assert_eq!(
+            ok_envelope(&lyrics_previous_available_json(&core, 0, path))["available"],
+            false
+        );
+
+        let applied = ok_envelope(&apply_lyrics_version_json(&core, 0, path, chosen, "lrclib"));
+        assert_eq!(applied["hasWordTiming"], true);
+        assert_eq!(applied["text"], "Hola mundo");
+        assert_eq!(
+            ok_envelope(&saved_remote_lyrics_json(&core, path))["text"],
+            "Hola mundo"
+        );
+        assert_eq!(
+            ok_envelope(&lyrics_previous_available_json(&core, 0, path))["available"],
+            true
+        );
+
+        let restored = ok_envelope(&restore_lyrics_version_json(&core, 0, path));
+        assert_eq!(restored["text"], "Proveedor");
+        assert_eq!(
+            ok_envelope(&saved_remote_lyrics_json(&core, path))["text"],
+            "Proveedor"
+        );
+        let swapped = ok_envelope(&restore_remote_lyrics_json(&core, path));
+        assert_eq!(swapped["text"], "Hola mundo");
+
+        let invalid: serde_json::Value =
+            serde_json::from_str(&saved_remote_lyrics_json(&core, "https://example.com/x"))
+                .unwrap();
+        assert_eq!(invalid["ok"], false);
+
+        let parsed =
+            ciacco_core::integrations::lyrics::lyrics_result_from_content(chosen, "lrclib")
+                .unwrap();
+        let lrc = ciacco_core::integrations::lyrics::lyrics_result_to_lrc(&parsed).unwrap();
+        assert!(lrc.contains("<00:01.50>Hola"));
+        assert!(lrc.contains("<00:01.80>mundo"));
+
+        shutdown_core(&mut core);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
     // Library snapshots are plain JSON (no envelope), so wrap them for the shared helper.
     fn library_snapshot_json_fixed(core: &DesktopCore) -> String {
         ok_json(
@@ -4079,6 +5337,10 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
                 plugin_import_likes_request(&core, "demo-radio"),
                 "import_likes",
             ),
+            (
+                plugin_import_subscriptions_request(&core, "demo-radio"),
+                "import_subscriptions",
+            ),
         ] {
             let denied: serde_json::Value = serde_json::from_str(&raw).unwrap();
             assert_eq!(denied["ok"], false);
@@ -4177,6 +5439,93 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
             assert!(!poll_events_json(&core).contains("playback_changed"));
             assert_eq!(poll_responses_json(&core), "[]");
         }
+        shutdown_core(&mut core);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unified_queue_keeps_local_and_remote_rows_in_order() {
+        let root = temp_root("unified-queue");
+        let music = root.join("music");
+        fs::create_dir_all(&music).unwrap();
+        write_test_wav(&music, "Local Uno.wav");
+        write_test_wav(&music, "Local Dos.wav");
+        let mut core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        core.inner.db.add_folder(music.to_str().unwrap()).unwrap();
+        core.inner.indexer.index_all_sync(&core.inner.db).unwrap();
+        let tracks = core.inner.db.get_tracks(None).unwrap();
+        assert_eq!(tracks.len(), 2);
+        let first_id = tracks[0].id;
+        let second_id = tracks[1].id;
+
+        let local_one = serde_json::json!({"local": true, "trackId": first_id});
+        let local_two = serde_json::json!({"local": true, "trackId": second_id});
+        let remote_one = serde_json::json!({
+            "local": false, "pluginId": "demo-radio", "remoteId": "r1",
+            "title": "Remota Uno", "artists": ["A", "B"], "album": "Álbum remoto",
+            "durationMs": 123000, "artworkUrl": "",
+            "mimeType": "audio/flac", "bitrate": 900, "lossless": true
+        });
+        let remote_two = serde_json::json!({
+            "local": false, "pluginId": "demo-radio", "remoteId": "r2",
+            "title": "Remota Dos", "artists": ["C"], "album": "",
+            "durationMs": 90000, "artworkUrl": "",
+            "mimeType": "audio/mp4", "bitrate": 131, "lossless": false
+        });
+
+        let mixed =
+            serde_json::to_string(&serde_json::json!([local_one, remote_one, local_two])).unwrap();
+        let started = ok_envelope(&unified_play_queue_request(&core, &mixed, 0));
+        assert_eq!(started["trackId"], first_id);
+        assert_eq!(started["queueLen"], 3);
+        let queue = core.inner.player.queue();
+        assert_eq!(queue.len(), 3);
+        assert_eq!(queue[0].track_id, first_id);
+        assert_eq!(queue[1].path, "plugin://demo-radio/r1");
+        assert_eq!(queue[1].title, "Remota Uno");
+        assert_eq!(queue[1].artist, "A, B");
+        assert_eq!(queue[1].album, "Álbum remoto");
+        assert_eq!(queue[1].mime_type, "audio/flac");
+        assert_eq!(queue[1].bit_rate, 900);
+        assert!(queue[1].lossless);
+        assert_eq!(queue[2].track_id, second_id);
+
+        let additions = serde_json::to_string(&serde_json::json!([local_two, remote_two])).unwrap();
+        let extended = ok_envelope(&unified_enqueue_request(&core, &additions));
+        assert_eq!(extended["queueLen"], 5);
+        let queue = core.inner.player.queue();
+        assert_eq!(queue[3].track_id, second_id);
+        assert_eq!(queue[4].path, "plugin://demo-radio/r2");
+        assert_eq!(queue[4].title, "Remota Dos");
+        assert_eq!(queue[4].mime_type, "audio/mp4");
+        assert_eq!(queue[4].bit_rate, 131);
+        assert!(!queue[4].lossless);
+
+        let async_start = ok_envelope(&unified_play_queue_request(&core, &mixed, 1));
+        assert!(async_start["requestId"].as_u64().is_some());
+        assert_eq!(async_start["kind"], "plugin_play");
+        assert_eq!(async_start["pluginId"], "demo-radio");
+        let _ = poll_responses_json(&core);
+
+        let bad_local = unified_play_queue_request(
+            &core,
+            &serde_json::json!([{"local": true, "trackId": i64::MAX}]).to_string(),
+            0,
+        );
+        assert!(bad_local.contains("\"ok\":false"));
+        let bad_remote = unified_play_queue_request(
+            &core,
+            &serde_json::json!([{
+                "local": false, "pluginId": "", "remoteId": "r1", "title": "Bad"
+            }])
+            .to_string(),
+            0,
+        );
+        assert!(bad_remote.contains("\"ok\":false"));
+        let out_of_range = unified_play_queue_request(&core, &mixed, 99);
+        assert!(out_of_range.contains("\"ok\":false"));
+
         shutdown_core(&mut core);
         drop(core);
         let _ = fs::remove_dir_all(root);

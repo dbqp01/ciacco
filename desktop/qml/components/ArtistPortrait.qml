@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Window
 import QtQuick.Shapes
 import Ciacco.Desktop
 
@@ -15,6 +16,7 @@ Item {
     // The sleeve is a separate illustration, never a substitute imagePath.
     // Omit it on small index rows and for artists outside the library.
     property string libraryArtwork: ""
+    property string libraryArtworkUrl: ""
     property real lift: 0
     readonly property real corner: Math.round(width * .12)
     readonly property string initial: (artist.trim().charAt(0) || "#").toUpperCase()
@@ -38,7 +40,7 @@ Item {
     implicitHeight: width
 
     Shape {
-        visible: !record.active && !portrait.hasPhoto
+        visible: !record.item && !portrait.hasPhoto
         id: disk
         anchors.fill: parent
         preferredRendererType: Shape.CurveRenderer
@@ -63,7 +65,7 @@ Item {
     }
     Text {
         anchors.centerIn: parent
-        visible: portrait.artist.length > 0 && !portrait.hasPhoto && !record.active
+        visible: portrait.artist.length > 0 && !portrait.hasPhoto && !record.item
         text: portrait.initial
         textFormat: Text.PlainText
         font.family: "Segoe UI"
@@ -83,8 +85,11 @@ Item {
     Loader {
         id: record
         anchors.fill: parent
+        // The artist name and fallback are already interactive; incubate only
+        // this decorative sleeve instead of blocking the entire route for it.
+        asynchronous: !portrait.hero
         active: portrait.visible && !!portrait.artist && !portrait.hasPhoto
-                && (portrait.hero || !!portrait.libraryArtwork)
+                && (portrait.hero || !!portrait.libraryArtwork || !!portrait.libraryArtworkUrl)
         sourceComponent: Item {
             id: art
             readonly property bool loaded: jacket.status === Image.Ready
@@ -143,8 +148,11 @@ Item {
                 width: parent.width * .78; height: width
                 asynchronous: true
                 fillMode: Image.PreserveAspectCrop
-                sourceSize: Qt.size(360, 360)
-                source: portrait.localPhoto ? portrait.fileSource(portrait.libraryArtwork) : ""
+                sourceSize: Qt.size(Theme.rasterPixels(width, Screen.devicePixelRatio, 1.06),
+                                    Theme.rasterPixels(height, Screen.devicePixelRatio, 1.06))
+                source: portrait.localPhoto
+                    ? (portrait.libraryArtworkUrl || portrait.fileSource(portrait.libraryArtwork))
+                    : ""
                 visible: art.loaded
                 rotation: -4 - 4 * portrait.lift
                 transform: Translate { x: -3 * portrait.lift }
@@ -170,6 +178,7 @@ Item {
     Loader {
         id: picture
         anchors.fill: parent
+        asynchronous: !portrait.hero
         active: !!portrait.photo
         opacity: portrait.hasPhoto ? 1 : 0
         sourceComponent: Canvas {

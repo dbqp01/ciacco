@@ -11,8 +11,11 @@ use reqwest::StatusCode;
 use symphonia::core::io::MediaSource;
 
 use super::{AudioError, AudioResult};
+use crate::network::InternetLease;
 
 const DEFAULT_CHUNK_SIZE: usize = 256 * 1024;
+// Decode the first packet without waiting for a steady-state read-ahead block.
+const INITIAL_CHUNK_SIZE: usize = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 const SEQ_QUEUE_DEPTH: usize = 4;
@@ -29,6 +32,8 @@ pub struct HttpStreamOptions {
     pub mime_hint: Option<String>,
     /// Optional file extension hint (e.g. `"mp3"`, `"flac"`, `"m4a"`).
     pub extension_hint: Option<String>,
+    /// Permission for the lifetime of a provider stream, not just its first request.
+    pub internet: Option<InternetLease>,
 }
 
 /// Seekable (HTTP 206 Range) or sequential (HTTP 200) media source for `symphonia`.
@@ -37,6 +42,7 @@ pub struct HttpRangeSource {
     sanitized_url: String,
     headers: Arc<HeaderMap>,
     content_type: Option<String>,
+    internet: Option<InternetLease>,
     mode: SourceMode,
 }
 
@@ -100,7 +106,13 @@ impl RangeReader {
         Some((start, end))
     }
 
-    fn arm_prefetch(&mut self, url: &str, headers: &Arc<HeaderMap>, sanitized_url: &str) {
+    fn arm_prefetch(
+        &mut self,
+        url: &str,
+        headers: &Arc<HeaderMap>,
+        sanitized_url: &str,
+        internet: Option<InternetLease>,
+    ) {
         if self.prefetch.is_some() {
             return;
         }
@@ -115,8 +127,11 @@ impl RangeReader {
         let task_headers = Arc::clone(headers);
         let task_sanitized = sanitized_url.to_string();
         let task = rt.handle().spawn(async move {
-            let result =
-                fetch_range_chunk(task_url, task_headers, start, end, task_sanitized).await;
+            let result = permitted(
+                internet,
+                fetch_range_chunk(task_url, task_headers, start, end, task_sanitized),
+            )
+            .await;
             let _ = tx.send(result);
         });
         self.prefetch = Some(PrefetchChunk {
@@ -147,11 +162,16 @@ impl HttpRangeSource {
         let headers = Arc::new(build_header_map(&options.headers)?);
         let chunk_size = DEFAULT_CHUNK_SIZE;
 
-        let initial = run_blocking_async(fetch_initial(
-            url.to_string(),
-            Arc::clone(&headers),
-            chunk_size,
-            sanitized_url.clone(),
+        let internet = options.internet.clone();
+        let initial = run_blocking_async(permitted(
+            internet.clone(),
+            fetch_initial(
+                url.to_string(),
+                Arc::clone(&headers),
+                INITIAL_CHUNK_SIZE,
+                sanitized_url.clone(),
+                internet.clone(),
+            ),
         ))?;
 
         let (content_type, mode) = match initial {
@@ -171,7 +191,7 @@ impl HttpRangeSource {
                         chunk,
                         prefetch: None,
                     };
-                    reader.arm_prefetch(url, &headers, &sanitized_url);
+                    reader.arm_prefetch(url, &headers, &sanitized_url, internet.clone());
                     reader
                 }),
             ),
@@ -197,6 +217,7 @@ impl HttpRangeSource {
             sanitized_url,
             headers,
             content_type,
+            internet,
             mode,
         })
     }
@@ -212,12 +233,112 @@ impl HttpRangeSource {
     pub fn content_type(&self) -> Option<&str> {
         self.content_type.as_deref()
     }
+
+    /// True when the initial Range chunk contains an MP4 `moov` atom before the
+    /// first media payload, so probing can treat the source as unseekable and
+    /// return as soon as the first fragment starts.
+    pub(crate) fn mp4_moov_precedes_media(&self) -> bool {
+        match &self.mode {
+            SourceMode::Range(range) if range.chunk_start == 0 => {
+                top_level_moov_precedes_media(&range.chunk)
+            }
+            _ => false,
+        }
+    }
+}
+
+fn top_level_moov_precedes_media(chunk: &[u8]) -> bool {
+    let mut pos = 0usize;
+    while pos + 8 <= chunk.len() {
+        let size32 =
+            u32::from_be_bytes([chunk[pos], chunk[pos + 1], chunk[pos + 2], chunk[pos + 3]]) as u64;
+        let atom_type = &chunk[pos + 4..pos + 8];
+        let (header_len, atom_len) = if size32 == 1 {
+            if pos + 16 > chunk.len() {
+                return false;
+            }
+            let mut raw = [0u8; 8];
+            raw.copy_from_slice(&chunk[pos + 8..pos + 16]);
+            (16u64, u64::from_be_bytes(raw))
+        } else {
+            (8u64, size32)
+        };
+        if atom_len != 0 && atom_len < header_len {
+            return false;
+        }
+        if atom_type == b"moov" {
+            return true;
+        }
+        if atom_type == b"mdat" || atom_type == b"moof" || atom_len == 0 {
+            return false;
+        }
+        let Some(next) = (pos as u64)
+            .checked_add(atom_len)
+            .and_then(|value| usize::try_from(value).ok())
+        else {
+            return false;
+        };
+        if next <= pos || next + 8 > chunk.len() {
+            return false;
+        }
+        pos = next;
+    }
+    false
+}
+
+/// Warms the provider and its local cache with the same initial 64 KiB range
+/// requested by `HttpRangeSource::open`, without retaining a decoder or URL.
+pub fn warm_first_chunk(url: &str, options: &HttpStreamOptions) -> AudioResult<()> {
+    validate_http_url(url)?;
+    let url = url.to_string();
+    let headers = Arc::new(build_header_map(&options.headers)?);
+    let internet = options.internet.clone();
+    run_blocking_async(permitted(internet, async move {
+        let client = http_client()?;
+        let range = format!("bytes=0-{}", INITIAL_CHUNK_SIZE.saturating_sub(1));
+        let mut resp = tokio::time::timeout(
+            IO_TIMEOUT,
+            client
+                .get(&url)
+                .headers((*headers).clone())
+                .header(RANGE, range)
+                .send(),
+        )
+        .await
+        .map_err(|_| AudioError::Message("HTTP prefetch request timed out".into()))?
+        .map_err(|_| AudioError::Message("HTTP prefetch request failed".into()))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(AudioError::Message(format!(
+                "HTTP {} while prefetching stream",
+                status.as_u16()
+            )));
+        }
+        if status == StatusCode::PARTIAL_CONTENT {
+            let _ = tokio::time::timeout(
+                IO_TIMEOUT,
+                crate::http_util::body_limited(resp, INITIAL_CHUNK_SIZE),
+            )
+            .await
+            .map_err(|_| AudioError::Message("HTTP prefetch timed out".into()))?;
+        } else {
+            let _ = tokio::time::timeout(IO_TIMEOUT, resp.chunk())
+                .await
+                .map_err(|_| AudioError::Message("HTTP prefetch timed out".into()))?;
+        }
+        Ok(())
+    }))
 }
 
 impl Read for HttpRangeSource {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
+        }
+        if let Some(internet) = &self.internet {
+            internet
+                .check()
+                .map_err(|err| io::Error::new(io::ErrorKind::PermissionDenied, err))?;
         }
         match &mut self.mode {
             SourceMode::Range(range) => {
@@ -240,12 +361,15 @@ impl Read for HttpRangeSource {
                             .saturating_add(range.chunk_size as u64)
                             .saturating_sub(1)
                             .min(range.total_len.saturating_sub(1));
-                        run_blocking_async(fetch_range_chunk(
-                            self.url.clone(),
-                            Arc::clone(&self.headers),
-                            range.pos,
-                            fetch_end,
-                            self.sanitized_url.clone(),
+                        run_blocking_async(permitted(
+                            self.internet.clone(),
+                            fetch_range_chunk(
+                                self.url.clone(),
+                                Arc::clone(&self.headers),
+                                range.pos,
+                                fetch_end,
+                                self.sanitized_url.clone(),
+                            ),
                         ))
                     };
                     let (start, bytes) =
@@ -272,7 +396,12 @@ impl Read for HttpRangeSource {
                     }
                     range.chunk_start = start;
                     range.chunk = bytes;
-                    range.arm_prefetch(&self.url, &self.headers, &self.sanitized_url);
+                    range.arm_prefetch(
+                        &self.url,
+                        &self.headers,
+                        &self.sanitized_url,
+                        self.internet.clone(),
+                    );
                 }
 
                 let offset = (range.pos - range.chunk_start) as usize;
@@ -501,6 +630,7 @@ async fn fetch_initial(
     headers: Arc<HeaderMap>,
     chunk_size: usize,
     sanitized_url: String,
+    internet: Option<InternetLease>,
 ) -> AudioResult<InitialFetch> {
     let client = http_client()?;
     let range_header = format!("bytes=0-{}", chunk_size.saturating_sub(1));
@@ -533,22 +663,22 @@ async fn fetch_initial(
                     "Missing Content-Range header on 206 response for '{sanitized_url}'"
                 ))
             })?;
-        let (start, _end, total_len) = parse_content_range(range_val).ok_or_else(|| {
+        let (start, end, total_len) = parse_content_range(range_val).ok_or_else(|| {
             AudioError::Message(format!("Invalid Content-Range for '{sanitized_url}'"))
         })?;
-        if start != 0 || total_len == 0 {
+        if start != 0 || total_len == 0 || end >= total_len || end >= chunk_size as u64 {
             return Err(AudioError::Message(format!(
                 "Unexpected initial Content-Range for '{sanitized_url}'"
             )));
         }
-        let bytes = tokio::time::timeout(IO_TIMEOUT, resp.bytes())
-            .await
-            .map_err(|_| {
-                AudioError::Message(format!("Timed out reading body for '{sanitized_url}'"))
-            })?
-            .map_err(|_| {
-                AudioError::Message(format!("Failed reading HTTP body '{sanitized_url}'"))
-            })?;
+        let bytes = tokio::time::timeout(
+            IO_TIMEOUT,
+            crate::http_util::body_limited(resp, end as usize + 1),
+        )
+        .await
+        .map_err(|_| AudioError::Message(format!("Timed out reading body for '{sanitized_url}'")))?
+        .filter(|bytes| bytes.len() == end as usize + 1)
+        .ok_or_else(|| AudioError::Message(format!("Invalid Range body for '{sanitized_url}'")))?;
         return Ok(InitialFetch::Range {
             content_type,
             total_len,
@@ -562,36 +692,44 @@ async fn fetch_initial(
         let (tx, rx) = mpsc::sync_channel::<Result<Vec<u8>, String>>(SEQ_QUEUE_DEPTH);
         let rt = media_runtime()?;
         rt.handle().spawn(async move {
-            loop {
-                match tokio::time::timeout(IO_TIMEOUT, resp.chunk()).await {
-                    Ok(Ok(Some(chunk))) => {
-                        if chunk.is_empty() {
-                            continue;
+            let stream = async move {
+                loop {
+                    match tokio::time::timeout(IO_TIMEOUT, resp.chunk()).await {
+                        Ok(Ok(Some(chunk))) => {
+                            if chunk.is_empty() {
+                                continue;
+                            }
+                            if !send_with_backpressure(&tx, Ok(chunk.to_vec())).await {
+                                break;
+                            }
                         }
-                        if !send_with_backpressure(&tx, Ok(chunk.to_vec())).await {
+                        Ok(Ok(None)) => break,
+                        Ok(Err(_)) => {
+                            let _ = send_with_backpressure(
+                                &tx,
+                                Err(format!("HTTP stream read error for '{sanitized_url}'")),
+                            )
+                            .await;
+                            break;
+                        }
+                        Err(_) => {
+                            let _ = send_with_backpressure(
+                                &tx,
+                                Err(format!(
+                                    "HTTP stream timed out while reading '{sanitized_url}'"
+                                )),
+                            )
+                            .await;
                             break;
                         }
                     }
-                    Ok(Ok(None)) => break,
-                    Ok(Err(_)) => {
-                        let _ = send_with_backpressure(
-                            &tx,
-                            Err(format!("HTTP stream read error for '{sanitized_url}'")),
-                        )
-                        .await;
-                        break;
-                    }
-                    Err(_) => {
-                        let _ = send_with_backpressure(
-                            &tx,
-                            Err(format!(
-                                "HTTP stream timed out while reading '{sanitized_url}'"
-                            )),
-                        )
-                        .await;
-                        break;
-                    }
                 }
+            };
+            match internet {
+                Some(lease) => {
+                    let _ = lease.run(stream).await;
+                }
+                None => stream.await,
             }
         });
         return Ok(InitialFetch::Sequential {
@@ -605,6 +743,19 @@ async fn fetch_initial(
         "HTTP {} while opening '{sanitized_url}'",
         status.as_u16()
     )))
+}
+
+async fn permitted<T>(
+    internet: Option<InternetLease>,
+    future: impl Future<Output = AudioResult<T>>,
+) -> AudioResult<T> {
+    match internet {
+        Some(lease) => lease
+            .run(future)
+            .await
+            .map_err(|err| AudioError::Message(err.to_string()))?,
+        None => future.await,
+    }
 }
 
 /// Backpressure without blocking the single-worker media runtime: a full queue
@@ -791,6 +942,7 @@ mod tests {
     struct MockServer {
         addr: String,
         range_requests: Arc<AtomicUsize>,
+        max_range_end: Arc<AtomicUsize>,
         handle: tokio::task::JoinHandle<()>,
     }
 
@@ -805,6 +957,8 @@ mod tests {
         RangeWithAuth,
         /// Same Range handling without auth, with an artificial per-request delay.
         RangeWithDelay,
+        /// Range handling for an MP4 container.
+        RangeMp4,
         FullBodyNoRange,
         Always404,
     }
@@ -813,6 +967,8 @@ mod tests {
         let payload = Arc::new(payload);
         let range_requests = Arc::new(AtomicUsize::new(0));
         let range_requests_srv = Arc::clone(&range_requests);
+        let max_range_end = Arc::new(AtomicUsize::new(0));
+        let max_range_end_srv = Arc::clone(&max_range_end);
 
         let rt = media_runtime().expect("test runtime");
         let (addr_tx, addr_rx) = mpsc::sync_channel(1);
@@ -829,6 +985,7 @@ mod tests {
                 };
                 let data = Arc::clone(&payload);
                 let counter = Arc::clone(&range_requests_srv);
+                let max_end = Arc::clone(&max_range_end_srv);
                 tokio::spawn(async move {
                     let (read_half, mut write_half) = stream.into_split();
                     let mut reader = BufReader::new(read_half);
@@ -874,7 +1031,9 @@ mod tests {
                                 }
                             }
                         }
-                        MockBehavior::RangeWithAuth | MockBehavior::RangeWithDelay => {
+                        MockBehavior::RangeWithAuth
+                        | MockBehavior::RangeWithDelay
+                        | MockBehavior::RangeMp4 => {
                             if matches!(behavior, MockBehavior::RangeWithAuth)
                                 && headers.get("x-plugin-auth").map(String::as_str)
                                     != Some("test-secret")
@@ -889,13 +1048,19 @@ mod tests {
                             if matches!(behavior, MockBehavior::RangeWithDelay) {
                                 tokio::time::sleep(Duration::from_millis(120)).await;
                             }
+                            let content_type = if matches!(behavior, MockBehavior::RangeMp4) {
+                                "audio/mp4"
+                            } else {
+                                "audio/wav"
+                            };
 
                             if let Some(range_val) = headers.get("range") {
                                 counter.fetch_add(1, Ordering::Relaxed);
                                 if let Some((s, e)) = parse_request_range(range_val, data.len()) {
+                                    max_end.fetch_max(e, Ordering::Relaxed);
                                     let slice = &data[s..=e];
                                     let head = format!(
-                                        "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/wav\r\nContent-Range: bytes {s}-{e}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                        "HTTP/1.1 206 Partial Content\r\nContent-Type: {content_type}\r\nContent-Range: bytes {s}-{e}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                                         data.len(),
                                         slice.len()
                                     );
@@ -912,7 +1077,7 @@ mod tests {
                             }
 
                             let head = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                                 data.len()
                             );
                             let _ = write_half.write_all(head.as_bytes()).await;
@@ -927,6 +1092,7 @@ mod tests {
         MockServer {
             addr,
             range_requests,
+            max_range_end,
             handle,
         }
     }
@@ -1102,5 +1268,73 @@ mod tests {
             !err.contains("super-secret-header"),
             "header secret leaked into error: {err}"
         );
+    }
+
+    #[test]
+    fn fragmented_mp4_probe_stays_in_the_initial_region_and_remains_seekable() {
+        let mut payload = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/tone-fragmented.m4a"
+        ))
+        .expect("read fragmented MP4 fixture");
+        let free_len = 2 * 1024 * 1024usize;
+        payload.extend_from_slice(&((free_len + 8) as u32).to_be_bytes());
+        payload.extend_from_slice(b"free");
+        payload.resize(payload.len() + free_len, 0);
+
+        let server = spawn_mock_http_server(payload, MockBehavior::RangeMp4);
+        let url = format!("{}/audio/track.m4a", server.addr);
+        let mut decoder = SymphoniaDecoder::open_url(&url, HttpStreamOptions::default())
+            .expect("open fragmented MP4 over HTTP Range");
+
+        let mut pcm = Vec::new();
+        assert!(decoder
+            .decode_next(&mut pcm)
+            .expect("decode first packet from fragmented MP4"));
+        assert!(!pcm.is_empty());
+        assert!(
+            server.max_range_end.load(Ordering::Relaxed) < INITIAL_CHUNK_SIZE + DEFAULT_CHUNK_SIZE,
+            "the container probe scanned into the trailing atom: max_range_end={}",
+            server.max_range_end.load(Ordering::Relaxed)
+        );
+
+        let seeked = decoder.seek(10_000).expect("seek near end after probe");
+        assert!((9_500..=10_500).contains(&seeked), "seeked to {seeked}ms");
+        pcm.clear();
+        assert!(decoder.decode_next(&mut pcm).expect("decode near end"));
+        assert!(!pcm.is_empty());
+
+        // Jumping backward beyond Symphonia's 32 KiB seekback cache requires
+        // the source to become seekable once the probe gate is released.
+        let seeked = decoder.seek(1_000).expect("backward seek after probe");
+        assert!((800..=1_200).contains(&seeked), "seeked back to {seeked}ms");
+        pcm.clear();
+        assert!(decoder
+            .decode_next(&mut pcm)
+            .expect("decode after seek back"));
+        assert!(!pcm.is_empty());
+    }
+
+    #[test]
+    fn mp4_probe_gate_requires_moov_before_media() {
+        fn atom(atom_type: &[u8; 4], len: u32) -> Vec<u8> {
+            let mut out = len.to_be_bytes().to_vec();
+            out.extend_from_slice(atom_type);
+            out.resize(len as usize, 0);
+            out
+        }
+
+        let ftyp = atom(b"ftyp", 16);
+        let moov = atom(b"moov", 16);
+        let mdat = atom(b"mdat", 16);
+
+        let mut faststart = ftyp.clone();
+        faststart.extend_from_slice(&moov);
+        assert!(top_level_moov_precedes_media(&faststart));
+
+        let mut tail_moov = ftyp;
+        tail_moov.extend_from_slice(&mdat);
+        tail_moov.extend_from_slice(&moov);
+        assert!(!top_level_moov_precedes_media(&tail_moov));
     }
 }

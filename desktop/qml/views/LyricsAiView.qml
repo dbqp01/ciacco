@@ -20,6 +20,12 @@ Item {
     readonly property bool mediumReady: status.mediumSupported === true
     readonly property var models: status.whisperModels || []
     readonly property string backend: status.whisperBackend || ""
+    readonly property var modelChoices: {
+        const all = Array.from(models || []);
+        if (activePlan !== "lite") return all;
+        const compact = ["ggml-tiny-q8_0.bin", "ggml-base-q8_0.bin", "ggml-small-q8_0.bin"];
+        return all.filter(model => compact.includes(model.id));
+    }
 
     property bool removeArmed: false
     property bool libraryArmed: false
@@ -30,8 +36,8 @@ Item {
             num: "01",
             name: qsTr("Lite"),
             profile: qsTr("LIGERO · CPU"),
-            flow: qsTr("Letra existente → tiempos"),
-            specs: "wav2vec2 int8 · ~380 MB"
+            flow: qsTr("Letra existente → tiempos · Audio → letra"),
+            specs: "wav2vec2 int8 + Whisper compacto · ~470 MB"
         },
         {
             id: "basic",
@@ -66,10 +72,12 @@ Item {
         return "Smart";
     }
 
+    readonly property bool internetBlocked: store.internetEnabled === false && !ready && !busy
     readonly property string stateLabel: {
         if (!supported) return qsTr("Solo disponible en Windows");
         if (busy && state === "extracting") return qsTr("Instalando motor");
         if (busy) return qsTr("Descargando motor");
+        if (internetBlocked) return qsTr("Internet desactivado en Ciacco");
         if (state === "error") return qsTr("La instalación falló");
         if (ready) return qsTr("Motor listo");
         return qsTr("Motor sin instalar");
@@ -78,7 +86,9 @@ Item {
     readonly property string stateHint: {
         if (!supported) return qsTr("Solo disponible en Windows PC. En móvil, alinea en PC y envía con Sincronización LAN.");
         if (busy) return qsTr("Puedes seguir usando Ciacco mientras termina.");
-        if (state === "error") return qsTr("Vuelve a intentarlo; la descarga se reanuda desde cero.");
+        if (internetBlocked)
+            return qsTr("Es un ajuste de Ciacco, independiente de si Windows marca la conexión como medida. Los modelos instalados siguen disponibles.");
+        if (state === "error") return qsTr("Revisa el detalle antes de volver a intentarlo.");
         if (ready) return qsTr("Todo corre en tu equipo, sin subir el audio.");
         return qsTr("%1 la primera vez; después funciona sin conexión.").arg(firstRunSize);
     }
@@ -97,7 +107,7 @@ Item {
                     ? qsTr("~2.2 GB (turbo + wav2vec2 + CUDA)")
                     : qsTr("~1 GB (turbo + wav2vec2)");
         default:
-            return qsTr("~380 MB");
+            return qsTr("~470 MB");
         }
     }
 
@@ -105,7 +115,7 @@ Item {
         if (activePlan === "medium") return qsTr("~2.3 GB");
         if (activePlan === "basic") return backend === "cuda" ? qsTr("~1.8 GB") : qsTr("~1 GB");
         if (activePlan === "auto") return mediumReady ? qsTr("~2.3 GB") : qsTr("~1 GB");
-        return qsTr("~378 MB");
+        return qsTr("~468 MB");
     }
 
     readonly property real downloadPercent: status.totalBytes > 0
@@ -128,8 +138,8 @@ Item {
 
     function selectModel(id) {
         if (!supported || busy) return;
-        for (let i = 0; i < models.length; ++i) {
-            const option = models[i];
+        for (let i = 0; i < modelChoices.length; ++i) {
+            const option = modelChoices[i];
             if (option.id === id) {
                 if (!option.allowed || option.selected) return;
                 store.setWhisperModel(id);
@@ -375,6 +385,12 @@ Item {
                             radius: Theme.radiusLg
                             opacity: root.supported && !engineCard.locked ? 1 : 0.64
                             color: selected ? Theme.accentSoft : (cardMouse.containsMouse && !disabled ? Theme.glassCardHover : Theme.glassCard)
+                            readonly property var cardSurface: Theme.surfaceOver(color,
+                                Theme.uniteSurfaces([Theme.bg, Theme.bg], [Theme.ambient2Color, Theme.ambient2Color]))
+                            readonly property color selectedInk: Theme.foregroundOn(Theme.accent,
+                                cardSurface, 4.6, Theme.text)
+                            readonly property color secondaryInk: Theme.foregroundOn(Theme.textSecondary,
+                                cardSurface, 4.6, Theme.text)
                             border.width: selected ? 1.5 : 1
                             border.color: activeFocus ? Theme.focusRing : selected ? Theme.accent
                                                   : (cardMouse.containsMouse && !disabled ? Theme.glassBorderStrong : Theme.glassBorder)
@@ -390,7 +406,7 @@ Item {
                                     id: numLabel
                                     transform: Translate { y: -3 * engineScore.approach + 2 * engineScore.press }
                                     text: modelData.num
-                                    color: selected ? Theme.accent : Theme.muted
+                                    color: selected ? engineCard.selectedInk : engineCard.secondaryInk
                                     font.family: Theme.editorial
                                     font.pixelSize: 20
                                     font.italic: true
@@ -414,7 +430,7 @@ Item {
                                     Text {
                                         visible: selected
                                         text: qsTr("Activo")
-                                        color: Theme.accent
+                                        color: engineCard.selectedInk
                                         font.family: Theme.font
                                         font.pixelSize: 12
                                         font.weight: 600
@@ -456,7 +472,7 @@ Item {
                                     anchors.top: engineTitle.bottom
                                     anchors.topMargin: 2
                                     text: modelData.profile
-                                    color: Theme.muted
+                                    color: engineCard.secondaryInk
                                     font.family: Theme.font
                                     font.pixelSize: 11
                                     font.weight: 600
@@ -469,7 +485,7 @@ Item {
                                     anchors.bottom: engineSpecs.top
                                     anchors.bottomMargin: 3
                                     text: modelData.flow
-                                    color: selected ? Theme.accent : Theme.text
+                                    color: selected ? engineCard.selectedInk : Theme.text
                                     font.family: Theme.font
                                     font.pixelSize: 13
                                     font.weight: 500
@@ -482,7 +498,7 @@ Item {
                                     anchors.right: parent.right
                                     anchors.bottom: parent.bottom
                                     text: modelData.specs
-                                    color: Theme.muted
+                                    color: engineCard.secondaryInk
                                     font.family: Theme.mono
                                     font.pixelSize: 11
                                     elide: Text.ElideRight
@@ -566,7 +582,7 @@ Item {
                                     anchors.verticalCenter: parent.verticalCenter
                                     color: root.busy ? Theme.accent
                                                      : (root.ready ? Theme.success
-                                                                   : (root.state === "error" ? Theme.danger : Theme.muted))
+                                                                   : (root.state === "error" && !root.internetBlocked ? Theme.danger : Theme.muted))
                                 }
                                 Text {
                                     text: root.stateLabel
@@ -611,12 +627,21 @@ Item {
                             }
 
                             ActionButton {
-                                visible: !root.busy && !root.ready
+                                objectName: "downloadLyricsEngine"
+                                visible: !root.busy && !root.ready && !root.internetBlocked
                                 text: root.store.localAlignPreparing ? qsTr("Preparando…") : qsTr("Descargar motor")
                                 icon: "download"
                                 primary: true
                                 enabled: !root.store.localAlignPreparing && !root.removeBusy
                                 onClicked: root.store.prepareLocalAlignModel()
+                            }
+
+                            ActionButton {
+                                objectName: "openLyricsInternetSettings"
+                                visible: root.internetBlocked
+                                text: qsTr("Ir a Ajustes")
+                                icon: "settings"
+                                onClicked: root.store.openInternetSettings()
                             }
                         }
                     }
@@ -664,9 +689,12 @@ Item {
                     Text {
                         width: parent.width
                         visible: text.length > 0
-                        text: root.state === "error" && root.status.error
-                              ? root.status.error
-                              : (root.store.localAlignActionError || "")
+                        text: {
+                            if (root.internetBlocked) return "";
+                            const detail = String(root.state === "error" && root.status.error
+                                ? root.status.error : root.store.localAlignActionError || "");
+                            return detail.startsWith("conflict: ") ? detail.slice(10) : detail;
+                        }
                         textFormat: Text.PlainText
                         color: Theme.danger
                         font.family: Theme.font
@@ -674,11 +702,11 @@ Item {
                         wrapMode: Text.WordWrap
                     }
 
-                    // Whisper model selector (not used by Lite)
+                    // Whisper model selector: Lite keeps compact models only.
                     Column {
                         width: parent.width
                         spacing: 8
-                        visible: root.supported && root.activePlan !== "lite"
+                        visible: root.supported
 
                         Row {
                             width: parent.width
@@ -695,7 +723,9 @@ Item {
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: root.activePlan === "medium"
                                       ? qsTr("Studio usa siempre Large v3")
-                                      : qsTr("Turbo y Smart usan este modelo")
+                                      : root.activePlan === "lite"
+                                        ? qsTr("Lite usa modelos compactos")
+                                        : qsTr("Turbo y Smart usan este modelo")
                                 color: Theme.muted
                                 font.family: Theme.font
                                 font.pixelSize: 12
@@ -718,7 +748,7 @@ Item {
                             visible: root.activePlan !== "medium"
 
                             Repeater {
-                                model: root.models
+                                model: root.modelChoices
 
                                 Rectangle {
                                     id: modelRow
@@ -1014,14 +1044,14 @@ Item {
                                 text: root.store.lyricsAligning ? qsTr("Alineando pista…") : qsTr("Alinear pista actual")
                                 icon: "sparkle"
                                 primary: true
-                                enabled: root.store.currentTrack !== null && !root.store.remoteLyricsUnavailable && !root.store.lyricsAligning
+                                enabled: root.store.currentTrack !== null && !root.store.lyricsAligning
                                 onClicked: root.store.requestAlignment()
                             }
 
                             ActionButton {
                                 text: qsTr("Abrir Lyrics Studio")
                                 icon: "edit"
-                                enabled: root.store.currentTrack !== null && !root.store.remoteLyricsUnavailable
+                                enabled: root.store.currentTrack !== null
                                 onClicked: root.store.studioOpen = true
                             }
                         }
@@ -1113,7 +1143,7 @@ Item {
                         Text {
                             width: parent.width
                             text: root.activePlan === "lite"
-                                  ? qsTr("Lite omite las canciones sin letra. Turbo y Studio la crean desde el audio.")
+                                  ? qsTr("Lite usa Whisper compacto para crear la letra cuando falta y ahorra recursos al alinear.")
                                   : qsTr("%1 también crea la letra de las canciones que no tienen ninguna.").arg(root.planDisplayName(root.activePlan))
                             color: Theme.muted
                             font.family: Theme.font

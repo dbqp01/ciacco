@@ -12,6 +12,11 @@ Item {
     // three source collections independently, as in the original browser.
     property string albumKey: ""
     property bool filterOpen: false
+    onVisibleChanged: if (!visible) {
+        albumKey = "";
+        filterOpen = false;
+        filter.clear();
+    }
     readonly property string query: fold(filter.text.trim())
     readonly property var genres: query ? store.genres.filter(g => fold(g.name).includes(query)) : store.genres
     readonly property string genre: store.selectedGenre && genres.some(g => g.name === store.selectedGenre)
@@ -48,13 +53,17 @@ Item {
         const rows = source.map((t, index) => ({
             t, index, album: singleAlbum ? "" : sortKey(t.albumTitle), title: sortKey(t.title)
         }));
-        rows.sort((a, b) => a.album.localeCompare(b.album)
+        rows.sort((a, b) => (a.album < b.album ? -1 : a.album > b.album ? 1 : 0)
             || (a.t.discNumber || 0) - (b.t.discNumber || 0)
             || (a.t.trackNumber || 0) - (b.t.trackNumber || 0)
-            || a.title.localeCompare(b.title) || a.index - b.index);
+            || (a.title < b.title ? -1 : a.title > b.title ? 1 : 0) || a.index - b.index);
         return rows.map(r => r.t);
     }
-    readonly property var ordered: inRecordOrder(store.tracks, false)
+    property bool startedModels: false
+    readonly property bool genreContentReady: albumLoader.status === Loader.Ready && songLoader.status === Loader.Ready
+    // Delay the expensive song model until the incubated ListView needs it.
+    readonly property var ordered: startedModels ? inRecordOrder(store.tracks, false) : []
+    Component.onCompleted: Qt.callLater(() => { root.startedModels = true; })
     readonly property var songs: {
         if (!albumKey && !tag && !query) return ordered;
         // A stray album-title tag must not split one record's disc sequence.
@@ -79,14 +88,14 @@ Item {
     }
 
     onGenreChanged: {
-        if (grid) grid.positionViewAtBeginning();
-        if (tracks) tracks.positionViewAtBeginning();
+        if (albumLoader.item) albumLoader.item.positionViewAtBeginning();
+        if (songLoader.item) songLoader.item.positionViewAtBeginning();
     }
-    onAlbumKeyChanged: if (tracks) tracks.positionViewAtBeginning()
+    onAlbumKeyChanged: if (songLoader.item) songLoader.item.positionViewAtBeginning()
     onQueryChanged: {
         if (indexList) indexList.positionViewAtBeginning();
-        if (grid) grid.positionViewAtBeginning();
-        if (tracks) tracks.positionViewAtBeginning();
+        if (albumLoader.item) albumLoader.item.positionViewAtBeginning();
+        if (songLoader.item) songLoader.item.positionViewAtBeginning();
     }
 
     readonly property color accent: Theme.light && Theme.accent === Theme.defaultAccent ? "#2563eb" : Theme.accent
@@ -180,20 +189,6 @@ Item {
         }
     }
 
-    component Rise: Translate {
-        id: rise
-        required property int delay
-        property real progress: 1
-        readonly property bool enabled: Theme.motion
-        y: 8 * (1 - progress)
-        property SequentialAnimation animation: SequentialAnimation {
-            PauseAnimation { duration: rise.delay }
-            NumberAnimation { target: rise; property: "progress"; to: 1; duration: 420; easing.type: Easing.OutQuart }
-        }
-        Component.onCompleted: if (enabled) { progress = 0; animation.start(); }
-        onEnabledChanged: if (!enabled && animation) { animation.stop(); progress = 1; }
-    }
-
     Rectangle {
         id: directory
         objectName: "genreIndex"
@@ -268,6 +263,7 @@ Item {
 
         ListView {
             id: indexList
+            WheelFlow { view: indexList }
             objectName: "genreList"
             x: 8; y: 69
             width: parent.width - 16; height: parent.height - y
@@ -293,7 +289,6 @@ Item {
                     border.color: entry.visualFocus ? Theme.focusRing : "transparent"
                 }
                 contentItem: Item {
-                    transform: Rise { delay: Math.min(entry.index, 9) * 32 }
                     LabelText {
                         x: 8; width: countLabel.x - 16; height: parent.height
                         text: entry.text
@@ -379,54 +374,61 @@ Item {
             }
             onClicked: {
                 root.albumKey = "";
-                grid.forceActiveFocus(Qt.TabFocusReason);
+                albumLoader.item?.forceActiveFocus(Qt.TabFocusReason);
             }
         }
         Rule {}
         Quiet {
-            visible: !grid.count
-            text: qsTr("No hay álbumes en este género.")
+            visible: albumLoader.status !== Loader.Ready || !albumLoader.item?.count
+            text: albumLoader.status === Loader.Ready ? qsTr("No hay álbumes en este género.") : qsTr("Cargando álbumes…")
         }
 
-        GridView {
-            id: grid
-            objectName: "genreAlbums"
+        Loader {
+            id: albumLoader
             x: 16; y: 72
-            width: parent.width - 32 + gap; height: parent.height - y
-            readonly property int gap: 14
-            readonly property int columns: Math.max(1, Math.floor(width / (122 + gap)))
-            cellWidth: width / columns
-            cellHeight: cellWidth - gap + 47.75 + 16
-            clip: true
-            model: root.albums.length
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar {}
-            delegate: Item {
-                id: cell
-                required property int index
-                readonly property var sleeve: root.albums[index]
-                readonly property bool chosen: !!root.albumKey && root.albumKey === sleeve?.albumKey
-                width: grid.cellWidth; height: grid.cellHeight
-                transform: Rise { delay: 60 + Math.min(cell.index, 7) * 32 }
-                Rectangle {
-                    visible: cell.chosen
-                    anchors.fill: tile; anchors.margins: -7
-                    color: root.soft; radius: 8
-                    border.color: tile.activeFocus ? "transparent" : Qt.rgba(root.tint.r, root.tint.g, root.tint.b, 0.5)
-                }
-                AlbumCard {
-                    id: tile
-                    objectName: "genreTile-" + cell.index
-                    x: 7; y: 7
-                    store: root.store
-                    album: cell.sleeve
-                    credit: album?.albumArtists?.join(", ") || album?.artists?.join(", ") || qsTr("Artista desconocido")
-                    albumBrowser: true; rounded: true
-                    openOnClick: true
-                    cardWidth: Math.max(1, grid.cellWidth - grid.gap - 14)
-                    Accessible.selected: cell.chosen
-                    onActivated: if (album) root.albumKey = cell.chosen ? "" : album.albumKey
-                    onActiveFocusChanged: if (activeFocus) grid.positionViewAtIndex(cell.index, GridView.Contain)
+            width: parent.width - 32 + 14; height: parent.height - y
+            asynchronous: true
+            property bool populated: false
+            active: root.startedModels && (root.visible || populated)
+            onLoaded: populated = true
+            sourceComponent: GridView {
+                id: grid
+                WheelFlow { view: grid }
+                objectName: "genreAlbums"
+                readonly property int gap: 14
+                readonly property int columns: Math.max(1, Math.floor(width / (122 + gap)))
+                cellWidth: width / columns
+                cellHeight: cellWidth - gap + 47.75 + 16
+                clip: true
+                model: root.albums.length
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                delegate: Item {
+                    id: cell
+                    required property int index
+                    readonly property var sleeve: root.albums[index]
+                    readonly property bool chosen: !!root.albumKey && root.albumKey === sleeve?.albumKey
+                    width: grid.cellWidth; height: grid.cellHeight
+                    Rectangle {
+                        visible: cell.chosen
+                        anchors.fill: tile; anchors.margins: -7
+                        color: root.soft; radius: 8
+                        border.color: tile.activeFocus ? "transparent" : Qt.rgba(root.tint.r, root.tint.g, root.tint.b, 0.5)
+                    }
+                    AlbumCard {
+                        id: tile
+                        objectName: "genreTile-" + cell.index
+                        x: 7; y: 7
+                        store: root.store
+                        album: cell.sleeve
+                        credit: album?.albumArtists?.join(", ") || album?.artists?.join(", ") || qsTr("Artista desconocido")
+                        albumBrowser: true; rounded: true
+                        openOnClick: true
+                        cardWidth: Math.max(1, grid.cellWidth - grid.gap - 14)
+                        Accessible.selected: cell.chosen
+                        onActivated: if (album) root.albumKey = cell.chosen ? "" : album.albumKey
+                        onActiveFocusChanged: if (activeFocus) grid.positionViewAtIndex(cell.index, GridView.Contain)
+                    }
                 }
             }
         }
@@ -459,30 +461,38 @@ Item {
         }
         Rule {}
         Quiet {
-            visible: !tracks.count
-            text: qsTr("No se encontraron canciones.")
+            visible: songLoader.status !== Loader.Ready || !songLoader.item?.count
+            text: songLoader.status === Loader.Ready ? qsTr("No se encontraron canciones.") : qsTr("Cargando canciones…")
         }
 
-        ListView {
-            id: tracks
-            objectName: "genreTracks"
+        Loader {
+            id: songLoader
             x: 8; y: 68
             width: parent.width - 16; height: parent.height - y
-            clip: true; bottomMargin: 14; cacheBuffer: 264
-            boundsBehavior: Flickable.StopAtBounds
-            model: root.songs.length
-            ScrollBar.vertical: ScrollBar {}
-            delegate: TrackRow {
-                required index
-                objectName: "genreTrack-" + index
-                width: tracks.width; height: 44
-                store: root.store
-                track: root.songs[index]
-                artistDetail: true; showAlbum: false
-                currentBackground: root.soft
-                externalPlayback: true
-                onPlayRequested: root.store.playTracksList(root.songs, index)
-                onActiveFocusChanged: if (activeFocus) tracks.positionViewAtIndex(index, ListView.Contain)
+            asynchronous: true
+            property bool populated: false
+            active: root.startedModels && (root.visible || populated)
+            onLoaded: populated = true
+            sourceComponent: ListView {
+                id: tracks
+                WheelFlow { view: tracks }
+                objectName: "genreTracks"
+                clip: true; bottomMargin: 14; cacheBuffer: 264
+                boundsBehavior: Flickable.StopAtBounds
+                model: root.songs.length
+                ScrollBar.vertical: ScrollBar {}
+                delegate: TrackRow {
+                    required index
+                    objectName: "genreTrack-" + index
+                    width: tracks.width; height: 44
+                    store: root.store
+                    track: root.songs[index]
+                    artistDetail: true; showAlbum: false
+                    currentBackground: root.soft
+                    externalPlayback: true
+                    onPlayRequested: root.store.playTracksList(root.songs, index)
+                    onActiveFocusChanged: if (activeFocus) tracks.positionViewAtIndex(index, ListView.Contain)
+                }
             }
         }
     }

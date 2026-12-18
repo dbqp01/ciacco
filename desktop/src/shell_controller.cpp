@@ -117,7 +117,8 @@ ShellController::~ShellController()
     delete m_trayMenu;
 }
 
-ShellController::InstanceResult ShellController::claimSingleInstance(const QStringList &forwardArguments)
+ShellController::InstanceResult ShellController::claimSingleInstance(
+    const QStringList &forwardArguments, const QString &legacyAppDataSpelling)
 {
     if (m_instanceLock)
         return InstanceResult::Primary;
@@ -142,6 +143,18 @@ ShellController::InstanceResult ShellController::claimSingleInstance(const QStri
     QStringList candidates { name, serverName(QDir::toNativeSeparators(canonical)) };
     if (QDir::isAbsolutePath(m_appDataDir))
         candidates.append(serverName(m_appDataDir));
+    // QFileInfo normalizes the CLI option before boot. Retain the original
+    // spelling only as a legacy handoff candidate for the very same profile.
+    if (legacyAppDataSpelling != m_appDataDir && QDir::isAbsolutePath(legacyAppDataSpelling)) {
+        const QString legacyCanonical = QFileInfo(legacyAppDataSpelling).canonicalFilePath();
+#ifdef Q_OS_WIN
+        const bool sameProfile = legacyCanonical.compare(canonical, Qt::CaseInsensitive) == 0;
+#else
+        const bool sameProfile = legacyCanonical == canonical;
+#endif
+        if (sameProfile)
+            candidates.append(serverName(legacyAppDataSpelling));
+    }
     candidates.removeDuplicates();
 
     auto forward = [&]() -> std::optional<InstanceResult> {
@@ -244,8 +257,17 @@ void ShellController::attachWindow(QObject *object)
     window->setIcon(QIcon(QString::fromLatin1(kTrayIcon)));
 #ifdef Q_OS_WIN
     if (HWND hwnd = reinterpret_cast<HWND>(window->winId())) {
-        const DWORD round = DWMWCP_ROUND;
-        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round, sizeof(round));
+        const auto updateFrame = [window]() {
+            const HWND native = reinterpret_cast<HWND>(window->winId());
+            const bool expanded = window->windowState() == Qt::WindowMaximized;
+            const DWORD corner = expanded ? 1u /* DWMWCP_DONOTROUND */ : DWMWCP_ROUND;
+            constexpr DWORD dwmBorderColor = 34;
+            const DWORD border = expanded ? 0xFFFFFFFEu /* NONE */ : 0xFFFFFFFFu /* DEFAULT */;
+            DwmSetWindowAttribute(native, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+            DwmSetWindowAttribute(native, dwmBorderColor, &border, sizeof(border));
+        };
+        connect(window, &QWindow::windowStateChanged, this, updateFrame);
+        updateFrame();
         const BOOL darkMode = TRUE;
         DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkMode, sizeof(darkMode));
     }

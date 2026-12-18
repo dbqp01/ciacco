@@ -188,7 +188,9 @@ pub async fn start_sync_server_with_delegate(
         delegate_job,
         listener,
         token,
-        true,
+        // The current transport is plain HTTP and is only supported on LAN.
+        // Do not forward a listening port until WAN has a secure transport.
+        false,
     )
     .await
 }
@@ -368,7 +370,10 @@ async fn start_sync_server_with_listener(
                 }
                 accepted = listener.accept() => {
                     match accepted {
-                        Ok((stream, _peer)) => {
+                        Ok((stream, peer)) => {
+                            if !crate::sync::is_lan_ip(peer.ip()) {
+                                continue;
+                            }
                             let conn_ctx = ctx.clone();
                             let mut conn_shutdown = shutdown_rx.clone();
                             tokio::spawn(async move {

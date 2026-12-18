@@ -160,9 +160,11 @@ TestCase {
         // No clock is running to notice a new palette after the final frame.
         field.coverPath = plainCover
         const frame = field.scene.frame
-        tryVerify(() => field.coverReady && !field.animating && frame.settled && frame.orbs.length === 3, 4000)
         const neutral = o => o.color[0] === o.color[1] && o.color[1] === o.color[2]
-        verify(frame.orbs.every(neutral))
+        // The texture may be ready before the asynchronous sample reaches
+        // the settled scene. Wait for the actual new palette, not an old frame.
+        tryVerify(() => field.coverReady && !field.animating && frame.settled
+                      && frame.orbs.length === 3 && frame.orbs.every(neutral), 4000)
         field.coverPath = artwork
         tryVerify(() => field.coverReady && frame.orbs.every(o => !neutral(o)), 2000)
         tryVerify(() => !field.animating && frame.settled, 4000)

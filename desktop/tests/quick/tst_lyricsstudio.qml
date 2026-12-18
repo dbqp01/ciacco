@@ -62,9 +62,12 @@ FolderCase {
         for (const ch of "Nuevo") keyClick(ch)
         compare(panel.line.text, "Nuevo acorde")
         compare(store.lyricLines[0].text, "Primer acorde")
+        compare(itemNamed("studioNudge10"), null)
+        mouseClick(itemNamed("studioAdvanced"))
+        tryVerify(() => itemNamed("studioNudge10") !== null)
         mouseClick(itemNamed("studioNudge10"))
         compare(panel.selectedTime, 110)
-        compare(panel.buildLrc(), "[00:00.11]<00:00.11>Nuevo<00:00.70> <00:00.70>acorde\n[00:02.00]Cierre")
+        compare(panel.buildLrc(), "[00:00.11]<00:00.11>Nuevo <00:00.70>acorde\n[00:02.00]Cierre")
         capture("studio-edited")
         const revision = store.lyricsRevision
         mouseClick(itemNamed("studioSave"))
@@ -73,6 +76,7 @@ FolderCase {
         compare(store.lyricLines[0].text, "Nuevo acorde")
         compare(store.lyricLines[0].timeMs, 110)
         compare(store.lyricLines[0].words.length, 2)
+        verify(store.lyricLines[0].words[0].endInferred)
         compare(store.lyricLines[0].words[0].endMs, 700)
         compare(store.lyricLines[0].words[1].timeMs, 700)
         verify(store.lyricLines[0].words[1].endMs == null)
@@ -127,6 +131,7 @@ FolderCase {
                         { text: "Sol", timeMs: 1000 }, { text: "y", timeMs: 1400 }, { text: "mar", timeMs: 1600 }
                     ] }, { text: "Final", timeMs: 2500, words: [] }]
         })
+        property var stagedLyricVersion: null
         property var lyricsData: first
         readonly property var lyricLines: lyricsData.lines
         property int saves: 0
@@ -135,6 +140,25 @@ FolderCase {
         function saveLyrics(lrc, sidecar) { ++saves; return false }
     }
     Component { id: editor; LyricsStudio { store: fake; anchors.fill: parent } }
+
+    function test_end_keeps_gap_and_is_bounded_by_next_word() {
+        fake.currentTrack = {id: 10, title: "Uno"}
+        fake.lyricsTrackId = 10
+        fake.lyricsData = fake.first
+        fake.positionMs = 1200
+        ++fake.lyricsRevision
+        const panel = createTemporaryObject(editor, win.contentItem, {z: 500})
+        verify(panel)
+        fake.studioOpen = true
+        tryCompare(panel, "selectedTime", 1000)
+        panel.moveEnd(1280)
+        compare(panel.marker.endMs, 1280)
+        compare(panel.words[1].timeMs, 1400)
+        verify(panel.buildLrc().includes("Sol<00:01.28> <00:01.40>y"))
+        panel.moveEnd(1500)
+        compare(panel.marker.endMs, 1400)
+        fake.studioOpen = false
+    }
 
     function test_segments_preserve_whitespace_boundaries_and_precision() {
         const old = fake.lyricsData
@@ -164,7 +188,7 @@ FolderCase {
         verify(!panel.dirty)
         panel.selectedWord = 2
         panel.nudge(10)
-        compare(panel.words[1].endMs, 1682)
+        compare(panel.words[1].endMs, 1672) // Editing a start does not fill the new gap.
         compare(panel.words[2].endMs, 2499)
         panel.nudge(-10)
         compare(panel.buildLrc(), original)

@@ -33,7 +33,8 @@ Item {
                                          && Window.window.visible
                                          && Window.window.visibility !== Window.Minimized
     readonly property bool canWave: wavy && Theme.motion && drawable
-    readonly property bool waveActive: canWave && playing
+    // A paused player and digital silence show a stationary, legible rule.
+    readonly property bool waveActive: canWave && playing && level > 0.001
     readonly property bool paintWave: canWave && smoothAmp >= 0.08
     readonly property real lineWidth: highlighted ? trackThickness + 1 : trackThickness
     readonly property real pad: Math.max(2, Math.ceil((lineWidth + 1.2) / 2))
@@ -91,15 +92,19 @@ Item {
     onHeightChanged: redrawWave()
 
     Timer {
+        objectName: "seekWaveClock"
         interval: 32
         repeat: true
-        running: root.canWave && (root.playing || root.smoothAmp > 0.08)
+        running: root.canWave && (root.waveActive || root.smoothAmp >= 0.08)
         onTriggered: {
             const raw = root.waveActive ? root.clamp(root.level * 2.2) : 0;
             root.smoothLevel += (raw - root.smoothLevel) * (raw > root.smoothLevel ? 0.34 : 0.14);
             const targetAmp = root.waveActive ? (1.5 + root.smoothLevel * 3.2) : 0;
             root.smoothAmp += (targetAmp - root.smoothAmp) * 0.24;
-            if (!root.waveActive && root.smoothAmp < 0.08) root.smoothAmp = 0;
+            if (!root.waveActive && root.smoothAmp < 0.08) {
+                root.smoothAmp = 0;
+                root.smoothLevel = 0;
+            }
             root.phase += 0.032 * (4.6 + root.smoothLevel * 2.4);
             root.redrawWave();
         }

@@ -23,12 +23,16 @@ Item {
         readonly property int sleepRemainingSec: 0
         readonly property bool playing: false
         readonly property var meters: ({ low: 0, mid: 0, high: 0, level: 0 })
-        readonly property int positionMs: 0
+        property int positionMs: 0
+        property int lastSeek: -1
+        function seekTo(ms) { lastSeek = ms }
         readonly property int durationMs: 4000
         readonly property real progressFraction: 0
         property string playbackInteractionKey: "1"
         property bool remoteLyricsUnavailable: false
         property bool pluginLyricsTrack: false
+        property bool pluginLyricsSupported: false
+        property bool canCompareRemoteLyrics: false
         readonly property string artistInfoLoading: ""
         property string lyricsError: ""
         property string lyricsAlignmentError: ""
@@ -36,6 +40,14 @@ Item {
         property string lyricsAlignmentStatus: ""
         property bool lyricsAligning: false
         property var localAlignStatus: ({})
+        property bool internetEnabled: true
+        property bool localAlignPreparing: false
+        property string localAlignDownloadSize: "~470 MB"
+        property string localAlignActionError: ""
+        function compareCurrentLyrics() { command = "compare-draft" }
+        function prepareLocalAlignModel() { command = "download"; localAlignPreparing = true }
+        function cancelLocalAlignDownload() { command = "cancel"; localAlignPreparing = false }
+        function openInternetSettings() { command = "internet" }
         property var currentLyricsAlignment: ({requestId: 1, phase: ""})
         property bool localAlignSupported: true
         function go(section) { command = section }
@@ -85,11 +97,147 @@ Item {
             return findChild(menu.contentItem, "lyricsAssistantAction-" + id)
         }
 
+        function test_preview_offset_is_reversible_and_does_not_edit_lyrics() {
+            const prior = mock.lyricsData;
+            const priorMotion = Theme.motion;
+            try {
+                Theme.motion = false;
+                mock.positionMs = 80;
+                mock.lyricsData = {isSynced:true, lines:[{timeMs:100, text:"Nota de prueba", words:[]}]};
+                const lyrics = findChild(player, "nowLyrics");
+                const metadata = findChild(player, "lyricsMetadataPanel");
+                const origin = findChild(player, "lyricsMetadataTrigger");
+                verify(!!lyrics && !!metadata && !!origin);
+                compare(lyrics.activeLineIndex, -1);
+                tryCompare(origin, "visible", true);
+                activate(origin);
+                keyClick(Qt.Key_Return);
+                tryCompare(metadata, "opened", true);
+                const advance = findChild(metadata.contentItem, "lyricPreviewShift50");
+                const reset = findChild(metadata.contentItem, "lyricPreviewShift0");
+                verify(!!advance && !!reset);
+                mouseClick(advance);
+                compare(player.lyricPreviewOffsetMs, 50);
+                compare(mock.lyricsData.lines[0].timeMs, 100);
+                compare(lyrics.activeLineIndex, 0);
+                mouseClick(reset);
+                compare(player.lyricPreviewOffsetMs, 0);
+                compare(lyrics.activeLineIndex, -1);
+                mouseClick(advance);
+                metadata.close();
+                tryCompare(metadata, "opened", false);
+                lyrics.seek(100);
+                compare(mock.lastSeek, 50);
+                mock.playbackInteractionKey = "next";
+                compare(player.lyricPreviewOffsetMs, 0);
+                compare(mock.lyricsData.lines[0].timeMs, 100);
+            } finally {
+                mock.playbackInteractionKey = "1";
+                mock.lastSeek = -1;
+                mock.positionMs = 0;
+                mock.lyricsData = prior;
+                Theme.motion = priorMotion;
+            }
+        }
+
+        function test_line_only_reading_does_not_edit_timing_and_reports_coverage_honestly() {
+            const prior = mock.lyricsData;
+            const priorMotion = Theme.motion;
+            try {
+                Theme.motion = false;
+                mock.positionMs = 125;
+                mock.lyricsData = {isSynced:true, hasWordTiming:true, alignmentQuality:1,
+                    lines:[{timeMs:100, text:"Nota de prueba",
+                        words:[{text:"Nota", timeMs:100}, {text:"de", timeMs:145}, {text:"prueba", timeMs:210}]}]};
+                const lyrics = findChild(player, "nowLyrics");
+                const metadata = findChild(player, "lyricsMetadataPanel");
+                const origin = findChild(player, "lyricsMetadataTrigger");
+                compare(lyrics.activeLineIndex, 0);
+                compare(lyrics.activeWordIndex, 0);
+                activate(origin);
+                keyClick(Qt.Key_Return);
+                tryCompare(metadata, "opened", true);
+                const note = findChild(metadata.contentItem, "lyricsMetadataCoverage");
+                const reading = findChild(metadata.contentItem, "lyricsLineReadingToggle");
+                verify(note.visible && reading.visible);
+                compare(note.text, "100 % de palabras ancladas. No mide la precisión.");
+                compare(reading.text, "Leer por línea");
+                activate(reading);
+                keyClick(Qt.Key_Space);
+                compare(player.lyricLineOnly, true);
+                compare(lyrics.activeLineIndex, 0);
+                compare(lyrics.activeWordIndex, -1);
+                compare(mock.lyricsData.lines[0].words[2].timeMs, 210);
+                compare(reading.text, "Volver a resaltar palabras");
+                mouseClick(reading);
+                compare(lyrics.activeWordIndex, 0);
+                activate(reading);
+                keyClick(Qt.Key_Space);
+                compare(player.lyricLineOnly, true);
+                mock.playbackInteractionKey = "next";
+                compare(player.lyricLineOnly, false);
+                mock.lyricsData = Object.assign({}, mock.lyricsData, {alignmentQuality: null});
+                compare(lyrics.anchorCoverageLabel, "");
+                mock.lyricsData = Object.assign({}, mock.lyricsData, {alignmentQuality: 1.5});
+                compare(lyrics.anchoredPercent, -1);
+            } finally {
+                mock.playbackInteractionKey = "1";
+                mock.positionMs = 0;
+                mock.lyricsData = prior;
+                Theme.motion = priorMotion;
+            }
+        }
+
+        function test_long_title_and_credits() {
+            const artists = ["Sol", "Ana & Los Robles", "Mar", "Cielo", "Nube y Sol"];
+            const name = "La canción interminable que sí conserva su paréntesis (Directo)";
+            const original = name + " (feat. Ana & Los Robles, Mar, Cielo & Nube y Sol)";
+            compare(player.abbreviatedTitle(original, artists), name);
+            compare(player.abbreviatedTitle(name + " (feat. Otro)", artists), name + " (feat. Otro)");
+            compare(player.abbreviatedTitle(name, artists), name);
+            compare(player.abbreviatedTitle("Música (feat.)", artists), "Música (feat.)");
+            const track = mock.currentTrack;
+            try {
+                mock.currentTrack = {id: 1, title: original,
+                                     artists: artists.concat(["sol"])};
+                compare(player.displayTrackTitle, name);
+                compare(player.fullTrackTitle, original);
+                compare(player.fullTrackArtists.length, 5);
+                const label = findChild(player, "nowTrackTitle");
+                compare(label.maximumLineCount, 2);
+                compare(label.Accessible.name, original);
+                const credits = findChild(player, "nowMoreCredits");
+                verify(credits && credits.visible);
+                verify(credits.Accessible.name.includes("Ana & Los Robles"));
+                compare(credits.text, "+4");
+            } finally { mock.currentTrack = track; }
+        }
+
+        function test_continuous_lyrics_stage_and_assistant_caption() {
+            const settings = mock.settings;
+            const lyrics = mock.lyricsData;
+            try {
+                mock.lyricsData = timed;
+                verify(!findChild(player, "nowListeningGlass"));
+                verify(!findChild(player, "nowDivider"));
+                const label = findChild(player, "lyricsAssistantLabel");
+                verify(!!label);
+                const lyricsView = findChild(player, "nowLyrics");
+                tryCompare(label, "truncated", false);
+                compare(trigger.Accessible.name, "Asistente de letras");
+                mock.settings = Object.assign({}, settings, {liteMode: true});
+                verify(lyricsView.hasText);
+            } finally {
+                mock.settings = settings;
+                mock.lyricsData = lyrics;
+            }
+        }
+
         function test_first_frame_data() {
             const cases = []
             const actions = [
                 [words, "studio", "edit"],
-                [words, "search", "implicitAlign"],
+                [words, "search", "compare-draft"],
                 [words, "repair", "repair"],
                 [words, "generate", "regenerate"],
                 [timed, "sync", "align"],
@@ -308,21 +456,76 @@ Item {
             mock.settings = Object.assign({}, mock.settings, {localSyncPlan: "lite", downloadLyricsOnline: false})
             mock.lyricsData = empty
             openPopup(false)
-            verify(!assistant.offeredActions.some(a=>a.id==="generate"))
+            verify(assistant.offeredActions.some(a=>a.id==="generate"))
+            compare(row("generate").text, "Generar letra desde el audio")
             compare(row("search").text, "Actualizar letra local")
             mouseClick(row("search"))
             compare(mock.command, "local")
         }
 
-        function test_streaming_lyrics_stay_readonly() {
-            mock.currentTrack = { id: 0, path: "plugin://fixture/entry", title: "Fuente" }
-            mock.remoteLyricsUnavailable = true
+        function test_online_lookup_and_explicit_model_download_are_independent() {
+            Theme.motion = false
+            mock.lyricsData = timed
+            mock.localAlignStatus = {supported: true, ready: false}
+            mock.command = ""
+            openPopup(false)
+            mouseClick(row("search"))
+            compare(mock.command, "compare-draft")
+            compare(mock.localAlignPreparing, false)
+            openPopup(false)
+            mouseClick(row("sync"))
+            compare(mock.command, "compare-draft")
+            tryVerify(() => row("download-model") !== null)
+            compare(row("download-model").text, "Descargar motor (~470 MB)")
+            mock.internetEnabled = false
+            tryVerify(() => row("internet") !== null)
+            row("internet").clicked()
+            compare(mock.command, "internet")
+            compare(mock.localAlignPreparing, false)
+            mock.internetEnabled = true
+            tryVerify(() => row("download-model") !== null)
+            row("download-model").clicked()
+            compare(mock.command, "download")
+            tryVerify(() => row("cancel-model") !== null)
+            row("cancel-model").clicked()
+            compare(mock.command, "cancel")
+            compare(mock.localAlignPreparing, false)
+        }
+
+        function test_streaming_lrclib_is_distinct_from_provider_reload() {
+            mock.currentTrack = {id: 0, path: "plugin://fixture/known", title: "Verified song"}
+            mock.lyricsData = empty
             mock.pluginLyricsTrack = true
+            mock.pluginLyricsSupported = true
+            mock.canCompareRemoteLyrics = true
+            openPopup(true)
+            compare(assistant.offeredActions.map(item => item.id).join(","),
+                    "search,lrclib,generate")
+            compare(row("search").text, "Buscar mejor letra")
+            verify(row("lrclib").text.includes("LRCLIB"))
+            row("lrclib").clicked()
+            compare(mock.command, "compare-draft")
+            tryCompare(menu, "opened", false)
+            mock.pluginLyricsSupported = false
+            openPopup(true)
+            compare(assistant.offeredActions.map(item => item.id).join(","),
+                    "search,lrclib,generate")
+        }
+
+        function test_streaming_lyrics_are_unified_and_generatable() {
+            mock.currentTrack = { id: 0, path: "plugin://fixture/entry", title: "Fuente" }
+            mock.pluginLyricsTrack = true
+            mock.pluginLyricsSupported = true
+            mock.canCompareRemoteLyrics = true
             mock.lyricsData = { text: "Voz de la fuente", source: "plugin", isSynced: false, lines: [] }
+            compare(trigger.visible, true)
             const lyrics = findChild(player, "nowLyrics")
             compare(lyrics.hasText, true)
             verify(lyrics.sourceLabel.includes("Letra de la fuente") || lyrics.sourceLabel.includes("Letra local"))
             const info = findChild(player, "lyricsMetadataTrigger")
+            tryCompare(info, "visible", true)
+            tryVerify(() => info.width > 0 && info.height > 0)
+            verify(waitForRendering(player))
             mouseClick(info)
             const source = findChild(info, "lyricsMetadataPanel")
             tryCompare(source, "opened", true)
@@ -330,12 +533,17 @@ Item {
             tryCompare(source, "opened", false)
 
             openPopup(false)
-            compare(assistant.offeredActions.map(x=>x.id).join(","), "search")
-            compare(row("search").text, "Actualizar letra de la fuente")
+            compare(assistant.offeredActions.map(x=>x.id).join(","),
+                    "search,lrclib,generate")
+            compare(row("search").text, "Buscar mejor letra")
             mouseClick(row("search"))
             tryCompare(menu, "opened", false)
-            // The command is only a fetch. No implicit align or local write.
-            compare(mock.command, "search")
+            compare(mock.command, "compare-draft")
+            mock.command = ""
+            openPopup(false)
+            mouseClick(row("generate"))
+            tryCompare(menu, "opened", false)
+            compare(mock.command, "regenerate")
 
             mock.lyricsError = "Respuesta temporal de la fuente"
             mouseClick(trigger)
@@ -352,9 +560,13 @@ Item {
             player.dismissLyricsAssistant()
             mock.remoteLyricsUnavailable = false
             mock.pluginLyricsTrack = false
+            mock.pluginLyricsSupported = false
+            mock.canCompareRemoteLyrics = false
             mock.lyricsAligning = false
             mock.lyricsLoading = false
             mock.localAlignStatus = ({})
+            mock.localAlignPreparing = false
+            mock.internetEnabled = true
             mock.lyricsAlignmentState = "idle"
             mock.lyricsAlignmentStatus = ""
             mock.lyricsAlignmentError = ""
@@ -365,6 +577,7 @@ Item {
             mock.studioOpen = false
             mock.nowPlayingOpen = true
             mock.currentTrack = {id: 1, title: "Prueba", artists: []}
+            mock.lyricsData = ({})
             player.width = 1280
             player.height = 800
         }

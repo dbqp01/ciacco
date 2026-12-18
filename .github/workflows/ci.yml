@@ -61,6 +61,8 @@ jobs:
           if ($sources | Select-String -Pattern $bad) { throw 'Disallowed Qt dependency in sources' }
           $linked = objdump -p desktop/build/ciacco_desktop.exe
           if ($LASTEXITCODE -ne 0 -or $linked -match $bad) { throw 'Check Qt DLL imports' }
+      - name: Verify isolated Windows deployment without publishing
+        run: python -I scripts/windows/package.py desktop/build/ciacco_desktop.exe --verify-only
 
   v5-publication-blocked:
     name: Native v5 publication is disabled

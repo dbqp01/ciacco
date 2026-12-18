@@ -23,6 +23,16 @@ pub const SYNC_PROGRESS_EVENT: &str = "sync-progress";
 /// rejected instead of half-working, and there is no legacy fallback.
 pub const SYNC_PROTOCOL_VERSION: u32 = 4;
 
+pub(super) fn is_lan_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        std::net::IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(v4) => is_lan_ip(v4.into()),
+            None => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+        },
+    }
+}
+
 /// Holds active LAN sync server state and client cancellation/concurrency flags.
 pub struct SyncManager {
     server: Mutex<Option<RunningSyncServer>>,

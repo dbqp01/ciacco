@@ -13,10 +13,19 @@ Item {
     property string sortBy: "title"
     property bool ascending: true
     property bool filterOpen: false
+    property string providerFilter: ""
     readonly property string folder: store.selectedFolderPath
     readonly property string query: fold(filter.text.trim())
     readonly property bool spanish: Qt.locale().name.startsWith("es")
-    readonly property var source: folder ? store.tracksInFolder(folder, store.tracks) : store.tracks
+    readonly property var providers: typeof store.unifiedLibraryProviders === "function"
+        ? store.unifiedLibraryProviders() : []
+    readonly property bool unified: !folder
+        && ((store.streamingSources || []).length > 0 || providers.length > 1)
+    readonly property var providerChoices: unified
+        ? [{ id: "", name: qsTr("Todo"), lossless: false }].concat(providers) : []
+    readonly property var source: folder ? store.tracksInFolder(folder, store.tracks)
+        : unified && typeof store.unifiedLibraryTracks === "function"
+            ? store.unifiedLibraryTracks(providerFilter) : store.tracks
     readonly property var ordered: {
         const mode = sortBy;
         const rows = source.map((track, index) => ({ track, index, key: keyFor(track, mode) }));
@@ -30,8 +39,10 @@ Item {
     readonly property var songs: {
         if (!query) return ordered;
         return ordered.filter(t => fold([t.title, t.albumTitle, t.fileName,
-            t.artists?.join(" "), t.genres?.join(" ")].join(" ")).includes(query));
+            t.artists?.join(" "), t.genres?.join(" "), t._metaLabel || ""].join(" ")).includes(query));
     }
+    readonly property var localSongs: songs.filter(t => !isRemoteTrack(t))
+    readonly property var remoteSongs: songs.filter(t => isRemoteTrack(t))
     readonly property string total: {
         let ms = 0;
         for (const t of songs) if (t.durationMs > 0) ms += t.durationMs;
@@ -42,6 +53,75 @@ Item {
 
     function fold(value) {
         return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    }
+
+    function isRemoteTrack(track) {
+        return !!track && String(track.path || "").startsWith("plugin://");
+    }
+
+    function playFrom(index) {
+        const track = root.songs[index];
+        if (!track) return;
+        if (root.store && typeof root.store.playUnifiedTracks === "function") {
+            root.store.playUnifiedTracks(root.songs, index);
+            return;
+        }
+        if (root.isRemoteTrack(track)) {
+            const group = root.songs.filter(row => root.isRemoteTrack(row)
+                && row._pluginId === track._pluginId);
+            const remoteIndex = Math.max(0, group.findIndex(row => row.path === track.path));
+            root.store.playPluginTracks(track._pluginId,
+                group.map(row => row._remote), remoteIndex);
+            return;
+        }
+        const locals = root.songs.filter(row => !root.isRemoteTrack(row));
+        const localIndex = Math.max(0, locals.findIndex(row => row.path === track.path
+            && row.id === track.id));
+        root.store.playTracksList(locals, localIndex);
+    }
+
+    function playAllShown() {
+        if (!root.songs.length) return;
+        if (root.store && typeof root.store.playUnifiedTracks === "function") {
+            root.store.playUnifiedTracks(root.songs, 0);
+            return;
+        }
+        if (root.localSongs.length > 0) {
+            root.store.playTracksList(root.localSongs, 0);
+            return;
+        }
+        const remote = root.remoteSongs;
+        if (!remote.length) return;
+        const first = remote[0];
+        const group = remote.filter(row => row._pluginId === first._pluginId);
+        root.store.playPluginTracks(first._pluginId, group.map(row => row._remote), 0);
+    }
+
+    function shuffleShown() {
+        if (!root.songs.length) return;
+        if (root.store && typeof root.store.playUnifiedTracks === "function") {
+            const list = root.songs.slice();
+            for (let i = list.length - 1; i > 0; --i) {
+                const j = Math.floor(Math.random() * (i + 1));
+                const swap = list[i]; list[i] = list[j]; list[j] = swap;
+            }
+            root.store.playUnifiedTracks(list, 0);
+            return;
+        }
+        if (root.localSongs.length > 0) {
+            root.store.shuffleTracksList(root.localSongs);
+            return;
+        }
+        const remote = root.remoteSongs.slice();
+        if (!remote.length) return;
+        const first = remote[0];
+        const group = remote.filter(row => row._pluginId === first._pluginId)
+            .map(row => row._remote);
+        for (let i = group.length - 1; i > 0; --i) {
+            const j = Math.floor(Math.random() * (i + 1));
+            const swap = group[i]; group[i] = group[j]; group[j] = swap;
+        }
+        root.store.playPluginTracks(first._pluginId, group, 0);
     }
 
     function keyFor(track, mode) {
@@ -73,13 +153,15 @@ Item {
     function rememberBrowsing() {
         const index = list.indexAt(list.contentX + list.width / 2, list.contentY + 1);
         const first = index >= 0 ? list.itemAtIndex(index) : null;
+        const firstTrack = first ? songs[index] : null;
         return {
             folder: folder,
             sortBy: sortBy,
             ascending: ascending,
             filterOpen: filterOpen,
             filter: filter.text,
-            trackId: first ? songs[index]?.id : null,
+            trackId: firstTrack ? firstTrack.id : null,
+            trackPath: firstTrack ? firstTrack.path : "",
             relativeY: first ? Math.max(0, list.contentY - first.y) : 0
         };
     }
@@ -90,7 +172,10 @@ Item {
         ascending = location.ascending;
         filterOpen = location.filterOpen;
         filter.text = location.filter;
-        const index = location.trackId != null ? songs.findIndex(song => song.id === location.trackId) : -1;
+        let index = -1;
+        if (location.trackPath) index = songs.findIndex(song => song.path === location.trackPath);
+        if (index < 0 && location.trackId != null)
+            index = songs.findIndex(song => song.id === location.trackId);
         list.forceLayout();
         if (index < 0) {
             list.positionViewAtBeginning();
@@ -121,8 +206,13 @@ Item {
     onFolderChanged: {
         if (filter) filter.clear();
         filterOpen = false;
+        providerFilter = "";
     }
     onQueryChanged: if (list) list.positionViewAtBeginning()
+    onProviderFilterChanged: if (list) list.positionViewAtBeginning()
+    onProvidersChanged: if (providerFilter && providerFilter !== "local"
+                           && !providers.some(provider => provider.id === providerFilter))
+        providerFilter = ""
 
     readonly property color accent: Theme.light && Theme.accent === Theme.defaultAccent ? "#2563eb" : Theme.accent
     readonly property color muted: Theme.dark ? "#949494" : Theme.muted
@@ -212,7 +302,8 @@ Item {
     Item {
         id: hero
         width: parent.width
-        height: actions.y + actions.height + 20
+        height: providerBar.visible ? providerBar.y + providerBar.height + 14
+                                    : actions.y + actions.height + 20
         Rectangle {
             anchors.fill: parent
             gradient: Gradient {
@@ -235,7 +326,7 @@ Item {
             small: true
             anchors.right: parent.right
             anchors.rightMargin: 26
-            y: 26
+            y: 48
             onClicked: root.store.browseCatalogue("track")
         }
         Row {
@@ -321,7 +412,7 @@ Item {
                     border.color: Theme.readableInk(root.accent)
                     Behavior on color { ColorAnimation { duration: Theme.durFast } }
                 }
-                onClicked: root.store.playTracksList(root.songs, 0)
+                onClicked: root.playAllShown()
             }
             TrackButton {
                 id: shuffle
@@ -353,7 +444,7 @@ Item {
                         }
                     }
                 }
-                onClicked: root.store.shuffleTracksList(root.songs)
+                onClicked: root.shuffleShown()
             }
 
             Row {
@@ -418,12 +509,70 @@ Item {
                 }
             }
         }
+
+        Flow {
+            id: providerBar
+            objectName: "libraryProviders"
+            visible: root.unified && root.providerChoices.length > 1
+            x: actions.x
+            y: actions.y + actions.height + 10
+            width: actions.width
+            spacing: 6
+
+            Repeater {
+                model: root.providerChoices
+
+                TrackButton {
+                    id: providerChip
+                    required property var modelData
+                    readonly property bool selected: root.providerFilter === modelData.id
+                    objectName: "libraryProvider-" + (modelData.id || "all")
+                    text: (modelData.name || qsTr("Fuente"))
+                        + (modelData.lossless ? "  Lossless" : "")
+                    height: 28
+                    horizontalPadding: 12
+                    Accessible.role: Accessible.Button
+                    Accessible.name: text
+                    Accessible.selected: selected
+                    onClicked: root.providerFilter = modelData.id
+                    background: Rectangle {
+                        radius: 14
+                        color: providerChip.selected ? Theme.accentSoft
+                            : providerChip.hovered ? Theme.hover : Theme.glassCard
+                        border.width: 1
+                        border.color: providerChip.visualFocus ? Theme.focusRing
+                            : providerChip.selected ? Theme.accentGlow : Theme.glassBorder
+                    }
+                    contentItem: LabelText {
+                        text: providerChip.text
+                        font.pixelSize: 12
+                        font.weight: providerChip.selected ? Font.DemiBold : Font.Medium
+                        color: providerChip.selected ? Theme.text : Theme.textSecondary
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+                }
+            }
+        }
+    }
+
+    Loader {
+        id: showcase
+        active: root.unified
+        visible: active && item && item.count > 0
+        x: 0
+        y: hero.height
+        width: parent.width
+        height: visible ? item.implicitHeight + 12 : 0
+        sourceComponent: UnifiedLibraryShowcase {
+            store: root.store
+            providerFilter: root.providerFilter
+        }
     }
 
     Item {
         id: table
         objectName: "songHeading"
-        x: 16; y: hero.height
+        x: 16; y: showcase.visible ? showcase.y + showcase.height : hero.height
         width: parent.width - 2 * x
         height: 36
 
@@ -545,12 +694,26 @@ Item {
         anchors.bottom: parent.bottom
         clip: true
         cacheBuffer: 6 * 56
+        // Recycle the row's glyphs, cover surface and handlers rather than
+        // rebuilding the whole delegate as it enters the viewport.
+        reuseItems: true
         WheelFlow { view: list }
         boundsBehavior: Flickable.StopAtBounds
         model: root.songs.length
         ScrollBar.vertical: ScrollBar { policy: list.contentHeight > list.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
         delegate: Item {
             id: line
+            ListView.onPooled: {
+                // Transient actions belong to the old song. Retire them
+                // before Qt rebinds this row to a different library entry.
+                const menu = song.rowMenu;
+                const picker = song.playlistPicker;
+                song.rowMenu = null;
+                song.playlistPicker = null;
+                if (menu) { menu.close(); menu.destroy(); }
+                if (picker) { picker.close(); picker.destroy(); }
+                song.focus = false;
+            }
             required property int index
             width: ListView.view.width
             height: song.height
@@ -562,9 +725,10 @@ Item {
                 store: root.store
                 index: line.index
                 track: root.songs[line.index] || null
+                metaLabel: root.unified ? (root.songs[line.index]?._metaLabel || "") : ""
                 currentBackground: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, Theme.light ? 0.09 : 0.11)
                 externalPlayback: true
-                onPlayRequested: root.store.playTracksList(root.songs, line.index)
+                onPlayRequested: root.playFrom(line.index)
             }
         }
     }

@@ -43,6 +43,11 @@ use crate::sync::discovery::device_name;
 use crate::sync::server::generate_sync_token;
 use crate::sync::{decode_url_component, SyncManager};
 
+#[cfg(feature = "jam-loopback")]
+pub(crate) mod jam;
+#[cfg(feature = "jam-tls-loopback")]
+pub mod jam_tls;
+
 pub const API_VERSION: u32 = 1;
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TRACK_PAGE: usize = 500;
@@ -50,6 +55,8 @@ static AGENT_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone)]
 pub struct AgentApiContext {
     pub token: String,
+    #[cfg(feature = "jam-loopback")]
+    pub(crate) jam: Arc<std::sync::Mutex<jam::Lobby>>,
     pub db: Arc<Database>,
     pub settings: Arc<SettingsStore>,
     pub player: Arc<Player>,
@@ -245,6 +252,8 @@ pub struct RunningAgentApi {
     info_path: PathBuf,
     shutdown_tx: watch::Sender<bool>,
     task: tokio::task::JoinHandle<CoreResult<()>>,
+    #[cfg(feature = "jam-loopback")]
+    jam_ctx: AgentApiContext,
 }
 
 impl RunningAgentApi {
@@ -254,6 +263,21 @@ impl RunningAgentApi {
 
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    #[cfg(feature = "jam-loopback")]
+    pub(crate) fn jam_host(
+        &self,
+        method: &str,
+        action: &str,
+        body: &[u8],
+    ) -> Result<Value, String> {
+        jam::host(method, action, body, &self.jam_ctx).map_err(|err| err.message)
+    }
+
+    #[cfg(feature = "jam-tls-loopback")]
+    pub(crate) fn jam_tls_context(&self) -> AgentApiContext {
+        self.jam_ctx.clone()
     }
 
     pub fn info_path(&self) -> &Path {
@@ -302,6 +326,8 @@ fn spawn_bound(mut ctx: AgentApiContext, listener: TcpListener) -> CoreResult<Ru
     let token = ctx.token.clone();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     log::info!("[AgentAPI] listening on 127.0.0.1:{port}");
+    #[cfg(feature = "jam-loopback")]
+    let jam_ctx = ctx.clone();
     let task = tokio::spawn(serve_loop(listener, ctx, guard, shutdown_rx));
     Ok(RunningAgentApi {
         port,
@@ -309,6 +335,8 @@ fn spawn_bound(mut ctx: AgentApiContext, listener: TcpListener) -> CoreResult<Ru
         info_path,
         shutdown_tx,
         task,
+        #[cfg(feature = "jam-loopback")]
+        jam_ctx,
     })
 }
 
@@ -453,8 +481,26 @@ async fn send_json<W: AsyncWriteExt + Unpin>(
         .map_err(|e| format!("Socket flush failed: {e}"))
 }
 
+#[derive(Clone, Copy)]
+enum ConnectionScope {
+    Agent,
+    #[cfg(feature = "jam-tls-loopback")]
+    JamTls,
+}
+
 async fn handle_connection(stream: TcpStream, ctx: AgentApiContext) -> Result<(), String> {
-    let (reader_half, mut writer) = stream.into_split();
+    scoped_connection(stream, ctx, ConnectionScope::Agent).await
+}
+
+async fn scoped_connection<IO>(
+    stream: IO,
+    ctx: AgentApiContext,
+    _scope: ConnectionScope,
+) -> Result<(), String>
+where
+    IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let (reader_half, mut writer) = tokio::io::split(stream);
     let mut reader = BufReader::new(reader_half);
 
     let req_line = tokio::time::timeout(HEADER_READ_TIMEOUT, read_limited_line(&mut reader))
@@ -507,8 +553,32 @@ async fn handle_connection(stream: TcpStream, ctx: AgentApiContext) -> Result<()
         .await;
     }
 
+    #[cfg(feature = "jam-tls-loopback")]
+    if matches!(_scope, ConnectionScope::JamTls)
+        && !matches!(
+            (method.as_str(), target.as_str()),
+            ("POST", "/v1/jam/guest/redeem" | "/v1/jam/guest/propose")
+                | ("GET", "/v1/jam/guest/shortlist")
+        )
+    {
+        return send_json(
+            &mut writer,
+            404,
+            &json!({"error": "Guest scope only"}),
+            false,
+        )
+        .await;
+    }
+    #[cfg(feature = "jam-loopback")]
+    let max_body_bytes = if target.starts_with("/v1/jam/") {
+        1024
+    } else {
+        MAX_BODY_BYTES
+    };
+    #[cfg(not(feature = "jam-loopback"))]
+    let max_body_bytes = MAX_BODY_BYTES;
     let body = if method == "POST" {
-        match read_post_body(&mut reader, &headers, MAX_BODY_BYTES).await {
+        match read_post_body(&mut reader, &headers, max_body_bytes).await {
             Ok(body) => body,
             Err((status, message)) => {
                 drain_body(&mut reader).await;
@@ -527,6 +597,23 @@ async fn handle_connection(stream: TcpStream, ctx: AgentApiContext) -> Result<()
             false,
         )
         .await;
+    }
+    // Scope-limited tokens never reach the general agent dispatcher.
+    #[cfg(feature = "jam-loopback")]
+    if let Some(action) = target.strip_prefix("/v1/jam/guest/") {
+        let reply = jam::guest(&method, action, &headers, &body, &ctx);
+        return match reply {
+            Ok(value) => send_json(&mut writer, 200, &value, false).await,
+            Err(err) => {
+                send_json(
+                    &mut writer,
+                    err.status,
+                    &json!({"error": err.message}),
+                    false,
+                )
+                .await
+            }
+        };
     }
     if !bearer_matches(&headers, &ctx.token) {
         return send_json(
@@ -648,6 +735,8 @@ async fn dispatch(
     ctx: &AgentApiContext,
 ) -> Result<Value, ApiError> {
     match (method, route) {
+        #[cfg(feature = "jam-loopback")]
+        (_, ["v1", "jam", "host", action]) => jam::host(method, action, &body, ctx),
         ("GET" | "HEAD", ["v1", "status"]) => status(ctx).await,
         ("GET" | "HEAD", ["v1", "library", "tracks"]) => list_tracks(query, ctx),
         ("GET" | "HEAD", ["v1", "library", "tracks", id]) => {
@@ -742,6 +831,10 @@ async fn dispatch(
         ("POST", ["v1", "plugins", id, "import", "likes"]) => {
             announce_library_update(&*ctx.sink, plugins_import_likes(id, &body, ctx).await)
         }
+        ("POST", ["v1", "plugins", id, "import", "subscriptions"]) => announce_library_update(
+            &*ctx.sink,
+            plugins_import_subscriptions(id, &body, ctx).await,
+        ),
         _ => Err(ApiError::not_found("Unknown endpoint")),
     }
 }
@@ -1276,6 +1369,7 @@ async fn lyrics_align(
         }
     };
     let selected_model = ctx.settings.get().whisper_model_id;
+    let internet = ctx.settings.internet().clone();
     let app_data = ctx.paths.app_data.clone();
     let (job_id, token) = ctx.jobs.create("align", Some(track.id), None);
     let jobs = Arc::clone(&ctx.jobs);
@@ -1287,16 +1381,19 @@ async fn lyrics_align(
             return;
         }
         jobs.progress(&worker, 0.1, "alineando letra");
-        let result = align_track_local(
-            &app_data,
-            &db,
-            track,
-            text,
-            lines,
-            true,
-            LocalSyncPlan::Auto,
-            true,
-            &selected_model,
+        let result = crate::integrations::with_internet_access(
+            &internet,
+            align_track_local(
+                &app_data,
+                &db,
+                track,
+                text,
+                lines,
+                true,
+                LocalSyncPlan::Auto,
+                true,
+                &selected_model,
+            ),
         )
         .await;
         match result {
@@ -1629,7 +1726,7 @@ fn plugins_search(id: &str, query: &str, ctx: &AgentApiContext) -> Result<Value,
         .unwrap_or_else(|| "track".to_string());
     let page = query_param(query, "page")?
         .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(1);
+        .unwrap_or(0);
     let res = ctx
         .plugins
         .search(id, &q, &kind, page)
@@ -1674,13 +1771,13 @@ struct PluginImportPlaylistBody {
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-struct PluginImportLikesBody {
-    #[serde(default = "default_page_one")]
+struct PluginImportPageBody {
+    #[serde(default = "default_page_zero")]
     page: u32,
 }
 
-fn default_page_one() -> u32 {
-    1
+fn default_page_zero() -> u32 {
+    0
 }
 
 async fn plugins_download(id: &str, body: &[u8], ctx: &AgentApiContext) -> Result<Value, ApiError> {
@@ -1696,6 +1793,7 @@ async fn plugins_download(id: &str, body: &[u8], ctx: &AgentApiContext) -> Resul
         album: req.album.unwrap_or_default(),
         duration_ms: req.duration_ms,
         artwork_url: req.artwork_url,
+        ..Default::default()
     };
     let quality = req.quality;
     let plugins = Arc::clone(&ctx.plugins);
@@ -1754,8 +1852,8 @@ async fn plugins_import_likes(
     body: &[u8],
     ctx: &AgentApiContext,
 ) -> Result<Value, ApiError> {
-    let req: PluginImportLikesBody = if body.is_empty() {
-        PluginImportLikesBody::default()
+    let req: PluginImportPageBody = if body.is_empty() {
+        PluginImportPageBody::default()
     } else {
         parse_json(body)?
     };
@@ -1775,6 +1873,32 @@ async fn plugins_import_likes(
     to_value(&report)
 }
 
+async fn plugins_import_subscriptions(
+    id: &str,
+    body: &[u8],
+    ctx: &AgentApiContext,
+) -> Result<Value, ApiError> {
+    let req: PluginImportPageBody = if body.is_empty() {
+        PluginImportPageBody::default()
+    } else {
+        parse_json(body)?
+    };
+    ctx.plugins
+        .check_capability(id, PluginCapability::ImportSubscriptions)
+        .map_err(ApiError::from_core)?;
+    let plugin_id = id.to_string();
+    let plugins = Arc::clone(&ctx.plugins);
+    let db = Arc::clone(&ctx.db);
+
+    let report = tokio::task::spawn_blocking(move || {
+        importer::import_subscriptions(&plugins, &db, &plugin_id, req.page)
+    })
+    .await
+    .map_err(|err| ApiError::internal(err.to_string()))?
+    .map_err(ApiError::from_core)?;
+    to_value(&report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1782,6 +1906,8 @@ mod tests {
     use std::io::Write;
     use std::time::SystemTime;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    static TEST_SERVER_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     #[derive(Default)]
     struct CountingSink {
@@ -1848,14 +1974,21 @@ mod tests {
     }
 
     async fn spawn_server() -> TestServer {
+        spawn_server_with_app_dir("app_data").await
+    }
+
+    async fn spawn_server_with_app_dir(app_dir: &str) -> TestServer {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|elapsed| elapsed.as_nanos())
             .unwrap_or(0);
-        let root =
-            std::env::temp_dir().join(format!("ciacco-agent-api-{}-{stamp}", std::process::id()));
+        let sequence = TEST_SERVER_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "ciacco-agent-api-{}-{stamp}-{sequence}",
+            std::process::id()
+        ));
         fs::create_dir_all(&root).unwrap();
-        let paths = AppPaths::from_root(root.join("app_data"), root.join("playlists"));
+        let paths = AppPaths::from_root(root.join(app_dir), root.join("playlists"));
         paths.ensure_dirs().unwrap();
         let db = Arc::new(Database::open_with_paths(&paths).unwrap());
         let sink = Arc::new(CountingSink::default());
@@ -1870,13 +2003,18 @@ mod tests {
         ));
         let ctx = AgentApiContext {
             token: String::new(),
+            #[cfg(feature = "jam-loopback")]
+            jam: Default::default(),
             db: Arc::clone(&db),
             settings: Arc::clone(&settings),
             player: Arc::clone(&player),
             sync: Arc::new(SyncManager::new()),
             jobs: Arc::new(JobManager::new()),
             audio,
-            integrations: Arc::new(Integrations::with_app_data_dir(&paths.app_data)),
+            integrations: Arc::new(Integrations::with_app_data_dir(
+                &paths.app_data,
+                settings.internet().clone(),
+            )),
             ml: Arc::new(MoodAnalyzer::new()),
             plugins: Arc::new(PluginManager::new(
                 paths.plugins_dir(),
@@ -1961,6 +2099,247 @@ mod tests {
         assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
         let parsed = body_json(&ok);
         assert_eq!(parsed["apiVersion"], 1);
+    }
+
+    #[cfg(feature = "jam-loopback")]
+    #[tokio::test]
+    async fn jam_loopback_host_and_guest_can_approve_exactly_one_track() {
+        let server = spawn_server().await;
+        let music = server.root.join("music");
+        fs::create_dir_all(&music).unwrap();
+        server.db.add_folder(&music.to_string_lossy()).unwrap();
+        write_test_wav(&music, "host-track.wav");
+        write_test_wav(&music, "offered-track.wav");
+        Indexer::new().index_all_sync(&server.db).unwrap();
+        let tracks = server.db.get_tracks(None).unwrap();
+        let host_track = tracks
+            .iter()
+            .find(|t| t.title == "host-track")
+            .unwrap()
+            .clone();
+        let offer_track = tracks
+            .iter()
+            .find(|t| t.title == "offered-track")
+            .unwrap()
+            .clone();
+        let api = server.api.as_ref().unwrap();
+        let port = api.port();
+        let address = format!("127.0.0.1:{port}");
+        let host = Some(api.token());
+
+        let status = raw_request(port, &get_req("/v1/jam/host/status", &address, host)).await;
+        assert_eq!(body_json(&status)["open"], false);
+        let open = raw_request(port, &post_req("/v1/jam/host/open", &address, host, "{}")).await;
+        assert_eq!(body_json(&open)["scope"], "loopback");
+        let invite = body_json(
+            &raw_request(port, &post_req("/v1/jam/host/invite", &address, host, "{}")).await,
+        );
+        assert_eq!(invite["expires_in_seconds"], 120);
+        let code = invite["code"].as_str().unwrap();
+        let wrong_scope = raw_request(
+            port,
+            &get_req("/v1/jam/guest/shortlist", &address, Some(code)),
+        )
+        .await;
+        assert!(wrong_scope.starts_with("HTTP/1.1 401"));
+        let cancel = raw_request(
+            port,
+            &post_req("/v1/jam/host/cancel-invite", &address, host, "{}"),
+        )
+        .await;
+        assert_eq!(body_json(&cancel)["cancelled"], true);
+        let body = json!({"code":code}).to_string();
+        let cancelled = raw_request(
+            port,
+            &post_req("/v1/jam/guest/redeem", &address, None, &body),
+        )
+        .await;
+        assert!(cancelled.starts_with("HTTP/1.1 401"));
+        let invite = body_json(
+            &raw_request(port, &post_req("/v1/jam/host/invite", &address, host, "{}")).await,
+        );
+        let body = json!({"code":invite["code"]}).to_string();
+        let admitted = body_json(
+            &raw_request(
+                port,
+                &post_req("/v1/jam/guest/redeem", &address, None, &body),
+            )
+            .await,
+        );
+        let spent = raw_request(
+            port,
+            &post_req("/v1/jam/guest/redeem", &address, None, &body),
+        )
+        .await;
+        assert!(spent.starts_with("HTTP/1.1 401"));
+        let guest = admitted["token"].as_str();
+        assert_eq!(guest.unwrap().len(), 64);
+        let forbidden = raw_request(port, &get_req("/v1/library/tracks", &address, guest)).await;
+        assert!(forbidden.starts_with("HTTP/1.1 401"));
+        let empty = raw_request(port, &get_req("/v1/jam/guest/shortlist", &address, guest)).await;
+        assert_eq!(body_json(&empty)["offers"], json!([]));
+
+        let body = json!({"track_id":offer_track.id}).to_string();
+        let published = body_json(
+            &raw_request(
+                port,
+                &post_req("/v1/jam/host/publish", &address, host, &body),
+            )
+            .await,
+        );
+        let shortlist = body_json(
+            &raw_request(port, &get_req("/v1/jam/guest/shortlist", &address, guest)).await,
+        );
+        assert_eq!(
+            shortlist,
+            json!({"offers":[{"id":published["id"],"title":offer_track.title,"artist":offer_track.artists.join(", ")}]})
+        );
+        let body = json!({"id":published["id"]}).to_string();
+        let proposed = body_json(
+            &raw_request(
+                port,
+                &post_req("/v1/jam/guest/propose", &address, guest, &body),
+            )
+            .await,
+        );
+        let body = proposed.to_string();
+        let queue_empty = raw_request(
+            port,
+            &post_req("/v1/jam/host/approve", &address, host, &body),
+        )
+        .await;
+        assert!(queue_empty.starts_with("HTTP/1.1 409"));
+        assert!(server.player.queue().is_empty());
+        let pending =
+            body_json(&raw_request(port, &get_req("/v1/jam/host/pending", &address, host)).await);
+        assert_eq!(pending["proposals"][0]["id"], proposed["id"]);
+        server.player.play_queue(vec![host_track], 0).unwrap();
+        let approved = raw_request(
+            port,
+            &post_req("/v1/jam/host/approve", &address, host, &body),
+        )
+        .await;
+        assert_eq!(body_json(&approved)["queued"], true);
+        assert_eq!(server.player.queue().len(), 2);
+        let repeated = raw_request(
+            port,
+            &post_req("/v1/jam/host/approve", &address, host, &body),
+        )
+        .await;
+        assert!(repeated.starts_with("HTTP/1.1 404"));
+        assert_eq!(server.player.queue().len(), 2);
+
+        let body = json!({"id":admitted["id"]}).to_string();
+        raw_request(
+            port,
+            &post_req("/v1/jam/host/revoke", &address, host, &body),
+        )
+        .await;
+        let revoked = raw_request(port, &get_req("/v1/jam/guest/shortlist", &address, guest)).await;
+        assert!(revoked.starts_with("HTTP/1.1 401"));
+        let admitted_again = body_json(
+            &raw_request(port, &post_req("/v1/jam/host/admit", &address, host, "{}")).await,
+        );
+        assert_ne!(admitted_again["id"], admitted["id"]);
+        assert_ne!(admitted_again["token"], admitted["token"]);
+        let second = admitted_again["token"].as_str();
+        let second_list =
+            raw_request(port, &get_req("/v1/jam/guest/shortlist", &address, second)).await;
+        assert_eq!(body_json(&second_list), shortlist);
+        let closed = raw_request(port, &post_req("/v1/jam/host/close", &address, host, "{}")).await;
+        assert_eq!(body_json(&closed)["open"], false);
+        let stale = raw_request(port, &get_req("/v1/jam/guest/shortlist", &address, second)).await;
+        assert!(stale.starts_with("HTTP/1.1 401"));
+    }
+
+    #[cfg(feature = "jam-loopback")]
+    #[ignore = "explicit local QA: requires Python cryptography and optionally JDK 21"]
+    #[tokio::test]
+    async fn jam_tls_guest_redeems_one_time_invite() {
+        let python = std::env::var_os("CIACCO_JAM_TLS_PYTHON").expect("QA Python executable");
+        let server = spawn_server_with_app_dir("ciacco-jam-tls-qa-test").await;
+        let music = server.root.join("music");
+        fs::create_dir_all(&music).unwrap();
+        server.db.add_folder(&music.to_string_lossy()).unwrap();
+        write_test_wav(&music, "tls-fixture.wav");
+        Indexer::new().index_all_sync(&server.db).unwrap();
+        let tracks = server.db.get_tracks(None).unwrap();
+        assert_eq!(tracks.len(), 1);
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/windows/jam_tls_loopback.py");
+        #[cfg(feature = "jam-tls-loopback")]
+        let (native, material) = {
+            let material = server.root.join("tls-material");
+            let generated = tokio::time::timeout(
+                Duration::from_secs(20),
+                tokio::process::Command::new(&python)
+                    .arg("-I")
+                    .arg(&script)
+                    .arg("--material-dir")
+                    .arg(&material)
+                    .kill_on_drop(true)
+                    .output(),
+            )
+            .await
+            .expect("certificate preparation timed out")
+            .unwrap();
+            assert!(
+                generated.status.success(),
+                "TLS materials: {}",
+                String::from_utf8_lossy(&generated.stderr)
+            );
+            let context = server.api.as_ref().unwrap().jam_tls_context();
+            let native = jam_tls::spawn(
+                context,
+                fs::read(material.join("leaf.der")).unwrap(),
+                fs::read(material.join("leaf-key.der")).unwrap(),
+            )
+            .await
+            .unwrap();
+            assert!(native.address().ip().is_loopback());
+            (native, material)
+        };
+        let mut command = tokio::process::Command::new(python);
+        command
+            .arg("-I")
+            .arg(script)
+            .arg(&server.paths.app_data)
+            .arg(tracks[0].id.to_string())
+            .kill_on_drop(true);
+        #[cfg(feature = "jam-tls-loopback")]
+        command
+            .arg("--native-dir")
+            .arg(material)
+            .arg("--native-port")
+            .arg(native.address().port().to_string());
+        if let Some(java) = std::env::var_os("CIACCO_JAM_TLS_JAVA_HOME") {
+            command.arg("--java-home").arg(java);
+        }
+        let output = tokio::time::timeout(Duration::from_secs(60), command.output())
+            .await
+            .expect("TLS QA timed out")
+            .expect("TLS QA process");
+        assert!(
+            output.status.success(),
+            "TLS QA: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["protocol"], "TLSv1.3");
+        assert_eq!(result["invitation_reuse_rejected"], true);
+        assert_eq!(result["wrong_identity_rejected"], true);
+        assert_eq!(result["proposed_then_revoked"], true);
+        if std::env::var_os("CIACCO_JAM_TLS_JAVA_HOME").is_some() {
+            assert_eq!(result["jdk21_guest_correct_and_wrong_ca"], true);
+        }
+        #[cfg(feature = "jam-tls-loopback")]
+        {
+            assert_eq!(result["native_rustls"], true);
+            let address = native.address();
+            native.stop().await;
+            assert!(TcpStream::connect(address).await.is_err());
+        }
+        println!("QA TLS: {result}");
     }
 
     #[tokio::test]

@@ -36,7 +36,8 @@ public:
     QString appDataDir() const { return m_appDataDir; }
 
     enum class InstanceResult { Primary, Forwarded, Busy, Unavailable };
-    InstanceResult claimSingleInstance(const QStringList &forwardArguments);
+    InstanceResult claimSingleInstance(const QStringList &forwardArguments,
+                                       const QString &legacyAppDataSpelling = {});
     void setCoreBridge(CoreBridge *bridge);
 
     Q_INVOKABLE void attachWindow(QObject *window);
