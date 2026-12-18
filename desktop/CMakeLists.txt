@@ -174,6 +174,10 @@ else()
 endif()
 set(CIACCO_RUST_PROFILE "${_ciacco_default_rust_profile}" CACHE STRING "Rust target profile directory (debug or release)")
 set(CIACCO_RUST_TARGET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../target/${CIACCO_RUST_PROFILE}")
+set(CIACCO_DESKTOP_BRIDGE_INCLUDE "${CIACCO_RUST_TARGET_DIR}/ciacco-ffi/include")
+if(DEFINED ENV{CIACCO_DESKTOP_BRIDGE_INCLUDE} AND NOT "$ENV{CIACCO_DESKTOP_BRIDGE_INCLUDE}" STREQUAL "")
+    set(CIACCO_DESKTOP_BRIDGE_INCLUDE "$ENV{CIACCO_DESKTOP_BRIDGE_INCLUDE}")
+endif()
 
 if(MSVC)
     set(CIACCO_DESKTOP_FFI_LIB "${CIACCO_RUST_TARGET_DIR}/ciacco_desktop_ffi.lib")
@@ -183,7 +187,7 @@ endif()
 
 function(ciacco_link_native target)
     target_include_directories(${target} PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/../target/cxxbridge"
+        "${CIACCO_DESKTOP_BRIDGE_INCLUDE}"
     )
 
     target_link_libraries(${target} PRIVATE
