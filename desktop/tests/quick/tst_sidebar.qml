@@ -64,10 +64,10 @@ FolderCase {
         const highlights = itemNamed("rail-highlights")
         const album = itemNamed("rail-albums")
         const lyrics = itemNamed("rail-lyrics")
-        compare(home.width, compact ? 44 : 191)
+        compare(home.width, compact ? 60 : 191)
         compare(home.height, compact ? 44 : 38)
         fuzzyCompare(point(home).y, compact ? 112 : 143.4, 1)
-        fuzzyCompare(point(highlights).y, point(home).y + home.height + 2, 0.5)
+        fuzzyCompare(point(highlights).y, point(home).y + home.height + (compact ? 1 : 2), 0.5)
         verify(point(album).y > point(highlights).y + highlights.height)
         const settings = itemNamed("rail-settings")
         const pinnedY = point(settings).y

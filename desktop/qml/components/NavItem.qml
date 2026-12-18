@@ -73,7 +73,7 @@ GestureButton {
             objectName: "railSettingsKeyCue"
             visible: root.glyph === "settings" && root.keyboardCue && parent.border.width === 0
             x: root.compact ? (parent.width - width) / 2 : 42
-            y: parent.height - 6
+            y: parent.height - (root.compact ? 2 : 6)
             width: root.compact ? 18 : 43
             height: 2
             radius: 1
@@ -92,7 +92,7 @@ GestureButton {
             width: 18
             height: 18
             x: root.compact ? (parent.width - width) / 2 : 12
-            anchors.verticalCenter: parent.verticalCenter
+            y: root.compact ? 4 : (parent.height - height) / 2
             name: root.glyph
             surface: root.railInk ? "transparent" : (root.active ? Qt.tint(Theme.side, Theme.navActive) : Theme.side)
             strokeWidth: root.active ? 2.2 : 1.8
@@ -115,19 +115,21 @@ GestureButton {
         Text {
             id: caption
             objectName: "railNavTitle"
-            visible: !root.compact
             anchors.left: parent.left
-            anchors.leftMargin: 42
-            anchors.right: trailingSlot.left
-            anchors.rightMargin: 4
-            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: root.compact ? 1 : 42
+            anchors.right: root.compact ? parent.right : trailingSlot.left
+            anchors.rightMargin: root.compact ? 1 : 4
+            y: root.compact ? 23 : (parent.height - height) / 2
+            horizontalAlignment: root.compact ? Text.AlignHCenter : Text.AlignLeft
+            fontSizeMode: root.compact ? Text.HorizontalFit : Text.FixedSize
+            minimumPixelSize: 10
             text: root.text
             textFormat: Text.PlainText
             color: root.railInk ? (root.active || root.hovered ? root.railInk.title : root.railInk.mutedTitle)
                                 : (root.active || root.hovered ? Theme.text : Theme.textSecondary)
             font.family: "Segoe UI"
-            font.pixelSize: 14
-            font.weight: root.active ? 700 : 600
+            font.pixelSize: root.compact ? 11 : 14
+            font.weight: root.compact ? (root.active ? 600 : 400) : (root.active ? 700 : 600)
             elide: Text.ElideRight
         }
 

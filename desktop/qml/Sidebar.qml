@@ -22,7 +22,7 @@ Item {
 
     readonly property bool compact: width <= 64
     readonly property real searchInset: compact && store.searchOpen ? 65 : 0
-    readonly property real navWidth: compact ? 44 : width - 25
+    readonly property real navWidth: compact ? width - 4 : width - 25
     readonly property real navInset: compact ? (width - navWidth - 1) / 2 : 12
     readonly property color secondary: Theme.dark ? Qt.rgba(1, 1, 1, 0.58) : Theme.textSecondary
     property NavItem activeEntry: null
@@ -112,7 +112,7 @@ Item {
         objectName: "railSearchButton"
         x: root.navInset
         y: brand.height + 4
-        width: 44
+        width: root.navWidth
         height: 40
         padding: 0
         visible: root.compact
@@ -135,12 +135,22 @@ Item {
         }
         contentItem: Item {
             AppIcon {
-                anchors.centerIn: parent
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 3
                 name: "search"
-                width: 18
-                height: 18
-                color: searchLauncher.hovered ? Theme.text : Theme.textSecondary
+                width: 17
+                height: 17
+                color: searchLauncher.hovered ? Theme.text : root.secondary
                 gesture: searchLauncher.gesture
+            }
+            Text {
+                objectName: "compactSearchTitle"
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 22
+                text: qsTr("Buscar")
+                font.family: Theme.font
+                font.pixelSize: 11
+                color: searchLauncher.hovered ? Theme.text : root.secondary
             }
         }
     }
@@ -300,14 +310,20 @@ Item {
     component Heading: Text {
         property bool first: false
         visible: !root.compact || !first
-        topPadding: first ? 0 : root.compact ? 6 : Math.max(6, Math.min(14, root.height - 525))
-        height: topPadding + (root.compact ? 0 : 21.4)
+        topPadding: first || root.compact ? 0 : Math.max(6, Math.min(14, root.height - 525))
+        height: root.compact ? 1 : topPadding + 21.4
         width: root.navWidth
         leftPadding: 12
         font.family: "Segoe UI"
         font.pixelSize: 12
         font.weight: 600
         color: root.compact ? "transparent" : root.secondary
+        Rectangle {
+            visible: root.compact
+            anchors.centerIn: parent
+            width: 24; height: 1
+            color: Theme.glassBorder
+        }
     }
 
     component Destination: NavItem {
@@ -320,7 +336,7 @@ Item {
         compact: root.compact
         // Qt's software Shape path can paint outside a Flickable at 100% DPI.
         // Cull the glyph only, so Tab still reaches an offscreen destination.
-        readonly property real glyphY: navigation.y + y + (height - 18) / 2 - viewport.contentY
+        readonly property real glyphY: navigation.y + y + (compact ? 4 : (height - 18) / 2) - viewport.contentY
         glyphVisible: pinned || (glyphY >= 0 && glyphY + 18 <= viewport.height)
         active: route !== "" && route === root.currentRoute
         onActiveChanged: if (active) root.activeEntry = entry
@@ -419,7 +435,7 @@ Item {
             x: root.navInset
             y: 2
             width: root.navWidth
-            spacing: 2
+            spacing: root.compact ? 1 : 2
 
             Heading { first: true; text: qsTr("Explorar") }
 
