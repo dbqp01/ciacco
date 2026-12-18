@@ -1725,45 +1725,31 @@ pub fn align_lyrics_request(core: &DesktopCore, track_id: i64, options_json: &st
                             .and_then(|name| name.to_str())
                             .unwrap_or_default()
                             .to_string();
-                        let outcome = if proposal {
-                            ciacco_core::integrations::with_internet_access(
-                                &internet_access,
-                                ciacco_core::integrations::local_align::preview_track_local(
-                                    &app_data,
-                                    remote_track,
-                                    text,
-                                    lines,
-                                    plan,
-                                    &settings.whisper_model_id,
-                                ),
-                            )
-                            .await
-                        } else {
-                            ciacco_core::integrations::with_internet_access(
-                                &internet_access,
-                                ciacco_core::integrations::align_track_local_detached(
-                                    &app_data,
-                                    remote_track,
-                                    text,
-                                    lines,
-                                    plan,
-                                    settings.local_lyrics_repair,
-                                    &settings.whisper_model_id,
-                                ),
-                            )
-                            .await
-                        };
+                        let outcome = ciacco_core::integrations::with_internet_access(
+                            &internet_access,
+                            ciacco_core::integrations::align_track_local_detached(
+                                &app_data,
+                                remote_track,
+                                text,
+                                lines,
+                                plan,
+                                proposal || settings.local_lyrics_repair,
+                                &settings.whisper_model_id,
+                            ),
+                        )
+                        .await;
                         let _ = tokio::fs::remove_file(&audio_path).await;
                         outcome
                     } else if proposal {
                         ciacco_core::integrations::with_internet_access(
                             &internet_access,
-                            ciacco_core::integrations::local_align::preview_track_local(
+                            ciacco_core::integrations::align_track_local_detached(
                                 &app_data,
                                 track,
                                 text,
                                 lines,
                                 plan,
+                                true,
                                 &settings.whisper_model_id,
                             ),
                         )
@@ -4102,12 +4088,17 @@ mod tests {
             }
         };
 
-        let failure = response_for("{}");
-        assert!(failure["data"].is_null());
-        assert!(failure["error"]
-            .as_str()
-            .unwrap()
-            .contains("Prepara el motor de sincronización"));
+        let expected_error = if cfg!(target_os = "windows") {
+            "Prepara el motor de sincronización"
+        } else {
+            "Local lyric alignment is only available on Windows"
+        };
+        for options in ["{}", r#"{"proposal":true}"#] {
+            let failure = response_for(options);
+            assert!(failure["data"].is_null());
+            let message = failure["error"].as_str().unwrap();
+            assert!(message.contains(expected_error), "{options}: {message}");
+        }
         let options = serde_json::json!({"reference": alignment_fixture()}).to_string();
         let ready = response_for(&options);
         assert!(ready["error"].is_null());

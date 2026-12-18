@@ -1436,30 +1436,6 @@ pub async fn align_track_local(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn preview_track_local(
-    app_data: &Path,
-    track: Track,
-    lyrics_text: String,
-    lyrics_lines: Vec<LyricsLine>,
-    plan: LocalSyncPlan,
-    selected_whisper_model: &str,
-) -> Result<LyricsResult, String> {
-    align_with_lrc(
-        app_data,
-        None,
-        track,
-        lyrics_text,
-        lyrics_lines,
-        false,
-        plan,
-        true,
-        selected_whisper_model,
-    )
-    .await
-    .map(|(result, _)| result)
-}
-
-#[allow(clippy::too_many_arguments)]
 pub async fn align_track_local_detached(
     app_data: &Path,
     track: Track,
