@@ -164,6 +164,7 @@ Window {
         }
 
         Column {
+            id: trackDetails
             anchors.left: cover.right
             anchors.leftMargin: 10
             anchors.right: controls.left
@@ -206,21 +207,6 @@ Window {
                 height: 12
                 value: root.store.progressFraction
                 onSeeked: function (fraction) { root.store.seekFraction(fraction); }
-            }
-
-            Text {
-                objectName: "floatingTime"
-                width: parent.width
-                visible: !!root.track
-                elide: Text.ElideRight
-                HoverHandler { id: clockHover }
-                ToolTip.visible: clockHover.hovered && truncated
-                ToolTip.text: text
-                text: root.store.formatTime(root.store.positionMs)
-                      + qsTr(" / ") + root.store.formatTime(root.store.durationMs)
-                color: Theme.faint
-                font.family: Theme.mono
-                font.pixelSize: 10
             }
         }
 
@@ -302,6 +288,26 @@ Window {
                 }
             }
         }
+        // The text column is only 62 px wide at the minimum window size.
+        // Keep the clock below both columns so fixed-pitch times never fight
+        // the transport buttons for space.
+        Text {
+            objectName: "floatingTime"
+            anchors.left: trackDetails.left
+            anchors.right: controls.right
+            y: Math.max(trackDetails.y + trackDetails.height, controls.y + controls.height) + 2
+            visible: !!root.track
+            elide: Text.ElideRight
+            HoverHandler { id: clockHover }
+            ToolTip.visible: clockHover.hovered && truncated
+            ToolTip.text: text
+            text: root.store.formatTime(root.store.positionMs)
+                  + qsTr(" / ") + root.store.formatTime(root.store.durationMs)
+            color: Theme.faint
+            font.family: Theme.mono
+            font.pixelSize: 10
+        }
+
         Text {
             objectName: "floatingLyricLine"
             visible: root.showLyric

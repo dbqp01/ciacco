@@ -43,7 +43,7 @@ FolderCase {
         pages.contentY = Math.round(pref.mapToItem(pages.contentItem, 0, 0).y - pages.height / 2)
         waitForPolish(win)
         mouseClick(pref)
-        tryVerify(() => mini() && mini().visible)
+        tryVerify(() => mini() && mini().visible, 2000, "Settings toggle should open the floating window")
         const floating = mini()
         floating.width = floating.minimumWidth
         compare(control("floatingTrackTitle").text, "Nada en reproducción")
@@ -67,8 +67,13 @@ FolderCase {
         compare(control("floatingLyricLine").text, "Sin letra sincronizada.")
         const title = control("floatingTrackTitle")
         compare(title.text, album[0].title)
-        tryVerify(() => title.truncated)
-        verify(!control("floatingTime").truncated && !control("floatingLyricLine").truncated)
+        tryVerify(() => title.truncated, 2000, "Only the long track title should elide at minimum width")
+        const clock = control("floatingTime")
+        // Deliberately give the clock wider metrics than a proportional
+        // fallback font, as on a system with a fixed-pitch clock font.
+        clock.font.letterSpacing = 2
+        tryVerify(() => !clock.truncated, 2000, "Elapsed and total time must fit at the minimum width")
+        verify(!control("floatingLyricLine").truncated, "The no-lyrics message should fit")
         captureMini("flotante-sin-letra")
 
         tryCompare(app, "lyricsTrackId", album[0].id)
@@ -93,9 +98,9 @@ FolderCase {
         // Offscreen has no OS tray; this exercises the native fallback
         // (minimize) and explicit restore of the already attached Main.
         shell.hideToTray()
-        tryVerify(() => !win.visible || win.visibility === Window.Minimized)
-        verify(fixture.clickFloatingControl(control("floatingExpand")))
-        tryVerify(() => win.visible && win.visibility !== Window.Minimized)
+        tryVerify(() => !win.visible || win.visibility === Window.Minimized, 2000, "Main should minimize")
+        verify(fixture.clickFloatingControl(control("floatingExpand")), "Click the floating restore control")
+        tryVerify(() => win.visible && win.visibility !== Window.Minimized, 2000, "Floating restore should show Main")
         tryCompare(shell, "windowVisible", true)
         compare(app.queue.map(row => row.entryId).join(","), queue)
         compare(app.currentQueueIndex, 1)
