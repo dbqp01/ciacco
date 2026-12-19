@@ -7,6 +7,7 @@ Item {
     id: root
     objectName: "albumsView"
     required property var store
+    property real chromeClearance: 0
 
     // v4 keeps this preference in the view, not in the shared home collection.
     property string sortBy: "title"
@@ -508,6 +509,8 @@ Item {
 
         Item {
             id: hero
+            // The right-hand inspector shares the window controls' columns.
+            y: root.chromeClearance
             visible: !!root.album
             width: parent.width; height: root.remoteAlbum ? 176 : 142
 
@@ -632,7 +635,7 @@ Item {
             objectName: "albumTrackList"
             transform: Translate { y: 8 * sleeveTurn.remaining }
             opacity: 1 - .14 * sleeveTurn.remaining
-            x: 10; y: hero.height + 8
+            x: 10; y: hero.y + hero.height + 8
             width: parent.width - 20
             height: parent.height - y
             bottomMargin: 16

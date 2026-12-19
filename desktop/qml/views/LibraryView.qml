@@ -7,6 +7,7 @@ Item {
 
     required property var store
     property real topControlInset: 0
+    property real albumChromeClearance: 0
 
     function rememberBrowsing() {
         return songsLoader.item?.rememberBrowsing() ?? null;
@@ -470,7 +471,10 @@ Item {
                     || (root.albumsVisited && !root.latchesOff)
             visible: root.store.libraryTab === "albums"
             enabled: visible
-            sourceComponent: AlbumsView { store: root.store }
+            sourceComponent: AlbumsView {
+                store: root.store
+                chromeClearance: root.albumChromeClearance
+            }
         }
 
         Loader {

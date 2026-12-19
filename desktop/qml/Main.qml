@@ -876,6 +876,7 @@ Window {
         LibraryView {
             store: app
             topControlInset: Math.max(0, Theme.titlebarHeight - viewLoader.y)
+            albumChromeClearance: Math.max(0, titleBar.height - viewLoader.y)
         }
     }
     Component { id: artistsViewComponent; ArtistsView { store: app } }
