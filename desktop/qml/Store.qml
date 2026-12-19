@@ -992,8 +992,18 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     // ----- Greeting / dates -----
+    property date homeClock: new Date()
+    Timer {
+        objectName: "homeClockTimer"
+        interval: 60000
+        repeat: true
+        triggeredOnStart: true
+        running: store.section === "home" && !store.searchOpen && !store.nowPlayingOpen
+                 && Qt.application.state === Qt.ApplicationActive
+        onTriggered: store.homeClock = new Date()
+    }
     readonly property string greeting: {
-        const hour = new Date().getHours();
+        const hour = homeClock.getHours();
         if (hour < 6) {
             return "Buenas noches";
         }
@@ -1009,7 +1019,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         const days = ["DOMINGO", "LUNES", "MARTES", "MIÉRCOLES", "JUEVES", "VIERNES", "SÁBADO"];
         const months = ["ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO",
                         "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE", "DICIEMBRE"];
-        const now = new Date();
+        const now = homeClock;
         return days[now.getDay()] + ", " + now.getDate() + " DE " + months[now.getMonth()];
     }
     readonly property string librarySummary: trackCount + (trackCount === 1 ? " canción" : " canciones")
