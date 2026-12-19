@@ -1,0 +1,124 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtTest
+
+FolderCase {
+    name: "SearchQueueContinuation"
+    readonly property var app: win.store
+    readonly property string seed: "plugin://native-qa/first"
+    readonly property string firstSuggestion: "plugin://native-qa/radio-a"
+
+    function activate(item) {
+        verify(item && item.enabled)
+        waitForPolish(win)
+        item.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(item, "activeFocus", true)
+        keyClick(Qt.Key_Return)
+    }
+
+    function initTestCase() {
+        verify(app.isReady, app.bootError)
+        app.finishOnboarding()
+        verify(app.setSetting("downloadArtistInformation", false))
+        verify(app.setSetting("downloadLyricsOnline", false))
+        verify(app.setSetting("reducedMotion", true))
+        win.width = 1410
+        win.height = 870
+        win.requestActivate()
+        tryCompare(win, "active", true)
+        const path = fixture.createNativeHttpPluginFixture()
+        if (!path) skip("Controlled provider fixture is opt-in")
+        verify(app.installPluginPath(path))
+        tryCompare(app, "pluginInstalling", false, 10000)
+        verify(app.setPluginEnabled("native-qa", true))
+        tryVerify(() => !!app.pluginById("native-qa")?.enabled)
+    }
+
+    function test_global_search_radio_policy_data() {
+        return [
+            {tag: "repeat-off", loop: "off", shuffle: false, wantRadio: true},
+            {tag: "repeat-all-shuffled", loop: "all", shuffle: true, wantRadio: true},
+            {tag: "repeat-one", loop: "one", shuffle: false, wantRadio: false},
+            {tag: "sleep-end-of-track", loop: "all", shuffle: false, sleep: true, wantRadio: false},
+            {tag: "repeat-all-manual-up-next", loop: "all", shuffle: false, manual: true, wantRadio: false}
+        ]
+    }
+
+    function test_global_search_radio_policy(data) {
+        app.queueClear()
+        tryCompare(app, "queue", [])
+        app.sleepOff()
+        verify(core.command({kind: "set_loop", mode: data.loop}))
+        verify(core.command({kind: "set_shuffle", enabled: data.shuffle}))
+        tryCompare(app, "loopMode", data.loop)
+        tryCompare(app, "shuffle", data.shuffle)
+
+        let manualIds = []
+        if (data.manual) {
+            verify(app.playPluginTracks("native-qa", [
+                {remoteId: "last", title: "Tercer pulso", durationMs: 8000},
+                {remoteId: "radio-b", title: "Elegida manualmente", durationMs: 8000}
+            ], 0))
+            tryVerify(() => app.playing && app.currentTrack?.path === "plugin://native-qa/last", 8000)
+            compare(app.queue.length, 2)
+            manualIds = app.queue.map(row => row.entryId)
+        }
+        if (data.sleep) app.sleepEndOfTrack()
+        app.go("home")
+        win.focusSearch()
+        tryVerify(() => itemNamed("railSearchField")?.activeFocus === true)
+        for (const letter of "Primer") keyClick(letter)
+        compare(app.trimmedQuery, "Primer")
+        verify(itemNamed("catalogAllSources").selected)
+        const row = () => itemNamed("catalogResult-native-qa-track-first")
+        tryVerify(() => !!row()?.action.enabled, 8000)
+        activate(row().action)
+        tryVerify(() => app.playing && app.currentTrack?.path === seed, 8000)
+        const occurrence = app.queue[app.currentQueueIndex].entryId
+        verify(!!occurrence)
+
+        app.openNowPlaying()
+        tryVerify(() => !!itemNamed("nowTab1"))
+        waitForPolish(win)
+        mouseClick(itemNamed("nowTab1"))
+        tryVerify(() => !!itemNamed("nowFullQueue"))
+        if (data.wantRadio) {
+            tryVerify(() => app.queue.some(track => track.path === firstSuggestion), 3200,
+                      "Global Search seed never received a radio successor")
+            compare(app.queue[0].entryId, occurrence)
+            compare(app.queue.slice(0, 3).map(track => track.path.split("/").pop()),
+                    ["first", "radio-a", "radio-b"])
+            verify(!withText("No hay más pistas en la cola."))
+            activate(itemNamed("nowNext"))
+            tryVerify(() => app.playing && app.currentTrack?.path === firstSuggestion, 8000)
+        } else {
+            wait(900)
+            if (data.manual) {
+                compare(app.queue.map(row => row.entryId), [manualIds[0], occurrence, manualIds[1]])
+                verify(!withText("No hay más pistas en la cola."))
+            } else {
+                compare(app.queue.length, 1)
+                compare(app.queue[0].entryId, occurrence)
+                verify(!!withText("No hay más pistas en la cola."))
+            }
+        }
+        app.closeOverlays()
+        app.closeSearch()
+    }
+
+    function test_repeat_all_keeps_a_programmed_single_track() {
+        app.queueClear()
+        app.sleepOff()
+        verify(core.command({kind: "set_loop", mode: "all"}))
+        verify(core.command({kind: "set_shuffle", enabled: false}))
+        // An album/list that happens to contain one track remains an
+        // intentional program. Only Search's play-now can bootstrap radio.
+        verify(app.playPluginTracks("native-qa", [
+            {remoteId: "first", title: "Primer pulso", durationMs: 8000}
+        ], 0))
+        tryVerify(() => app.playing && app.currentTrack?.path === seed, 8000)
+        const entryId = app.queue[0].entryId
+        wait(900)
+        compare(app.queue.map(row => row.entryId), [entryId])
+    }
+}

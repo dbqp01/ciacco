@@ -317,6 +317,9 @@ struct PlayerState {
     queue: Vec<QueueItem>,
     original_queue: Vec<QueueItem>,
     queue_index: Option<usize>,
+    // Repeat All may bootstrap a search result that started an empty queue,
+    // not a deliberately chosen album, playlist, or existing queue.
+    solo_search_seed: Option<String>,
     shuffle: bool,
     loop_mode: LoopMode,
     sleep_timer_mode: SleepTimerMode,
@@ -341,6 +344,22 @@ struct PlayerState {
 impl PlayerState {
     fn current_item(&self) -> Option<&QueueItem> {
         self.queue_index.and_then(|idx| self.queue.get(idx))
+    }
+
+    fn allows_plugin_queue_extension(&self) -> bool {
+        if self.sleep_timer_mode != SleepTimerMode::Off {
+            return false;
+        }
+        match self.loop_mode {
+            LoopMode::Off => true,
+            LoopMode::One => false,
+            LoopMode::All => {
+                self.queue.len() == 1
+                    && self.current_item().is_some_and(|item| {
+                        self.solo_search_seed.as_deref() == Some(item.entry_id.as_str())
+                    })
+            }
+        }
     }
 
     fn reset_selection(&mut self, keep_paused: bool) {
@@ -1336,6 +1355,7 @@ impl Player {
                         item.duration_ms = duration_ms;
                     }
                     let item = *item;
+                    state.solo_search_seed = state.queue.is_empty().then(|| item.entry_id.clone());
                     let index = state.queue_index.map_or(0, |index| index + 1);
                     if state.shuffle {
                         let anchor = state.current_item().map(|item| item.entry_id.clone());
@@ -2675,12 +2695,12 @@ impl Player {
     /// ordinary `plugin://` queue rows, deduplicated against the queue by path
     /// and recording metadata, and only committed while the same row is current.
     fn schedule_queue_extension(&self) {
-        let seed = {
+        let (key, current_path, current_entry_id, index, plugin_id, remote_id, repeat_bootstrap) = {
             let state = self.lock_state();
             if !state.playing || state.paused {
                 return;
             }
-            if state.loop_mode != LoopMode::Off || state.sleep_timer_mode != SleepTimerMode::Off {
+            if !state.allows_plugin_queue_extension() {
                 return;
             }
             let Some(index) = state.queue_index else {
@@ -2714,6 +2734,7 @@ impl Player {
                 index,
                 plugin_id.to_string(),
                 remote_id.to_string(),
+                state.loop_mode == LoopMode::All,
             )
         };
         let Some(plugins) = self
@@ -2726,7 +2747,7 @@ impl Player {
             return;
         };
         if plugins
-            .check_capability(&seed.4, PluginCapability::Search)
+            .check_capability(&plugin_id, PluginCapability::Search)
             .is_err()
         {
             return;
@@ -2735,25 +2756,26 @@ impl Player {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if extend.last_key == seed.0
-            && extend
-                .last_started
-                .is_some_and(|started| started.elapsed() < AUTO_RADIO_RETRY)
+        if extend.last_key == key
+            && (repeat_bootstrap
+                || extend
+                    .last_started
+                    .is_some_and(|started| started.elapsed() < AUTO_RADIO_RETRY))
         {
             return;
         }
         extend.sequence = extend.sequence.wrapping_add(1);
         let sequence = extend.sequence;
-        extend.last_key = seed.0;
+        extend.last_key = key;
         extend.last_started = Some(Instant::now());
         drop(extend);
         let _ = self.inner.extend_tx.send(PluginExtendJob {
             sequence,
-            current_path: seed.1,
-            current_entry_id: seed.2,
-            current_index: seed.3,
-            plugin_id: seed.4,
-            remote_id: seed.5,
+            current_path,
+            current_entry_id,
+            current_index: index,
+            plugin_id,
+            remote_id,
         });
     }
 
@@ -2821,7 +2843,15 @@ impl Player {
         } else {
             radio
         };
-        if tracks.is_empty() || !self.plugin_extend_current(&job) {
+        if tracks.is_empty()
+            || !self.plugin_extend_current(&job)
+            || plugins
+                .check_capability(&job.plugin_id, PluginCapability::Search)
+                .is_err()
+            || plugins
+                .check_capability(&job.plugin_id, PluginCapability::Stream)
+                .is_err()
+        {
             return;
         }
         let transport = self.lock_transport();
@@ -2830,7 +2860,7 @@ impl Player {
         }
         let appended = {
             let mut state = self.lock_state();
-            if state.loop_mode != LoopMode::Off || state.sleep_timer_mode != SleepTimerMode::Off {
+            if !state.allows_plugin_queue_extension() {
                 return;
             }
             if !state.playing && !state.paused {
@@ -2895,6 +2925,7 @@ impl Player {
             if !state.original_queue.is_empty() {
                 state.original_queue.extend(next_items);
             }
+            state.solo_search_seed = None;
             state.queue.len()
         };
         drop(transport);
