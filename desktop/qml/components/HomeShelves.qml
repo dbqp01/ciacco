@@ -80,7 +80,7 @@ Column {
             cue: target.playCue
             hovered: touch.containsMouse
             held: touch.pressed
-            panelOpen: actions.owner === target && actions.opened
+            panelOpen: root.trackMenu?.owner === target && root.trackMenu.opened
         }
         required property int index
         required property var tracks
@@ -102,6 +102,8 @@ Column {
         }
         function openMenu(x, y) {
             if (!track) return;
+            const actions = root.ensureTrackMenu();
+            if (!actions) return;
             actions.list = tracks;
             actions.at = index;
             actions.owner = target;
@@ -134,9 +136,14 @@ Column {
         }
     }
 
-    // A single menu for all three collections keeps right-click actions
-    // independent of delegate reuse or a changing playback position.
-    Menu {
+    // Creating the menu also instantiates its playlist and rating entries.
+    // Pay that cost only when requested, then reuse one menu across all shelves.
+    property Menu trackMenu: null
+    function ensureTrackMenu() {
+        if (!trackMenu) trackMenu = trackMenuComponent.createObject(root);
+        return trackMenu;
+    }
+    readonly property Component trackMenuComponent: Menu {
         id: actions
         property Item owner: null
         objectName: "homeTrackMenu"
