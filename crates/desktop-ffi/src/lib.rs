@@ -4,13 +4,23 @@
 //! C++ side never re-implements library, playback, settings or sync logic.
 
 pub mod discord;
+#[cfg(windows)]
+mod library_watch_queue;
+#[cfg(windows)]
+mod library_watch_source;
+#[cfg(windows)]
+mod library_watch_worker;
 pub mod media_controls;
 pub mod studio_sidecar;
 mod updater;
+#[cfg(windows)]
+use library_watch_queue::ScanOutcome;
+#[cfg(windows)]
+use library_watch_worker::{LibraryWatchWorker, ManualScanError, RootWatchStatus, ScanLease};
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -77,6 +87,11 @@ pub struct DesktopCore {
     http: reqwest::Client,
     media_controls: Mutex<Option<OsMediaControls>>,
     discord: Arc<DiscordPresence>,
+    library_scans_stopping: Arc<AtomicBool>,
+    #[cfg(windows)]
+    library_watch_enabled: AtomicBool,
+    #[cfg(windows)]
+    library_watch: Option<LibraryWatchWorker>,
 }
 
 impl Drop for DesktopCore {
@@ -132,6 +147,8 @@ mod ffi {
         fn library_add_folder_json(core: &DesktopCore, path: &str) -> String;
         fn library_remove_folder_json(core: &DesktopCore, folder_id: i64) -> String;
         fn start_library_scan(core: &DesktopCore, full: bool) -> String;
+        fn set_library_watch_enabled(core: &DesktopCore, enabled: bool) -> bool;
+        fn library_watch_status_json(core: &DesktopCore) -> String;
         fn analyze_library_json(core: &DesktopCore, force: bool) -> String;
         fn start_mood_install(core: &DesktopCore) -> String;
         fn set_track_rating_json(core: &DesktopCore, track_id: i64, rating: i32) -> String;
@@ -394,6 +411,31 @@ pub fn boot_core(
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
+    let library_scans_stopping = Arc::new(AtomicBool::new(false));
+    #[cfg(windows)]
+    let library_watch = {
+        let weak_inner = Arc::downgrade(&inner);
+        let stopping = Arc::clone(&library_scans_stopping);
+        match LibraryWatchWorker::start(
+            library_watch_exclusions(&inner.paths),
+            ciacco_core::db::indexer::is_supported_audio_file,
+            move |lease| {
+                if let Some(inner) = weak_inner.upgrade() {
+                    if spawn_library_scan(inner, Arc::clone(&stopping), false, Some(lease)).is_err()
+                        && !stopping.load(Ordering::Acquire)
+                    {
+                        log::warn!("[DesktopFFI] Could not launch background library scan");
+                    }
+                }
+            },
+        ) {
+            Ok(worker) => Some(worker),
+            Err(_) => {
+                log::warn!("[DesktopFFI] Automatic library watching is unavailable");
+                None
+            }
+        }
+    };
     Ok(Box::new(DesktopCore {
         inner,
         events,
@@ -404,6 +446,11 @@ pub fn boot_core(
         http,
         media_controls: Mutex::new(None),
         discord: Arc::new(DiscordPresence::new()),
+        library_scans_stopping,
+        #[cfg(windows)]
+        library_watch_enabled: AtomicBool::new(false),
+        #[cfg(windows)]
+        library_watch,
     }))
 }
 
@@ -412,6 +459,11 @@ pub fn agent_api_running(core: &DesktopCore) -> bool {
 }
 
 pub fn shutdown_core(core: &mut DesktopCore) {
+    core.library_scans_stopping.store(true, Ordering::Release);
+    #[cfg(windows)]
+    if let Some(watch) = &core.library_watch {
+        watch.stop();
+    }
     if let Some((_, cancellation)) = core
         .plugin_play_cancel
         .get_mut()
@@ -611,6 +663,110 @@ pub fn library_snapshot_json(core: &DesktopCore) -> String {
     }
 }
 
+#[cfg(windows)]
+fn library_watch_exclusions(paths: &AppPaths) -> Vec<PathBuf> {
+    // No blanket Music/Playlists, AppData, profile, or OS temporary directory
+    // exclusions: they can contain music that the user explicitly authorized.
+    let mut excluded = vec![
+        paths.cache.clone(),
+        paths.logs.clone(),
+        paths.plugins_dir(),
+        paths.models_dir(),
+        paths.downloads_dir(),
+        ciacco_core::db::playlists::custom_playlists_dir(&paths.playlists),
+        paths.db_path(),
+        paths.settings_path(),
+        paths.session_path(),
+        paths.agent_info_path(),
+    ];
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut path = paths.db_path().into_os_string();
+        path.push(suffix);
+        excluded.push(PathBuf::from(path));
+    }
+    excluded
+}
+
+#[cfg(windows)]
+fn refresh_library_watch_roots(core: &DesktopCore) -> bool {
+    let Some(watch) = &core.library_watch else {
+        return false;
+    };
+    match core.inner.db.get_folders() {
+        Ok(folders) => {
+            watch.replace_roots(
+                folders
+                    .into_iter()
+                    .filter(|folder| folder.show_in_collection)
+                    .map(|folder| PathBuf::from(folder.path)),
+            );
+            true
+        }
+        Err(_) => {
+            // Fail closed rather than continuing watches on stale DB authority.
+            watch.replace_roots([]);
+            false
+        }
+    }
+}
+
+pub fn set_library_watch_enabled(core: &DesktopCore, enabled: bool) -> bool {
+    #[cfg(windows)]
+    {
+        let Some(watch) = &core.library_watch else {
+            return false;
+        };
+        if core.library_scans_stopping.load(Ordering::Acquire) {
+            return false;
+        }
+        if !enabled {
+            core.library_watch_enabled.store(false, Ordering::Release);
+            watch.replace_roots([]);
+            return true;
+        }
+        let ready = refresh_library_watch_roots(core);
+        core.library_watch_enabled.store(ready, Ordering::Release);
+        ready
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (core, enabled);
+        false
+    }
+}
+
+pub fn library_watch_status_json(core: &DesktopCore) -> String {
+    #[cfg(windows)]
+    if let Some(watch) = &core.library_watch {
+        // Report aggregates, never main-folder paths or raw backend errors.
+        let mut pending = 0;
+        let mut watching = 0;
+        let mut missing = 0;
+        let mut unsupported = 0;
+        let mut failed = 0;
+        let enabled = core.library_watch_enabled.load(Ordering::Acquire)
+            && !core.library_scans_stopping.load(Ordering::Acquire);
+        if enabled {
+            for (_, status) in watch.statuses() {
+                match status {
+                    RootWatchStatus::Pending => pending += 1,
+                    RootWatchStatus::Watching => watching += 1,
+                    RootWatchStatus::Missing => missing += 1,
+                    RootWatchStatus::Unsupported(_) => unsupported += 1,
+                    RootWatchStatus::Failed(_) => failed += 1,
+                }
+            }
+        }
+        return serde_json::json!({
+            "available": true, "enabled": enabled, "pending": pending,
+            "watching": watching, "missing": missing, "unsupported": unsupported, "failed": failed,
+        })
+        .to_string();
+    }
+    let _ = core;
+    serde_json::json!({ "available": false, "enabled": false }).to_string()
+}
+
 pub fn library_add_folder_json(core: &DesktopCore, path: &str) -> String {
     let trimmed = path.trim();
     if trimmed.is_empty() {
@@ -620,78 +776,181 @@ pub fn library_add_folder_json(core: &DesktopCore, path: &str) -> String {
         return err_json(format!("La carpeta no existe: {trimmed}"));
     }
     match core.inner.db.add_folder(trimmed) {
-        Ok(folder) => match core.inner.db.get_library_snapshot() {
-            Ok(snapshot) => ok_json(serde_json::json!({
-                "folder": folder,
-                "library": snapshot,
-            })),
-            Err(err) => err_json(err),
-        },
+        Ok(folder) => {
+            #[cfg(windows)]
+            if core.library_watch_enabled.load(Ordering::Acquire) {
+                refresh_library_watch_roots(core);
+            }
+            match core.inner.db.get_library_snapshot() {
+                Ok(snapshot) => ok_json(serde_json::json!({
+                    "folder": folder,
+                    "library": snapshot,
+                })),
+                Err(err) => err_json(err),
+            }
+        }
         Err(err) => err_json(err),
     }
 }
 
 pub fn library_remove_folder_json(core: &DesktopCore, folder_id: i64) -> String {
     match core.inner.db.remove_folder(folder_id) {
-        Ok(()) => match core.inner.db.get_library_snapshot() {
-            Ok(snapshot) => ok_json(snapshot),
-            Err(err) => err_json(err),
-        },
+        Ok(()) => {
+            #[cfg(windows)]
+            if core.library_watch_enabled.load(Ordering::Acquire) {
+                refresh_library_watch_roots(core);
+            }
+            match core.inner.db.get_library_snapshot() {
+                Ok(snapshot) => ok_json(snapshot),
+                Err(err) => err_json(err),
+            }
+        }
         Err(err) => err_json(err),
     }
 }
 
 pub fn start_library_scan(core: &DesktopCore, full: bool) -> String {
-    let (job_id, token) = core.inner.jobs.create("library-scan", None, None);
-    let db = Arc::clone(&core.inner.db);
-    let indexer = Arc::clone(&core.inner.indexer);
-    let jobs = Arc::clone(&core.inner.jobs);
-    let sink = Arc::clone(&core.inner.sink);
-    let inner = Arc::clone(&core.inner);
+    #[cfg(windows)]
+    let lease = if let Some(watch) = &core.library_watch {
+        match watch.try_start_manual() {
+            Ok(lease) => Some(lease),
+            Err(ManualScanError::Busy) => {
+                return err_json("Ya hay un escaneo de biblioteca en curso")
+            }
+            Err(ManualScanError::Stopped) => return err_json("La biblioteca se está cerrando"),
+        }
+    } else {
+        None
+    };
+    match spawn_library_scan(
+        Arc::clone(&core.inner),
+        Arc::clone(&core.library_scans_stopping),
+        full,
+        #[cfg(windows)]
+        lease,
+    ) {
+        Ok(job_id) => ok_json(serde_json::json!({ "jobId": job_id })),
+        Err(err) => err_json(err),
+    }
+}
+
+fn spawn_library_scan(
+    inner: Arc<CiaccoCore>,
+    stopping: Arc<AtomicBool>,
+    full: bool,
+    #[cfg(windows)] mut lease: Option<ScanLease>,
+) -> Result<String, String> {
+    if stopping.load(Ordering::Acquire) {
+        return Err("La biblioteca se está cerrando".into());
+    }
+    let (job_id, token) = inner.jobs.create("library-scan", None, None);
+    let jobs = Arc::clone(&inner.jobs);
+    let jobs_on_failure = Arc::clone(&jobs);
     let worker_job_id = job_id.clone();
     let spawn = std::thread::Builder::new()
         .name("ciacco-library-scan".to_string())
         .spawn(move || {
+            // Shutdown can race the job's creation. A late queued job is
+            // cancelled before jobs.start or touching the library.
+            if stopping.load(Ordering::Acquire) {
+                jobs.cancel(&worker_job_id);
+                return;
+            }
+            #[cfg(windows)]
+            if lease.as_mut().is_some_and(|lease| !lease.begin()) {
+                jobs.cancel(&worker_job_id);
+                return;
+            }
+            #[cfg(windows)]
+            let watched = lease.as_ref().and_then(ScanLease::watched_roots);
+            #[cfg(windows)]
+            if watched.as_ref().is_some_and(|roots| roots.is_empty()) {
+                jobs.cancel(&worker_job_id);
+                return;
+            }
+            if stopping.load(Ordering::Acquire) {
+                jobs.cancel(&worker_job_id);
+                return;
+            }
             if !jobs.start(&worker_job_id) {
                 return;
             }
-            let result = indexer.scan_library_sync(&db, full, &token, |fraction, message| {
-                jobs.progress(&worker_job_id, fraction, message)
-            });
+            let progress =
+                |fraction, message: &str| jobs.progress(&worker_job_id, fraction, message);
+            #[cfg(windows)]
+            let (automatic, result) = if let Some(roots) = watched {
+                (
+                    true,
+                    inner.indexer.scan_watched_library_sync(
+                        &inner.db,
+                        &roots,
+                        &library_watch_exclusions(&inner.paths),
+                        &token,
+                        progress,
+                    ),
+                )
+            } else {
+                (
+                    false,
+                    inner
+                        .indexer
+                        .scan_library_sync(&inner.db, full, &token, progress),
+                )
+            };
+            #[cfg(not(windows))]
+            let (automatic, result) = (
+                false,
+                inner
+                    .indexer
+                    .scan_library_sync(&inner.db, full, &token, progress),
+            );
             match result {
                 Ok(count) => {
-                    sink.emit(CoreEvent::LibraryUpdated);
+                    inner.sink.emit(CoreEvent::LibraryUpdated);
                     jobs.progress(
                         &worker_job_id,
                         0.95,
                         &format!("{count} pistas indexadas o actualizadas"),
                     );
-                    // Indexing is cheap and always available. Mood/similarity
-                    // decodes audio and runs separately, only on explicit opt-in.
-                    if inner.settings.get().auto_analyze_library && !token.is_cancelled() {
+                    if !automatic
+                        && !stopping.load(Ordering::Acquire)
+                        && inner.settings.get().auto_analyze_library
+                        && !token.is_cancelled()
+                    {
                         match inner.analyze_library(false) {
                             Ok(analysis_job) => {
-                                log::info!(
-                                    "[DesktopFFI] Library analysis queued as {analysis_job}"
-                                );
+                                log::info!("[DesktopFFI] Library analysis queued as {analysis_job}")
                             }
                             Err(err) => {
-                                log::warn!("[DesktopFFI] Failed to queue library analysis: {err}");
+                                log::warn!("[DesktopFFI] Failed to queue library analysis: {err}")
                             }
                         }
                     }
                     jobs.complete(&worker_job_id);
+                    #[cfg(windows)]
+                    if let Some(lease) = lease.take() {
+                        lease.finish(ScanOutcome::Completed);
+                    }
                 }
                 Err(err) => {
-                    jobs.fail(&worker_job_id, &err.to_string());
+                    #[cfg(windows)]
+                    drop(lease.take());
+                    if automatic {
+                        jobs.fail(
+                            &worker_job_id,
+                            "No se pudo actualizar la biblioteca automáticamente",
+                        );
+                    } else {
+                        jobs.fail(&worker_job_id, &err.to_string());
+                    }
                 }
             }
         });
     match spawn {
-        Ok(_) => ok_json(serde_json::json!({ "jobId": job_id })),
+        Ok(_) => Ok(job_id),
         Err(err) => {
-            core.inner.jobs.fail(&job_id, &err.to_string());
-            err_json(format!("No se pudo iniciar el escaneo: {err}"))
+            jobs_on_failure.fail(&job_id, &err.to_string());
+            Err(format!("No se pudo iniciar el escaneo: {err}"))
         }
     }
 }
@@ -3933,6 +4192,176 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(json).expect("valid envelope JSON");
         assert_eq!(value["ok"], true, "envelope failed: {json}");
         value["data"].clone()
+    }
+
+    // Run explicitly on a Windows NTFS temporary root. Real profiles are
+    // never opened, and stores used by Qt/CLI startup fixtures stay manual.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "Windows NTFS fixture with a synthetic directory junction"]
+    fn watched_library_reconciles_incrementally_and_never_follows_a_junction() {
+        use std::os::windows::process::CommandExt;
+        use std::time::Instant;
+
+        let scratch = temp_root("library-watch");
+        let music = scratch.join("music");
+        let profile = scratch.join("profile");
+        let external = scratch.join("outside");
+        let linked = music.join("legacy-folder");
+        std::fs::create_dir_all(&linked).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+
+        let retained = write_test_wav(&linked, "saved-before-junction.wav");
+        let removable = write_test_wav(&music, "retired.wav");
+        write_test_wav(&external, "never-index-from-junction.wav");
+
+        let mut core = boot_core(profile.to_str().unwrap(), "", false, false, false).unwrap();
+        let initial: serde_json::Value =
+            serde_json::from_str(&library_watch_status_json(&core)).unwrap();
+        assert_eq!(initial["enabled"], false);
+        ok_envelope(&library_add_folder_json(&core, music.to_str().unwrap()));
+        let manual = ok_envelope(&start_library_scan(&core, false))["jobId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(job) = core.inner.jobs.get(&manual) {
+                if job.state.is_terminal() {
+                    assert_eq!(
+                        job.state,
+                        ciacco_core::jobs::JobState::Done,
+                        "{:?}",
+                        job.error
+                    );
+                    break;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "manual fixture scan did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let rows = core.inner.db.get_tracks(None).unwrap();
+        assert_eq!(rows.len(), 2);
+        let old_id = rows
+            .iter()
+            .find(|track| track.file_name == "saved-before-junction.wav")
+            .unwrap()
+            .id;
+
+        std::fs::remove_file(retained).unwrap();
+        std::fs::remove_dir(&linked).unwrap();
+        std::fs::remove_file(removable).unwrap();
+        let junction = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command",
+                "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:CIACCO_QA_LINK -Target $env:CIACCO_QA_TARGET | Out-Null"])
+            .creation_flags(0x08000000)
+            .env("CIACCO_QA_LINK", &linked)
+            .env("CIACCO_QA_TARGET", &external)
+            .status().unwrap();
+        assert!(
+            junction.success(),
+            "temporary junction could not be created"
+        );
+
+        let nested = music.join("new").join("disc");
+        std::fs::create_dir_all(&nested).unwrap();
+        write_test_wav(&nested, "arrived-while-closed.wav");
+        // An automatic scan must not queue analysis even if the user enabled
+        // analysis for explicitly requested scans.
+        core.inner
+            .settings
+            .patch(SettingsPatch {
+                auto_analyze_library: Some(true),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        assert!(set_library_watch_enabled(&core, true));
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let tracks = core.inner.db.get_tracks(None).unwrap();
+            if tracks
+                .iter()
+                .any(|track| track.file_name == "arrived-while-closed.wav")
+            {
+                assert!(!tracks.iter().any(|track| track.file_name == "retired.wav"));
+                assert!(!tracks
+                    .iter()
+                    .any(|track| track.file_name == "never-index-from-junction.wav"));
+                assert!(tracks.iter().any(|track| track.id == old_id));
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "initial background reconciliation did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        let later = music.join("after-watch");
+        std::fs::create_dir_all(&later).unwrap();
+        write_test_wav(&later, "fresh-notification.wav");
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let tracks = core.inner.db.get_tracks(None).unwrap();
+            if tracks
+                .iter()
+                .any(|track| track.file_name == "fresh-notification.wav")
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "new nested folder event did not reach the indexer"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        std::fs::rename(
+            later.join("fresh-notification.wav"),
+            later.join("renamed-notification.wav"),
+        )
+        .unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let tracks = core.inner.db.get_tracks(None).unwrap();
+            let jobs = core.inner.jobs.list();
+            if tracks
+                .iter()
+                .any(|track| track.file_name == "renamed-notification.wav")
+                && jobs.iter().all(|job| job.state.is_terminal())
+            {
+                assert!(!tracks
+                    .iter()
+                    .any(|track| track.file_name == "fresh-notification.wav"));
+                assert!(
+                    jobs.iter().all(|job| job.kind == "library-scan"),
+                    "{jobs:?}"
+                );
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "authorized rename was not reconciled"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let summary = library_watch_status_json(&core);
+        assert!(!summary.contains(&music.to_string_lossy()[..]));
+        shutdown_core(&mut core);
+        assert!(!set_library_watch_enabled(&core, true));
+        let rejected: serde_json::Value =
+            serde_json::from_str(&start_library_scan(&core, false)).unwrap();
+        assert_eq!(rejected["ok"], false);
+        let queued_before = core.inner.jobs.list().len();
+        write_test_wav(&later, "after-shutdown.wav");
+        std::thread::sleep(Duration::from_millis(1200));
+        assert_eq!(core.inner.jobs.list().len(), queued_before);
+        // No recursive teardown through the synthetic junction. The fixture
+        // is disposable; remove the link itself after the watcher was stopped.
+        std::fs::remove_dir(linked).unwrap();
     }
 
     fn alignment_fixture() -> ciacco_core::models::LyricsResult {

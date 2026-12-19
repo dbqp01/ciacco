@@ -72,6 +72,7 @@ public:
     bool systemDark() const { return m_systemDark; }
     bool ready() const { return m_ready; }
     bool smokeMode() const { return m_smokeMode; }
+    bool enableLibraryWatch();
     void setJamLabRequested(bool enabled) { m_jamLabRequested = enabled; }
     bool jamLabAvailable() const;
     Q_INVOKABLE QVariantMap jamHost(const QString &action, const QVariantMap &payload);

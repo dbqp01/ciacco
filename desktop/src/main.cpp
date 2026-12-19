@@ -48,6 +48,7 @@ struct Options {
     QStringList files;
     bool tray = false;
     bool smoke = false;
+    bool watchLibrary = false;
     bool qaFrameCount = false;
     bool jamLab = false;
     bool audio = true;
@@ -76,6 +77,8 @@ Options parseArguments(const QStringList &arguments)
             options.tray = true;
         } else if (argument == QStringLiteral("--smoke")) {
             options.smoke = true;
+        } else if (argument == QStringLiteral("--watch-library")) {
+            options.watchLibrary = true;
         } else if (argument == QStringLiteral("--qa-frame-count")) {
             options.qaFrameCount = true;
         } else if (argument.startsWith(QStringLiteral("--qa-probe-ms="))) {
@@ -261,6 +264,11 @@ int main(int argc, char *argv[])
     }
     traceStage("core_ready");
     CoreBridge &bridge = *instance;
+    // Preview opt-in. Smoke/route fixtures and normal launches remain manual.
+    if (options.watchLibrary && !options.smoke && !options.routeSmoke) {
+        if (!bridge.enableLibraryWatch())
+            qWarning("Automatic library watching is unavailable; manual scan remains available");
+    }
     bridge.setJamLabRequested(options.jamLab && explicitAppData && !options.sync && options.agentApi);
     if (!options.captureDir.isEmpty())
         QDir().mkpath(options.captureDir);

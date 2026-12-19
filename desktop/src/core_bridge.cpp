@@ -887,6 +887,11 @@ bool CoreBridge::removeFolder(qint64 folderId)
     return true;
 }
 
+bool CoreBridge::enableLibraryWatch()
+{
+    return m_ready && !m_smokeMode && set_library_watch_enabled(**m_core->core, true);
+}
+
 bool CoreBridge::scanLibrary(bool full)
 {
     if (!m_ready) {

@@ -38,7 +38,7 @@ pub fn default_playlists_dir(app_data_dir: &Path) -> PathBuf {
 }
 
 /// Resolves the folder where the app writes its own editable playlists.
-pub(crate) fn custom_playlists_dir(playlists_dir: &Path) -> PathBuf {
+pub fn custom_playlists_dir(playlists_dir: &Path) -> PathBuf {
     playlists_dir.join(CUSTOM_PLAYLIST_DIR)
 }
 
