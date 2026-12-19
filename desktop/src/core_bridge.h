@@ -32,6 +32,7 @@ class CoreBridge final : public QObject
     Q_PROPERTY(QVariantList marketplaceRepositories READ marketplaceRepositories NOTIFY marketplacePluginsChanged)
     Q_PROPERTY(bool pluginPlayPending READ pluginPlayPending NOTIFY pluginPlayPendingChanged)
     Q_PROPERTY(QString pluginNextSourceId READ pluginNextSourceId NOTIFY pluginPlayPendingChanged)
+    Q_PROPERTY(bool pluginPreviousPending READ pluginPreviousPending NOTIFY pluginPlayPendingChanged)
     Q_PROPERTY(QVariantMap localAlignStatus READ localAlignStatus NOTIFY localAlignStatusChanged)
     Q_PROPERTY(QString bootError READ bootError CONSTANT)
     Q_PROPERTY(QString coreVersion READ coreVersion CONSTANT)
@@ -65,6 +66,7 @@ public:
     QVariantList marketplaceRepositories() const { return m_marketplaceRepositories; }
     bool pluginPlayPending() const { return m_pluginPlayRequestId != 0; }
     QString pluginNextSourceId() const { return m_pluginNextSourceId; }
+    bool pluginPreviousPending() const { return m_pluginPreviousPending; }
     QVariantMap localAlignStatus() const { return m_localAlignStatus; }
     QString bootError() const { return m_bootProblem.title; }
     StartupProblem bootProblem() const { return m_bootProblem; }
@@ -187,7 +189,8 @@ public:
                                      const QString &album,
                                      qint64 durationMs,
                                      const QString &artworkUrl);
-    Q_INVOKABLE bool playPluginTracks(const QString &pluginId, const QVariantList &rows, int startIndex);
+    Q_INVOKABLE bool playPluginTracks(const QString &pluginId, const QVariantList &rows, int startIndex,
+                                      bool preserveQueue = false);
     Q_INVOKABLE bool playUnifiedTracks(const QVariantList &rows, int startIndex);
     Q_INVOKABLE bool enqueueUnified(const QVariantList &rows);
     Q_INVOKABLE bool playPluginQueueIndex(const QString &pluginId, int index, const QString &entryId);
@@ -303,7 +306,7 @@ private:
     void applySettingsPayload(const QJsonValue &data);
     void updateTrackInLibrary(const QVariantMap &track);
     bool applyEnvelope(const QString &raw, QJsonValue *data, QString *error, bool reportError);
-    bool beginPluginPlay(const QString &raw, const QString &pluginId, bool advancing = false);
+    bool beginPluginPlay(const QString &raw, const QString &pluginId, bool advancing = false, bool previous = false);
     bool applyUnifiedPlaybackResult(const QString &raw, bool replaceTransport);
     int requestPluginSearch(const QString &pluginId, const QString &query, const QString &kind, int page, bool catalogue);
     int trackAsyncRequest(const QString &raw, const QString &kind, const QString &subject = QString());
@@ -341,6 +344,7 @@ private:
     qint64 m_marketplaceCachedRequestId = 0;
     qint64 m_pluginPlayRequestId = 0;
     QString m_pluginNextSourceId;
+    bool m_pluginPreviousPending = false;
     QHash<QString, qint64> m_pluginHomeRequests;
     QHash<QString, qint64> m_pluginHealthRequests;
     qint64 m_pluginSearchRequestId = 0;

@@ -12,6 +12,7 @@ Item {
     property var pluginBridge: core
     readonly property bool preparing: pluginBridge.pluginPlayPending
     readonly property bool playbackBusy: preparing || store.pluginNextPending === true
+        || store.pluginPreviousPending === true
     readonly property bool preparingNext: store.pluginNextPending === true
         && (sourceId ? store.pluginNextSourceId === sourceId : combined)
     readonly property string sourceId: sources.source ? sources.source.id : ""
@@ -240,7 +241,7 @@ Item {
         const keyboard = origin && (origin.showGlyphKeyFocus ?? origin.visualFocus);
         const started = !item ? store.retryPluginPlayback()
             : tracks ? store.playPluginTracks(id, tracks, index)
-            : store.playPluginTrack(id, item);
+            : store.playPluginTrack(id, item, true);
         if (started && preparing) {
             pendingSource = id;
             pendingOrigin = origin;

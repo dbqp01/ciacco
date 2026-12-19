@@ -836,6 +836,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     property var pendingPluginPlayback: null
     readonly property string pluginNextSourceId: core.pluginNextSourceId || ""
     readonly property bool pluginNextPending: pluginNextSourceId.length > 0
+    readonly property bool pluginPreviousPending: core.pluginPreviousPending === true
     property var currentPluginCovers: ({})
     property var failedPluginPlayback: null
     readonly property var pluginPlaybackRetry: {
@@ -1665,7 +1666,8 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         }
 
         function onPluginPlayPendingChanged() {
-            if (!core.pluginPlayPending || store.pluginNextPending) store.pendingPluginPlayback = null;
+            if (!core.pluginPlayPending || store.pluginNextPending || store.pluginPreviousPending)
+                store.pendingPluginPlayback = null;
         }
 
         function onPluginQueuePlaybackWarning(entryId, pluginId, title, skipped) {
@@ -3350,11 +3352,11 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         return { pluginId: ref.slice(0, separator), remoteId: ref.slice(separator + 1) };
     }
 
-    function playPluginTrack(pluginId, item) {
-        return !!item && playPluginTracks(pluginId, [item], 0);
+    function playPluginTrack(pluginId, item, preserveQueue = false) {
+        return !!item && playPluginTracks(pluginId, [item], 0, preserveQueue);
     }
 
-    function playPluginTracks(pluginId, items, startIndex) {
+    function playPluginTracks(pluginId, items, startIndex, preserveQueue = false) {
         const list = items ? Array.from(items) : [];
         if (!list.length || list.length > 4000 || !Number.isInteger(startIndex)
                 || startIndex < 0 || startIndex >= list.length) return false;
@@ -3371,7 +3373,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         if (rows.some(row => !row)) return false;
         const row = rows[startIndex];
         return startPluginPlayback({ pluginId: pluginId, remoteId: row.remoteId,
-                                     title: row.title, rows: rows, startIndex: startIndex });
+                                     title: row.title, rows: rows, startIndex: startIndex, preserveQueue: preserveQueue });
     }
 
     function unifiedQueueRowFor(track) {
@@ -3440,7 +3442,8 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             if (index < 0) return false;
             started = core.playPluginQueueIndex(selection.pluginId, index, selection.entryId);
         } else if (typeof core.playPluginTracks === "function") {
-            started = core.playPluginTracks(selection.pluginId, selection.rows, selection.startIndex);
+            started = core.playPluginTracks(selection.pluginId, selection.rows, selection.startIndex,
+                                            selection.preserveQueue === true);
         } else if (selection.rows.length === 1) {
             const row = selection.rows[0];
             started = core.playPluginTrack(selection.pluginId, row.remoteId, row.title,

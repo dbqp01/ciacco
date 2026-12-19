@@ -504,6 +504,7 @@ enum PluginPlayPlan {
         queue: Vec<QueueItem>,
         index: usize,
     },
+    Insert(Box<QueueItem>),
     Existing {
         index: usize,
         entry_id: String,
@@ -1025,6 +1026,44 @@ impl Player {
         })
     }
 
+    /// Play one search result now, without replacing the queue. Insert only
+    /// after preparation succeeds, so errors/cancellation leave all rows intact.
+    pub fn begin_plugin_play_now(&self, track: Track) -> CoreResult<PluginPlayRequest> {
+        if crate::plugins::parse_plugin_uri(&track.path).is_none() {
+            return Err(CoreError::InvalidArgument(
+                "Elige una pista remota válida".into(),
+            ));
+        }
+        let mut transport = self.try_plugin_transport()?;
+        let state = self.lock_state();
+        let plan = if let Some((index, item)) = state
+            .queue_index
+            .zip(state.current_item())
+            .filter(|(_, item)| item.path == track.path)
+        {
+            PluginPlayPlan::Existing {
+                index,
+                entry_id: item.entry_id.clone(),
+                advance: None,
+            }
+        } else {
+            if state.queue.len() >= MAX_STORED_QUEUE {
+                return Err(CoreError::Conflict("La cola está llena".into()));
+            }
+            PluginPlayPlan::Insert(Box::new(queue_item(&track)))
+        };
+        *transport = transport.wrapping_add(1);
+        Ok(PluginPlayRequest {
+            player: self.clone(),
+            source_uri: track.path.clone(),
+            track,
+            plan,
+            generation: *transport,
+            epoch: self.inner.audio.transport_epoch(),
+            cancellation: PluginPlayCancellation::default(),
+        })
+    }
+
     /// Prepares an existing occurrence without discarding local audio if the
     /// remote row is down, and refuses a stale selection after move/remove.
     pub fn begin_plugin_queue_index(
@@ -1112,6 +1151,46 @@ impl Player {
         }))
     }
 
+    /// A failed remote Previous is like a failed explicit row selection,
+    /// not a failed Next (which is allowed to skip a broken occurrence).
+    pub fn begin_plugin_previous(&self) -> CoreResult<Option<PluginPlayRequest>> {
+        let live = self.live_audio_position();
+        let mut transport = self.try_plugin_transport()?;
+        let selected = {
+            let state = self.lock_state();
+            Self::previous_plan(&state, live).and_then(|plan| match plan {
+                PrevPlan::Play { index } => {
+                    state.queue.get(index).cloned().map(|item| (index, item))
+                }
+                PrevPlan::Restart => None,
+            })
+        };
+        let Some((index, item)) = selected else {
+            return Ok(None);
+        };
+        if !item.path.starts_with("plugin://") {
+            return Ok(None);
+        }
+        let track = self.resolve_track(&item);
+        if !track.path.starts_with("plugin://") {
+            return Ok(None);
+        }
+        *transport = transport.wrapping_add(1);
+        Ok(Some(PluginPlayRequest {
+            player: self.clone(),
+            track,
+            source_uri: item.path,
+            plan: PluginPlayPlan::Existing {
+                index,
+                entry_id: item.entry_id,
+                advance: None,
+            },
+            generation: *transport,
+            epoch: self.inner.audio.transport_epoch(),
+            cancellation: PluginPlayCancellation::default(),
+        }))
+    }
+
     fn remote_next_index(state: &PlayerState) -> Option<usize> {
         let index = state.queue_index?;
         state.current_item()?;
@@ -1190,6 +1269,7 @@ impl Player {
         }
         let source_path = match &plan {
             PluginPlayPlan::New { queue, index } => queue[*index].path.clone(),
+            PluginPlayPlan::Insert(item) => item.path.clone(),
             PluginPlayPlan::Existing {
                 index, entry_id, ..
             } => {
@@ -1250,6 +1330,28 @@ impl Player {
                         state.queue = queue;
                         Some(index)
                     }
+                }
+                PluginPlayPlan::Insert(mut item) => {
+                    if item.duration_ms == 0 {
+                        item.duration_ms = duration_ms;
+                    }
+                    let item = *item;
+                    let index = state.queue_index.map_or(0, |index| index + 1);
+                    if state.shuffle {
+                        let anchor = state.current_item().map(|item| item.entry_id.clone());
+                        let original_index = anchor
+                            .as_ref()
+                            .and_then(|id| {
+                                state
+                                    .original_queue
+                                    .iter()
+                                    .position(|row| &row.entry_id == id)
+                            })
+                            .map_or(0, |index| index + 1);
+                        state.original_queue.insert(original_index, item.clone());
+                    }
+                    state.queue.insert(index, item);
+                    Some(index)
                 }
                 PluginPlayPlan::Existing { index, .. } => {
                     if state.queue[index].duration_ms == 0 {
@@ -2122,21 +2224,26 @@ impl Player {
         let live_pos = self.live_audio_position();
         let plan = {
             let guard = self.lock_state();
-            let Some(idx) = guard.queue_index else {
+            let Some(plan) = Self::previous_plan(&guard, live_pos) else {
                 return Ok(guard.snapshot_with_position(Some(guard.position_ms)));
             };
-            let pos = if guard.playing && !guard.paused {
-                live_pos.unwrap_or(guard.position_ms)
-            } else {
-                guard.position_ms
-            };
-            plan_prev(pos, idx, guard.queue.len(), guard.loop_mode)
+            plan
         };
 
         match plan {
             PrevPlan::Restart => self.seek(0),
             PrevPlan::Play { index } => self.play_index(index),
         }
+    }
+
+    fn previous_plan(state: &PlayerState, live_pos: Option<u64>) -> Option<PrevPlan> {
+        let idx = state.queue_index?;
+        let pos = if state.playing && !state.paused {
+            live_pos.unwrap_or(state.position_ms)
+        } else {
+            state.position_ms
+        };
+        Some(plan_prev(pos, idx, state.queue.len(), state.loop_mode))
     }
 
     fn seek(&self, position_ms: u64) -> CoreResult<PlayerSnapshot> {

@@ -296,6 +296,7 @@ mod ffi {
             plugin_id: &str,
             rows_json: &str,
             start_index: usize,
+            preserve_queue: bool,
         ) -> String;
         fn unified_play_queue_request(
             core: &DesktopCore,
@@ -304,6 +305,7 @@ mod ffi {
         ) -> String;
         fn unified_enqueue_request(core: &DesktopCore, rows_json: &str) -> String;
         fn plugin_next_request(core: &DesktopCore) -> String;
+        fn plugin_previous_request(core: &DesktopCore) -> String;
         fn plugin_play_queue_index_request(
             core: &DesktopCore,
             index: usize,
@@ -3184,6 +3186,7 @@ pub fn plugin_play_queue_request(
     plugin_id: &str,
     rows_json: &str,
     start_index: usize,
+    preserve_queue: bool,
 ) -> String {
     if let Err(err) = ciacco_core::plugins::validate_plugin_id(plugin_id) {
         return err_json(err);
@@ -3216,7 +3219,15 @@ pub fn plugin_play_queue_request(
         Ok(tracks) => tracks,
         Err(err) => return err_json(err),
     };
-    let request = core.inner.player.begin_plugin_queue(tracks, start_index);
+    let request = if preserve_queue {
+        let [track]: [Track; 1] = match tracks.try_into() {
+            Ok(track) => track,
+            Err(_) => return err_json("Solo se puede insertar una pista de búsqueda"),
+        };
+        core.inner.player.begin_plugin_play_now(track)
+    } else {
+        core.inner.player.begin_plugin_queue(tracks, start_index)
+    };
     schedule_plugin_play(core, request, Some(covers))
 }
 
@@ -3419,6 +3430,17 @@ pub fn plugin_next_request(core: &DesktopCore) -> String {
         Ok(Some(request)) => {
             let covers = plugin_cover_snapshot(core);
             schedule_plugin_play(core, Ok(request), Some(covers))
+        }
+        Ok(None) => String::new(),
+        Err(err) => err_json(err),
+    }
+}
+
+/// Like Next, a blank reply means Previous should use ordinary local transport.
+pub fn plugin_previous_request(core: &DesktopCore) -> String {
+    match core.inner.player.begin_plugin_previous() {
+        Ok(Some(request)) => {
+            schedule_plugin_play(core, Ok(request), Some(plugin_cover_snapshot(core)))
         }
         Ok(None) => String::new(),
         Err(err) => err_json(err),

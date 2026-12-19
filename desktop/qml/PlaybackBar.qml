@@ -486,14 +486,15 @@ Item {
             }
 
             IconButton {
-                icon: "prev"
+                icon: root.store.pluginPreviousPending ? "close" : "prev"
                 objectName: "dockPrevious"
                 motion: "nudge-left"
                 circular: true
                 filledIcon: true
                 enabled: root.store.currentTrack !== null
                 visible: root.store.hasControl("previous")
-                tooltip: qsTr("Anterior (Ctrl+←)")
+                tooltip: root.store.pluginPreviousPending ? qsTr("Preparando la pista anterior · Cancelar")
+                                                         : qsTr("Anterior (Ctrl+←)")
                 anchors.verticalCenter: parent.verticalCenter
                 buttonSize: 36
                 iconSize: 18
