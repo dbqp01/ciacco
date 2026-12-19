@@ -18,7 +18,8 @@ FolderCase {
         const repair = findChild(assistantPanel.contentItem, "lyricsAssistantAction-repair")
         if (win.store.localAlignStatus.supported === false) verify(!repair)
         else {
-            verify(repair && repair.y >= edit.y + edit.height, "Repair must not overlap Edit on open")
+            verify(repair && (repair.y >= edit.y + edit.height || edit.y >= repair.y + repair.height),
+                   "Repair and Edit must not overlap on open")
             const label = findChild(repair, "lyricsAssistantActionLabel")
             compare(label.text, "Corregir tiempos")
             verify(!label.truncated, "Automatic repair label must fit")

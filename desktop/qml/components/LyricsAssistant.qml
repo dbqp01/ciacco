@@ -308,10 +308,25 @@ Item {
         ? [{id: modelAction, icon: "settings", label: installing ? qsTr("Cancelar descarga")
             : store.internetEnabled === false ? qsTr("Abrir ajustes de Internet")
             : qsTr("Descargar motor")}] : []
-    readonly property var offeredActions: (phase ? [] : (retry
-        ? [{id: retry.id, icon: "refresh", label: qsTr("Reintentar: %1").arg(retry.label), description: retry.description}]
-          .concat(actions.filter(item => item.id !== retry.id))
-        : actions)).concat(modelManagement)
+    // Highlight one real next step. An unavailable motor does not make
+    // repair the recommendation over manual Studio or an available search.
+    readonly property string recommendedId: {
+        if (modelManagement.length) return modelAction;
+        if (phase) return "";
+        if (retry) return retry.id;
+        const order = hasReference
+            ? (canGenerate && !needsModel ? ["repair", "sync", "studio", "search"] : ["studio", "search"])
+            : (generationState === "ready" ? ["generate", "search"] : ["search"]);
+        return order.find(id => actions.some(item => item.id === id)) || "";
+    }
+    readonly property var offeredActions: {
+        const options = (phase ? [] : (retry
+            ? [{id: retry.id, icon: "refresh", label: qsTr("Reintentar: %1").arg(retry.label),
+                description: retry.description}].concat(actions.filter(item => item.id !== retry.id))
+            : actions)).concat(modelManagement);
+        const next = options.find(item => item.id === recommendedId);
+        return next ? [next].concat(options.filter(item => item.id !== recommendedId)) : options;
+    }
 
     function runAction(action) {
         if (!available) return;
@@ -702,7 +717,9 @@ Item {
                         hoverEnabled: true
                         focusPolicy: Qt.StrongFocus
                         text: modelData.label
-                        Accessible.description: modelData.description || ""
+                        readonly property bool recommended: modelData.id === root.recommendedId
+                        Accessible.description: [recommended ? qsTr("Acción recomendada.") : "",
+                                                modelData.description || ""].filter(Boolean).join(" ")
                         Keys.onReturnPressed: clicked()
                         Keys.onEnterPressed: clicked()
                         onClicked: root.runAction(modelData.id)
@@ -713,7 +730,9 @@ Item {
                         }
                         background: Rectangle {
                             radius: 6
-                            color: action.hovered || action.visualFocus ? root.menuHover : "transparent"
+                            color: action.hovered || action.visualFocus ? root.menuHover
+                                : action.recommended ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.19)
+                                : "transparent"
                             border.width: action.visualFocus ? 2 : 0
                             border.color: action.visualFocus ? root.menuFocusInk : "transparent"
                         }
@@ -744,6 +763,7 @@ Item {
                                     font.family: Theme.font
                                     font.pixelSize: 13
                                     color: root.menuTextInk
+                                    font.weight: action.recommended ? Font.DemiBold : Font.Normal
                                     elide: Text.ElideRight
                                 }
                                 Text {

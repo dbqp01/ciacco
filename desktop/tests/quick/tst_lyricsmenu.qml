@@ -242,6 +242,50 @@ Item {
             }
         }
 
+        function test_recommendation_matches_song_and_engine() {
+            const previous = mock.localAlignStatus;
+            assistant.lastAction = null;
+            try {
+                mock.localAlignStatus = {supported: true, ready: true};
+                mock.lyricsData = empty;
+                compare(assistant.recommendedId, "generate");
+                mock.lyricsData = timed;
+                compare(assistant.recommendedId, "sync");
+                mock.lyricsData = words;
+                compare(assistant.recommendedId, "repair");
+                compare(assistant.offeredActions[0].id, "repair");
+                openPopup(true);
+                verify(row("repair").recommended);
+                verify(!row("studio").recommended);
+                keyClick(Qt.Key_Escape);
+                tryCompare(menu, "opened", false);
+
+                mock.localAlignStatus = {supported: true, ready: false};
+                compare(assistant.recommendedId, "studio");
+                openPopup(true);
+                const repair = row("repair");
+                verify(repair && repair.visible, "A missing model does not hide automatic repair");
+                activate(repair);
+                keyClick(Qt.Key_Return);
+                compare(assistant.recommendedId, "download-model");
+                compare(assistant.offeredActions[0].id, "download-model");
+                verify(row("download-model").recommended);
+                verify(!mock.localAlignPreparing, "Selecting Repair must not start downloading");
+                keyClick(Qt.Key_Escape);
+                tryCompare(menu, "opened", false);
+
+                assistant.lastAction = null;
+                mock.localAlignStatus = {supported: false, ready: false};
+                compare(assistant.recommendedId, "studio");
+                verify(!assistant.offeredActions.some(action => action.id === "repair"));
+                mock.lyricsData = empty;
+                compare(assistant.recommendedId, "search");
+            } finally {
+                assistant.lastAction = null;
+                mock.localAlignStatus = previous;
+            }
+        }
+
         function test_first_frame_data() {
             const cases = []
             const actions = [
@@ -515,7 +559,7 @@ Item {
             mock.canCompareRemoteLyrics = true
             openPopup(true)
             compare(assistant.offeredActions.map(item => item.id).join(","),
-                    "search,lrclib,generate")
+                    "generate,search,lrclib")
             compare(row("search").text, "Buscar letra en línea")
             verify(row("lrclib").text.includes("LRCLIB"))
             row("lrclib").clicked()
@@ -524,7 +568,7 @@ Item {
             mock.pluginLyricsSupported = false
             openPopup(true)
             compare(assistant.offeredActions.map(item => item.id).join(","),
-                    "search,lrclib,generate")
+                    "generate,search,lrclib")
         }
 
         function test_streaming_lyrics_are_unified_and_generatable() {
