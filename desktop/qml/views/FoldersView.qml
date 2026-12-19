@@ -21,6 +21,7 @@ Item {
     readonly property string rootPath: normalize(activeRoot?.path)
     readonly property string base: currentSubPath ? rootPath + "/" + currentSubPath : rootPath
     readonly property string prefix: base.toLowerCase() + "/"
+    readonly property bool readFailed: !!store.folderError || store.scanJob?.state === "failed"
     onRootPathChanged: {
         currentSubPath = "";
         if (!activeRoot && filterOpen) closeFilter();
@@ -267,7 +268,8 @@ Item {
             visible: !root.filterOpen
             x: 16; y: 30; spacing: 8
             LabelText {
-                text: qsTr("Carpetas"); height: 26
+                objectName: "localFilesTitle"
+                text: qsTr("Archivos locales"); height: 26
                 font.pixelSize: 21; font.weight: Font.Bold; font.letterSpacing: -0.59
             }
             Count { text: root.watched.length; height: 26 }
@@ -276,7 +278,7 @@ Item {
             id: tools
             visible: !!root.activeRoot
             anchors.right: parent.right; anchors.rightMargin: 14
-            y: 30; spacing: 4
+            y: 61; spacing: 4
             Tool {
                 id: filterButton
                 panelOpen: root.filterOpen
@@ -303,10 +305,10 @@ Item {
             }
             Solid {
                 objectName: root.activeRoot ? "libraryAddFolder" : ""
-                height: 28; width: 84
+                height: 28
                 rounded: false
-                glyph: "folder"; text: qsTr("Explorar")
-                Accessible.name: qsTr("Explorar carpetas de música")
+                glyph: "folder"; text: qsTr("Añadir carpeta")
+                Accessible.name: qsTr("Añadir carpeta de música")
                 enabled: !root.store.scanning
                 onClicked: root.browse()
             }
@@ -358,8 +360,8 @@ Item {
             id: filter
             objectName: "folderFilter"
             visible: root.filterOpen
-            x: 12; y: 27
-            width: Math.max(0, tools.x - x - 2); height: 34
+            x: 12; y: 26
+            width: parent.width - 24; height: 34
             leftPadding: 10; rightPadding: 6
             placeholderText: qsTr("Filtrar música"); Accessible.name: placeholderText
             color: Theme.text; placeholderTextColor: root.muted
@@ -377,7 +379,7 @@ Item {
             }
             Keys.onEscapePressed: root.closeFilter()
         }
-        Rectangle { x: 16; y: 68; width: parent.width - 30; height: 1; color: Theme.border }
+        Rectangle { x: 16; y: root.activeRoot ? 98 : 68; width: parent.width - 30; height: 1; color: Theme.border }
 
         Item {
             id: form
@@ -457,13 +459,13 @@ Item {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 font.pixelSize: 16; font.weight: Font.DemiBold
-                text: root.store.scanning ? qsTr("Buscando música…") : qsTr("Todavía no hay carpetas de música")
+                text: root.store.scanning ? qsTr("Buscando música…") : qsTr("Todavía no has añadido carpetas")
             }
             LabelText {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
                 color: Theme.textSecondary; font.letterSpacing: -0.18
-                text: root.store.folderFeedback || qsTr("Agrega una carpeta para empezar a armar tu biblioteca.")
+                text: root.store.folderFeedback || qsTr("Añade una carpeta de tu equipo para ver sus canciones y subcarpetas. Tus archivos se quedan donde están.")
             }
             Solid {
                 objectName: !root.activeRoot ? "libraryAddFolder" : ""
@@ -497,13 +499,13 @@ Item {
 
         Section {
             visible: !!root.activeRoot
-            x: 20; y: 75
-            text: qsTr("CARPETAS DE MÚSICA")
+            x: 20; y: 105
+            text: qsTr("CARPETAS AÑADIDAS")
         }
         ListView {
             id: roots
             objectName: "folderRoots"
-            x: 6; y: 98.5
+            x: 6; y: 128.5
             width: parent.width - 12; height: Math.min(contentHeight, pane.height * 0.38 - 40)
             clip: true; spacing: 2
             boundsBehavior: Flickable.StopAtBounds
@@ -652,7 +654,7 @@ Item {
                     }
                     LabelText {
                         x: 31; height: parent.height
-                        text: ".."; color: root.muted
+                        text: up.text; color: root.muted
                     }
                 }
                 onClicked: root.currentSubPath = root.crumbs[root.crumbs.length - 2]?.path || ""
@@ -688,8 +690,9 @@ Item {
                 onActiveFocusChanged: if (activeFocus) childrenList.positionViewAtIndex(index, ListView.Contain)
             }
             footer: LabelText {
-                visible: childrenList.count === 0
-                text: qsTr("No hay subcarpetas aquí.")
+                visible: childrenList.count === 0 && text.length > 0
+                text: root.readFailed || root.store.scanning ? "" : root.query
+                    ? qsTr("No hay subcarpetas que coincidan.") : qsTr("No hay subcarpetas con música indexada aquí.")
                 color: root.muted; font.pixelSize: 12
                 width: childrenList.width; height: visible ? 36 : 0; leftPadding: 8
             }
@@ -749,7 +752,11 @@ Item {
                                 width: Math.max(0, parent.width - x); height: parent.height
                                 implicitWidth: label.implicitWidth
                                 text: crumb.entry?.name || ""
-                                ToolTip.text: text; ToolTip.visible: label.truncated && hovered
+                                Accessible.description: crumb.index === 0
+                                    ? qsTr("Carpeta añadida: %1").arg(root.rootPath) : qsTr("Subcarpeta")
+                                Accessible.selected: label.current
+                                ToolTip.text: crumb.index === 0 ? root.rootPath : text
+                                ToolTip.visible: hovered && (crumb.index === 0 || label.truncated)
                                 onClicked: if (crumb.entry) root.currentSubPath = crumb.entry.path
                                 onActiveFocusChanged: if (activeFocus)
                                     trail.contentY = Math.min(crumb.y, Math.max(0, trail.contentHeight - trail.maxHeight))
@@ -776,7 +783,7 @@ Item {
                     id: nested
                     objectName: "includeSubfolders"
                     width: nestedText.implicitWidth + 18; height: 28
-                    text: qsTr("Subcarpetas")
+                    text: qsTr("Incluir subcarpetas")
                     Accessible.role: Accessible.CheckBox
                     Accessible.checkable: true; Accessible.checked: root.includeSubfolders
                     contentItem: Item {
@@ -841,15 +848,16 @@ Item {
             }
         }
         LabelText {
-            visible: !tracks.count
+            objectName: "folderEmptyTracks"
+            visible: !tracks.count && !root.readFailed && !root.store.scanning
             anchors.centerIn: tracks
             width: Math.max(0, tracks.width - 28)
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
             color: root.muted
             text: root.query ? qsTr("No se encontraron canciones.")
-                : root.includeSubfolders ? qsTr("No hay canciones en esta carpeta.")
-                : qsTr("No hay canciones en esta carpeta (prueba activar Subcarpetas).")
+                : root.includeSubfolders ? qsTr("No hay canciones indexadas en esta carpeta.")
+                : qsTr("No hay canciones aquí. Prueba activar «Incluir subcarpetas».")
         }
 
         // New v5 operations stay within reach without replacing the browser.
@@ -866,6 +874,7 @@ Item {
                 fallbackLabel: qsTr("Escaneando")
             }
             LabelText {
+                objectName: "folderReadFeedback"
                 width: parent.width; topPadding: 6; bottomPadding: 10
                 visible: !root.store.scanning && !!root.store.folderFeedback
                 text: root.store.folderFeedback

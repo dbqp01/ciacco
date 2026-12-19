@@ -71,7 +71,7 @@ Item {
         { id: "albums", label: qsTr("Álbumes") },
         { id: "favorites", label: qsTr("Favoritas") },
         { id: "playlists", label: qsTr("Listas") },
-        { id: "folders", label: qsTr("Carpetas") }
+        { id: "folders", label: qsTr("Archivos locales") }
     ]
 
     Item {

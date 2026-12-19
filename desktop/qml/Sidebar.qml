@@ -521,7 +521,8 @@ Item {
 
             Destination {
                 route: "folders"
-                text: qsTr("Carpetas")
+                text: compact ? qsTr("Archivos") : qsTr("Archivos locales")
+                Accessible.name: qsTr("Archivos locales")
                 glyph: "folder"
                 onClicked: root.store.setLibraryTab("folders")
             }

@@ -44,9 +44,10 @@ FolderCase {
                 property string selectedFolderPath: ""
                 property var scanJob: null
                 property var analysisJob: null
-                property bool scanning: !!scanJob
+                property bool scanning: isActive(scanJob)
                 property bool busy: scanning || !!analysisJob
                 property string folderFeedback: ""
+                property string folderError: ""
                 property var folders: [
                     {id:1, path:"D:\\Fonoteca\\Discos\\"},
                     {id:2, path:"D:\\Fonoteca\\Discos 2"},
@@ -233,6 +234,26 @@ FolderCase {
         compare(page.store.command, "cancel:a1")
     }
 
+    function test_read_failure_does_not_look_like_empty_music() {
+        const page = pageAt(960)
+        compare(child(page, "localFilesTitle").text, "Archivos locales")
+        const root = child(page, "folderCrumb-0")
+        verify(root.Accessible.description.startsWith("Carpeta añadida: "))
+        compare(child(page, "includeSubfolders").text, "Incluir subcarpetas")
+        page.store.tracks = []
+        tryCompare(child(page, "folderEmptyTracks"), "text", "No hay canciones indexadas en esta carpeta.")
+        page.store.scanJob = {id:"failed", state:"failed"}
+        page.store.folderFeedback = "No se pudo leer la carpeta. Revisa los permisos e inténtalo otra vez."
+        compare(child(page, "folderReadFeedback").text, page.store.folderFeedback)
+        verify(!findChild(page, "folderEmptyTracks").visible)
+        verify(child(page, "libraryAddFolder").enabled)
+        mouseClick(child(page, "folderOptions"))
+        const menu = findChild(page, "folderMenu")
+        tryCompare(menu, "opened", true)
+        mouseClick(menu.itemAt(0))
+        tryCompare(page.store, "command", "scan")
+    }
+
     function test_layout_data() {
         return [960,1001,1400].map(w => ({tag:String(w), width:w}))
     }
@@ -327,6 +348,8 @@ FolderCase {
         win.height = 620
         store.setLibraryTab("folders")
         tryVerify(() => itemNamed("libraryAddFolder") !== null)
+        compare(itemNamed("rail-folders").text, "Archivos")
+        compare(itemNamed("rail-folders").Accessible.name, "Archivos locales")
         compare(itemNamed("libraryAddFolder").text, "Agregar carpeta de música")
         capture("folders-empty")
         const tree = fixture.createFolderTreeFixture()
@@ -407,6 +430,7 @@ FolderCase {
 
         mouseClick(itemNamed("subfolder-0"))
         compare(page.currentSubPath, "A solas/En vivo")
+        compare(itemNamed("folderUp").text, "Subir un nivel")
         compare(page.songs.length, 1)
         compare(page.songs[0].id, north)
         tryVerify(() => itemNamed("folderCrumb-2") !== null)
