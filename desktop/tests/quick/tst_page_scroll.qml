@@ -39,19 +39,24 @@ FolderCase {
             tryCompare(app, "trackCount", 2, 10000)
         }
         if (d.tab === "sources") {
-            // Compact cards can fit on one screen. Provide a truly scrollable
-            // plugin list without fetching a catalog or installing a plugin.
-            app.bundledPlugins = Array.from({length: 5}, (_, i) => ({
-                id: "wheel-fixture-" + i, name: "Plugin de prueba " + i,
-                description: "Descripción sintética de un plugin.", sessionOnly: true,
+            // The main grid fits the viewport. Only read the long details.
+            app.bundledPlugins = [{
+                id: "wheel-fixture", name: "Plugin de prueba",
+                description: ("Descripción sintética de un plugin. ").repeat(120), sessionOnly: true,
                 capabilities: ["search"]
-            }))
+            }]
         }
         const rail = itemNamed("collectionRail")
         const button = itemNamed("rail-" + d.tab)
         rail.reveal(button)
         waitForPolish(win)
         mouseClick(button)
+        if (d.tab === "sources") {
+            tryVerify(() => !!itemNamed("sourceDetails-wheel-fixture"))
+            const details = itemNamed("sourceDetails-wheel-fixture")
+            verify(waitForRendering(details))
+            mouseClick(details)
+        }
         const id = ({sources:"sourcesScroll",home:"homeScroll",settings:"settingsContent"})[d.tab]
         tryVerify(() => !!itemNamed(id), 2000, "Missing scroll surface: " + id)
         const v = itemNamed(id)

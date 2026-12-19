@@ -30,7 +30,8 @@ FolderCase {
         }
         const top = control.mapToItem(win.contentItem, 0, 0)
         verify(top.x >= 0 && top.y >= 0 && top.x + control.width <= win.width
-               && top.y + control.height <= win.height)
+               && top.y + control.height <= win.height,
+               control.objectName + " is outside the window: " + JSON.stringify(top))
     }
 
     function test_plugin_home_library_marker_filters_discovery_only_shelves() {
@@ -145,6 +146,8 @@ FolderCase {
         compare(itemNamed("sourceStatus-" + peer).text, "Sin respuesta")
         compare(itemNamed("sourceStatus-" + primary).text, "Activa")
         const retry = itemNamed("sourceRetry-" + peer)
+        // The tile has no Flickable to polish; click it once it has rendered.
+        verify(waitForRendering(retry))
         reveal(retry)
         capture("fuentes-fallo-reintentable")
         mouseClick(retry)
@@ -216,14 +219,20 @@ FolderCase {
         verify(itemNamed("homeCollections"))
 
         app.go("sources")
-        tryVerify(() => itemNamed("sourceProblem-" + peer) && itemNamed("sourceRetry-" + peer),6000)
-        verify(itemNamed("sourceProblem-" + peer).text.startsWith("El servicio local "))
-        verify(!itemNamed("sourceProblem-" + primary))
+        tryVerify(() => !!itemNamed("sourceRetry-" + peer), 6000)
         verify(itemNamed("sourceRetry-" + peer).enabled)
+        verify(!itemNamed("sourceProblem-" + peer), "Long errors are shown in details")
+        const details = itemNamed("sourceDetails-" + peer)
+        details.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => itemNamed("sourceProblem-" + peer)?.text.startsWith("El servicio local "))
+        verify(!itemNamed("sourceProblem-" + primary))
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !!itemNamed("pluginInventory"))
         verify(app.setSetting("internetEnabled", false))
         tryVerify(() => !!itemNamed("sourcesOfflineHint"))
         verify(!itemNamed("sourceRetry-" + peer).enabled
-            && !itemNamed("pluginExplore-" + primary).enabled)
+            && !itemNamed("pluginExplore-" + primary))
         verify(app.setSetting("internetEnabled", true))
 
         enterQuery("Primer")

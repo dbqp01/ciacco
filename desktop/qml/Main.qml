@@ -26,6 +26,7 @@ Window {
     }
     property Item focusBeforeSearch: null
     property var collectionBeforeSearch: null
+    property int pluginInventoryPage: 0
     property var localSearchReturn: null
     readonly property bool canReturnToSearchResults: !!localSearchReturn && !app.searchOpen
         && (localSearchReturn.kind === "album"
@@ -888,6 +889,8 @@ Window {
             chromeClearance: Math.max(0, titleBar.height - viewLoader.y)
             store: app
             appDataDir: shell.appDataDir
+            requestedPage: win.pluginInventoryPage
+            onPageRequested: page => win.pluginInventoryPage = page
             onCatalogueRequested: (pluginId, browse, keyboard) => win.browseSourceCatalogue(pluginId, browse, keyboard)
         }
     }
@@ -1666,6 +1669,7 @@ Window {
                 app.closePluginDetail();
             else if (app.searchOpen) win.closeSearchAndRestoreFocus();
             else if (win.canReturnToSearchResults) win.returnToSearchResults();
+            else if (app.section === "sources") viewLoader.item?.closeDetails();
             else if (app.section === "settings") app.toggleSettings();
         }
     }

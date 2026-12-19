@@ -66,10 +66,12 @@ FolderCase {
 
         // Closing and reopening Discover within TTL must not requery.
         click("sourcesInstalledTab");
+        click("sourceDetails-catalogue-standalone");
         click("sourceEnable-catalogue-standalone");
         tryVerify(() => app.pluginById("catalogue-standalone").enabled);
         click("sourceEnable-catalogue-standalone");
         tryVerify(() => !app.pluginById("catalogue-standalone").enabled);
+        click("sourceDetailBack");
         click("sourcesDiscoverTab");
         tryVerify(() => !app.marketplaceLoading && app.marketplaceRepositories[0]?.state === "cached", 10000);
         click("sourcesCatalogueOnline");
@@ -99,6 +101,7 @@ FolderCase {
         tryVerify(() => app.marketplaceRepositories.length === 0, 10000);
 
         click("sourcesInstalledTab");
+        click("sourceDetails-catalogue-standalone");
         click("sourceUninstall-catalogue-standalone");
         click("sourceUninstall-catalogue-standalone");
         tryVerify(() => app.pluginById("catalogue-standalone") === null);

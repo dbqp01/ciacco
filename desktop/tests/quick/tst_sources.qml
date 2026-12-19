@@ -8,6 +8,17 @@ FolderCase {
     id: qa
     name: "SourcesHub"
     readonly property var app: win.store
+    property string inventoryFixturePath: ""
+
+    Component {
+        id: narrowPlugins
+        SourcesView {
+            store: qa.app
+            appDataDir: ""
+            width: 510
+            height: 550
+        }
+    }
 
     function initTestCase() {
         verify(app.isReady, app.bootError)
@@ -25,6 +36,7 @@ FolderCase {
 
     function cleanup() {
         app.go("home")
+        win.pluginInventoryPage = 0
     }
 
     function test_hub_shows_included_sources_without_marketplace_fetch() {
@@ -44,7 +56,7 @@ FolderCase {
         compare(app.marketplaceLoading, false)
         verify(itemNamed("sourcesEmptyInstalled"))
         const discover = itemNamed("sourcesEmptyDiscover")
-        verify(!!discover && discover.text === "Descubrir fuentes")
+        verify(!!discover && discover.text === "Descubrir plugins")
         capture("fuentes-vacias")
     }
 
@@ -56,7 +68,7 @@ FolderCase {
         app.go("sources")
         tryVerify(() => !!itemNamed("sourceStatus-" + id))
         compare(itemNamed("sourceStatus-" + id).text, "Desactivada")
-        verify(!itemNamed("pluginExplore-" + id).enabled)
+        verify(!itemNamed("pluginExplore-" + id))
         verify(app.setPluginEnabled(id, true))
         tryVerify(() => !!app.pluginHomeFor(id).feed.shelves.length)
         tryVerify(() => itemNamed("sourceStatus-" + id)?.text === "Activa")
@@ -68,20 +80,26 @@ FolderCase {
         details.forceActiveFocus(Qt.TabFocusReason)
         keyClick(Qt.Key_Return)
         tryVerify(() => itemNamed("sourcePermissionsHeading-" + id)?.text === "Permisos de conexión")
-        const permissions = itemNamed("sourcePermissionsHeading-" + id)
-        verify(waitForRendering(permissions))
-        verify(explore.mapToItem(win.contentItem, 0, 0).y < permissions.mapToItem(win.contentItem, 0, 0).y)
-        verify(details.activeFocus)
+        verify(itemNamed("sourceDetailBack").activeFocus)
+        verify(!itemNamed("pluginInventory"))
         const permission = itemNamed("sourcePermissions-" + id).text
         verify(permission.startsWith("No se conecta a ningún servidor externo."))
         verify(permission.includes("no se conserva al cerrar Ciacco."))
-        keyClick(Qt.Key_Return)
-        tryVerify(() => itemNamed("sourcePermissions-" + id) === null)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !itemNamed("sourcePermissions-" + id))
+        tryVerify(() => itemNamed("sourceDetails-" + id)?.activeFocus)
         verify(app.setSetting("internetEnabled", false))
         tryVerify(() => itemNamed("sourceStatus-" + id)?.text === "Sin Internet")
         verify(!!itemNamed("sourcesOfflineHint"))
+        verify(!itemNamed("pluginExplore-" + id))
+        const offlineDetails = itemNamed("sourceDetails-" + id)
+        offlineDetails.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => itemNamed("sourceEnable-" + id)?.checked)
+        verify(itemNamed("sourceEnable-" + id).enabled)
         verify(!itemNamed("pluginExplore-" + id).enabled)
-        verify(itemNamed("sourceEnable-" + id).checked && itemNamed("sourceEnable-" + id).enabled)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !!itemNamed("pluginInventory"))
         verify(!itemNamed("sourcesEmptyInstalled"))
         try {
             for (const size of [{w: 960, h: 620}, {w: 1400, h: 850}]) {
@@ -115,28 +133,32 @@ FolderCase {
             description: ("Descripción completa del catálogo de prueba. ").repeat(10) }].concat(original)
         try {
             app.go("sources")
-            tryVerify(() => itemNamed("pluginConsent-" + id) !== null)
+            tryVerify(() => !!itemNamed("sourceDetails-" + id))
+            verify(!itemNamed("pluginConsent-" + id))
+            verify(!itemNamed("pluginInstall-" + id))
+            const details = itemNamed("sourceDetails-" + id)
+            compare(details.text, "Revisar")
+            details.forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+            tryVerify(() => !!itemNamed("pluginConsent-" + id))
             const consent = itemNamed("pluginConsent-" + id)
             const install = itemNamed("pluginInstall-" + id)
-            const details = itemNamed("sourceDetails-" + id)
-            verify(!consent.checked && !install.enabled && !details.panelOpen)
+            verify(!consent.checked && !install.enabled)
             verify(itemNamed("sourcePermissions-" + id).text.includes("fixture.invalid"))
             compare(itemNamed("sourceLicense-" + id).text, "Licencia: Fixture")
             const description = itemNamed("sourceDescription-" + id)
-            verify(waitForRendering(description))
-            verify(description.truncated)
-            details.forceActiveFocus(Qt.TabFocusReason)
-            keyClick(Qt.Key_Return)
-            tryCompare(description, "truncated", false)
+            verify(!description.truncated)
             compare(description.text, app.bundledPlugins[0].description)
-            keyClick(Qt.Key_Return)
-            tryCompare(description, "truncated", true)
-            verify(!details.panelOpen && !install.enabled)
+            const scroller = itemNamed("sourcesScroll")
+            verify(scroller.contentHeight > scroller.height, "Long details have their own scroll area")
             consent.forceActiveFocus(Qt.TabFocusReason)
             keyClick(Qt.Key_Space)
             tryCompare(install, "enabled", true)
-            keyClick(Qt.Key_Space)
-            tryCompare(install, "enabled", false)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => itemNamed("sourceDetails-" + id)?.activeFocus)
+            keyClick(Qt.Key_Return)
+            tryVerify(() => itemNamed("pluginConsent-" + id)?.checked === false)
+            verify(!itemNamed("pluginInstall-" + id).enabled)
             verify(!app.pluginById(id))
         } finally {
             app.bundledPlugins = original
@@ -145,6 +167,12 @@ FolderCase {
 
     function test_download_destination_uses_active_profile() {
         app.go("sources")
+        tryVerify(() => !!itemNamed("sourcesAdvancedTab"))
+        verify(!itemNamed("pluginDownloadsPath"))
+        const advanced = itemNamed("sourcesAdvancedTab")
+        verify(waitForRendering(advanced))
+        mouseClick(advanced)
+        tryCompare(itemNamed("sourcesView"), "pane", "advanced")
         tryVerify(() => itemNamed("pluginDownloadsPath") !== null)
         const label = itemNamed("pluginDownloadsPath")
         verify(label.visible)
@@ -161,6 +189,144 @@ FolderCase {
         verify(check.visible && check.enabled)
         verify(itemNamed("sourcesInstalledUpdates").visible)
         compare(app.marketplaceLoading, false)
+    }
+
+    function test_inventory_geometry_and_pagination_data() {
+        return [{tag: "compact", w: 960, h: 620}, {tag: "wide", w: 1280, h: 800}]
+    }
+
+    function test_inventory_geometry_and_pagination(data) {
+        win.width = data.w
+        win.height = data.h
+        const start = app.bundledPlugins
+        if (!inventoryFixturePath) inventoryFixturePath = fixture.createHomePluginFixture(false)
+        verify(inventoryFixturePath && app.installPluginPath(inventoryFixturePath))
+        tryVerify(() => !!app.pluginById("fixture-home") && !app.pluginInstalling, 10000)
+        verify(app.setPluginEnabled("fixture-home", true))
+        tryVerify(() => app.pluginHomeFor("fixture-home")?.feed?.shelves.length > 0)
+        const radio = start.find(plugin => plugin.id === "internet-radio")
+        verify(radio && app.installBundledPlugin(radio.id))
+        tryVerify(() => !!app.pluginById(radio.id) && !app.pluginInstalling, 10000)
+        verify(app.setPluginEnabled(radio.id, false))
+
+        const extra = Array.from({length: 10}, (_, i) => ({
+            id: "inventory-test-" + i, name: "Plugin de prueba " + (i + 1),
+            description: ("Descripción de prueba. ").repeat(24),
+            sessionOnly: true, capabilities: ["search"]
+        }))
+        app.bundledPlugins = start.concat(extra)
+        try {
+            app.go("sources")
+            tryVerify(() => itemNamed("pluginInventory")?.visible && !!itemNamed("sourceTile-fixture-home"))
+            const inventory = itemNamed("pluginInventory")
+            const grid = itemNamed("pluginInventoryGrid")
+            compare(inventory.columns, data.w === 960 ? 2 : 3)
+            compare(itemNamed("sourceStatus-fixture-home").text, "Activa")
+            verify(!!itemNamed("sourceTile-internet-radio"))
+            verify(!itemNamed("pluginConsent-" + extra[0].id))
+            verify(!itemNamed("sourceDescription-" + extra[0].id))
+            verify(!itemNamed("sourcesScroll"))
+            verify(waitForRendering(itemNamed("sourceTile-fixture-home")))
+            const y = grid.y
+            mouseWheel(grid, 35, 25, 0, -120, Qt.NoButton, Qt.NoModifier, 0)
+            compare(grid.y, y)
+            compare(itemNamed("sourcesView").page, 0)
+            tryVerify(() => !itemNamed("appToast"), 5000)
+            capture("plugins-rejilla-" + data.w)
+            const seen = new Set()
+            for (let page = 0; page < inventory.pageCount; ++page) {
+                waitForPolish(grid)
+                const cards = grid.children.filter(child => child.objectName.startsWith("sourceTile-"))
+                compare(cards.length, Math.min(inventory.capacity, 12 - seen.size))
+                const pager = itemNamed("pluginInventoryPager")
+                if (pager) {
+                    const bottom = pager.mapToItem(inventory, 0, pager.height).y
+                    verify(bottom <= grid.y)
+                }
+                for (const tile of cards) {
+                    verify(!seen.has(tile.objectName), tile.objectName)
+                    seen.add(tile.objectName)
+                    const point = tile.mapToItem(inventory, 0, 0)
+                    verify(point.x >= 0 && point.y >= 0 && point.x + tile.width <= inventory.width + 1
+                           && point.y + tile.height <= inventory.height + 1, tile.objectName)
+                    const name = itemNamed("sourceTileTitle-" + tile.manifest.id)
+                    const status = itemNamed("sourceStatus-" + tile.manifest.id)
+                    verify(name && !name.truncated && status && !status.truncated, tile.objectName)
+                    const label = name.mapToItem(tile, 0, 0)
+                    verify(label.x >= 50 && label.y >= 0 && label.x + name.width <= tile.width)
+                    const action = tile.primaryAction
+                    verify(action.x >= 0 && action.y >= 0 && action.x + action.width <= tile.width
+                           && action.y + action.height <= tile.height, tile.objectName)
+                }
+                if (page + 1 >= inventory.pageCount) break
+                const next = itemNamed("pluginInventoryNext")
+                verify(next && next.enabled)
+                next.forceActiveFocus(Qt.TabFocusReason)
+                keyClick(Qt.Key_Return)
+                tryCompare(itemNamed("sourcesView"), "page", page + 1)
+            }
+            compare(seen.size, 12)
+            const finalPage = inventory.pageCount - 1
+            if (data.w === 960) {
+                compare(inventory.capacity, 10, "Five complete rows fit at 960 × 620")
+                verify(finalPage > 0, "Compact page must offer access to the remaining plugins")
+            }
+            if (finalPage > 0) {
+                verify(!itemNamed("pluginInventoryNext").enabled)
+                verify(itemNamed("pluginInventoryPrevious").activeFocus)
+                const last = itemNamed("sourceDetails-" + extra[extra.length - 1].id)
+                const name = last.objectName
+                verify(last.visible && last.enabled)
+                if (data.w === 960) capture("plugins-rejilla-960-pagina2")
+                mouseClick(last)
+                tryVerify(() => !!itemNamed("sourceDetailBack"))
+                const back = itemNamed("sourceDetailBack")
+                verify(waitForRendering(back))
+                mouseClick(back)
+                tryVerify(() => !itemNamed("sourceDetailBack") && !!itemNamed("pluginInventory"))
+                tryCompare(itemNamed("sourcesView"), "page", finalPage)
+                tryVerify(() => itemNamed(name)?.activeFocus)
+                app.go("home")
+                tryVerify(() => !itemNamed("pluginInventory"))
+                app.go("sources")
+                tryVerify(() => itemNamed("sourcesView")?.page === finalPage)
+                tryVerify(() => !!itemNamed("sourceTile-" + extra[extra.length - 1].id))
+            }
+            compare(app.plugins.length, 2, "No synthetic sample was installed/authorized")
+        } finally {
+            app.bundledPlugins = start
+            for (const id of ["fixture-home", radio.id]) {
+                app.uninstallPlugin(id)
+                tryVerify(() => !app.pluginById(id))
+            }
+        }
+    }
+
+    function test_narrow_inventory_uses_one_column_and_keeps_its_pager() {
+        const original = app.bundledPlugins
+        app.bundledPlugins = Array.from({length: 10}, (_, i) => ({
+            id: "narrow-test-" + i, name: "Emisora de prueba " + i
+        }))
+        try {
+            const narrow = createTemporaryObject(narrowPlugins, win.contentItem, {z: 150})
+            verify(narrow)
+            const inventory = findChild(narrow, "pluginInventory")
+            const grid = findChild(narrow, "pluginInventoryGrid")
+            tryVerify(() => grid.children.some(child => child.objectName.startsWith("sourceTile-")))
+            compare(inventory.columns, 1)
+            const pager = findChild(narrow, "pluginInventoryPager")
+            verify(pager.visible)
+            const checked = findChild(narrow, "sourcesCheckUpdates")
+            verify(pager.mapToItem(inventory, 0, 0).y >= checked.mapToItem(inventory, 0, checked.height).y)
+            waitForPolish(grid)
+            for (const card of grid.children.filter(child => child.objectName.startsWith("sourceTile-"))) {
+                const p = card.mapToItem(inventory, 0, 0)
+                verify(p.x >= 0 && p.x + card.width <= inventory.width
+                       && p.y >= 0 && p.y + card.height <= inventory.height)
+            }
+        } finally {
+            app.bundledPlugins = original
+        }
     }
 
     function test_plugin_nudge_setting_roundtrips_through_core() {

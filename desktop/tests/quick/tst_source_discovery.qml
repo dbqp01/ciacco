@@ -95,18 +95,53 @@ FolderCase {
         const action = itemNamed(name)
         verify(action.enabled && action.primary, "Browsing a ready source is the primary action")
         waitForRendering(action, 500)
-        const scroll = itemNamed("sourcesScroll")
-        const y = action.mapToItem(scroll.contentItem, 0, 0).y
-        scroll.contentY = Math.max(scroll.originY, Math.min(y - 22, scroll.contentHeight - scroll.height))
-        const origin = scroll.contentY
+        verify(!itemNamed("sourcesScroll"))
         action.forceActiveFocus(Qt.TabFocusReason)
         keyClick(Qt.Key_Return)
         tryVerify(() => !!entry("record"))
         verify(!app.pluginSearching && app.pluginSearchQuery === "")
         keyClick(Qt.Key_Escape)
         tryVerify(() => !app.searchOpen && app.section === "sources")
-        tryCompare(itemNamed("sourcesScroll"), "contentY", origin)
         tryVerify(() => itemNamed(name)?.activeFocus)
+    }
+
+    function test_sources_returns_to_provider_on_second_page() {
+        win.width = 960
+        win.height = 620
+        enableSource()
+        const saved = app.bundledPlugins
+        app.bundledPlugins = Array.from({length: 10}, (_, i) => ({
+            id: "inspect-test-" + i, name: "Catálogo de prueba " + i
+        })).concat([app.pluginById(sourceId).manifest])
+        try {
+            app.go("sources")
+            tryVerify(() => !!itemNamed("pluginInventoryNext"))
+            verify(!itemNamed("pluginExplore-" + sourceId))
+            itemNamed("pluginInventoryNext").forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+            const explore = "pluginExplore-" + sourceId
+            tryVerify(() => !!itemNamed(explore))
+            itemNamed(explore).forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+            tryVerify(() => !!entry("record"))
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !app.searchOpen && !!itemNamed(explore)?.activeFocus)
+            compare(itemNamed("sourcesView").page, 1)
+            itemNamed("sourceDetails-" + sourceId).forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+            tryVerify(() => !!itemNamed("sourceDetailBack") && !!itemNamed(explore))
+            itemNamed(explore).forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+            tryVerify(() => !!entry("record"))
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !app.searchOpen && !!itemNamed("sourceDetailBack") && !!itemNamed(explore)?.activeFocus)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => itemNamed("sourceDetails-" + sourceId)?.activeFocus)
+            compare(itemNamed("sourcesView").page, 1)
+        } finally {
+            app.bundledPlugins = saved
+            win.pluginInventoryPage = 0
+        }
     }
 
     function test_discover_nested_back_and_capabilities() {
