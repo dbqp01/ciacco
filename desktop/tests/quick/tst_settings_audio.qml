@@ -62,6 +62,14 @@ FolderCase {
 
     function test_drag_data() { return controls() }
     function test_drag(data) {
+        if (!data.ambient) {
+            // The visual explanation follows the draft, but only after opening it.
+            const preview = itemNamed("settingsTransitionPreview")
+            verify(!!preview)
+            preview.forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+            tryVerify(() => !!itemNamed("settingsConvergence"))
+        }
         const item = reveal(data.ambient)
         const y = item.height - 8
         mousePress(item, item.width * 0.25, y)

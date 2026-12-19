@@ -29,7 +29,7 @@ Item {
     readonly property var destinations: [
         { hint: qsTr("Carpetas, escaneo y análisis de audio"), terms: qsTr("archivo indexación detectar cambios ánimo CLAP") },
         { hint: qsTr("Dispositivo de salida, ecualizador y ReplayGain"), terms: qsTr("altavoces auriculares volumen graves agudos EQ ganancia normalizar") },
-        { hint: qsTr("Transiciones, modo ambiente y reproductor flotante"), terms: qsTr("crossfade fundido gapless volumen ventana mini barra controles") },
+        { hint: qsTr("Transiciones, modo ambiente y reproductor flotante"), terms: qsTr("crossfade fundido entre pistas gapless sin pausas volumen ventana mini barra controles") },
         { hint: qsTr("Tema, colores, efectos y movimiento"), terms: qsTr("oscuro claro sinestesia lava Rorschach animación lite paleta contraste") },
         { hint: qsTr("Origen de la letra, sincronización de voz y modelos"), terms: qsTr("Whisper LRC TTML karaoke transcribir Turbo Studio descarga") },
         { hint: qsTr("Servidor local y emparejamiento con otros dispositivos"), terms: qsTr("Android móvil QR puerto red token dispositivos") },
@@ -51,10 +51,18 @@ Item {
         })).filter(entry => {
             const haystack = searchable([entry.title, entry.group, entry.hint, entry.terms].join(" "));
             return tokens.every(token => haystack.includes(token));
-        });
+        }).sort((left, right) => rankDestination(left, tokens) - rankDestination(right, tokens)
+                               || left.tab - right.tab);
     }
     function searchable(text) {
         return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    }
+    function rankDestination(entry, tokens) {
+        const title = searchable(entry.title);
+        if (title === tokens.join(" ")) return 0;
+        if (tokens.every(token => title.includes(token))) return 1;
+        if (tokens.every(token => searchable(entry.group).includes(token))) return 2;
+        return 3;
     }
     function clearSearch() {
         searchField.clear();
@@ -333,6 +341,14 @@ Item {
         }
     }
 
+    // Qt's software Shape renderer can paint glyph paths outside Flickable's
+    // clip at 100% DPI. Cull the decoration, not the focusable control.
+    function glyphFits(item) {
+        if (!content.visible) return false;
+        const top = item.mapToItem(content, 0, 0).y + (backdropEpoch + item.y) * 0;
+        return top >= 0 && top + item.height <= content.height;
+    }
+
     // React only to keyboard traversal. A pointer may be dragging a
     // half-visible control; never move it between press and release.
     PointHandler { id: pointer }
@@ -358,28 +374,8 @@ Item {
         }
     }
 
-    // Local ambient wash so every card blurs real color instead of flat black.
-    Item {
-        id: settingsBackdrop
-        anchors.fill: parent
-
-        Rectangle {
-            anchors.fill: parent
-            color: Theme.bg
-        }
-        RadialWash {
-            anchors.fill: parent
-            visible: !root.settings.liteMode
-            baseColor: "transparent"
-            tintA: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.dark ? 0.095 : 0.09)
-            tintB: Qt.rgba(Qt.lighter(Theme.accent, 1.45).r, Qt.lighter(Theme.accent, 1.45).g,
-                           Qt.lighter(Theme.accent, 1.45).b, Theme.dark ? 0.052 : 0.035)
-            tintC: Theme.dark ? Qt.rgba(1, 1, 1, 0.045) : Qt.rgba(1, 1, 1, 0.62)
-            spotA: [0.76, 0.16, 0.62, 0.62]
-            spotB: [0.16, 0.86, 0.56, 0.66]
-            spotC: [0.46, 0.48, 0.42, 0.36]
-        }
-    }
+    // Settings use the shared color tokens without a separate shader pass.
+    Rectangle { anchors.fill: parent; color: Theme.bg }
 
     // The four motives stay within reach while a long section scrolls.
     // Smaller windows wrap the labels instead of hiding them behind a menu.
@@ -617,7 +613,7 @@ Item {
     }
 
     // One real renderer for the selected style and all three auditions.
-    // A gesture borrows it for one silent phrase; hover never writes settings.
+    // The still is the idle preview; load the scene only for a requested sample.
     component Lens: Item {
         id: lens
         property var audition: null
@@ -643,14 +639,14 @@ Item {
         Accessible.name: label + ". " + meaning
 
         function rehearse(option) {
+            if (option !== audition) sample.stop();
             audition = option;
-            if (canPlay) sample.restart();
         }
         function release(option) {
             if (option === audition) { sample.stop(); audition = null; }
         }
         onCanPlayChanged: if (!canPlay) sample.stop()
-        onCurrentChanged: if (!audition && canPlay) sample.restart()
+        onCurrentChanged: if (!audition) sample.stop()
         NumberAnimation {
             id: sample
             objectName: "settingsSilentPhrase"
@@ -671,7 +667,7 @@ Item {
         }
         Loader {
             anchors.fill: parent
-            active: lens.inView && !root.strong && root.settings.bloomIntensity !== "off" && !root.settings.liteMode
+            active: lens.canPlay && sample.running
             sourceComponent: SynesthesiaField {
                 objectName: "bloomField-" + lens.style
                 levels: sample.running ? Synesthesia.demoMeters(lens.part) : ({})
@@ -843,7 +839,7 @@ Item {
         activeFocusOnTab: true
         Accessible.role: Accessible.RadioButton
         Accessible.name: label
-        Accessible.description: meaning + (lens.canPlay ? qsTr(". Muestra sin sonido al enfocar.") : "")
+        Accessible.description: meaning + (lens.canPlay ? qsTr(". Hay una muestra sin sonido.") : "")
         Accessible.checkable: true
         Accessible.checked: selected
         Accessible.onPressAction: choose()
@@ -1148,8 +1144,10 @@ Item {
                     font.weight: 550
                 }
                 AppIcon {
+                    id: jumpGlyph
                     anchors.verticalCenter: parent.verticalCenter
                     width: 13; height: 13
+                    visible: root.glyphFits(jumpGlyph)
                     name: "chevron-down"
                     rotation: sectionHeading.jump < sectionHeading.destination ? 180 : 0
                     gesture: jumpButton.gesture
@@ -1372,6 +1370,19 @@ Item {
                     }
                 }
 
+                Preference {
+                    width: parent.width
+                    title: qsTr("Música en línea")
+                    subtitle: qsTr("Explora catálogos aunque tu biblioteca local esté vacía.")
+                    ActionButton {
+                        objectName: "settingsLibraryPlugins"
+                        text: qsTr("Abrir Plugins")
+                        icon: "chevron-right"
+                        small: true
+                        onClicked: root.store.go("sources")
+                    }
+                }
+
                 Card {
                     width: parent.width
                     heading: qsTr("Análisis de audio")
@@ -1482,75 +1493,7 @@ Item {
                 sourceComponent: Section {
                     destination: 1
 
-                    SectionTitle { text: qsTr("Audio y EQ") }
-
-                    Card {
-                        width: parent.width
-                        heading: qsTr("Ecualizador")
-                        detail: qsTr("Diez bandas por dispositivo de salida.")
-
-                        EqPreview {
-                            objectName: "settingsProfilePlot"
-                            width: parent.width
-                            bands: root.eq.bands || []
-                            applied: root.eq.enabled === true
-                            preset: root.eq.preset || qsTr("Flat")
-                            motion: root.motion
-                            playing: root.store.playing
-                            liteMode: root.store.settings?.liteMode === true
-                            meters: root.store.meters
-                        }
-
-                        Preference {
-                            width: parent.width
-                            title: qsTr("Ecualizador maestro")
-                            subtitle: qsTr("Los ajustes por canción tienen prioridad.")
-
-                            ToggleSwitch {
-                                label: qsTr("Ecualizador maestro")
-                                checked: root.eq.enabled === true
-                                onToggled: function (value) { root.saveEq("enabled", value); }
-                            }
-                        }
-
-                        Preference {
-                            width: parent.width
-                            title: qsTr("Loudness ISO 226")
-                            subtitle: qsTr("Compensa la percepción de graves y agudos según el volumen.")
-
-                            ToggleSwitch {
-                                label: qsTr("Loudness ISO 226")
-                                checked: root.eq.loudness !== false
-                                onToggled: function (value) { root.saveEq("loudness", value); }
-                            }
-                        }
-
-                        Flow {
-                            width: parent.width
-                            spacing: 8
-
-                            ActionButton {
-                                text: qsTr("Abrir editor avanzado")
-                                icon: "eq"
-                                primary: true
-                                panelOpen: root.store.eqOpen
-                                onClicked: root.store.eqOpen = true
-                            }
-
-                            Text {
-                                height: 35
-                                verticalAlignment: Text.AlignVCenter
-                                width: Math.min(implicitWidth, parent.width)
-                                elide: Text.ElideRight
-                                text: (root.eq.autoEq && root.eq.autoEq.name)
-                                      ? (qsTr("AutoEQ: ") + root.eq.autoEq.name)
-                                      : qsTr("AutoEQ: sin perfil")
-                                color: Theme.textSecondary
-                                font.family: Theme.font
-                                font.pixelSize: 12
-                            }
-                        }
-                    }
+                    SectionHeader { destination: 1; jump: 2 }
 
                     Card {
                         width: parent.width
@@ -1647,6 +1590,74 @@ Item {
                             }
                         }
                     }
+
+                    Card {
+                        width: parent.width
+                        heading: qsTr("Ecualizador")
+                        detail: qsTr("Diez bandas a mano. Abre el editor para los filtros paramétricos y el compresor.")
+
+                        Preference {
+                            width: parent.width
+                            title: qsTr("Ecualizador maestro")
+                            subtitle: qsTr("Los ajustes por canción tienen prioridad.")
+
+                            ToggleSwitch {
+                                label: qsTr("Ecualizador maestro")
+                                checked: root.eq.enabled === true
+                                onToggled: function (value) { root.saveEq("enabled", value); }
+                            }
+                        }
+
+                        Preference {
+                            width: parent.width
+                            title: qsTr("Loudness ISO 226")
+                            subtitle: qsTr("Compensa la percepción de graves y agudos según el volumen.")
+
+                            ToggleSwitch {
+                                label: qsTr("Loudness ISO 226")
+                                checked: root.eq.loudness !== false
+                                onToggled: function (value) { root.saveEq("loudness", value); }
+                            }
+                        }
+
+                        Flow {
+                            width: parent.width
+                            spacing: 8
+
+                            ActionButton {
+                                text: qsTr("Abrir editor avanzado")
+                                icon: "eq"
+                                primary: true
+                                panelOpen: root.store.eqOpen
+                                onClicked: root.store.eqOpen = true
+                            }
+
+                            Text {
+                                height: 35
+                                verticalAlignment: Text.AlignVCenter
+                                width: Math.min(implicitWidth, parent.width)
+                                elide: Text.ElideRight
+                                text: (root.eq.autoEq && root.eq.autoEq.name)
+                                      ? (qsTr("AutoEQ: ") + root.eq.autoEq.name)
+                                      : qsTr("AutoEQ: sin perfil")
+                                color: Theme.textSecondary
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                            }
+                        }
+
+                        EqPreview {
+                            objectName: "settingsProfilePlot"
+                            width: parent.width
+                            bands: root.eq.bands || []
+                            applied: root.eq.enabled === true
+                            preset: root.eq.preset || qsTr("Flat")
+                            motion: root.motion
+                            playing: root.store.playing
+                            liteMode: root.store.settings?.liteMode === true
+                            meters: root.store.meters
+                        }
+                    }
                 }
             }
 
@@ -1660,27 +1671,15 @@ Item {
 
                 Card {
                     width: parent.width
+                    id: transitions
+                    property bool previewOpen: false
+                    onVisibleChanged: if (!visible) previewOpen = false
                     heading: qsTr("Transiciones")
-                    detail: qsTr("Desliza el fundido para ver cómo se mezclan dos pistas.")
-
-                    Loader {
-                        width: parent.width
-                        height: 236
-                        active: root.activeGroup === 1
-                        sourceComponent: OnboardingScene {
-                            objectName: "settingsConvergence"
-                            chapter: 3
-                            strong: root.strong
-                            tracks: 0; albums: 0; artists: 0
-                            settings: ({ gaplessPlayback: root.settings.gaplessPlayback,
-                                         crossfadeSeconds: Math.round(fade.value),
-                                         reducedMotion: root.settings.reducedMotion, liteMode: root.settings.liteMode })
-                        }
-                    }
+                    detail: qsTr("Elige si las pistas se funden o se encadenan sin pausas.")
 
                     Preference {
                         width: parent.width
-                        title: qsTr("Crossfade")
+                        title: qsTr("Fundido entre pistas")
                         subtitle: fade.valueText
 
                         Item {
@@ -1704,13 +1703,35 @@ Item {
 
                     Preference {
                         width: parent.width
-                        title: qsTr("Gapless")
-                        subtitle: qsTr("Sin pausas en un mismo álbum.")
+                        title: qsTr("Reproducción sin pausas")
+                        subtitle: qsTr("Une las pistas de un mismo álbum.")
 
                         ToggleSwitch {
-                            label: qsTr("Gapless")
+                            label: qsTr("Reproducción sin pausas")
                             checked: root.settings.gaplessPlayback === true
                             onToggled: function (value) { root.save("gaplessPlayback", value); }
+                        }
+                    }
+                    ActionButton {
+                        objectName: "settingsTransitionPreview"
+                        text: transitions.previewOpen ? qsTr("Ocultar muestra") : qsTr("Ver muestra de la transición")
+                        icon: "chevron-down"
+                        small: true
+                        onClicked: transitions.previewOpen = !transitions.previewOpen
+                    }
+                    Loader {
+                        width: parent.width
+                        height: active ? 156 : 0
+                        visible: active
+                        active: transitions.previewOpen && root.visible && root.activeGroup === 1
+                        sourceComponent: OnboardingScene {
+                            objectName: "settingsConvergence"
+                            chapter: 3
+                            strong: root.strong
+                            tracks: 0; albums: 0; artists: 0
+                            settings: ({ gaplessPlayback: root.settings.gaplessPlayback,
+                                         crossfadeSeconds: Math.round(fade.value),
+                                         reducedMotion: root.settings.reducedMotion, liteMode: root.settings.liteMode })
                         }
                     }
                 }
@@ -1803,9 +1824,11 @@ Item {
                                 }
                                 contentItem: Item {
                                     AppIcon {
+                                        id: dockGlyph
                                         x: 6
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: 16; height: 16
+                                        visible: root.glyphFits(dockGlyph)
                                         name: root.controlIcon(controlChoice.modelData.id)
                                         gesture: controlChoice.gesture
                                         color: controlChoice.shown ? root.pigment : Theme.textSecondary
@@ -1821,10 +1844,12 @@ Item {
                                         elide: Text.ElideRight
                                     }
                                     AppIcon {
+                                        id: checkGlyph
                                         anchors.verticalCenter: parent.verticalCenter
                                         anchors.right: parent.right
                                         anchors.rightMargin: 6
                                         width: 14; height: 14
+                                        visible: root.glyphFits(checkGlyph)
                                         name: "check"
                                         color: root.pigment
                                         opacity: controlChoice.shown ? 1 : 0
@@ -1841,7 +1866,6 @@ Item {
                 Card {
                     width: parent.width
                     heading: qsTr("Ventana")
-                    detail: qsTr("El reproductor flotante es una ventana compacta sobre otras aplicaciones.")
 
                     Preference {
                         width: parent.width
@@ -1875,6 +1899,7 @@ Item {
                         SettingsColors {
                             width: root.columnWidth
                             store: root.store
+                            glyphFits: item => root.glyphFits(item)
                             tight: root.paired && root.height < 602
                             stacked: width < 376 && !tight
                         }
@@ -2506,7 +2531,7 @@ Item {
 
                 Card {
                     width: parent.width
-                    heading: qsTr("Fuentes y plugins")
+                    heading: qsTr("Plugins")
                     detail: qsTr("Revisa qué permisos solicita cada plugin antes de instalarlo. Gestiona los repositorios desde Plugins.")
 
                     Readout {
@@ -3017,7 +3042,7 @@ Item {
                             anchors.rightMargin: 8
                             anchors.verticalCenter: parent.verticalCenter
                             width: 15; height: 15
-                            name: "arrow-right"
+                            name: "chevron-right"
                             color: root.pigment
                         }
                     }
@@ -3032,45 +3057,24 @@ Item {
         property string heading: ""
         property string detail: ""
         default property alias content: body.data
-        implicitHeight: cardColumn.implicitHeight + 36
+        implicitHeight: cardColumn.implicitHeight + 26
         height: implicitHeight
 
         Rectangle {
-            id: surface
-            anchors.fill: parent
-            radius: 16
-            color: Theme.glassCard
-            border.width: 1
-            border.color: Theme.glassBorder
-
-            Rectangle {
-                anchors.top: parent.top
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.leftMargin: parent.radius
-                anchors.rightMargin: parent.radius
-                height: 1
-                color: Theme.glassHighlightSoft
-            }
+            width: parent.width
+            height: 1
+            color: Theme.glassBorder
         }
-
-        Rectangle {
-            anchors.fill: parent
-            radius: 16
-            color: cardHover.hovered
-                   ? (Theme.dark ? Qt.rgba(1, 1, 1, 0.035) : Qt.rgba(1, 1, 1, 0.22))
-                   : "transparent"
-            Behavior on color { ColorAnimation { duration: Theme.durFast } }
-        }
-        HoverHandler { id: cardHover }
 
         Column {
             id: cardColumn
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.margins: 17
-            spacing: 10
+            anchors.topMargin: 12
+            anchors.leftMargin: 4
+            anchors.rightMargin: 6
+            spacing: 8
 
             Text {
                 visible: card.heading.length > 0
@@ -3079,8 +3083,8 @@ Item {
                 text: card.heading
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 15
-                font.weight: 600
+                font.pixelSize: 16
+                font.weight: 650
             }
 
             Text {

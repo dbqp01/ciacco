@@ -8,6 +8,7 @@ Column {
     required property var store
     required property bool stacked
     property bool tight: false
+    property var glyphFits: _ => true
     readonly property real posterHeight: tight ? 68 : Window.window && Window.window.height < 690 ? 87 : 149
     readonly property color ink: Theme.accentInk
     readonly property var settings: store.settings || ({})
@@ -172,6 +173,8 @@ Column {
                     color: Theme.text
                 }
                 AppIcon {
+                    id: customGlyph
+                    visible: colors.glyphFits(customGlyph)
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
                     width: 16
@@ -214,6 +217,8 @@ Column {
                     width: 28; height: 24; radius: 4
                     color: contrastExample.cover
                     AppIcon {
+                        id: exampleGlyph
+                        visible: colors.glyphFits(exampleGlyph)
                         anchors.centerIn: parent
                         name: "album"
                         width: 13; height: 13

@@ -158,6 +158,67 @@ FolderCase {
         compare(JSON.stringify(app.settings), settings)
     }
 
+    function test_silent_samples_are_opt_in() {
+        const savedReduced = app.settings.reducedMotion === true
+        const savedLite = app.settings.liteMode === true
+        const savedIntensity = app.settings.bloomIntensity || "intense"
+        verify(app.setSetting("reducedMotion", false))
+        verify(app.setSetting("liteMode", false))
+        verify(app.setSetting("bloomIntensity", "intense"))
+        try {
+            openSettings(3)
+            const play = itemNamed("settingsPlayPreview")
+            const sample = () => visibleItem(x => x.objectName.startsWith("bloomField-"))
+            tryVerify(() => !!play && play.enabled)
+            const lava = itemNamed("bloomStyle-lava")
+            verify(!!lava)
+            lava.forceActiveFocus(Qt.TabFocusReason)
+            verify(!sample(), "A style may show a still on focus without allocating its scene")
+            play.forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+            tryVerify(() => !!sample(), 1800)
+            keyClick(Qt.Key_Return)
+            tryVerify(() => !sample(), 1800)
+            compare(app.playing, false)
+        } finally {
+            verify(app.setSetting("reducedMotion", savedReduced))
+            verify(app.setSetting("liteMode", savedLite))
+            verify(app.setSetting("bloomIntensity", savedIntensity))
+        }
+
+        openSettings(2)
+        verify(!itemNamed("settingsConvergence"))
+        const preview = itemNamed("settingsTransitionPreview")
+        verify(!!preview && preview.enabled)
+        preview.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => !!itemNamed("settingsConvergence"), 1800)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => !itemNamed("settingsConvergence"), 1800)
+        compare(app.playing, false)
+    }
+
+    function test_task_order_and_direct_plugins_link() {
+        win.width = 1400
+        win.height = 900
+        openSettings(1)
+        const output = withText("Salida de audio")
+        const eq = itemNamed("settingsProfilePlot")
+        const doc = itemNamed("settingsContent")
+        verify(!!output && !!eq)
+        verify(output.mapToItem(doc, 0, 0).y < eq.mapToItem(doc, 0, 0).y)
+        capture("settings-audio-task-order")
+        app.openSettings(0)
+        tryVerify(() => !!itemNamed("settingsLibraryPlugins"))
+        const plugins = itemNamed("settingsLibraryPlugins")
+        const wantInternet = app.internetEnabled
+        plugins.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        tryCompare(app, "section", "sources")
+        compare(app.internetEnabled, wantInternet)
+        compare(app.marketplaceLoading, false)
+    }
+
     function test_back_and_general_entry() {
         app.openAlbum("Álbum de prueba")
         openSettings(0)
