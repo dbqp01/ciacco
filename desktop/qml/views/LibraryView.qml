@@ -256,7 +256,7 @@ Item {
                     || (root.songsVisited && !root.latchesOff)
             visible: root.store.libraryTab === "songs"
             enabled: visible
-            sourceComponent: TracksView { store: root.store }
+            sourceComponent: TracksView { store: root.store; topControlInset: root.topControlInset }
         }
 
         // ----- Favorites -----

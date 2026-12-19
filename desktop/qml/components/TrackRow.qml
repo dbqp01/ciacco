@@ -71,7 +71,7 @@ Item {
 
     property bool pointerFocus: false
     readonly property bool showKeyFocus: activeFocus && !pointerFocus
-    height: songList ? 56 : folderDetail ? 46 : artistDetail ? 48 : albumDetail ? (artistLine.length ? 56 : 40) : 60
+    height: songList ? 48 : folderDetail ? 46 : artistDetail ? 48 : albumDetail ? (artistLine.length ? 56 : 40) : 60
     activeFocusOnTab: true
     onActiveFocusChanged: if (!activeFocus) pointerFocus = false
     Accessible.role: Accessible.ListItem
@@ -211,7 +211,7 @@ Item {
         anchors.left: marker.right
         anchors.leftMargin: root.songList || root.folderDetail ? 12 : 8
         anchors.verticalCenter: parent.verticalCenter
-        width: root.songList ? 40 : root.folderDetail ? 32 : 42
+        width: root.songList ? 34 : root.folderDetail ? 32 : 42
         height: width
         radius: root.songList || root.folderDetail ? 5 : 6
         masked: true
@@ -277,7 +277,7 @@ Item {
         anchors.right: albumColumn.visible ? albumColumn.left : controls.left
         anchors.rightMargin: root.albumDetail ? 6 : root.artistDetail || root.songList ? 12 : 16
         anchors.verticalCenter: parent.verticalCenter
-        height: root.albumDetail && !root.artistLine.length ? 22 : 40
+        height: root.songList ? 34 : root.albumDetail && !root.artistLine.length ? 22 : 40
 
         Text {
             id: titleText
@@ -289,12 +289,13 @@ Item {
             textFormat: root.collectionRow ? Text.PlainText : Text.AutoText
             color: root.current ? (root.songList ? root.songColumns.accentInk : Theme.vividAccent(Theme.accent, Theme.dark)) : Theme.text
             font.family: Theme.font
-            font.pixelSize: root.songList ? 15 : 14
+            font.pixelSize: 14
             font.weight: root.artistDetail ? Font.Bold : root.albumDetail || root.songList ? Font.DemiBold : 600
             elide: Text.ElideRight
         }
 
         Text {
+            id: trackCredit
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: titleText.bottom
@@ -303,10 +304,14 @@ Item {
             textFormat: root.collectionRow ? Text.PlainText : Text.AutoText
             color: Theme.textSecondary
             font.family: Theme.font
-            font.pixelSize: root.songList ? 14 : root.detailRow ? 13 : 12
+            font.pixelSize: root.songList ? 12 : root.detailRow ? 13 : 12
             elide: Text.ElideRight
         }
     }
+
+    ToolTip.visible: root.songList && rowPointer.containsMouse && rowPointer.mouseX >= titleColumn.x
+        && rowPointer.mouseX < titleColumn.x + titleColumn.width && (titleText.truncated || trackCredit.truncated)
+    ToolTip.text: Accessible.name
 
     Text {
         objectName: root.songList ? "songYear" : ""

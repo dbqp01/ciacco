@@ -7,6 +7,7 @@ Item {
     id: root
     objectName: "tracksView"
     required property var store
+    property real topControlInset: 0
 
     // The v4 list sorted independently of Home. Apply the same folder,
     // filter and order to the rows, their menus, Play and Shuffle.
@@ -160,6 +161,7 @@ Item {
             ascending: ascending,
             filterOpen: filterOpen,
             filter: filter.text,
+            providerFilter: providerFilter,
             trackId: firstTrack ? firstTrack.id : null,
             trackPath: firstTrack ? firstTrack.path : "",
             relativeY: first ? Math.max(0, list.contentY - first.y) : 0
@@ -171,6 +173,8 @@ Item {
         sortBy = location.sortBy;
         ascending = location.ascending;
         filterOpen = location.filterOpen;
+        const savedProvider = location.providerFilter || "";
+        providerFilter = providerChoices.some(p => p.id === savedProvider) ? savedProvider : "";
         filter.text = location.filter;
         let index = -1;
         if (location.trackPath) index = songs.findIndex(song => song.path === location.trackPath);
@@ -240,20 +244,6 @@ Item {
         verticalAlignment: Text.AlignVCenter
     }
 
-    component Rise: Translate {
-        id: rise
-        required property int delay
-        property real progress: 1
-        readonly property bool enabled: Theme.motion
-        y: 8 * (1 - progress)
-        property SequentialAnimation animation: SequentialAnimation {
-            PauseAnimation { duration: rise.delay }
-            NumberAnimation { target: rise; property: "progress"; to: 1; duration: 420; easing.type: Easing.OutQuart }
-        }
-        Component.onCompleted: if (enabled) { progress = 0; animation.start(); }
-        onEnabledChanged: if (!enabled && animation) { animation.stop(); progress = 1; }
-    }
-
     component TrackButton: GestureButton {
         id: btn
         property bool pointerFocus: false
@@ -321,292 +311,194 @@ Item {
     }
 
     Item {
-        id: hero
-        width: parent.width
-        height: providerBar.visible ? providerBar.y + providerBar.height + 14
-                                    : actions.y + actions.height + 20
-        Rectangle {
-            anchors.fill: parent
-            gradient: Gradient {
-                GradientStop {
-                    position: 0
-                    color: !Theme.hasAmbientColor ? (Theme.light ? Theme.bg : Theme.hero)
-                        : Qt.tint(Theme.bg, Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g,
-                                                   Theme.ambientColor.b, Theme.light ? 0.07 : 0.16))
-                }
-                GradientStop { position: 0.55; color: Qt.rgba(Theme.ambient2Color.r, Theme.ambient2Color.g, Theme.ambient2Color.b, Theme.light ? 0.18 : 0.6) }
-                GradientStop { position: 1; color: "transparent" }
-            }
+        id: header
+        objectName: "songToolbar"
+        x: table.x + 12
+        width: table.width - 24
+        height: root.topControlInset + 82
+
+        LabelText {
+            id: title
+            y: root.topControlInset + 5
+            height: 29
+            text: qsTr("Canciones")
+            font.family: Theme.display
+            font.pixelSize: 24; font.weight: Font.Bold
+        }
+        LabelText {
+            x: title.width + 13
+            y: title.y; height: title.height
+            text: (root.songs.length === 1 ? qsTr("1 canción") : qsTr("%1 canciones").arg(root.songs.length.toLocaleString(Qt.locale(), "f", 0)))
+                  + (root.songs.length ? " · " + root.total : "")
+            color: root.muted; font.pixelSize: 12
         }
         ActionButton {
             objectName: "catalogueFrom-songs"
             visible: (root.store.streamingSources || []).length > 0 && !root.folder
-            text: qsTr("Explorar")
+            text: qsTr("Explorar catálogo")
             Accessible.name: qsTr("Explorar canciones de tus plugins")
-            icon: "search"
             small: true
             anchors.right: parent.right
-            anchors.rightMargin: 26
-            y: 48
+            y: title.y
             onClicked: root.store.browseCatalogue("track")
         }
         Row {
-            id: kicker
-            x: 28; y: 26; spacing: 7
-            transform: Rise { id: kickerRise; delay: 0 }
-            opacity: kickerRise.progress
-            LabelText {
-                text: qsTr("Tu música").toUpperCase(); height: 17
-                color: columns.accentInk
-                font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.DemiBold
-            }
-            LabelText {
-                text: "03"; height: 17
-                color: columns.accentInk
-                font.family: Theme.editorial; font.pixelSize: 12; font.italic: true
-            }
-        }
-
-        LabelText {
-            id: title
-            x: kicker.x - 1; y: kicker.y + kicker.height + 8
-            height: 45
-            text: qsTr("Canciones")
-            font.pixelSize: 44; font.weight: Font.Bold; font.letterSpacing: -1.32
-            transform: Rise { id: titleRise; delay: 40 }
-            opacity: titleRise.progress
-        }
-        Row {
             visible: !!root.folder
-            anchors.right: parent.right; anchors.rightMargin: 28
-            anchors.verticalCenter: title.verticalCenter
+            anchors.right: parent.right
+            y: title.y
             spacing: 8
             LabelText {
                 objectName: "songFolderPath"
-                width: Math.min(implicitWidth, Math.max(0, hero.width - title.width - allFolders.width - 92))
-                height: 30
+                width: Math.min(implicitWidth, Math.max(0, header.width - title.width - allFolders.width - 185))
+                height: 29
                 text: root.folder
-                color: Theme.textSecondary; font.pixelSize: 13
+                color: Theme.textSecondary; font.pixelSize: 12
                 elide: Text.ElideMiddle
+                ToolTip.visible: truncated && pathHover.hovered
+                ToolTip.text: text
+                HoverHandler { id: pathHover }
             }
-            TrackButton {
+            ActionButton {
                 id: allFolders
                 objectName: "songAllFolders"
                 text: qsTr("Ver todas")
-                width: allLabel.implicitWidth + 18; height: 30
-                contentItem: LabelText {
-                    id: allLabel
-                    text: allFolders.text; font.pixelSize: 13; font.weight: Font.DemiBold
-                    horizontalAlignment: Text.AlignHCenter
-                }
+                small: true
                 onClicked: root.clearFolder()
             }
         }
 
-        Item {
-            id: actions
-            x: 28; width: parent.width - x * 2
-            y: title.y + title.height + 24
-            height: root.songs.length || root.filterOpen ? 52 : 25
-            transform: Rise { id: actionRise; delay: 80 }
-            opacity: actionRise.progress
-
-            TrackButton {
+        Row {
+            id: transport
+            y: root.topControlInset + 42
+            spacing: 8
+            ActionButton {
                 id: play
-                textCue: false
                 objectName: "songPlay"
-                visible: root.songs.length > 0
-                text: qsTr("Reproducir todo")
-                width: 52; height: 52
-                contentItem: Item {
-                    AppIcon {
-                        anchors.centerIn: parent; anchors.horizontalCenterOffset: 1
-                        name: "play"; width: 20; height: 20; filled: true
-                        gesture: play.gesture
-                        color: Theme.readableInk(root.accent)
-                    }
-                }
-                background: Rectangle {
-                    radius: width / 2
-                    color: play.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
-                    border.width: play.showKeyFocus ? 2 : 0
-                    border.color: Theme.readableInk(root.accent)
-                    Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                }
+                visible: root.source.length > 0 || root.unified
+                enabled: root.songs.length > 0
+                text: qsTr("Reproducir")
+                Accessible.name: qsTr("Reproducir las canciones que se muestran")
+                icon: "play"; primary: true; height: 32
                 onClicked: root.playAllShown()
             }
-            TrackButton {
-                id: shuffle
-                textCue: false
+            ActionButton {
                 objectName: "songShuffle"
                 visible: play.visible
+                enabled: play.enabled
                 text: qsTr("Aleatorio")
-                x: play.width + 12; y: 6
-                height: 40; width: shuffleText.implicitWidth + 58
-                background: Rectangle {
-                    radius: Theme.radiusSm
-                    color: shuffle.hovered ? Theme.active : Theme.glassCard
-                    border.color: shuffle.showKeyFocus ? Theme.focusRing : shuffle.hovered ? Theme.borderStrong : Theme.border
-                    Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                }
-                contentItem: Item {
-                    Row {
-                        spacing: 8
-                        anchors.centerIn: parent
-                        AppIcon {
-                            anchors.verticalCenter: parent.verticalCenter
-                            name: "shuffle"; width: 16; height: 16; color: Theme.text
-                            gesture: shuffle.gesture
-                        }
-                        LabelText {
-                            id: shuffleText
-                            text: shuffle.text
-                            font.pixelSize: 14; font.weight: Font.DemiBold
-                        }
-                    }
-                }
+                Accessible.name: qsTr("Reproducir en aleatorio las canciones que se muestran")
+                icon: "shuffle"; height: 32
                 onClicked: root.shuffleShown()
-            }
-
-            Row {
-                id: meta
-                objectName: "songSummary"
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 6
-                LabelText {
-                    id: count
-                    text: root.songs.length.toLocaleString(Qt.locale(), "f", 0)
-                    font.family: Theme.editorial; font.italic: true; font.pixelSize: 24
-                    font.features: ({ "tnum": 1 })
-                }
-                LabelText {
-                    anchors.baseline: count.baseline
-                    text: (root.songs.length === 1 ? qsTr("Canción") : qsTr("Canciones")).toUpperCase()
-                    font.pixelSize: 10; font.weight: Font.DemiBold; font.letterSpacing: 0.8
-                    color: root.muted
-                }
-                Item { width: 2; height: 1; visible: play.visible }
-                LabelText {
-                    visible: play.visible
-                    anchors.baseline: count.baseline
-                    text: root.total.toUpperCase()
-                    font.family: Theme.mono; font.features: ({ "tnum": 1 })
-                    font.pixelSize: 10; font.weight: Font.DemiBold; font.letterSpacing: 0.8
-                    color: root.muted
-                }
-            }
-
-            TextField {
-                id: filter
-                objectName: "songFilter"
-                visible: root.filterOpen
-                anchors.verticalCenter: parent.verticalCenter
-                x: shuffle.x + shuffle.width + 16
-                width: Math.max(0, Math.min(256, meta.x - x - 12))
-                height: 34
-                leftPadding: 12; rightPadding: 34
-                placeholderText: qsTr("Filtrar canciones")
-                Accessible.name: placeholderText
-                color: Theme.text; placeholderTextColor: root.muted
-                selectionColor: root.accent; selectedTextColor: Theme.readableInk(root.accent)
-                font.family: Theme.font; font.pixelSize: 13
-                background: Rectangle {
-                    radius: Theme.radiusSm; color: Theme.searchBg
-                    border.color: filter.activeFocus ? Theme.focusRing : Theme.border
-                }
-                Keys.onShortcutOverride: function (event) {
-                    if (event.key === Qt.Key_Escape || event.key === Qt.Key_Space
-                            || (event.modifiers === Qt.ControlModifier
-                                && (event.key === Qt.Key_Left || event.key === Qt.Key_Right)))
-                        event.accepted = true;
-                }
-                Keys.onEscapePressed: root.closeFilter()
-                IconButton {
-                    anchors.right: parent.right; anchors.rightMargin: 3
-                    anchors.verticalCenter: parent.verticalCenter
-                    buttonSize: 28; iconSize: 14; circular: true
-                    icon: "close"; tooltip: qsTr("Quitar filtro")
-                    Keys.onShortcutOverride: function(event) { if (event.key === Qt.Key_Space) event.accepted = true; }
-                    onClicked: root.closeFilter()
-                }
             }
         }
 
-        Flow {
-            id: providerBar
-            objectName: "libraryProviders"
+        TrackButton {
+            id: providerButton
+            objectName: "songSourceMenuButton"
             visible: root.unified && root.providerChoices.length > 1
-            x: actions.x
-            y: actions.y + actions.height + 10
-            width: actions.width
-            spacing: 6
-
-            Repeater {
+            text: qsTr("Origen: %1").arg(root.providerChoices.find(p => p.id === root.providerFilter)?.name || qsTr("Todo"))
+            anchors.right: parent.right
+            y: transport.y; width: 158; height: 32
+            onClicked: providerMenu.popup(providerButton, providerButton.width - providerMenu.width, providerButton.height + 4)
+            contentItem: LabelText {
+                leftPadding: 10; rightPadding: 22
+                text: providerButton.text; font.pixelSize: 12
+            }
+            AppIcon {
+                anchors.right: parent.right; anchors.rightMargin: 9; anchors.verticalCenter: parent.verticalCenter
+                width: 11; height: width; name: "chevron-down"; color: root.muted
+            }
+            ToolTip.visible: hovered
+            ToolTip.text: text
+        }
+        Menu {
+            id: providerMenu
+            objectName: "songSourceMenu"
+            width: 214; padding: 4
+            height: Math.min(310, implicitHeight)
+            background: Rectangle { radius: Theme.radiusSm; color: Theme.elevated; border.color: Theme.borderStrong }
+            Instantiator {
                 model: root.providerChoices
-
-                TrackButton {
-                    id: providerChip
+                onObjectAdded: (index, entry) => providerMenu.insertItem(index, entry)
+                onObjectRemoved: (index, entry) => providerMenu.removeItem(entry)
+                delegate: GestureMenuItem {
+                    id: provider
                     required property var modelData
                     readonly property bool selected: root.providerFilter === modelData.id
                     objectName: "libraryProvider-" + (modelData.id || "all")
-                    text: (modelData.name || qsTr("Plugin"))
-                        + (modelData.lossless ? "  Lossless" : "")
-                    height: 28
-                    horizontalPadding: 12
-                    Accessible.role: Accessible.Button
+                    text: modelData.name + (modelData.lossless ? " · Lossless" : "")
+                    height: 33
                     Accessible.name: text
                     Accessible.selected: selected
-                    onClicked: root.providerFilter = modelData.id
+                    onTriggered: root.providerFilter = modelData.id
                     background: Rectangle {
-                        radius: 14
-                        color: providerChip.selected ? Theme.accentSoft
-                            : providerChip.hovered ? Theme.hover : Theme.glassCard
-                        border.width: 1
-                        border.color: providerChip.showKeyFocus ? Theme.focusRing
-                            : providerChip.selected ? Theme.accentGlow : Theme.glassBorder
+                        radius: 5
+                        color: provider.highlighted ? Theme.hover : provider.selected ? Theme.accentSoft : "transparent"
                     }
-                    contentItem: LabelText {
-                        text: providerChip.text
-                        font.pixelSize: 12
-                        font.weight: providerChip.selected ? Font.DemiBold : Font.Medium
-                        color: providerChip.selected ? Theme.text : Theme.textSecondary
-                        horizontalAlignment: Text.AlignHCenter
-                    }
+                    contentItem: LabelText { text: provider.text; leftPadding: 6; rightPadding: 6; font.pixelSize: 13 }
                 }
             }
+            onClosed: if (providerButton.visible) providerButton.forceActiveFocus(Qt.TabFocusReason)
         }
-    }
 
-    Loader {
-        id: showcase
-        active: root.unified
-        visible: active && item && item.count > 0
-        x: 0
-        y: hero.height
-        width: parent.width
-        height: visible ? item.implicitHeight + 12 : 0
-        sourceComponent: UnifiedLibraryShowcase {
-            store: root.store
-            providerFilter: root.providerFilter
+        TextField {
+            id: filter
+            objectName: "songFilter"
+            y: transport.y
+            x: transport.width + (transport.width > 0 ? 14 : 0)
+            width: Math.min(342, Math.max(0, (providerButton.visible ? providerButton.x - 12 : header.width) - x))
+            height: 32
+            leftPadding: 35; rightPadding: 31
+            placeholderText: qsTr("Buscar en estas canciones")
+            Accessible.name: placeholderText
+            color: Theme.text; placeholderTextColor: root.muted
+            selectionColor: root.accent; selectedTextColor: Theme.readableInk(root.accent)
+            font.family: Theme.font; font.pixelSize: 13
+            onActiveFocusChanged: if (activeFocus) root.filterOpen = true
+            background: Rectangle {
+                radius: Theme.radiusSm; color: Theme.searchBg
+                border.color: filter.activeFocus ? Theme.focusRing : Theme.border
+            }
+            Keys.onShortcutOverride: function (event) {
+                if (event.key === Qt.Key_Escape || event.key === Qt.Key_Space
+                        || (event.modifiers === Qt.ControlModifier
+                            && (event.key === Qt.Key_Left || event.key === Qt.Key_Right)))
+                    event.accepted = true;
+            }
+            Keys.onEscapePressed: root.closeFilter()
+            IconButton {
+                id: filterButton
+                objectName: "songFilterButton"
+                x: 4; anchors.verticalCenter: parent.verticalCenter
+                buttonSize: 26; iconSize: 14; circular: true
+                icon: "search"; tooltip: qsTr("Buscar en estas canciones")
+                onClicked: filter.forceActiveFocus(Qt.TabFocusReason)
+            }
+            IconButton {
+                visible: !!filter.text
+                anchors.right: parent.right; anchors.rightMargin: 3
+                anchors.verticalCenter: parent.verticalCenter
+                buttonSize: 26; iconSize: 14; circular: true
+                icon: "close"; tooltip: qsTr("Borrar filtro")
+                onClicked: { filter.clear(); filter.forceActiveFocus(Qt.TabFocusReason); }
+            }
         }
     }
 
     Item {
         id: table
         objectName: "songHeading"
-        x: 16; y: showcase.visible ? showcase.y + showcase.height : hero.height
+        x: 16; y: header.height
         width: parent.width - 2 * x
-        height: 36
+        height: 30
 
         LabelText {
             x: 12; width: columns.numberWidth; height: parent.height
             text: "#"; color: root.muted
-            font.family: Theme.editorial; font.pixelSize: 14; font.italic: true
+            font.family: Theme.mono; font.pixelSize: 11
             horizontalAlignment: Text.AlignRight
         }
-        SortButton { id: byTitle; x: columns.titleStart; mode: "title"; text: qsTr("Título") }
-        SortButton { x: byTitle.x + byTitle.width + 12; mode: "artist"; text: qsTr("Artista") }
+        SortButton { x: columns.titleStart; mode: "title"; text: qsTr("Título") }
         SortButton {
             visible: root.sortBy === "added" || root.sortBy === "plays"
                      || (!columns.showYear && root.sortBy === "year")
@@ -633,24 +525,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             anchors.right: parent.right; anchors.rightMargin: 12
             spacing: 2
-            visible: root.source.length > 0 || root.filterOpen
-            IconButton {
-                id: filterButton
-                panelOpen: root.filterOpen
-                objectName: "songFilterButton"
-                buttonSize: 30; iconSize: 14; circular: true
-                icon: "search"; baseColor: root.muted
-                active: root.filterOpen
-                tooltip: root.filterOpen ? qsTr("Quitar filtro") : qsTr("Filtrar canciones")
-                Keys.onShortcutOverride: function(event) { if (event.key === Qt.Key_Space) event.accepted = true; }
-                onClicked: {
-                    if (root.filterOpen) root.closeFilter();
-                    else {
-                        root.filterOpen = true;
-                        filter.forceActiveFocus(Qt.TabFocusReason);
-                    }
-                }
-            }
+            visible: root.source.length > 0
             IconButton {
                 id: extra
                 panelOpen: extraOrders.opened
@@ -670,7 +545,7 @@ Item {
             objectName: "songSortMenu"
             width: 196
             padding: 4
-            height: 2 * padding + byDate.height + byPlays.height + byYear.height
+            height: 2 * padding + byDate.height + byPlays.height + byYear.height + byArtist.height
             background: Rectangle { radius: Theme.radiusSm; color: Theme.elevated; border.color: Theme.borderStrong }
             component OrderItem: GestureMenuItem {
                 id: choice
@@ -704,6 +579,7 @@ Item {
                 enabled: !columns.showYear
                 height: columns.showYear ? 0 : 34
             }
+            OrderItem { id: byArtist; text: qsTr("Artista"); mode: "artist" }
             onClosed: extra.forceActiveFocus(Qt.TabFocusReason)
         }
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
@@ -716,7 +592,7 @@ Item {
         anchors.top: table.bottom; anchors.topMargin: 8
         anchors.bottom: parent.bottom
         clip: true
-        cacheBuffer: 6 * 56
+        cacheBuffer: 6 * 48
         // Recycle the row's glyphs, cover surface and handlers rather than
         // rebuilding the whole delegate as it enters the viewport.
         reuseItems: true
@@ -748,7 +624,7 @@ Item {
                 store: root.store
                 index: line.index
                 track: root.songs[line.index] || null
-                metaLabel: root.unified ? (root.songs[line.index]?._metaLabel || "") : ""
+                metaLabel: root.unified && !root.providerFilter && remoteTrack ? (track?._providerLabel || "") : ""
                 currentBackground: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, Theme.light ? 0.09 : 0.11)
                 externalPlayback: true
                 onPlayRequested: root.playFrom(line.index)
@@ -774,6 +650,7 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             font.pixelSize: 16; font.weight: Font.DemiBold
             text: root.query ? qsTr("No se encontraron canciones")
+                : root.providerFilter ? qsTr("No hay canciones de este origen")
                 : root.folder ? qsTr("Esta carpeta no tiene canciones")
                 : root.store.scanning ? qsTr("Buscando música…") : qsTr("No hay canciones en tu biblioteca")
         }
@@ -785,6 +662,7 @@ Item {
             maximumLineCount: 3
             font.pixelSize: 13; color: Theme.textSecondary
             text: root.query ? qsTr("Prueba con otro título, artista, álbum o género.")
+                : root.providerFilter ? qsTr("Prueba con otro origen para ver más canciones.")
                 : root.folder ? "" : root.store.folderFeedback
                   || (discovery.visible ? qsTr("Busca una canción en tus fuentes o añade música de tu equipo.")
                       : qsTr("Añade una carpeta con canciones de tu equipo."))
@@ -795,18 +673,19 @@ Item {
         CollectionDiscoveryButton {
             id: discovery
             store: root.store
-            allowed: !root.query && !root.folder
+            allowed: !root.query && !root.folder && !root.providerFilter
             anchors.horizontalCenter: parent.horizontalCenter
         }
 
         TrackButton {
             id: addFolder
             textCue: false
-            objectName: !root.query && !root.folder ? "songAddFolder" : "songClearFilter"
-            visible: !!root.query || !!root.folder || !root.store.scanning
+            objectName: !root.query && !root.folder && !root.providerFilter ? "songAddFolder" : "songClearFilter"
+            visible: !!root.query || !!root.folder || !!root.providerFilter || !root.store.scanning
             anchors.horizontalCenter: parent.horizontalCenter
             width: addLabel.implicitWidth + 50; height: 32
             text: root.query ? qsTr("Quitar filtro")
+                : root.providerFilter ? qsTr("Ver todos los orígenes")
                 : root.folder ? qsTr("Ver canciones") : qsTr("Agregar carpeta de música")
             contentItem: Item {
                 Row {
@@ -814,7 +693,7 @@ Item {
                     AppIcon {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 14; height: 14
-                        name: root.query || root.folder ? "close" : "folder"
+                        name: root.query || root.folder || root.providerFilter ? "close" : "folder"
                         gesture: addFolder.gesture
                         color: addLabel.color
                     }
@@ -832,6 +711,7 @@ Item {
             }
             onClicked: {
                 if (root.query) root.closeFilter();
+                else if (root.providerFilter) { root.providerFilter = ""; providerButton.forceActiveFocus(Qt.TabFocusReason); }
                 else if (root.folder) root.clearFolder();
                 else root.store.requestMusicFolder();
             }

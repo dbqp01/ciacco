@@ -36,6 +36,11 @@ FolderCase {
                 property string folderFeedback: ""
                 property var customPlaylists: []
                 property var tracks: []
+                property var streamingSources: []
+                function unifiedLibraryProviders() { return streamingSources.length ? [{id:"local", name:"Local"}].concat(streamingSources) : [] }
+                function unifiedLibraryTracks(provider) {
+                    return provider ? tracks.filter(t => (t._providerId || "local") === provider) : tracks
+                }
                 property var played: []
                 property int start: -1
                 function formatTime(ms) { return String(ms) }
@@ -90,7 +95,12 @@ FolderCase {
         title.forceActiveFocus(Qt.TabFocusReason)
         keyClick(Qt.Key_Space)
         compare(ids(), "7,8,5,2") // Stable numeric ties in both directions.
-        mouseClick(part(page, "songOrder-artist"))
+        const orders = part(page, "songSortExtra")
+        const menu = findChild(page, "songSortMenu")
+        mouseClick(orders)
+        verifyInitialTargets(menu, 2)
+        mouseClick(menu.itemAt(3))
+        tryCompare(menu, "visible", false)
         compare(ids(), "5,2,7,8")
         mouseClick(part(page, "songOrder-album"))
         compare(ids(), "7,8,2,5")
@@ -100,8 +110,6 @@ FolderCase {
         compare(ids(), "7,2,5,8")
         keyClick(Qt.Key_Return)
         compare(ids(), "8,5,2,7")
-        const orders = part(page, "songSortExtra")
-        const menu = findChild(page, "songSortMenu")
         mouseClick(orders)
         verifyInitialTargets(menu, 2)
         mouseClick(menu.itemAt(1))
@@ -130,8 +138,8 @@ FolderCase {
         compare(ids(), "5,2")
         filter.text = "nada"
         compare(ids(), "")
-        verify(!findChild(page, "songPlay").visible)
-        verify(!findChild(page, "songShuffle").visible)
+        verify(!findChild(page, "songPlay").enabled)
+        verify(!findChild(page, "songShuffle").enabled)
         keyClick(Qt.Key_Escape)
         compare(ids(), "5,7,8,2")
         tryCompare(button, "activeFocus", true)
@@ -162,17 +170,17 @@ FolderCase {
         const at = item => item.mapToItem(win.contentItem, 0, 0)
         const year = findChild(row, "songYear")
         const firstX = data.width <= 1000 ? 80 : 232
-        compare(row.height, 56)
+        compare(row.height, 48)
         compare(row.number, 1)
         compare(row.width, data.width - firstX - 16)
         compare(at(row).x, firstX)
-        compare(at(row).y, 270)
-        compare(at(second).y - at(row).y, 56)
+        verify(at(row).y < 170, "The first song must be visible just below the compact toolbar.")
+        compare(at(second).y - at(row).y, 48)
         compare(year.visible, data.width > 1000)
-        compare(at(part(page, "songHeading")).y, 226)
+        verify(at(part(page, "songHeading")).y < 130)
         compare(at(part(page, "songPlay")).x, firstX + 12)
         // Neither the old 54 px spacer nor a 60 px overhanging click target.
-        mouseClick(row, 120, 54)
+        mouseClick(row, 120, row.height - 2)
         compare(page.store.start, 0)
         mouseClick(second, 120, 1)
         compare(page.store.start, 1)
@@ -186,6 +194,37 @@ FolderCase {
             compare(page.sortBy, "year")
             compare(page.songs.map(t => t.id).join(","), "7,5,8,2")
         }
+    }
+
+    function test_provider_scope_is_visible_and_restored_without_a_carousel() {
+        const rows = sample().concat([{id:0, title:"Costa", artists:["Río"], path:"plugin://fixture/1",
+                                       _providerId:"fixture", _providerLabel:"Fuente de prueba"}])
+        const page = pageWith(rows, 960)
+        page.store.streamingSources = [{id:"fixture", name:"Fuente de prueba"}]
+        const source = part(page, "songSourceMenuButton")
+        const list = part(page, "songList")
+        compare(list.count, 5)
+        compare(findChild(page, "unifiedCollections"), null)
+        verify(part(page, "songFilter").visible)
+        compare(source.text, "Origen: Todo")
+        source.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        const menu = findChild(page, "songSourceMenu")
+        tryCompare(menu, "opened", true)
+        verify(waitForRendering(menu.contentItem))
+        mouseClick(menu.itemAt(2))
+        tryCompare(menu, "opened", false)
+        compare(page.providerFilter, "fixture")
+        compare(list.count, 1)
+        compare(part(page, "libraryTrack-0").artistLine, "Río")
+        tryCompare(source, "activeFocus", true)
+        const place = page.rememberBrowsing()
+        page.providerFilter = ""
+        page.resumeBrowsing(place)
+        compare(page.providerFilter, "fixture")
+        compare(page.songs[0].path, "plugin://fixture/1")
+        page.store.streamingSources = []
+        compare(page.providerFilter, "")
     }
 
     function test_virtual_rows() {
