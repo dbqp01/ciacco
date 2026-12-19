@@ -63,7 +63,7 @@ Window {
     readonly property bool searchAvailable: !app.onboardingOpen && !app.studioOpen
                                             && !app.eqOpen && !app.queueOpen && !app.similarOpen
 
-    function focusSearch(pluginId) {
+    function focusSearch() {
         if (!searchAvailable) return;
         if (!app.searchOpen) {
             focusBeforeSearch = app.nowPlayingOpen || sidebar.searchFocused ? null : activeFocusItem;
@@ -72,10 +72,8 @@ Window {
         }
         // Search lives in the collection; never give focus to a field under the player.
         if (app.nowPlayingOpen) app.nowPlayingOpen = false;
-        if (pluginId) {
-            if (!app.openPluginSource(pluginId, true)) return;
-        } else if (!app.searchOpen) app.openSearch();
-        sidebar.focusSearch(!pluginId);
+        if (!app.searchOpen) app.openSearch();
+        sidebar.focusSearch(true);
     }
 
     function browseSourceCatalogue(pluginId, browse, keyboard) {
@@ -868,7 +866,14 @@ Window {
     // ----- Main views -----
     // Inline components pass the required `store` before instantiation;
     // Loader.onLoaded would assign it too late for required properties.
-    Component { id: homeViewComponent; HomeView { store: app; windowWidth: win.width } }
+    Component {
+        id: homeViewComponent
+        HomeView {
+            store: app
+            windowWidth: win.width
+            chromeClearance: Math.max(0, titleBar.height - viewLoader.y)
+        }
+    }
     Component {
         id: highlightsViewComponent
         HighlightsView { store: app; windowWidth: win.width; windowHeight: win.height }

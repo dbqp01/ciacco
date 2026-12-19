@@ -188,7 +188,7 @@ Item {
             view.width = 740;
             view.height = 498;
             wait(40);
-            expect("Search", "search");
+            compare(findChild(view, "homeSearch"), null);
             expect("Settings", "settings");
             expect("Play", "toggle", Qt.Key_Return);
             fixture.currentTrack = Object.assign({}, fixture.first, { title: "Una historia sin final ".repeat(16) });
@@ -224,13 +224,14 @@ Item {
             expect("DiscoverMusic", "sources");
 
             fixture.canFindStreamableMusic = true;
-            compare(target("DiscoverMusic").text, "Buscar música");
-            verify(target("DiscoverMusic").primary && !target("AddFolder").primary);
-            expect("DiscoverMusic", "search", Qt.Key_Return);
+            verify(!findChild(view, "homeDiscoverMusic").visible);
+            verify(!findChild(view, "homeSearch"));
+            verify(findChild(view, "homeEmptyHint").text.includes("Usa Buscar"));
+            verify(!target("AddFolder").primary);
 
             fixture.internetEnabled = false;
             verify(!findChild(view, "homeDiscoverMusic").visible);
-            verify(!findChild(view, "homeEmptyPlugins").visible);
+            verify(!findChild(view, "homeEmptyPlugins"));
             verify(target("AddFolder").primary);
             waitForRendering(view, 500);
             expect("AddFolder", "folders");
@@ -256,7 +257,8 @@ Item {
             const add = target("AddFolder");
             verify(target("Masthead").visible && !findChild(view, "homeSongs").visible);
             verify(!findChild(view, "homeAlbums").visible && !findChild(view, "homeArtists").visible);
-            compare(findChild(view, "homeSearch").visible, data.window <= 1000);
+            verify(!findChild(view, "homeSearch"));
+            compare(findChild(view, "homeSettings").visible, data.window <= 1000);
             compare(add.text, "Agregar carpeta de música");
             verify(discover.primary && !add.primary);
             verify(discover.height > add.height);

@@ -44,7 +44,7 @@ Item {
             compare(items[3].title, "Fixture Track");
             tryVerify(() => !!findChild(home, "pluginHomeItem0-0"));
             verify(!findChild(home, "pluginHomeItem0-3").enabled);
-            verify(!findChild(home, "homeSearchSources").visible);
+            compare(findChild(home, "homeSearchSources"), null);
             capture("home-native-shelves");
             mouseClick(findChild(home, "pluginHomeItem0-0"));
             tryCompare(app, "searchOpen", true);
@@ -75,29 +75,24 @@ Item {
             root.width = 960;
             root.height = 620;
             home.windowWidth = 960;
-            tryVerify(() => findChild(home, "homeSearchSources")?.visible === true);
-            const lookup = findChild(home, "homeSearchSources");
-            compare(lookup.text, "Buscar en Fixture Home");
+            compare(findChild(home, "homeSearchSources"), null);
             const local = findChild(home, "homeAddLocalFolder");
-            verify(lookup.primary && !local.primary && local.visible);
-            waitForPolish(home);
-            verify(lookup.x + lookup.width <= local.x);
-            mouseClick(lookup);
-            tryCompare(app, "searchOpen", true);
-            tryCompare(app, "pluginSearchPluginId", "fixture-home");
-            tryCompare(app, "searchExplicitSource", true);
+            verify(!local.primary && local.visible);
+            const settings = findChild(home, "homeSettings");
+            verify(settings.visible && settings.enabled);
+            tryVerify(() => local.mapToItem(home, local.width, 0).x <= settings.mapToItem(home, 0, 0).x,
+                      1500, "The local library and settings controls must not overlap");
             verify(app.searchSources.some(source => source.id === "fixture-home"));
-            app.closeSearch();
-            tryCompare(app, "searchOpen", false);
             capture("home-native-expanded");
             verify(app.addFolder(musicFolder));
             tryCompare(app, "trackCount", 1, 10000);
-            verify(findChild(home, "homeSearchSources").visible,
-                   "Adding local music must not hide the online entry point");
+            verify(findChild(home, "homePluginFeed").visible,
+                   "Adding local music must not hide the plugin catalogue");
+            compare(findChild(home, "homeSearchSources"), null);
             verify(!findChild(home, "homeAddLocalFolder").visible);
             verify(app.setPluginEnabled("fixture-home", false));
             tryVerify(() => app.pluginHomeFeed.shelves.length === 0);
-            verify(!findChild(home, "homeSearchSources").visible);
+            compare(findChild(home, "homeSearchSources"), null);
         }
     }
 }

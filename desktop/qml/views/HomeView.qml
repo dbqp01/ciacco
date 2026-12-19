@@ -9,6 +9,7 @@ Item {
     required property var store
 
     property real windowWidth: width + Theme.sidebarWidth
+    property real chromeClearance: 0
     readonly property color hairline: Theme.dark ? Qt.rgba(1, 1, 1, 0.065) : Qt.rgba(0, 0, 0, 0.08)
     readonly property color heroAccent: Theme.vividAccent(Theme.accent, Theme.dark)
     readonly property bool audioLive: !!store.currentTrack && store.playing && visible && Theme.motion && !(store.settings?.liteMode ?? false)
@@ -39,34 +40,6 @@ Item {
         if (names.length <= 1) return names[0] || qsTr("Artista desconocido");
         if (names.length === 2 && names[0].length + names[1].length <= 28) return names.join(", ");
         return names[0] + qsTr(" · +%1 más").arg(names.length - 1);
-    }
-
-    function openSearch(host) {
-        // Main restores keyboard focus on Escape; embedded views may not own a sidebar.
-        if (host && typeof host.focusSearch === "function") host.focusSearch();
-        else store.openSearch();
-    }
-
-    function openMusicSearch() {
-        const host = root.Window.window;
-        const sourceId = soleSearchSource?.id || "";
-        if (sourceId && typeof store.openPluginSource === "function") {
-            if (typeof host?.focusSearch === "function") host.focusSearch(sourceId);
-            else store.openPluginSource(sourceId, true);
-        } else {
-            openSearch(host);
-        }
-    }
-
-    function showSourceFeed() {
-        libraryFilter = "";
-        Qt.callLater(() => {
-            if (!unifiedHomeFeed.visible) return;
-            const y = unifiedHomeFeed.mapToItem(scroller.contentItem, 0, 0).y;
-            scroller.cancelFlick();
-            scroller.contentY = Math.max(0, Math.min(y - 12, scroller.contentHeight - scroller.height));
-            unifiedHomeFeed.forceActiveFocus(Qt.TabFocusReason);
-        });
     }
 
     function playLead() {
@@ -344,11 +317,6 @@ Item {
     readonly property bool empty: store.trackCount === 0
     readonly property bool canSearchMusic: store.internetEnabled !== false && store.canFindStreamableMusic === true
     readonly property bool canBrowseMusic: store.internetEnabled !== false && store.canBrowseStreamableMusic === true
-    readonly property var streamSearchSources: canSearchMusic
-        ? (store.searchSources || []).filter(source => (source.capabilities || []).includes("stream")) : []
-    readonly property var soleSearchSource: streamSearchSources.length === 1 ? streamSearchSources[0] : null
-    readonly property string searchMusicLabel: soleSearchSource?.name && soleSearchSource.name.length <= 38
-        ? qsTr("Buscar en %1").arg(soleSearchSource.name) : qsTr("Buscar música")
     readonly property var libraryProviders: typeof store.unifiedLibraryProviders === "function"
         ? store.unifiedLibraryProviders() : []
     readonly property bool unifiedLibrary: (store.streamingSources || []).length > 0
@@ -370,7 +338,7 @@ Item {
 
     function refreshPluginNudge() {
         if (!pluginNudgeSupported || hasActivePlugin || root.store.onboardingOpen === true
-                || (root.empty && !root.showPluginHome)) {
+                || root.empty || root.store.internetEnabled === false) {
             pluginNudgeVisible = false;
             return;
         }
@@ -466,30 +434,32 @@ Item {
         Column {
             id: pageColumn
             x: (parent.width - width) / 2
-            y: 12
+            y: Math.max(22, root.chromeClearance + (root.windowWidth <= 1000 ? 6 : 10))
             width: Math.max(0, Math.min(1360, parent.width - 64))
             spacing: 24
 
-            // Home owns the 4.6.2 masthead below the native draggable strip.
+            // Keep the greeting and collection counts below the window chrome.
+            // Search belongs to the sidebar and keeps its Todo scope.
             Item {
                 id: masthead
                 objectName: "homeMasthead"
                 width: parent.width
-                readonly property int utilityWidth: compactActions.visible ? compactActions.width + 16 : 0
+                readonly property int utilityWidth: utilities.visible ? utilities.width + 22 : 0
                 height: Math.max(heading.height, metrics.visible ? metrics.height : 0,
-                                 compactActions.visible ? compactActions.height : 0) + 19
+                                 utilities.visible ? utilities.height : 0) + 16
                 Column {
                     id: heading
                     width: Math.max(0, parent.width - masthead.utilityWidth
                                     - (metrics.visible ? metrics.width + 32 : 0))
-                    spacing: 6
+                    spacing: 8
                     Text {
-                        text: qsTr("Ciacco · Inicio").toUpperCase()
+                        objectName: "homeSectionLabel"
+                        text: qsTr("Inicio").toUpperCase()
                         font.family: Theme.font
                         font.pixelSize: 11
                         font.weight: 600
                         font.letterSpacing: 1.6
-                        color: Theme.text
+                        color: Theme.muted
                         height: 15
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -523,49 +493,39 @@ Item {
                     }
                 }
 
-                Item {
-                    id: compactActions
-                    visible: root.windowWidth <= 1000
-                    readonly property bool hasSearch: !root.canSearchMusic
-                    width: hasSearch ? 94 : 44
+                Row {
+                    id: utilities
+                    visible: root.windowWidth <= 1000 || (root.empty && root.showPluginHome)
                     anchors.right: parent.right
-                    anchors.bottom: parent.bottom
-                    anchors.bottomMargin: 19
-                    height: 44
-                    Row {
-                        spacing: 6
-                        Repeater {
-                            model: compactActions.hasSearch ? 2 : 1
-                            Rectangle {
-                                width: 44
-                                height: 44
-                                radius: 22
-                                color: Theme.glassCard
-                                border.color: Theme.glassBorder
-                            }
-                        }
+                    anchors.verticalCenter: heading.verticalCenter
+                    spacing: 8
+
+                    ActionButton {
+                        objectName: "homeSetupPlugins"
+                        visible: root.empty && root.showPluginHome && !root.canSearchMusic && !root.canBrowseMusic
+                        text: qsTr("Ver plugins")
+                        icon: "radio"
+                        small: true
+                        onClicked: root.openPlugins()
                     }
-                    Row {
-                        spacing: 6
-                        IconButton {
-                            objectName: "homeSearch"
-                            visible: compactActions.hasSearch
-                            circular: true
-                            buttonSize: 44
-                            iconSize: 20
-                            icon: "search"
-                            tooltip: qsTr("Buscar")
-                            onClicked: root.openSearch(root.Window.window)
-                        }
-                        IconButton {
-                            objectName: "homeSettings"
-                            circular: true
-                            buttonSize: 44
-                            iconSize: 20
-                            icon: "settings"
-                            tooltip: qsTr("Ajustes")
-                            onClicked: root.store.openSettings(0)
-                        }
+                    ActionButton {
+                        objectName: "homeAddLocalFolder"
+                        visible: root.empty && root.showPluginHome
+                        text: root.store.scanning ? qsTr("Escaneando…") : qsTr("Añadir carpeta")
+                        icon: "folder"
+                        small: true
+                        enabled: !root.store.scanning
+                        onClicked: root.store.requestMusicFolder()
+                    }
+                    IconButton {
+                        objectName: "homeSettings"
+                        visible: root.windowWidth <= 1000
+                        circular: true
+                        buttonSize: 40
+                        iconSize: 19
+                        icon: "settings"
+                        tooltip: qsTr("Ajustes")
+                        onClicked: root.store.openSettings(0)
                     }
                 }
                 Row {
@@ -575,8 +535,7 @@ Item {
                     visible: !root.empty && width + masthead.utilityWidth + 190 <= masthead.width
                     anchors.right: parent.right
                     anchors.rightMargin: masthead.utilityWidth
-                    anchors.bottom: parent.bottom
-                    anchors.bottomMargin: 19
+                    anchors.verticalCenter: heading.verticalCenter
                     spacing: 0
                     MetricBlock {
                         visible: !root.empty
@@ -615,40 +574,6 @@ Item {
                 }
             }
 
-            // Keep the listening entry above the library, even once local files
-            // are present. It describes the destination, not account status.
-            Flow {
-                width: parent.width
-                spacing: 9
-                visible: (!root.empty || root.showPluginHome)
-                    && (root.canSearchMusic || root.canBrowseMusic || root.empty)
-
-                ActionButton {
-                    objectName: "homeSearchSources"
-                    visible: root.canSearchMusic
-                    text: root.searchMusicLabel
-                    icon: "search"
-                    primary: true
-                    onClicked: root.openMusicSearch()
-                }
-                ActionButton {
-                    objectName: "homeBrowseSources"
-                    visible: !root.canSearchMusic && root.canBrowseMusic
-                    text: qsTr("Explorar catálogo")
-                    icon: "radio"
-                    primary: true
-                    onClicked: root.showSourceFeed()
-                }
-                ActionButton {
-                    objectName: "homeAddLocalFolder"
-                    visible: root.empty
-                    text: root.store.scanning ? qsTr("Escaneando…") : qsTr("Añadir carpeta")
-                    icon: "folder"
-                    enabled: !root.store.scanning
-                    onClicked: root.store.requestMusicFolder()
-                }
-            }
-
             // With no catalog shelves yet, discovery comes before local imports.
             Loader {
                 active: root.empty && !root.showPluginHome
@@ -680,7 +605,8 @@ Item {
 
                         Text {
                             width: parent.width
-                            text: root.canSearchMusic ? qsTr("Busca música en línea sin importar archivos.")
+                            objectName: "homeEmptyHint"
+                            text: root.canSearchMusic ? qsTr("Usa Buscar para escuchar desde tus plugins sin importar archivos.")
                                 : emptyHome.online ? qsTr("Elige un plugin para escuchar en línea.")
                                 : qsTr("Internet está desactivado. Puedes añadir música de tu equipo.")
                             color: Theme.textSecondary
@@ -689,29 +615,14 @@ Item {
                             wrapMode: Text.WordWrap
                         }
 
-                        Flow {
-                            width: parent.width
-                            spacing: 10
-                            visible: emptyHome.online
-                            ActionButton {
-                                objectName: "homeDiscoverMusic"
-                                primary: true
-                                height: 44
-                                icon: root.canSearchMusic ? "search" : "radio"
-                                text: root.canSearchMusic ? root.searchMusicLabel : qsTr("Ver plugins")
-                                onClicked: {
-                                    if (root.canSearchMusic) root.openMusicSearch();
-                                    else root.openPlugins();
-                                }
-                            }
-                            ActionButton {
-                                objectName: "homeEmptyPlugins"
-                                visible: root.canSearchMusic
-                                text: qsTr("Ver plugins")
-                                icon: "sparkle"
-                                height: 44
-                                onClicked: root.openPlugins()
-                            }
+                        ActionButton {
+                            objectName: "homeDiscoverMusic"
+                            visible: emptyHome.online && !root.canSearchMusic
+                            primary: true
+                            height: 44
+                            icon: "radio"
+                            text: qsTr("Ver plugins")
+                            onClicked: root.openPlugins()
                         }
                     }
 
@@ -1404,7 +1315,7 @@ Item {
                         combinedSourceFilter: root.libraryFilter === "local" ? "__local__" : root.libraryFilter
                         onSourceFilterRequested: sourceId => { root.libraryFilter = sourceId }
                         compactLoading: true
-                        showExplore: true
+                        showExplore: false
                         onShelvesChanged: Qt.callLater(root.resumeSource)
                         onLeaving: location => {
                             if (root.store.pluginHomeBookmark !== undefined)

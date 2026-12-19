@@ -199,20 +199,14 @@ Item {
             compare(findChild(view, "homeEmpty"), null);
         }
 
-        function test_home_only_provider_offers_browsing_not_search() {
+        function test_home_only_provider_keeps_catalogue_without_extra_search() {
             fixture.capabilities = ["home", "stream"];
             fixture.empty = false;
             fixture.currentTrack = fixture.first;
-            const browse = findChild(view, "homeBrowseSources");
-            const scroller = findChild(view, "homeScroll");
             const feed = findChild(view, "homePluginFeed");
-            tryCompare(browse, "visible", true);
-            verify(!findChild(view, "homeSearchSources").visible);
-            browse.forceActiveFocus(Qt.TabFocusReason);
-            keyClick(Qt.Key_Return);
-            tryVerify(() => scroller.contentY > 0);
-            tryCompare(feed, "activeFocus", true);
-            compare(fixture.action, "");
+            tryCompare(feed, "visible", true);
+            compare(findChild(view, "homeSearchSources"), null);
+            compare(findChild(view, "homeBrowseSources"), null);
             verify(findChild(view, "pluginHomeItem0-0").enabled);
         }
 
