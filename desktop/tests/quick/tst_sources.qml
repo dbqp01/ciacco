@@ -52,6 +52,9 @@ FolderCase {
         // Opening Plugins defaults to installed plugins, independent of discovery.
         verify(itemNamed("sourcesDiscoverTab").enabled)
         verify(itemNamed("sourcesDiscoverPane") === null)
+        compare(itemNamed("sourcesInstalledTab").text, "Servicios")
+        verify(itemNamed("sourcesIntroduction").text.includes("incluidos"))
+        compare(itemNamed("sourceStatus-internet-radio").text, "No instalado")
         compare(app.marketplacePlugins.length, 0)
         compare(app.marketplaceLoading, false)
         verify(itemNamed("sourcesEmptyInstalled"))

@@ -1583,7 +1583,9 @@ Item {
             width: parent.width
             text: {
                 if (root.pane !== "installed" || root.detailEntry || root.activeSources.length === 0)
-                    return qsTr("Gestiona tus fuentes de música.");
+                    return root.pane === "installed" && !root.detailEntry
+                        ? qsTr("Plugins instalados e incluidos con Ciacco.")
+                        : qsTr("Gestiona tus fuentes de música.");
                 if (root.activeSources.length > 1)
                     return qsTr("%1 fuentes activas").arg(root.activeSources.length);
                 const manifest = root.activeSources[0].manifest;
@@ -1608,7 +1610,7 @@ Item {
             QuietButton {
                 id: installedTab
                 objectName: "sourcesInstalledTab"
-                text: qsTr("Tus plugins")
+                text: qsTr("Servicios")
                 selected: root.pane === "installed"
                 Accessible.role: Accessible.PageTab
                 Accessible.selected: selected
