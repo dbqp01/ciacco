@@ -16,6 +16,7 @@ Item {
     required property int number
     property bool current: false
     property bool albumTrack: false
+    property bool replaceQueueOnPlay: false
     property string providerLabel: ""
     property string sourceId: ""
     readonly property string downloadState: track && sourceId && typeof store.pluginTrackDownloadState === "function"
@@ -229,7 +230,10 @@ Item {
         iconSize: entry.track ? 15 : 14
         baseColor: !entry.numbered && entry.track ? Qt.rgba(1, 1, 1, 1) : Theme.text
         opacity: !enabled ? 0 : entry.highlighted ? 1 : entry.track ? 0 : 0.44
-        tooltip: entry.track ? qsTr("Reproducir %1").arg(entry.title) : qsTr("Abrir %1").arg(entry.title)
+        tooltip: !entry.track ? qsTr("Abrir %1").arg(entry.title)
+            : entry.replaceQueueOnPlay && (entry.store.queue?.length || 0) > 0
+                ? qsTr("Reproducir y reemplazar cola: %1").arg(entry.title)
+                : qsTr("Reproducir ahora: %1").arg(entry.title)
         onShowGlyphKeyFocusChanged: if (showGlyphKeyFocus) entry.receivedFocus()
         onClicked: entry.activated(entry.media, entry.kind, primary)
         Behavior on opacity { NumberAnimation { duration: Theme.durFast } }

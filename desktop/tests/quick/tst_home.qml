@@ -378,6 +378,8 @@ Item {
             compare(ratings.count, 6);
             const add = findChild(menu, "homeEnqueue");
             verify(!!add);
+            compare(menu.itemAt(0).text, "Reproducir y reemplazar cola");
+            compare(add.text, "Añadir al final");
             mouseClick(add);
             tryCompare(menu, "opened", false);
             compare(fixture.action, "enqueue:1");

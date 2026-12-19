@@ -543,11 +543,13 @@ Item {
             width: 226
 
             GestureMenuItem {
-                text: qsTr("Reproducir")
+                text: (root.store?.queue?.length || 0) > 0
+                    ? qsTr("Reproducir y reemplazar cola") : qsTr("Reproducir ahora")
                 onTriggered: root.play()
             }
             GestureMenuItem {
-                text: qsTr("Añadir a la cola")
+                text: (root.store?.queue?.length || 0) > 0
+                    ? qsTr("Añadir al final") : qsTr("Reproducir solo esta pista")
                 enabled: !!root.store && typeof root.store.enqueueTrack === "function"
                 onTriggered: if (root.store && root.track) {
                     root.store.enqueueTrack(root.track);

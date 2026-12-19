@@ -509,6 +509,7 @@ ListView {
                     kind: line.modelData.kind || media.kind || "track"
                     tile: line.modelData.tiles
                     albumTrack: numbered && browser.album
+                    replaceQueueOnPlay: line.modelData.numbered && browser.canPlay
                     capabilities: browser.capabilities
                     busy: browser.busy
                     number: line.modelData.numbered ? line.modelData.start + index + 1 : 0

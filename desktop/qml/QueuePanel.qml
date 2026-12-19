@@ -313,7 +313,7 @@ FocusScope {
             height: 48; radius: 4
             activeFocusOnTab: true
             Accessible.role: Accessible.Button
-            Accessible.name: qsTr("Reproducir %1").arg(song)
+            Accessible.name: qsTr("Reproducir ahora: %1").arg(song)
             Accessible.description: root.showsOrigins ? metadata : modelData.artist || ""
             Accessible.onPressAction: root.store.playQueueIndex(index)
             Keys.onPressed: function (event) {

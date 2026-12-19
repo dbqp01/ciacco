@@ -148,12 +148,14 @@ Column {
             if (actions && !actions.visible) { actions.list = []; actions.owner = null; }
         })
         GestureMenuItem {
-            text: qsTr("Reproducir ahora")
+            text: (root.store.queue?.length || 0) > 0
+                ? qsTr("Reproducir y reemplazar cola") : qsTr("Reproducir ahora")
             onTriggered: if (actions.track) root.store.playTracksList(actions.list, actions.at)
         }
         GestureMenuItem {
             objectName: "homeEnqueue"
-            text: qsTr("Agregar a la cola")
+            text: (root.store.queue?.length || 0) > 0
+                ? qsTr("Añadir al final") : qsTr("Reproducir solo esta pista")
             onTriggered: root.store.enqueueTrack(actions.track)
         }
         GestureMenuItem {
