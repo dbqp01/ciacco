@@ -71,6 +71,15 @@ fn playback_normalization_gain(loudness_db: Option<f32>) -> f32 {
     }
 }
 
+// Start recommendations early only during a continuous session in one source.
+// A local track or another provider still queued ahead of us is a deliberate
+// transition, not an empty remote queue to refill.
+fn remaining_queue_is_from_source(remaining: &[QueueItem], plugin_id: &str) -> bool {
+    remaining
+        .iter()
+        .all(|item| parse_plugin_uri(&item.path).is_some_and(|(id, _)| id == plugin_id))
+}
+
 fn plugin_queue_item(plugin_id: &str, meta: crate::plugins::PluginTrack) -> Option<QueueItem> {
     let remote_id = meta.remote_id.trim();
     if remote_id.is_empty() || remote_id.len() > 512 || remote_id.chars().any(char::is_control) {
@@ -2580,7 +2589,9 @@ impl Player {
             let Some((plugin_id, remote_id)) = parse_plugin_uri(&current.path) else {
                 return;
             };
-            if remote_id.trim().is_empty() {
+            if remote_id.trim().is_empty()
+                || !remaining_queue_is_from_source(&state.queue[index + 1..], plugin_id)
+            {
                 return;
             }
             let key = format!(
@@ -2731,7 +2742,9 @@ impl Player {
                 return;
             }
             let remaining = state.queue.len().saturating_sub(index + 1);
-            if remaining > AUTO_RADIO_MIN_REMAINING {
+            if remaining > AUTO_RADIO_MIN_REMAINING
+                || !remaining_queue_is_from_source(&state.queue[index + 1..], &job.plugin_id)
+            {
                 return;
             }
             let capacity = MAX_STORED_QUEUE.saturating_sub(state.queue.len());
@@ -3667,6 +3680,29 @@ mod tests {
         assert_eq!(queue[1].title, "Next one");
         assert_eq!(queue[2].path, "plugin://radio-fixture/next-2");
         assert!(queue.iter().all(|item| !item.entry_id.is_empty()));
+    }
+
+    #[test]
+    fn early_radio_keeps_deliberate_transitions_in_the_remaining_queue() {
+        let row = |path: &str| {
+            queue_item(&Track {
+                path: path.into(),
+                ..Track::default()
+            })
+        };
+        assert!(remaining_queue_is_from_source(&[], "playing"));
+        assert!(remaining_queue_is_from_source(
+            &[row("plugin://playing/album-track")],
+            "playing"
+        ));
+        assert!(!remaining_queue_is_from_source(
+            &[row("plugin://playing/album-track"), row("music/next.wav")],
+            "playing"
+        ));
+        assert!(!remaining_queue_is_from_source(
+            &[row("plugin://other-source/next")],
+            "playing"
+        ));
     }
 
     #[test]
