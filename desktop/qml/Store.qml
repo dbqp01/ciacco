@@ -1377,7 +1377,11 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 && info?.manifest?.service != null
                 && info?.service?.state === "running";
             store.showToast((connected ? "Plugin instalado y conectado: " : "Plugin instalado: ") + label);
-            if (info?.manifest?.id) store.invalidatePluginLyrics(info.manifest.id);
+            if (info?.manifest?.id) {
+                store.invalidatePluginLyrics(info.manifest.id);
+                store.invalidatePluginAuth(info.manifest.id);
+                Qt.callLater(store.syncPluginAuthChecks);
+            }
             if (pendingConnect && info?.manifest?.id === pendingConnect
                     && !store.pluginServiceConnected(info)) {
                 store.connectPlugin(pendingConnect);
@@ -1518,9 +1522,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             const label = info?.manifest?.name || pluginId;
             store.showToast("Plugin conectado: " + label);
             store.invalidatePluginLyrics(pluginId);
-            const checked = Object.assign({}, store.pluginAuthChecked);
-            delete checked[pluginId];
-            store.pluginAuthChecked = checked;
+            store.invalidatePluginAuth(pluginId);
             if (info?.enabled && store.homeSources.some(p => p.id === pluginId)) {
                 store.setPluginHomeRecord(pluginId, {
                     feed: { shelves: [], pluginId: pluginId }, checked: false
@@ -1549,10 +1551,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             const label = info?.manifest?.name || pluginId;
             store.showToast("Plugin detenido: " + label);
             store.invalidatePluginLyrics(pluginId);
-            store.setPluginAuthRecord(pluginId, null);
-            const checked = Object.assign({}, store.pluginAuthChecked);
-            delete checked[pluginId];
-            store.pluginAuthChecked = checked;
+            store.invalidatePluginAuth(pluginId);
         }
     }
 
@@ -1567,6 +1566,8 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             store.pluginConfigHadChanges = false;
             store.showToast("Configuración del plugin guardada.");
             store.invalidatePluginLyrics(pluginId);
+            if (changed) store.invalidatePluginAuth(pluginId);
+            Qt.callLater(store.syncPluginAuthChecks);
             if (changed && info?.enabled && store.homeSources.some(p => p.id === pluginId)) {
                 store.setPluginHomeRecord(pluginId, {
                     feed: { shelves: [], pluginId: pluginId }, checked: false
@@ -1766,6 +1767,8 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         Qt.callLater(syncPluginAuthChecks);
     }
     onPluginsChanged: if (isReady) {
+        // Forget retired instances before a queued callback can repopulate them.
+        prunePluginAuthChecks();
         Qt.callLater(resumeEnabledServices);
         Qt.callLater(syncPluginAuthChecks);
     }
@@ -2897,16 +2900,38 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         pluginAuthBusy = busyMap;
     }
 
+    // A plugin ID may be reinstalled or pointed at a different configured
+    // account in this session. Request IDs, not the ID alone, own replies.
+    function invalidatePluginAuth(pluginId) {
+        pluginAuthClearRequest(pluginId);
+        const checked = Object.assign({}, pluginAuthChecked);
+        delete checked[pluginId];
+        pluginAuthChecked = checked;
+        setPluginAuthRecord(pluginId, null);
+    }
+
+    function prunePluginAuthChecks() {
+        const known = Object.assign({}, pluginAuthStates, pluginAuthChecked,
+                                    pluginAuthPending, pluginAuthBusy);
+        for (const id of Object.keys(known)) {
+            const info = pluginById(id);
+            if (!info || !pluginServiceConnected(info) || !pluginSupportsAuth(info.manifest))
+                invalidatePluginAuth(id);
+        }
+    }
+
     function checkPluginAuth(pluginId, force) {
         const info = pluginById(pluginId);
         if (!info || !pluginServiceConnected(info) || !pluginSupportsAuth(info.manifest)) return false;
         if (typeof core.requestPluginAuthStatus !== "function") return false;
         if (!force && pluginAuthChecked[pluginId]) return false;
         if (pluginAuthPending[pluginId]) return false;
+        if (!pluginAuthTrackRequest(pluginId, core.requestPluginAuthStatus(pluginId), false))
+            return false;
         const checked = Object.assign({}, pluginAuthChecked);
         checked[pluginId] = true;
         pluginAuthChecked = checked;
-        return pluginAuthTrackRequest(pluginId, core.requestPluginAuthStatus(pluginId), false);
+        return true;
     }
 
     function refreshPluginAuth(pluginId) {
@@ -2993,19 +3018,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     function syncPluginAuthChecks() {
-        const states = Object.assign({}, pluginAuthStates);
-        let removed = false;
-        for (const id of Object.keys(states)) {
-            const info = pluginById(id);
-            if (!info || !pluginServiceConnected(info)) {
-                delete states[id];
-                removed = true;
-            }
-        }
-        if (removed) {
-            pluginAuthStates = states;
-            pluginAuthUpdatePolling();
-        }
+        prunePluginAuthChecks();
         for (const info of (plugins || [])) {
             if (info?.manifest && pluginServiceConnected(info) && pluginSupportsAuth(info.manifest))
                 checkPluginAuth(info.manifest.id, false);
@@ -3057,6 +3070,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
 
     function uninstallPlugin(pluginId) {
         if (core.uninstallPlugin(pluginId)) {
+            invalidatePluginAuth(pluginId);
             invalidateCatalogSource(pluginId);
             invalidatePluginLyrics(pluginId);
             if (pluginSearchPluginId === pluginId) {
@@ -3088,6 +3102,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             return true;
         }
         if (core.setPluginConfig(pluginId, enabled === true, config || ({}))) {
+            if (!enabled || (config && Object.keys(config).length > 0))
+                invalidatePluginAuth(pluginId);
+            Qt.callLater(syncPluginAuthChecks);
             invalidateCatalogSource(pluginId);
             showToast("Configuración del plugin guardada.");
             if (!enabled || (config && Object.keys(config).length > 0))
