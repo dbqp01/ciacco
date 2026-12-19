@@ -71,6 +71,9 @@ def main() -> int:
         start("CIACCO_TEST_UNIFIED_PEER_PORT", "peer", provider, "--unified", "--delay-catalog-ms", "650",
               "--fail-home-second", "--refused-port-file", str(refused))
         env["CIACCO_TEST_UNIFIED_REFUSED_PORT"] = read_port(refused)
+        account_delay = ("--account-real-timeout",) if env.get("CIACCO_TEST_ACCOUNT_REAL_TIMEOUT") == "1" else ()
+        start("CIACCO_TEST_ACCOUNT_PORT", "account", provider, "--account", "allowed", *account_delay)
+        start("CIACCO_TEST_ACCOUNT_DENIED_PORT", "account-denied", provider, "--account", "denied")
         return subprocess.run(sys.argv[1:], env=env, timeout=300).returncode
 
 

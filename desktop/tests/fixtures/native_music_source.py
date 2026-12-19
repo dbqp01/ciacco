@@ -31,6 +31,7 @@ class NativeFixture(BaseHTTPRequestHandler):
     home_checks = 0
     gap_resolves = 0
     empty_searches = 0
+    account_page_failures = 0
 
     def origin(self):
         return f"http://127.0.0.1:{self.server.server_port}"
@@ -56,6 +57,14 @@ class NativeFixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        if self.server.account:
+            if path == "/v1/auth/status":
+                self.result({"authenticated": self.server.account == "allowed",
+                             "state": "connected", "libraryImportAvailable": True})
+                return
+            if path in ("/v1/user/likes", "/v1/user/playlists"):
+                self.account_page(path)
+                return
         if path == "/v1/health":
             if self.empty_searches:
                 self.result({"status": "unexpected_empty_search"}, 409)
@@ -183,6 +192,35 @@ class NativeFixture(BaseHTTPRequestHandler):
         else:
             self.result({}, 404)
 
+    def account_page(self, path):
+        if self.server.account != "allowed":
+            self.result({"unexpected": "The account must not be queried"}, 403)
+            return
+        page = parse_qs(urlsplit(self.path).query).get("page", [""])[0]
+        if path == "/v1/user/likes" and page == "0":
+            self.result({"tracks": [
+                {"remoteId": "first", "title": "Primer acorde", "durationMs": 4000},
+                {"remoteId": "last", "title": "Pista de la cuenta", "durationMs": 8000},
+                {"remoteId": "", "title": "Sin ID utilizable"}
+            ], "nextPage": None})
+        elif path == "/v1/user/playlists" and page == "0":
+            self.result({"playlists": [{"remoteId": "private/first", "title": "Primera lista privada",
+                                        "trackCount": 2}], "nextPage": 1})
+        elif path == "/v1/user/playlists" and page == "1":
+            if not type(self).account_page_failures:
+                type(self).account_page_failures += 1
+                if self.server.account_real_timeout:
+                    time.sleep(31.5)
+                try:
+                    self.result({}, 504)
+                except (BrokenPipeError, ConnectionResetError):
+                    # For the opt-in native timeout the Rust client already closed.
+                    pass
+                return
+            self.result({"playlists": [{"remoteId": "private/second", "title": "Segunda lista privada"}]})
+        else:
+            self.result({}, 404)
+
     def do_POST(self):
         if self.path != "/v1/streams/resolve":
             self.result({}, 404)
@@ -212,6 +250,8 @@ if __name__ == "__main__":
     parser.add_argument("--delay-catalog-ms", default=0, type=int)
     parser.add_argument("--fail-home-second", action="store_true")
     parser.add_argument("--refused-port-file", type=Path)
+    parser.add_argument("--account", choices=("allowed", "denied"))
+    parser.add_argument("--account-real-timeout", action="store_true")
     args = parser.parse_args()
     if not (0 <= args.delay_last_ms <= 2000 and 0 <= args.delay_catalog_ms <= 2000):
         parser.error("delays must be between 0 and 2000 ms")
@@ -224,5 +264,7 @@ if __name__ == "__main__":
         fixture.delay_catalog_ms = args.delay_catalog_ms
         fixture.unified = args.unified
         fixture.fail_home_second = args.fail_home_second
+        fixture.account = args.account
+        fixture.account_real_timeout = args.account_real_timeout
         args.ready_file.write_text(str(fixture.server_port), encoding="ascii")
         fixture.serve_forever()

@@ -255,6 +255,39 @@ public:
         return dir.path();
     }
 
+    // The port is chosen by the test harness, not by QML or a real account.
+    Q_INVOKABLE QString createNativeAccountPluginFixture(bool denied) const
+    {
+        bool ok = false;
+        const int port = qEnvironmentVariableIntValue(denied ? "CIACCO_TEST_ACCOUNT_DENIED_PORT"
+                                                            : "CIACCO_TEST_ACCOUNT_PORT", &ok);
+        if (!m_profiles.isValid() || m_run < 1 || !ok || port < 1 || port > 65535)
+            return {};
+        const QString id = denied ? QStringLiteral("fixture-account-denied")
+                                  : QStringLiteral("fixture-account-music");
+        const QDir dir(m_profiles.filePath(QString::number(m_run) + QLatin1Char('/') + id));
+        if (!dir.mkpath(QStringLiteral(".")))
+            return {};
+        const QJsonObject spec {
+            {QStringLiteral("id"), id},
+            {QStringLiteral("name"), denied ? QStringLiteral("Cuenta sin permiso") : QStringLiteral("Cuenta musical de prueba")},
+            {QStringLiteral("version"), QStringLiteral("1")},
+            {QStringLiteral("apiVersion"), 1},
+            {QStringLiteral("runtime"), QStringLiteral("http")},
+            {QStringLiteral("defaultEnabled"), false},
+            {QStringLiteral("allowLocalhost"), true},
+            {QStringLiteral("endpoint"), QStringLiteral("http://127.0.0.1:%1").arg(port)},
+            {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("auth"), QStringLiteral("stream"),
+                                                         QStringLiteral("import_playlists"), QStringLiteral("import_likes")}},
+        };
+        const QByteArray bytes = QJsonDocument(spec).toJson(QJsonDocument::Compact);
+        QFile file(dir.filePath(QStringLiteral("manifest.json")));
+        if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+            || file.write(bytes) != bytes.size() || !file.flush())
+            return {};
+        return dir.path();
+    }
+
     // Two distinct manifests, both confined to ephemeral loopback test servers.
     Q_INVOKABLE QString createUnifiedLibraryFixture(bool peer) const
     {

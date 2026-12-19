@@ -371,6 +371,8 @@ Item {
     property string pluginConfigSavingId: ""
     property bool pluginConfigHadChanges: false
     property var pluginAuthStates: ({})
+    readonly property bool pluginAccountBridgeAvailable: typeof core.requestPluginUserLibrary === "function"
+    signal pluginAccountCollectionReceived(string requestId, string pluginId, string kind, real page, var result, string error)
     property var pluginAuthPending: ({})
     property var pluginAuthBusy: ({})
     property var pluginAuthChecked: ({})
@@ -1631,6 +1633,15 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     Connections {
+        target: store.pluginAccountBridgeAvailable ? core : null
+
+        function onPluginUserLibraryReady(requestId, pluginId, kind, page, result, error) {
+            if (!requestId || store.pluginAccountAccess(pluginId, kind) !== "ready") return;
+            store.pluginAccountCollectionReceived(requestId, pluginId, kind, Number(page), result, error);
+        }
+    }
+
+    Connections {
         target: typeof core.playPluginTracks === "function" ? core : null
 
         function onPluginPlayFinished(pluginId, error, result) {
@@ -2754,6 +2765,46 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         return pluginAuthStates[pluginId] || ({ authenticated: false, state: "idle" });
     }
 
+    function pluginAccountScope(info, kind) {
+        if (!info?.manifest || info.manifest.sessionOnly === true) return false;
+        const scope = kind === "playlists" ? "import_playlists" : kind === "likes" ? "import_likes" : "";
+        const capabilities = info.manifest.capabilities || [];
+        return !!scope && capabilities.includes("auth") && capabilities.includes(scope);
+    }
+
+    function pluginAccountSources(kind) {
+        if (!isReady || !pluginAccountBridgeAvailable) return [];
+        return (plugins || []).filter(info => pluginAccountScope(info, kind))
+            .map(info => ({id: info.manifest.id, name: info.manifest.name || info.manifest.id}));
+    }
+
+    function pluginAccountAccess(pluginId, kind) {
+        const info = pluginById(pluginId);
+        if (!isReady || !pluginAccountBridgeAvailable || !pluginAccountScope(info, kind))
+            return "unavailable";
+        if (!internetEnabled) return "offline";
+        if (!pluginServiceConnected(info)) return "disconnected";
+        if (pluginAuthPending[pluginId] || pluginAuthBusy[pluginId]
+                || (pluginConfigSaving && pluginConfigSavingId === pluginId)
+                || (pluginConnecting && pluginConnectingId === pluginId))
+            return "checking";
+        const auth = pluginAuthFor(pluginId);
+        if (auth.authenticated !== true) return "signed-out";
+        return auth.libraryReadVerified === true ? "ready" : "denied";
+    }
+
+    function requestPluginAccountCollection(pluginId, kind, page) {
+        if (pluginAccountAccess(pluginId, kind) !== "ready"
+                || !Number.isInteger(page) || page < 0 || page > 0xffffffff) return "";
+        return core.requestPluginUserLibrary(pluginId, kind, page);
+    }
+
+    function canPlayPluginAccountTrack(pluginId, item) {
+        return pluginAccountAccess(pluginId, "likes") === "ready"
+            && (pluginById(pluginId)?.manifest?.capabilities || []).includes("stream")
+            && typeof item?.remoteId === "string" && item.remoteId.trim().length > 0;
+    }
+
     function pluginLibraryImportAvailable(pluginId) {
         const info = pluginById(pluginId);
         if (!info || !pluginServiceConnected(info)) return false;
@@ -2856,6 +2907,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         const status = {
             authenticated: authenticated,
             libraryImportAvailable: importHint ? raw.libraryImportAvailable === true : null,
+            libraryReadVerified: raw.authenticated === true && raw.libraryImportAvailable === true,
             method: raw.method || "",
             state: authenticated ? "connected" : (raw.state === "pending" ? "pending" : (raw.state || "idle")),
             verificationUrl: raw.verificationUrl || "",
@@ -2890,6 +2942,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             authenticated: previous.authenticated === true,
             libraryImportAvailable: typeof previous.libraryImportAvailable === "boolean"
                 ? previous.libraryImportAvailable : null,
+            libraryReadVerified: false,
             method: previous.method || "",
             state: previous.authenticated === true ? "connected" : (busy ? "failed" : (previous.state || "idle")),
             verificationUrl: "",

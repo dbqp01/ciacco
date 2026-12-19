@@ -17,14 +17,14 @@ TestCase {
             property var favoriteTracks: [{id: 5, title: "Favorita local"}]
             property var access: ({alpha: "ready", beta: "ready"})
             property string destination: ""
-            signal pluginAccountCollectionReceived(int requestId, string pluginId, string kind, int page, var result, string error)
+            signal pluginAccountCollectionReceived(string requestId, string pluginId, string kind, int page, var result, string error)
 
             function pluginAccountSources(kind) {
                 return [{id: "alpha", name: "Fuente A de prueba"}, {id: "beta", name: "Fuente B de prueba"}]
             }
             function pluginAccountAccess(id, kind) { return access[id] || "unavailable" }
             function requestPluginAccountCollection(id, collection, page) {
-                const requestId = requests.length + 1
+                const requestId = "fixture:" + (requests.length + 1)
                 requests = requests.concat([{requestId, id, collection, page}])
                 return requestId
             }
@@ -127,8 +127,9 @@ TestCase {
         selectSource(page, "beta", true)
         compare(store.requests.length, 2)
         store.respond(0, {tracks: [{remoteId: "private", title: "De la cuenta anterior"}], nextPage: null})
-        store.pluginAccountCollectionReceived(2, "beta", "playlists", 0, {tracks: []}, "")
-        store.pluginAccountCollectionReceived(2, "beta", "likes", 1, {tracks: []}, "")
+        store.pluginAccountCollectionReceived("fixture:2", "beta", "playlists", 0, {tracks: []}, "")
+        store.pluginAccountCollectionReceived("fixture:2", "beta", "likes", 1, {tracks: []}, "")
+        store.pluginAccountCollectionReceived("fixture:99", "beta", "likes", 0, {tracks: []}, "")
         compare(page.rows.length, 0)
         verify(page.loading)
         store.respond(1, {tracks: [{remoteId: "one", title: "Solo en la fuente B"}], nextPage: 1})
@@ -192,13 +193,26 @@ TestCase {
         capture(page, "me-gusta-remoto-compacto")
     }
 
+    function test_large_collection_respects_the_existing_queue_limit() {
+        const page = visit("likes")
+        selectSource(page, "alpha", true)
+        page.store.respond(0, {tracks: Array.from({length: 4001}, (_, i) =>
+            ({remoteId: "track-" + i, title: "Pista de prueba " + i}))})
+        tryVerify(() => page.rows.length === 4001)
+        page.play(page.rows[4000])
+        compare(page.store.plays.length, 1)
+        const selection = page.store.plays[0]
+        compare(selection.tracks.length, 4000)
+        compare(selection.tracks[selection.index].remoteId, "track-4000")
+    }
+
     function test_private_lists_reveal_the_detail_limit_and_return_with_escape() {
         const page = visit("playlists")
         selectSource(page, "alpha")
         page.store.respond(0, {playlists: [{remoteId: "private", title: "Lista privada de ejemplo", trackCount: 4}], nextPage: null})
         tryCompare(page, "loaded", true)
         compare(button(page, "accountCollectionTitle").text, "Mis listas de Fuente A de prueba")
-        verify(button(page, "accountCollectionNoPlaylistDetail").text.includes("no permite abrir"))
+        verify(button(page, "accountCollectionNoPlaylistDetail").text.includes("no puede abrir"))
         const play = findChild(page, "accountCollectionPlay-0")
         verify(!play || !play.visible)
         compare(page.store.plays.length, 0)

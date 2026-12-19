@@ -20,7 +20,7 @@ FocusScope {
     property var request: null
     property var rows: []
     property var nextPage: null
-    property int failedPage: -1
+    property real failedPage: -1
     property bool loaded: false
     readonly property bool loading: request !== null
 
@@ -36,6 +36,7 @@ FocusScope {
     // A provider losing its connection, permission or account invalidates what
     // this visit saw. Do not fetch under a new connection without another click.
     onAccessChanged: if (access !== "ready") clear()
+    onCollectionChanged: clear()
 
     function chooseSource(source) {
         if (source.id === sourceId) {
@@ -52,7 +53,7 @@ FocusScope {
         if (access !== "ready" || loading) return;
         failedPage = -1;
         const id = store.requestPluginAccountCollection(sourceId, collection, page);
-        if (!(id > 0)) {
+        if (typeof id !== "string" || !id) {
             failedPage = page;
             return;
         }
@@ -60,8 +61,9 @@ FocusScope {
     }
 
     function accept(id, pluginId, kind, page, result, error) {
-        if (!request || request.id !== id || pluginId !== sourceId || kind !== collection
-                || request.page !== page || !visible || access !== "ready") return;
+        if (!request || request.id !== id || request.sourceId !== pluginId || request.collection !== kind
+                || request.page !== page || pluginId !== sourceId || kind !== collection
+                || !visible || access !== "ready") return;
         request = null;
         const items = likes ? result?.tracks : result?.playlists;
         if (error || !items || typeof items !== "object" || !Number.isInteger(items.length)) {
@@ -78,7 +80,8 @@ FocusScope {
             available.push(item);
         }
         rows = available;
-        nextPage = Number.isInteger(result.nextPage) && result.nextPage > page ? result.nextPage : null;
+        nextPage = Number.isInteger(result.nextPage) && result.nextPage > page && result.nextPage <= 0xffffffff
+            ? result.nextPage : null;
         loaded = true;
     }
 
@@ -90,7 +93,11 @@ FocusScope {
         if (!playable(item)) return;
         const tracks = rows.filter(playable);
         const index = tracks.findIndex(track => track.remoteId === item.remoteId);
-        if (index >= 0) store.playPluginTracks(sourceId, tracks, index);
+        if (index < 0) return;
+        // The existing queue accepts at most 4000 tracks per selection.
+        const limit = 4000;
+        const start = Math.max(0, Math.min(index - limit / 2, tracks.length - limit));
+        store.playPluginTracks(sourceId, tracks.slice(start, start + limit), index - start);
     }
 
     readonly property string message: {
@@ -260,7 +267,7 @@ FocusScope {
                 objectName: "accountCollectionNoPlaylistDetail"
                 width: parent.width
                 visible: !root.likes && root.rows.length > 0
-                text: qsTr("Esta fuente no permite abrir el contenido de sus listas aquí.")
+                text: qsTr("Ciacco muestra estas listas, pero todavía no puede abrir su contenido aquí.")
             }
             Item { width: 1; height: 2 }
         }
