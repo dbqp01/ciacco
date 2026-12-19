@@ -121,6 +121,13 @@ Item {
         default: return "";
         }
     }
+    readonly property real voiceModelBytes: Number(selectedModel?.sizeBytes || 0)
+    readonly property string generationModel: {
+        if (!["ready", "install", "install-error", "incompatible", "offline"].includes(generationState)) return "";
+        const name = selectedModel?.label || "";
+        if (!name) return "";
+        return qsTr("Modelo de voz: %1").arg(/^Whisper\b/i.test(name) ? name : qsTr("Whisper %1").arg(name));
+    }
     readonly property string generationHint: {
         switch (generationState) {
         case "unsupported": return qsTr("La generación automática está disponible solo en Windows.");
@@ -131,10 +138,11 @@ Item {
             ? qsTr("Necesitas Internet para obtener el audio de esta fuente.")
             : qsTr("Activa Internet para descargar el motor. Después podrás generar letras de tus archivos sin conexión.");
         case "install": {
-            const size = Number(selectedModel?.sizeBytes || 0);
-            return size > 0
-                ? qsTr("Descarga el motor una vez. El modelo seleccionado ocupa %1 MB; el motor puede necesitar más espacio.")
-                    .arg(Math.ceil(size / (1024 * 1024)))
+            if (selectedModel?.downloaded === true)
+                return qsTr("El modelo de voz ya está descargado. Faltan archivos de apoyo para generar letras.");
+            return voiceModelBytes > 0
+                ? qsTr("Para crear la letra a partir del audio, descarga el modelo de voz (%1 MB). Los archivos de apoyo pueden ocupar más espacio.")
+                    .arg((voiceModelBytes / 1000000).toLocaleString(Qt.locale(), "f", 1))
                 : qsTr("Descarga el motor una vez para generar letras desde el audio.");
         }
         case "install-error": return qsTr("No se pudo preparar el motor. %1").arg(store.localAlignActionError || install.error);
@@ -142,7 +150,7 @@ Item {
         case "running": return phaseLabel || qsTr("Generando un borrador de la letra…");
         case "discarded": return qsTr("No se guardará el resultado. El trabajo puede tardar un poco en terminar.");
         case "generation-error": return errorText;
-        case "ready": return qsTr("Crea un borrador desde el audio. Puedes revisarlo antes de guardarlo.");
+        case "ready": return qsTr("Crea la letra a partir del audio. Puedes revisar el borrador antes de guardarlo.");
         default: return "";
         }
     }
@@ -274,7 +282,8 @@ Item {
     readonly property var actions: {
         const result = [];
         if (canGenerate && !words && hasReference && (!remote || timed))
-            result.push({id: "sync", icon: "sparkle", label: qsTr("Sincronizar letra")});
+            result.push({id: "sync", icon: "sparkle", label: qsTr("Sincronizar letra"),
+                         description: qsTr("Conserva la letra y ajusta cuándo aparece.")});
         if (timed)
             result.push({id: "studio", icon: "edit", label: qsTr("Ajustar tiempos en Studio")});
         if (words && canGenerate)
@@ -297,9 +306,9 @@ Item {
     readonly property var modelManagement: canAlign && needsModel && downloadIntent
         ? [{id: modelAction, icon: "settings", label: installing ? qsTr("Cancelar descarga")
             : store.internetEnabled === false ? qsTr("Abrir ajustes de Internet")
-            : qsTr("Descargar motor (%1)").arg(store.localAlignDownloadSize || "")}] : []
+            : qsTr("Descargar motor")}] : []
     readonly property var offeredActions: (phase ? [] : (retry
-        ? [{id: retry.id, icon: "refresh", label: qsTr("Reintentar: %1").arg(retry.label)}]
+        ? [{id: retry.id, icon: "refresh", label: qsTr("Reintentar: %1").arg(retry.label), description: retry.description}]
           .concat(actions.filter(item => item.id !== retry.id))
         : actions)).concat(modelManagement)
 
@@ -688,10 +697,11 @@ Item {
                         required property var modelData
                         objectName: "lyricsAssistantAction-" + modelData.id
                         width: body.width - 7
-                        height: 33
+                        height: Math.max(33, actionCopy.implicitHeight + 10)
                         hoverEnabled: true
                         focusPolicy: Qt.StrongFocus
                         text: modelData.label
+                        Accessible.description: modelData.description || ""
                         Keys.onReturnPressed: clicked()
                         Keys.onEnterPressed: clicked()
                         onClicked: root.runAction(modelData.id)
@@ -718,16 +728,33 @@ Item {
                                 gesture: action.gesture
                                 color: root.menuGlyphInk
                             }
-                            Text {
+                            Column {
+                                id: actionCopy
                                 anchors.left: glyph.right
                                 anchors.leftMargin: 8
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: action.text
-                                font.family: Theme.font
-                                font.pixelSize: 13
-                                color: root.menuTextInk
-                                elide: Text.ElideRight
+                                spacing: 2
+
+                                Text {
+                                    width: parent.width
+                                    text: action.text
+                                    font.family: Theme.font
+                                    font.pixelSize: 13
+                                    color: root.menuTextInk
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    objectName: "lyricsAssistantActionDescription"
+                                    width: parent.width
+                                    text: action.modelData.description || ""
+                                    visible: !!text
+                                    font.family: Theme.font
+                                    font.pixelSize: 11
+                                    color: root.menuTextInk
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WordWrap
+                                }
                             }
                         }
                     }

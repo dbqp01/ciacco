@@ -1458,6 +1458,26 @@ Item {
                                 small: true
                                 onClicked: lyricsAssistant.runGenerationAction()
                             }
+                            Text {
+                                objectName: "nowGenerationModel"
+                                width: parent.width
+                                text: lyricsAssistant.generationModel
+                                visible: !!text
+                                Accessible.name: text
+                                Accessible.description: ToolTip.text
+                                ToolTip.visible: modelLabelHover.hovered && lyricsAssistant.voiceModelBytes > 0
+                                ToolTip.text: lyricsAssistant.voiceModelBytes > 0
+                                    ? qsTr("Archivo del modelo: %1 bytes.").arg(
+                                        lyricsAssistant.voiceModelBytes.toLocaleString(Qt.locale(), "f", 0))
+                                    : ""
+                                HoverHandler { id: modelLabelHover }
+                                color: Theme.textSecondary
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                horizontalAlignment: Text.AlignHCenter
+                            }
                             MetadataLink {
                                 objectName: "nowGenerationModels"
                                 anchors.horizontalCenter: parent.horizontalCenter

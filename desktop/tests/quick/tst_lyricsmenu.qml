@@ -1,10 +1,12 @@
 import QtQuick
+import QtQuick.Controls
 import QtTest
 import Ciacco.Desktop
 
 // Real menu, inert commands. No combination of keystrokes or overlapping
 // hit targets in this test can invoke an aligner, network or a user profile.
 Item {
+    id: scene
     width: 1280
     height: 800
 
@@ -49,7 +51,6 @@ Item {
         }
         property bool internetEnabled: true
         property bool localAlignPreparing: false
-        property string localAlignDownloadSize: "~470 MB"
         property string localAlignActionError: ""
         function compareCurrentLyrics() { command = "compare-draft" }
         function prepareLocalAlignModel() { command = "download"; localAlignPreparing = true }
@@ -484,7 +485,7 @@ Item {
             mouseClick(row("sync"))
             compare(mock.command, "compare-draft")
             tryVerify(() => row("download-model") !== null)
-            compare(row("download-model").text, "Descargar motor (~470 MB)")
+            compare(row("download-model").text, "Descargar motor")
             mock.internetEnabled = false
             tryVerify(() => row("internet") !== null)
             row("internet").clicked()
@@ -595,20 +596,39 @@ Item {
         }
 
         function test_primary_generation_is_direct_and_requires_consent_to_download() {
-            player.width = 960
-            player.height = 620
+            const host = player.Window.window
+            host.width = 960
+            host.height = 620
+            scene.width = 960
+            scene.height = 620
+            tryCompare(player, "width", 960)
+            tryCompare(player, "height", 620)
+            tryCompare(host, "width", 960)
+            tryCompare(host, "height", 620)
             mock.lyricsData = empty
-            mock.localAlignStatus = {supported: true, ready: false, whisperModels: [
-                {selected: true, allowed: true, sizeBytes: 100 * 1024 * 1024}
-            ]}
+            const turbo = {id: "ggml-large-v3-turbo-q8_0.bin", label: "Large v3 Turbo · q8_0",
+                           selected: true, allowed: true, sizeBytes: 874188075}
+            mock.localAlignStatus = {supported: true, ready: false, whisperModels: [turbo]}
             mock.command = ""
             const action = findChild(player, "nowGenerationAction")
             const hint = findChild(player, "nowGenerationHint")
+            const model = findChild(player, "nowGenerationModel")
             const models = findChild(player, "nowGenerationModels")
-            tryVerify(() => action.visible && models.visible)
+            tryVerify(() => action.visible && model.visible && models.visible)
             compare(action.text, "Descargar motor")
-            verify(hint.text.includes("100 MB") && hint.text.includes("puede necesitar más espacio"))
+            compare(model.text, "Modelo de voz: Whisper Large v3 Turbo · q8_0")
+            verify(hint.text.replace(",", ".").includes("874.2 MB") && hint.text.includes("archivos de apoyo"))
+            verify(!hint.text.includes("VRAM"))
+            compare(model.ToolTip.text.replace(/\D/g, ""), "874188075")
+            verify(!hint.truncated && !model.truncated)
+            const bounds = action.mapToItem(player, 0, 0)
+            verify(bounds.x >= 0 && bounds.x + action.width <= player.width)
+            verify(bounds.y >= 0 && bounds.y + action.height <= player.height)
             compare(mock.command, "")
+            mock.localAlignStatus = {supported: true, ready: false, whisperModels: [Object.assign({}, turbo, {downloaded: true})]}
+            tryVerify(() => hint.text.includes("ya está descargado") && !hint.text.includes("874"))
+            compare(mock.command, "")
+            mock.localAlignStatus = {supported: true, ready: false, whisperModels: [turbo]}
             captureGeneration("motor-sin-instalar")
             waitForPolish(player)
             mouseClick(action)
@@ -628,10 +648,13 @@ Item {
             mouseClick(action)
             compare(mock.command, "internet")
 
-            mock.localAlignStatus = {supported: true, ready: true}
+            mock.localAlignStatus = {supported: true, ready: true, whisperModels: [Object.assign({}, turbo, {downloaded: true})]}
             tryCompare(action, "text", "Generar letra")
+            verify(hint.text.includes("a partir del audio") && hint.text.includes("borrador"))
+            compare(model.text, "Modelo de voz: Whisper Large v3 Turbo · q8_0")
             captureGeneration("motor-listo")
-            mouseClick(action)
+            activate(action)
+            keyClick(Qt.Key_Space)
             compare(mock.command, "regenerate")
             compare(mock.alignmentStarts, 1)
             mock.studioProposals = {1: {discarded: false}}
@@ -648,6 +671,33 @@ Item {
             tryCompare(action, "text", "Reintentar generación")
             verify(hint.text.includes("leer el archivo"))
             verify(!mock.playing)
+        }
+
+        function test_generation_explains_unsupported_without_offering_installation() {
+            mock.lyricsData = empty
+            mock.localAlignStatus = {supported: false, ready: false}
+            mock.command = ""
+            const action = findChild(player, "nowGenerationAction")
+            const hint = findChild(player, "nowGenerationHint")
+            const model = findChild(player, "nowGenerationModel")
+            tryVerify(() => hint.visible && hint.text.includes("solo en Windows"))
+            verify(!action.visible && !model.visible)
+            compare(mock.command, "")
+        }
+
+        function test_sync_explains_it_preserves_existing_text() {
+            mock.lyricsData = timed
+            mock.command = ""
+            openPopup(true)
+            const sync = row("sync")
+            const detail = findChild(sync, "lyricsAssistantActionDescription")
+            tryVerify(() => detail.visible && !detail.truncated)
+            compare(detail.text, "Conserva la letra y ajusta cuándo aparece.")
+            compare(mock.command, "")
+            activate(sync)
+            keyClick(Qt.Key_Return)
+            compare(mock.command, "align")
+            compare(mock.alignmentStarts, 1)
         }
 
         function test_generation_needs_audio_for_a_source_and_respects_permission() {
@@ -702,8 +752,10 @@ Item {
             mock.nowPlayingOpen = true
             mock.currentTrack = {id: 1, title: "Prueba", artists: []}
             mock.lyricsData = ({})
-            player.width = 1280
-            player.height = 800
+            scene.width = 1280
+            scene.height = 800
+            player.Window.window.width = 1280
+            player.Window.window.height = 800
         }
     }
 }
