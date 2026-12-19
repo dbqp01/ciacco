@@ -255,6 +255,17 @@ public:
         return dir.path();
     }
 
+    // Exercise only the files in the isolated profile chosen by this harness.
+    Q_INVOKABLE bool writeLibraryWatchTrack(bool afterDisable) const
+    {
+        if (qEnvironmentVariableIntValue("CIACCO_TEST_LIBRARY_WATCH") != 1 || m_silentWav.isEmpty())
+            return false;
+        const QDir music = QFileInfo(m_silentWav).dir();
+        const QString name = afterDisable ? QStringLiteral("Cambio manual.wav")
+                                          : QStringLiteral("Cambio automático.wav");
+        return QFile::copy(m_silentWav, music.filePath(name));
+    }
+
     // The port is chosen by the test harness, not by QML or a real account.
     Q_INVOKABLE QString createNativeAccountPluginFixture(bool denied) const
     {
@@ -589,13 +600,20 @@ public slots:
         audio.close();
         m_silentWav = audio.fileName();
 
-        const bool jamLab = qEnvironmentVariableIntValue("CIACCO_TEST_JAM_LAB") == 1;
+        const bool libraryWatch = qEnvironmentVariableIntValue("CIACCO_TEST_LIBRARY_WATCH") == 1;
+        const bool jamLab = !libraryWatch && qEnvironmentVariableIntValue("CIACCO_TEST_JAM_LAB") == 1;
         auto *bridge = new CoreBridge(root.path(), root.filePath(QStringLiteral("Playlists")),
-                                      false, jamLab, false, true, engine);
+                                      false, jamLab, false, !libraryWatch, engine);
         bridge->setJamLabRequested(jamLab);
         // UI integration fixtures stay offline even when a test exercises the
         // real bridge; automatic lyric lookup would otherwise reach LRCLIB.
         bridge->patchSettings({ { QStringLiteral("downloadLyricsOnline"), false } });
+        if (libraryWatch) {
+            bridge->patchSettings({{ QStringLiteral("internetEnabled"), false },
+                                   { QStringLiteral("autoCheckUpdates"), false },
+                                   { QStringLiteral("pluginCatalogueOnline"), false }});
+            bridge->prepareLibraryWatch(false);
+        }
         auto *shell = new ShellController(root.path(), false, engine);
         shell->setCoreBridge(bridge);
         qmlRegisterType<SynesthesiaPass>("Ciacco.Desktop", 5, 0, "SynesthesiaPass");
@@ -605,6 +623,7 @@ public slots:
         context->setContextProperty(QStringLiteral("smokeMode"), false);
         context->setContextProperty(QStringLiteral("captureDir"), qEnvironmentVariable("CIACCO_TEST_CAPTURES"));
         context->setContextProperty(QStringLiteral("fixture"), this);
+        context->setContextProperty(QStringLiteral("testLibraryWatchOptIn"), libraryWatch);
         context->setContextProperty(QStringLiteral("musicFolder"), QUrl::fromLocalFile(music));
         context->setContextProperty(QStringLiteral("emptyFolder"), QUrl::fromLocalFile(empty));
         context->setContextProperty(QStringLiteral("missingFolder"),

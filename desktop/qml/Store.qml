@@ -2424,6 +2424,14 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         return core.replaceSettings(next);
     }
 
+    readonly property var libraryWatchStatus: core.libraryWatchStatus || ({})
+
+    function setLibraryWatchPreference(enabled) {
+        if (typeof core.setLibraryWatchPreference !== "function")
+            return {ok: false, code: "worker_unavailable"};
+        return core.setLibraryWatchPreference(enabled);
+    }
+
     function setSetting(key, value) {
         const next = clone(settings);
         next[key] = value;

@@ -103,6 +103,47 @@ Item {
         return store.setSetting(key, value);
     }
 
+    readonly property var libraryWatch: store.libraryWatchStatus || ({})
+    property string libraryWatchError: ""
+
+    function libraryWatchSummary(status) {
+        if (status.available !== true || status.support === "unsupported")
+            return qsTr("La detección automática no está disponible aquí.");
+        if (status.preferred !== true) {
+            if (status.support === "pending") return qsTr("Comprobando si este equipo admite la detección.");
+            if (status.support === "failed") return qsTr("No se pudo comprobar la detección en este equipo.");
+            return "";
+        }
+        const summary = [];
+        if (status.pending === true || status.support === "pending")
+            summary.push(qsTr("Preparando las carpetas de tu colección."));
+        else if (status.active !== true)
+            summary.push(qsTr("La detección no está en marcha."));
+        if (status.active === true) {
+            if (status.watching > 0)
+                summary.push(status.watching === 1 ? qsTr("Detectando cambios en 1 carpeta.")
+                                                    : qsTr("Detectando cambios en %1 carpetas.").arg(status.watching));
+            if (status.unsupported > 0)
+                summary.push(qsTr("Hay ubicaciones que no admiten detección automática."));
+            if (status.missing > 0 || status.failed > 0)
+                summary.push(qsTr("Hay carpetas que no se pueden vigilar ahora."));
+        }
+        if (!summary.length)
+            summary.push(qsTr("Aún no hay carpetas de la colección para vigilar."));
+        return summary.join(" ");
+    }
+
+    function saveLibraryWatch(value) {
+        const result = store.setLibraryWatchPreference(value);
+        if (result?.ok === true || result?.code === "pending") {
+            libraryWatchError = "";
+            return;
+        }
+        libraryWatchError = result?.code === "save_failed"
+            ? qsTr("No se pudo guardar el ajuste. Vuelve a intentarlo.")
+            : qsTr("No se pudo aplicar el ajuste. Puedes escanear las carpetas manualmente.");
+    }
+
     function saveEq(key, value) {
         const next = JSON.parse(JSON.stringify(eq));
         next[key] = value;
@@ -1120,6 +1161,7 @@ Item {
                             onClicked: root.store.requestMusicFolder()
                         }
                         ActionButton {
+                            objectName: "settingsScanChanges"
                             text: root.store.scanning ? qsTr("Escaneando…") : qsTr("Escanear cambios")
                             icon: "refresh"
                             enabled: !root.store.scanning && root.store.folders.length > 0
@@ -1131,6 +1173,32 @@ Item {
                             icon: "scan"
                             enabled: !root.store.scanning && root.store.folders.length > 0
                             onClicked: root.store.scanLibrary(true)
+                        }
+                    }
+
+                    Preference {
+                        id: autoWatch
+                        objectName: "settingsLibraryWatchPreference"
+                        width: parent.width
+                        title: qsTr("Detectar cambios automáticamente")
+                        subtitle: [
+                            qsTr("Actualiza la biblioteca solo cuando cambian archivos en carpetas compatibles. Escanear cambios sigue disponible."),
+                            root.libraryWatchSummary(root.libraryWatch), root.libraryWatchError
+                        ].filter(Boolean).join("\n")
+
+                        ToggleSwitch {
+                            id: autoWatchToggle
+                            objectName: "settingsLibraryWatch"
+                            label: autoWatch.title
+                            Accessible.description: autoWatch.subtitle
+                            checked: root.libraryWatch.preferred === true
+                            enabled: root.libraryWatch.preferred === true
+                                ? (root.libraryWatch.available === true || Qt.platform.os === "windows")
+                                : root.libraryWatch.available === true && root.libraryWatch.support === "available"
+                            onToggled: value => {
+                                root.saveLibraryWatch(value);
+                                autoWatchToggle.checked = Qt.binding(() => root.libraryWatch.preferred === true);
+                            }
                         }
                     }
 
