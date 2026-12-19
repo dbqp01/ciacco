@@ -71,7 +71,7 @@ FolderCase {
         verify(!itemNamed("pluginExplore-" + id))
         verify(app.setPluginEnabled(id, true))
         tryVerify(() => !!app.pluginHomeFor(id).feed.shelves.length)
-        tryVerify(() => itemNamed("sourceStatus-" + id)?.text === "Activa")
+        tryVerify(() => itemNamed("sourceStatus-" + id)?.text === "Solo esta sesión")
         const explore = itemNamed("pluginExplore-" + id)
         verify(explore.enabled)
         verify(itemNamed("sourcePermissionsHeading-" + id) === null)
@@ -192,10 +192,19 @@ FolderCase {
     }
 
     function test_inventory_geometry_and_pagination_data() {
-        return [{tag: "compact", w: 960, h: 620}, {tag: "wide", w: 1280, h: 800}]
+        return [
+            {tag: "compact-light", w: 960, h: 620, light: true},
+            {tag: "wide-light", w: 1280, h: 800, light: true},
+            {tag: "compact-dark", w: 960, h: 620, light: false},
+            {tag: "wide-dark", w: 1280, h: 800, light: false},
+            {tag: "large-dark", w: 1536, h: 864, light: false}
+        ]
     }
 
     function test_inventory_geometry_and_pagination(data) {
+        const previousTheme = app.settings.theme || "dark"
+        verify(app.setSetting("theme", data.light ? "light" : "dark"))
+        tryCompare(Theme, "light", data.light)
         win.width = data.w
         win.height = data.h
         const start = app.bundledPlugins
@@ -209,8 +218,10 @@ FolderCase {
         tryVerify(() => !!app.pluginById(radio.id) && !app.pluginInstalling, 10000)
         verify(app.setPluginEnabled(radio.id, false))
 
-        const extra = Array.from({length: 10}, (_, i) => ({
-            id: "inventory-test-" + i, name: "Plugin de prueba " + (i + 1),
+        const extra = ["YouTube Music Bridge", "Archivo Boreal", "Banda de Prueba", "Cinta Local",
+                       "Faro Sonoro", "Nube Sinfónica", "Onda de Ensayo", "Patio Musical",
+                       "Sesión de Estudio", "Voces del Valle"].map((name, i) => ({
+            id: i === 0 ? "ytm-bridge" : "inventory-test-" + i, name,
             description: ("Descripción de prueba. ").repeat(24),
             sessionOnly: true, capabilities: ["search"]
         }))
@@ -220,9 +231,22 @@ FolderCase {
             tryVerify(() => itemNamed("pluginInventory")?.visible && !!itemNamed("sourceTile-fixture-home"))
             const inventory = itemNamed("pluginInventory")
             const grid = itemNamed("pluginInventoryGrid")
-            compare(inventory.columns, data.w === 960 ? 2 : 3)
-            compare(itemNamed("sourceStatus-fixture-home").text, "Activa")
+            compare(inventory.columns, data.w >= 1536 ? 3 : 2)
+            compare(itemNamed("sourceStatus-fixture-home").text, "Solo esta sesión")
+            compare(itemNamed("sourcesIntroduction").text, "Fuente activa: Fixture Home")
+            compare(itemNamed("sourceStatus-ytm-bridge").text, "No instalado")
             verify(!!itemNamed("sourceTile-internet-radio"))
+            const radioTile = itemNamed("sourceTile-internet-radio")
+            const bridgeTile = itemNamed("sourceTile-ytm-bridge")
+            const radioMark = findChild(radioTile, "sourceMarkImage-internet-radio")
+            const bridgeMark = findChild(bridgeTile, "sourceMarkImage-ytm-bridge")
+            tryCompare(radioMark, "status", Image.Ready)
+            tryCompare(bridgeMark, "status", Image.Ready)
+            verify(String(radioMark.source).endsWith("/internet-radio.svg"))
+            verify(String(bridgeMark.source).endsWith("/community-bridge.svg"))
+            const ordinary = itemNamed("sourceTile-inventory-test-1")
+            compare(String(findChild(ordinary, "sourceMarkImage-inventory-test-1").source), "")
+            verify(!!itemNamed("sourceMarkFallback-inventory-test-1"))
             verify(!itemNamed("pluginConsent-" + extra[0].id))
             verify(!itemNamed("sourceDescription-" + extra[0].id))
             verify(!itemNamed("sourcesScroll"))
@@ -232,7 +256,13 @@ FolderCase {
             compare(grid.y, y)
             compare(itemNamed("sourcesView").page, 0)
             tryVerify(() => !itemNamed("appToast"), 5000)
-            capture("plugins-rejilla-" + data.w)
+            capture("plugins-lista-" + data.w + (data.light ? "-claro" : "-oscuro"))
+            itemNamed("sourceDetails-ytm-bridge").forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+            tryVerify(() => itemNamed("sourceCommunity-ytm-bridge")?.text.includes("No es una integración oficial."))
+            verify(itemNamed("pluginInstall-ytm-bridge") && !itemNamed("pluginInstall-ytm-bridge").enabled)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => itemNamed("sourceDetails-ytm-bridge")?.activeFocus)
             const seen = new Set()
             for (let page = 0; page < inventory.pageCount; ++page) {
                 waitForPolish(grid)
@@ -277,7 +307,7 @@ FolderCase {
                 const last = itemNamed("sourceDetails-" + extra[extra.length - 1].id)
                 const name = last.objectName
                 verify(last.visible && last.enabled)
-                if (data.w === 960) capture("plugins-rejilla-960-pagina2")
+                if (data.w === 960) capture("plugins-lista-960-pagina2" + (data.light ? "-claro" : "-oscuro"))
                 mouseClick(last)
                 tryVerify(() => !!itemNamed("sourceDetailBack"))
                 const back = itemNamed("sourceDetailBack")
@@ -295,6 +325,7 @@ FolderCase {
             compare(app.plugins.length, 2, "No synthetic sample was installed/authorized")
         } finally {
             app.bundledPlugins = start
+            verify(app.setSetting("theme", previousTheme))
             for (const id of ["fixture-home", radio.id]) {
                 app.uninstallPlugin(id)
                 tryVerify(() => !app.pluginById(id))

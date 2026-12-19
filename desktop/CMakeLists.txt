@@ -130,6 +130,12 @@ set(CIACCO_QML_FILES
         qml/windows/FloatingPlayer.qml
 )
 
+# Local Ciacco artwork for known plugins. Embedded for product and QuickTest.
+set(CIACCO_PLUGIN_MARKS
+    qml/marks/internet-radio.svg
+    qml/marks/community-bridge.svg
+)
+
 # Iteration only: embed the same sources but skip compiling each QML/JS file
 # into its own C++ translation unit. Never use this for Release or benchmarks.
 option(CIACCO_DEV_QML "Skip ahead-of-time QML compilation in single-config Debug builds" OFF)
@@ -146,6 +152,7 @@ qt_add_qml_module(ciacco_desktop
     VERSION 5.0
     ${_ciacco_app_qml_options}
     QML_FILES ${CIACCO_QML_FILES}
+    RESOURCES ${CIACCO_PLUGIN_MARKS}
 )
 
 qt_add_resources(ciacco_desktop "app_assets"
@@ -246,6 +253,7 @@ if(BUILD_TESTING)
             OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/Ciacco/Desktop"
             NO_CACHEGEN NO_LINT NO_GENERATE_QMLTYPES
             QML_FILES ${CIACCO_QML_FILES}
+            RESOURCES ${CIACCO_PLUGIN_MARKS}
         )
         qt6_add_shaders(ciacco_ui_tests "synesthesia_shaders_tests"
               BATCHABLE

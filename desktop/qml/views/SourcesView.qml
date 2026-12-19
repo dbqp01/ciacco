@@ -15,8 +15,15 @@ Item {
     property string pane: "installed"
     property int requestedPage: 0
     property string detailId: ""
-    readonly property var inventory: extraInstalled().map(info => ({ manifest: info.manifest, info: info, included: false }))
-        .concat(bundled.map(manifest => ({ manifest: manifest, info: findPlugin(manifest.id), included: true })))
+    readonly property var inventory: extraInstalled().map(info => ({ manifest: info.manifest, info: info }))
+        .concat(bundled.map(manifest => ({ manifest: manifest, info: findPlugin(manifest.id) })))
+    readonly property var activeSources: inventory.filter(entry => {
+        if (!internetEnabled || entry.info?.enabled !== true) return false;
+        if (entry.manifest.service && entry.info.service?.state !== "running") return false;
+        const feed = (entry.manifest.capabilities || []).includes("home") && typeof store.pluginHomeFor === "function"
+            ? store.pluginHomeFor(entry.manifest.id) : null;
+        return !feed?.loading && !feed?.error;
+    })
     readonly property var detailEntry: detailId ? (inventory.find(entry => entry.manifest.id === detailId) || null) : null
     readonly property int page: Math.max(0, Math.min(requestedPage, inventoryPane.pageCount - 1))
     signal pageRequested(int page)
@@ -79,7 +86,6 @@ Item {
     readonly property var bundled: store.bundledPlugins || []
     readonly property var registries: settings.pluginRegistries || []
     readonly property var marketplace: store.marketplacePlugins || []
-    readonly property int enabledCount: installedPlugins.filter(p => p.enabled === true).length
     readonly property real cardWidth: body.width >= 720 ? (body.width - 16) / 2 : body.width
 
     property string urlDraft: ""
@@ -123,10 +129,92 @@ Item {
         return count;
     }
 
-    function iconFor(manifest) {
-        if (manifest.id === "internet-radio") return "radio";
-        if (manifest.id === "audius") return "sparkle";
-        return "external";
+    // Product-authored local marks, never URLs or logos supplied by a manifest.
+    function pluginMark(pluginId) {
+        if (pluginId === "internet-radio") return Qt.resolvedUrl("../marks/internet-radio.svg");
+        if (pluginId === "ytm-bridge") return Qt.resolvedUrl("../marks/community-bridge.svg");
+        return "";
+    }
+
+    component PluginMark: Item {
+        id: mark
+        required property var manifest
+        width: 36
+        height: 36
+
+        Image {
+            id: artwork
+            objectName: "sourceMarkImage-" + mark.manifest.id
+            anchors.fill: parent
+            source: root.pluginMark(mark.manifest.id)
+            fillMode: Image.PreserveAspectFit
+            visible: status === Image.Ready
+        }
+        Rectangle {
+            objectName: "sourceMarkFallback-" + mark.manifest.id
+            anchors.fill: parent
+            visible: artwork.status !== Image.Ready
+            radius: 8
+            color: Theme.hover
+
+            Text {
+                anchors.centerIn: parent
+                text: root.store.pluginMonogram(mark.manifest.name || mark.manifest.id || "")
+                textFormat: Text.PlainText
+                font.family: Theme.display
+                font.weight: 700
+                font.pixelSize: 13
+                color: Theme.textSecondary
+            }
+        }
+    }
+
+    component QuietButton: Button {
+        id: quiet
+        property bool primary: false
+        property bool selected: false
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        HoverHandler {
+            enabled: quiet.enabled
+            cursorShape: Qt.PointingHandCursor
+        }
+        leftPadding: 9
+        rightPadding: 9
+        implicitHeight: 32
+
+        contentItem: Text {
+            text: quiet.text
+            textFormat: Text.PlainText
+            font.family: Theme.font
+            font.pixelSize: 13
+            font.weight: quiet.primary || quiet.selected ? 650 : 500
+            color: !quiet.enabled ? Theme.muted : quiet.primary || quiet.selected || quiet.hovered
+                ? Theme.text : Theme.textSecondary
+            opacity: quiet.enabled ? 1 : 0.65
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+        background: Rectangle {
+            radius: 5
+            color: quiet.down || quiet.hovered ? Theme.hover : "transparent"
+            border.width: quiet.visualFocus ? 1 : 0
+            border.color: Theme.focusRing
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Math.max(0, parent.width - 18)
+                height: 2
+                color: Theme.text
+                visible: quiet.selected
+            }
+        }
+        Keys.onPressed: event => {
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                if (!event.isAutoRepeat) quiet.clicked();
+                event.accepted = true;
+            }
+        }
     }
 
     function domainSummary(manifest) {
@@ -352,89 +440,117 @@ Item {
 
     component PluginTile: PluginState {
         id: tile
-        required property bool included
         readonly property bool canRetry: !!feedState?.error
         readonly property bool offersBrowse: browseAllowed && !canRetry
+        readonly property bool hasDetailsLink: offersBrowse || canRetry
         readonly property alias primaryAction: tileAction
-        readonly property Item detailsAction: tileDetails.visible ? tileDetails : tileAction
+        readonly property Item detailsAction: hasDetailsLink ? labelAction : tileAction
+        readonly property var auth: serviceConnected && root.internetEnabled && capabilities.includes("auth")
+            ? root.store.pluginAuthFor(manifest.id) : null
+        readonly property string briefStatus: {
+            if (busy || !root.internetEnabled || !serviceConnected || feedState?.error
+                    || feedState?.loading || feedState?.health === "degraded") return !installed && !busy
+                        ? qsTr("No instalado") : connectionLabel;
+            if (auth?.method === "guest") return qsTr("Invitado");
+            if (auth?.authenticated === true) return qsTr("Conectado");
+            return manifest.sessionOnly === true ? qsTr("Solo esta sesión") : connectionLabel;
+        }
         objectName: "sourceTile-" + manifest.id
         height: inventoryPane.tileHeight
+        color: rowHover.hovered ? Theme.hover : "transparent"
+        border.width: 0
+        radius: 5
+        HoverHandler { id: rowHover }
 
         Rectangle {
-            x: 11
-            anchors.verticalCenter: parent.verticalCenter
-            width: 34
-            height: 34
-            radius: Theme.radiusSm
-            color: Theme.hover
-            AppIcon {
-                anchors.centerIn: parent
-                width: 17
-                height: 17
-                name: root.iconFor(tile.manifest)
-                color: tile.serviceConnected ? tile.statusInk : Theme.textSecondary
-            }
-        }
-
-        Column {
             anchors.left: parent.left
-            anchors.leftMargin: 55
-            anchors.right: tileAction.left
-            anchors.rightMargin: 10
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 2
-            Text {
-                id: tileTitle
-                objectName: "sourceTileTitle-" + tile.manifest.id
-                width: parent.width
-                text: tile.manifest.name || tile.manifest.id
-                textFormat: Text.PlainText
-                font.family: Theme.display
-                font.pixelSize: 15
-                font.weight: 700
-                color: Theme.text
-                maximumLineCount: 2
-                elide: Text.ElideRight
-                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                ToolTip.visible: abbreviated.hovered && tileTitle.truncated
-                ToolTip.text: tileTitle.text
-                HoverHandler { id: abbreviated }
-            }
-            Text {
-                objectName: "sourceStatus-" + tile.manifest.id
-                width: parent.width
-                text: (tile.included && !tile.installed && !tile.busy)
-                    ? qsTr("Incluido · Sin instalar") : tile.connectionLabel
-                textFormat: Text.PlainText
-                font.family: Theme.font
-                font.pixelSize: 12
-                color: tile.statusInk
-                elide: Text.ElideRight
-            }
-        }
-
-        IconButton {
-            id: tileDetails
-            objectName: "sourceDetails-" + tile.manifest.id
-            anchors.verticalCenter: parent.verticalCenter
             anchors.right: parent.right
-            anchors.rightMargin: 8
-            buttonSize: 28
-            iconSize: 15
-            visible: tile.offersBrowse || tile.canRetry
-            icon: "more"
-            tooltip: qsTr("Detalles y permisos de %1").arg(tileTitle.text)
-            onClicked: root.showDetails(tile.manifest.id, showGlyphKeyFocus ? Qt.TabFocusReason : Qt.MouseFocusReason)
+            anchors.bottom: parent.bottom
+            height: 1
+            color: Theme.glassBorder
         }
 
-        ActionButton {
+        AbstractButton {
+            id: labelAction
+            objectName: tile.hasDetailsLink ? "sourceDetails-" + tile.manifest.id : ""
+            // Clicking the name always opens details. Tabbing has no duplicate
+            // stop when the right-hand action already opens the same screen.
+            focusPolicy: tile.hasDetailsLink ? Qt.StrongFocus : Qt.NoFocus
+            hoverEnabled: true
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
+            anchors.left: parent.left
+            anchors.right: tileAction.left
+            anchors.rightMargin: 6
+            anchors.verticalCenter: parent.verticalCenter
+            height: parent.height - 7
+            Accessible.ignored: !tile.hasDetailsLink
+            Accessible.name: qsTr("Detalles y permisos de %1").arg(tileTitle.text)
+            ToolTip.visible: hovered
+            ToolTip.delay: 520
+            ToolTip.text: tileTitle.truncated ? tileTitle.text : Accessible.name
+            background: Rectangle {
+                color: "transparent"
+                radius: 5
+                border.width: labelAction.visualFocus ? 1 : 0
+                border.color: Theme.focusRing
+            }
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    if (!event.isAutoRepeat) labelAction.clicked();
+                    event.accepted = true;
+                }
+            }
+            onClicked: root.showDetails(tile.manifest.id, visualFocus ? Qt.TabFocusReason : Qt.MouseFocusReason)
+
+            contentItem: Item {
+                PluginMark {
+                    id: mark
+                    x: 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    manifest: tile.manifest
+                }
+                Column {
+                    anchors.left: mark.right
+                    anchors.leftMargin: 12
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 2
+                    Text {
+                        id: tileTitle
+                        objectName: "sourceTileTitle-" + tile.manifest.id
+                        width: parent.width
+                        text: tile.manifest.name || tile.manifest.id
+                        textFormat: Text.PlainText
+                        font.family: Theme.display
+                        font.pixelSize: 15
+                        font.weight: 650
+                        font.underline: labelAction.hovered
+                        color: Theme.text
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                    }
+                    Text {
+                        objectName: "sourceStatus-" + tile.manifest.id
+                        width: parent.width
+                        text: tile.briefStatus
+                        textFormat: Text.PlainText
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                        color: !root.internetEnabled || !tile.serviceConnected ? Theme.textSecondary : tile.statusInk
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+        }
+
+        QuietButton {
             id: tileAction
             objectName: tile.offersBrowse ? "pluginExplore-" + tile.manifest.id
                 : tile.canRetry ? "sourceRetry-" + tile.manifest.id : "sourceDetails-" + tile.manifest.id
-            anchors.right: tileDetails.visible ? tileDetails.left : parent.right
-            anchors.rightMargin: tileDetails.visible ? 3 : 10
+            anchors.right: parent.right
+            anchors.rightMargin: 6
             anchors.verticalCenter: parent.verticalCenter
-            small: true
             text: tile.offersBrowse
                 ? (tile.capabilities.includes("home") ? qsTr("Explorar") : qsTr("Buscar"))
                 : tile.canRetry ? qsTr("Reintentar") : !tile.installed ? qsTr("Revisar") : qsTr("Detalles")
@@ -549,20 +665,10 @@ Item {
                     anchors.rightMargin: 12
                     spacing: 10
 
-                    Rectangle {
+                    PluginMark {
+                        manifest: card.manifest
                         width: 38
                         height: 38
-                        radius: 8
-                        color: Theme.hover
-                        border.width: 1
-                        border.color: Theme.border
-                        AppIcon {
-                            anchors.centerIn: parent
-                            width: 18
-                            height: 18
-                            name: root.iconFor(card.manifest)
-                            color: Theme.textSecondary
-                        }
                     }
 
                     Column {
@@ -610,6 +716,17 @@ Item {
                     font.pixelSize: 11
                     font.weight: 600
                 }
+            }
+
+            Text {
+                objectName: "sourceCommunity-" + card.manifest.id
+                visible: card.manifest.id === "ytm-bridge"
+                width: parent.width
+                text: qsTr("Conector comunitario para YouTube Music. No es una integración oficial.")
+                wrapMode: Text.WordWrap
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 12
             }
 
             // Consent for session-only external catalogs and managed services.
@@ -1217,15 +1334,33 @@ Item {
             anchors.margins: 16
             spacing: 8
 
-            Text {
+            Row {
                 width: parent.width
-                text: listing.entry.name || listing.entry.id
-                textFormat: Text.PlainText
-                color: Theme.text
-                font.family: Theme.display
-                font.pixelSize: 18
-                font.weight: 700
-                elide: Text.ElideRight
+                spacing: 10
+                PluginMark {
+                    manifest: listing.entry
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    width: parent.width - 46
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: listing.entry.name || listing.entry.id
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    font.family: Theme.display
+                    font.pixelSize: 18
+                    font.weight: 700
+                    elide: Text.ElideRight
+                }
+            }
+            Text {
+                visible: listing.entry.id === "ytm-bridge"
+                width: parent.width
+                text: qsTr("Conector comunitario para YouTube Music. No es una integración oficial.")
+                wrapMode: Text.WordWrap
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 12
             }
 
             Text {
@@ -1431,98 +1566,67 @@ Item {
         anchors.rightMargin: Theme.pagePadding
         spacing: 10
 
-        // ----- Masthead -----
-        Item {
+        Text {
+            objectName: "sourcesTitle"
+            text: qsTr("Plugins")
+            color: Theme.text
+            font.family: Theme.display
+            font.pixelSize: 28
+            font.weight: 750
+            font.letterSpacing: -0.6
+        }
+
+        Text {
+            id: introduction
+            objectName: "sourcesIntroduction"
             width: parent.width
-            height: Math.max(54, sourceHeading.implicitHeight, summaryCol.implicitHeight)
-
-            Column {
-                id: sourceHeading
-                anchors.left: parent.left
-                anchors.right: summaryCol.left
-                anchors.rightMargin: 16
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 4
-
-                Text {
-                    objectName: "sourcesTitle"
-                    text: qsTr("Plugins")
-                    color: Theme.text
-                    font.family: Theme.display
-                    font.pixelSize: 27
-                    font.weight: 800
-                    font.letterSpacing: -0.9
-                }
-
-                Text {
-                    width: parent.width
-                    objectName: "sourcesIntroduction"
-                    text: qsTr("Conecta y gestiona tus fuentes de música.")
-                    color: Theme.textSecondary
-                    font.family: Theme.font
-                    font.pixelSize: 13
-                    wrapMode: Text.WordWrap
-                }
+            text: {
+                if (root.pane !== "installed" || root.detailEntry || root.activeSources.length === 0)
+                    return qsTr("Gestiona tus fuentes de música.");
+                if (root.activeSources.length > 1)
+                    return qsTr("%1 fuentes activas").arg(root.activeSources.length);
+                const manifest = root.activeSources[0].manifest;
+                return qsTr("Fuente activa: %1").arg(manifest.name || manifest.id);
             }
-
-            Column {
-                id: summaryCol
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 3
-
-                Text {
-                    anchors.right: parent.right
-                    text: qsTr("HABILITADOS")
-                    color: Theme.muted
-                    font.family: Theme.font
-                    font.pixelSize: 10
-                    font.weight: 600
-                    font.letterSpacing: 1.1
-                }
-
-                Text {
-                    anchors.right: parent.right
-                    text: root.enabledCount + " / " + root.installedPlugins.length
-                    color: Theme.textSecondary
-                    font.family: Theme.editorial
-                    font.features: ({ "tnum": 1 })
-                    font.pixelSize: 18
-                    font.italic: true
-                }
-            }
+            textFormat: Text.PlainText
+            color: Theme.textSecondary
+            font.family: Theme.font
+            font.pixelSize: 13
+            elide: Text.ElideRight
+            ToolTip.text: text
+            ToolTip.visible: help.hovered && introduction.truncated
+            HoverHandler { id: help }
         }
 
         Row {
             visible: !root.detailEntry
             width: parent.width
-            spacing: 8
+            spacing: 12
+            Accessible.role: Accessible.PageTabList
 
-            ActionButton {
+            QuietButton {
                 id: installedTab
                 objectName: "sourcesInstalledTab"
                 text: qsTr("Tus plugins")
-                icon: "library"
-                small: true
-                primary: root.pane === "installed"
+                selected: root.pane === "installed"
+                Accessible.role: Accessible.PageTab
+                Accessible.selected: selected
                 onClicked: root.selectPane("installed")
             }
-
-            ActionButton {
+            QuietButton {
                 objectName: "sourcesDiscoverTab"
                 text: qsTr("Descubrir")
-                icon: "sparkle"
-                small: true
-                primary: root.pane === "discover"
+                selected: root.pane === "discover"
+                Accessible.role: Accessible.PageTab
+                Accessible.selected: selected
                 onClicked: root.selectPane("discover")
             }
-
-            ActionButton {
+            QuietButton {
                 objectName: "sourcesAdvancedTab"
                 text: qsTr("Avanzado")
-                icon: "settings"
-                small: true
-                primary: root.pane === "advanced"
+                selected: root.pane === "advanced"
+                Accessible.role: Accessible.PageTab
+                Accessible.selected: selected
                 onClicked: root.selectPane("advanced")
             }
         }
@@ -1576,9 +1680,10 @@ Item {
         anchors.bottomMargin: 12
         anchors.left: header.left
         anchors.right: header.right
-        readonly property int gap: 8
-        readonly property int tileHeight: 58
-        readonly property int columns: Math.max(1, Math.min(3, Math.floor((width + gap) / (288 + gap))))
+        readonly property int gap: 4
+        readonly property int columnGap: 28
+        readonly property int tileHeight: 59
+        readonly property int columns: Math.max(1, Math.min(3, Math.floor((width + columnGap) / (349 + columnGap))))
         readonly property real spaceForTiles: height - inventoryTop.height - gap
         readonly property int capacity: columns * Math.max(1, Math.floor((spaceForTiles + gap) / (tileHeight + gap)))
         readonly property int pageCount: Math.max(1, Math.ceil(root.inventory.length / capacity))
@@ -1604,8 +1709,7 @@ Item {
                     text: root.store.marketplaceError || (root.updateCount > 0
                         ? qsTr("Actualizaciones disponibles: %1").arg(root.updateCount)
                         : !root.catalogueOnline ? qsTr("Catálogo en línea desactivado")
-                        : root.marketplace.length > 0 ? qsTr("Tus plugins están al día.")
-                        : qsTr("Instalados e incluidos"))
+                        : root.marketplace.length > 0 ? qsTr("Tus plugins están al día.") : "")
                     textFormat: Text.PlainText
                     color: root.store.marketplaceError ? Theme.warning : Theme.textSecondary
                     font.family: Theme.font
@@ -1615,13 +1719,11 @@ Item {
                     ToolTip.text: updateSummary.text
                     HoverHandler { id: updateHover }
                 }
-                ActionButton {
+                QuietButton {
                     id: checkUpdates
                     objectName: "sourcesCheckUpdates"
                     anchors.right: parent.right
                     text: root.store.marketplaceLoading ? qsTr("Consultando…") : qsTr("Buscar actualizaciones")
-                    icon: "refresh"
-                    small: true
                     enabled: root.catalogueOnline && !root.store.marketplaceLoading
                     onClicked: root.store.fetchMarketplace()
                 }
@@ -1635,12 +1737,10 @@ Item {
                     anchors.horizontalCenter: parent.horizontalCenter
                     spacing: 12
 
-                    ActionButton {
+                    QuietButton {
                         id: previousPage
                         objectName: "pluginInventoryPrevious"
                         text: qsTr("Anterior")
-                        icon: "chevron-left"
-                        small: true
                         enabled: root.page > 0
                         onClicked: {
                             root.pageRequested(root.page - 1);
@@ -1657,12 +1757,10 @@ Item {
                         Accessible.role: Accessible.StaticText
                         Accessible.name: text
                     }
-                    ActionButton {
+                    QuietButton {
                         id: nextPage
                         objectName: "pluginInventoryNext"
                         text: qsTr("Siguiente")
-                        icon: "chevron-right"
-                        small: true
                         enabled: root.page + 1 < inventoryPane.pageCount
                         onClicked: {
                             root.pageRequested(root.page + 1);
@@ -1709,7 +1807,8 @@ Item {
             anchors.topMargin: inventoryPane.gap
             width: parent.width
             columns: inventoryPane.columns
-            spacing: inventoryPane.gap
+            columnSpacing: inventoryPane.columnGap
+            rowSpacing: inventoryPane.gap
             Repeater {
                 id: inventoryCards
                 model: inventoryPane.visible ? root.inventory.slice(root.page * inventoryPane.capacity,
@@ -1718,8 +1817,7 @@ Item {
                     required property var modelData
                     manifest: modelData.manifest
                     info: modelData.info
-                    included: modelData.included
-                    width: (inventoryGrid.width - (inventoryGrid.columns - 1) * inventoryGrid.spacing)
+                    width: (inventoryGrid.width - (inventoryGrid.columns - 1) * inventoryGrid.columnSpacing)
                         / inventoryGrid.columns
                 }
             }
