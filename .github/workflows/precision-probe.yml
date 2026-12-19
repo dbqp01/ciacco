@@ -52,7 +52,7 @@ jobs:
         id: bridge
         run: cargo build --locked --release -p desktop-ffi
       - name: Configure the Windows QML test harness
-        run: cmake -S desktop -B desktop/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCIACCO_UI_TESTS=ON
+        run: cmake -S desktop -B desktop/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCIACCO_UI_TESTS=ON -DCIACCO_UI_PRIVATE_PICK_TRACE=ON
       - name: Build only the UI test executable
         run: cmake --build desktop/build --parallel 2 --target ciacco_ui_tests
       - name: Run only Studio Precision on both Windows backends

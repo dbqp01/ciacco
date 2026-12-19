@@ -30,6 +30,11 @@
 #include <atomic>
 #include <cstdio>
 
+#ifdef CIACCO_UI_PRIVATE_PICK_TRACE
+#include <QtQuick/private/qquickitem_p.h>
+#include <QtQuick/private/qquickwindow_p.h>
+#endif
+
 // Trace only a single opted-in integration-test click. Do not change delivery.
 class UiTestApplication final : public QApplication
 {
@@ -39,6 +44,9 @@ public:
     void beginPointerTrace(QQuickItem *item)
     {
         m_window = item ? item->window() : nullptr;
+#ifdef CIACCO_UI_PRIVATE_PICK_TRACE
+        m_target = item;
+#endif
         m_trace = {};
         m_events = {};
         m_qtMessages = {};
@@ -70,6 +78,7 @@ public:
             QLoggingCategory::setFilterRules(QStringLiteral(
                 "qt.quick.pointer.localization.debug=true\n"
                 "qt.quick.effectiveclip.debug=true\n"
+                "qt.quick.mouse.debug=true\n"
                 "qt.quick.mouse.target.debug=true"));
         }
     }
@@ -82,6 +91,10 @@ public:
             s_activeTrace = nullptr;
             m_trace.insert("qtPathMessages", m_qtMessages);
         }
+#ifdef CIACCO_UI_PRIVATE_PICK_TRACE
+        if (m_window && m_target) m_trace.insert("actualQtPickAfterClick", qtPick());
+        m_target = nullptr;
+#endif
         m_window = nullptr;
         m_trace.insert("events", m_events);
         return QString::fromUtf8(QJsonDocument(m_trace).toJson(QJsonDocument::Compact));
@@ -90,12 +103,16 @@ public:
     bool notify(QObject *receiver, QEvent *event) override
     {
         if (!m_window || (event->type() != QEvent::MouseButtonPress
-                          && event->type() != QEvent::MouseButtonRelease))
+                          && event->type() != QEvent::MouseButtonRelease
+                          && event->type() != QEvent::MouseButtonDblClick))
             return QApplication::notify(receiver, event);
         auto *mouse = static_cast<QMouseEvent *>(event);
-        QJsonObject entry {{"event", event->type() == QEvent::MouseButtonPress ? "press" : "release"},
+        const char *phase = event->type() == QEvent::MouseButtonPress ? "press"
+            : (event->type() == QEvent::MouseButtonDblClick ? "double" : "release");
+        QJsonObject entry {{"event", phase},
                            {"receiver", label(receiver)}, {"expectedWindow", receiver == m_window.data()},
                            {"local", point(mouse->position())}, {"global", point(mouse->globalPosition())},
+                           {"scene", point(mouse->scenePosition())},
                            {"grabBefore", label(mouse->exclusivePointGrabber())}};
         const bool notified = QApplication::notify(receiver, event);
         entry.insert("notified", notified);
@@ -107,12 +124,49 @@ public:
     }
 
 private:
+#ifdef CIACCO_UI_PRIVATE_PICK_TRACE
+    QJsonObject qtPick() const
+    {
+        const auto *agent = QQuickWindowPrivate::get(m_window.data())->deliveryAgentPrivate();
+        if (!agent || !agent->rootItem) return {{"unavailable", true}};
+        const auto center = m_target->mapToScene({m_target->width() / 2, m_target->height() / 2}).toPoint();
+        // Inspect Qt's real candidate list only AFTER measuring the original click.
+        // This separate event is never dispatched and cannot make the click pass.
+        QMouseEvent probe(QEvent::MouseButtonPress, center, m_window->mapToGlobal(center),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        const auto candidates = agent->pointerTargets(agent->rootItem, &probe, probe.point(0), true, false);
+        QJsonArray labels;
+        for (auto *item : candidates) {
+            if (labels.size() == 8) break;
+            labels.append(label(item));
+        }
+        QJsonArray path;
+        for (auto *item = m_target.data(); item && path.size() < 12; item = item->parentItem()) {
+            const auto *priv = QQuickItemPrivate::get(item);
+            const auto *parent = item->parentItem();
+            const auto paintIndex = parent ? QQuickItemPrivate::get(parent)->paintOrderChildItems().indexOf(item) : 0;
+            const int flags = (priv->culled ? 1 : 0)
+                | ((priv->extra.isAllocated() && priv->extra->subsceneDeliveryAgent) ? 2 : 0)
+                | (priv->filtersChildMouseEvents ? 4 : 0) | (priv->hasPointerHandlers() ? 8 : 0)
+                | (priv->eventHandlingChildrenWithinBoundsSet ? 16 : 0)
+                | (priv->eventHandlingChildrenWithinBounds ? 32 : 0);
+            path.append(QJsonArray{label(item), int(paintIndex), flags, qint64(item->acceptedMouseButtons().toInt())});
+        }
+        return {{"scene", point(probe.scenePosition())}, {"targetIndex", int(candidates.indexOf(m_target.data()))},
+                {"front", labels}, {"path", path},
+                {"fields", "item,paintRank,cull1+subscene2+filter4+handlers8+cached16+inside32,buttons"}};
+    }
+
+    QPointer<QQuickItem> m_target;
+#endif
+
     static void recordQtMessage(QtMsgType type, const QMessageLogContext &context, const QString &message)
     {
         const QByteArrayView category(context.category ? context.category : "");
         auto *trace = s_activeTrace;
         if (trace && type == QtDebugMsg && (category == "qt.quick.pointer.localization"
-                    || category == "qt.quick.effectiveclip" || category == "qt.quick.mouse.target")) {
+                    || category == "qt.quick.effectiveclip" || category == "qt.quick.mouse"
+                    || category == "qt.quick.mouse.target")) {
             static const QRegularExpression addresses(QStringLiteral("\\b0x([0-9a-fA-F]+)\\b"));
             // Qt prints the tested item first, followed by its parent. Matching a
             // parent address would flood this trace with siblings of the target.

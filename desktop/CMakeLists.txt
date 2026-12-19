@@ -254,6 +254,12 @@ if(BUILD_TESTING)
         ciacco_link_native(ciacco_ui_tests)
         target_include_directories(ciacco_ui_tests PRIVATE src)
         target_link_libraries(ciacco_ui_tests PRIVATE Qt6::QuickTest)
+        option(CIACCO_UI_PRIVATE_PICK_TRACE "Use Qt private hit-testing diagnostics in the UI runner" OFF)
+        if(CIACCO_UI_PRIVATE_PICK_TRACE)
+            find_package(Qt6 6.12 REQUIRED COMPONENTS QuickPrivate)
+            target_link_libraries(ciacco_ui_tests PRIVATE Qt6::QuickPrivate)
+            target_compile_definitions(ciacco_ui_tests PRIVATE CIACCO_UI_PRIVATE_PICK_TRACE)
+        endif()
         target_compile_definitions(ciacco_ui_tests PRIVATE
             QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/quick")
         add_test(NAME desktop_ui
