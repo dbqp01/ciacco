@@ -14,6 +14,7 @@ FolderCase {
         wait(32);
         const target = itemNamed(id);
         verify(target && target.enabled, id + " is missing or disabled");
+        waitForPolish(win);
         mouseClick(target);
         wait(32);
     }
@@ -26,6 +27,7 @@ FolderCase {
         }
         verify(app.isReady, app.bootError);
         verify(app.finishOnboarding());
+        win.requestActivate();
         win.width = 1360;
         win.height = 980;
         Theme.motion = false;
@@ -41,16 +43,16 @@ FolderCase {
         verify(!app.marketplaceLoading);
         verify(!itemNamed("sourcesCatalogueCard-catalogue-standalone"));
 
-        click("sourcesDiscoverTab");
+        click("sourcesCheckUpdates");
         tryVerify(() => !app.marketplaceLoading && app.marketplacePlugins.length === 2, 10000);
         compare(app.marketplaceRepositories[0].state, "updated");
         compare(app.plugins.length, initial);
-        verify(itemNamed("sourcesCatalogueService-catalogue-dependent") !== null);
-        verify(itemNamed("sourcesCatalogueService-catalogue-standalone") === null);
-
-        compare(itemNamed("sourcesCatalogueInstall-catalogue-standalone").text, "Instalar");
-        compare(app.plugins.length, initial);
-
+        verify(itemNamed("sourceTile-catalogue-standalone"));
+        verify(itemNamed("sourceTile-catalogue-dependent"));
+        verify(!itemNamed("sourcesDiscoverTab"));
+        verify(!itemNamed("sourcesCatalogueInstall-catalogue-standalone"), "Rows only open a review");
+        click("sourceDetails-catalogue-dependent");
+        verify(itemNamed("sourcesCatalogueService-catalogue-dependent"));
         const dependent = itemNamed("sourcesCatalogueInstall-catalogue-dependent");
         verify(dependent && !dependent.enabled, "Managed services require explicit consent");
         verify(itemNamed("sourcesCatalogueConsent-catalogue-dependent") !== null);
@@ -59,27 +61,37 @@ FolderCase {
         click("sourcesCatalogueConsent-catalogue-dependent");
         tryVerify(() => !itemNamed("sourcesCatalogueInstall-catalogue-dependent").enabled);
 
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => itemNamed("sourceDetails-catalogue-dependent")?.activeFocus);
+        click("sourceDetails-catalogue-standalone");
+        compare(itemNamed("sourcesCatalogueInstall-catalogue-standalone").text, "Instalar");
+        verify(!itemNamed("sourcesCatalogueService-catalogue-standalone"));
         click("sourcesCatalogueInstall-catalogue-standalone");
         tryVerify(() => app.pluginById("catalogue-standalone") !== null && !app.pluginInstalling, 10000);
         compare(app.plugins.length, initial + 1);
         compare(app.pluginById("catalogue-standalone").enabled, false);
 
-        // Closing and reopening Discover within TTL must not requery.
-        click("sourcesInstalledTab");
+        // Installed and listed are the same ID: one row, now with local management.
+        click("sourceDetailBack");
+        const hub = itemNamed("sourcesView");
+        compare(hub.inventory.filter(row => row.manifest.id === "catalogue-standalone").length, 1);
         click("sourceDetails-catalogue-standalone");
         click("sourceEnable-catalogue-standalone");
         tryVerify(() => app.pluginById("catalogue-standalone").enabled);
         click("sourceEnable-catalogue-standalone");
         tryVerify(() => !app.pluginById("catalogue-standalone").enabled);
         click("sourceDetailBack");
-        click("sourcesDiscoverTab");
-        tryVerify(() => !app.marketplaceLoading && app.marketplaceRepositories[0]?.state === "cached", 10000);
+        // Going back to the inventory never refreshes the index.
+        compare(app.marketplaceRepositories[0].state, "updated");
+        click("sourcesAdvancedTab");
         click("sourcesCatalogueOnline");
         tryVerify(() => !app.pluginCatalogueOnline && app.marketplaceNotice.includes("copia guardada"));
         compare(app.marketplacePlugins.length, 2);
-        verify(!itemNamed("sourcesCatalogueInstall-catalogue-dependent").enabled);
         click("sourcesInstalledTab");
-        click("sourcesDiscoverTab");
+        click("sourceDetails-catalogue-dependent");
+        verify(!itemNamed("sourcesCatalogueInstall-catalogue-dependent").enabled);
+        click("sourceDetailBack");
+        click("sourcesAdvancedTab");
         tryVerify(() => !app.marketplaceLoading && app.marketplacePlugins.length === 2);
         compare(app.pluginById("catalogue-standalone").enabled, false);
 
@@ -102,6 +114,7 @@ FolderCase {
 
         click("sourcesInstalledTab");
         click("sourceDetails-catalogue-standalone");
+        click("sourceManage-catalogue-standalone");
         click("sourceUninstall-catalogue-standalone");
         click("sourceUninstall-catalogue-standalone");
         tryVerify(() => app.pluginById("catalogue-standalone") === null);

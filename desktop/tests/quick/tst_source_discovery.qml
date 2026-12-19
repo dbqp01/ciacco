@@ -105,7 +105,7 @@ FolderCase {
         tryVerify(() => itemNamed(name)?.activeFocus)
     }
 
-    function test_sources_returns_to_provider_on_second_page() {
+    function test_installed_provider_precedes_catalogue_and_restores_focus() {
         win.width = 960
         win.height = 620
         enableSource()
@@ -116,8 +116,12 @@ FolderCase {
         try {
             app.go("sources")
             tryVerify(() => !!itemNamed("pluginInventoryNext"))
-            verify(!itemNamed("pluginExplore-" + sourceId))
+            verify(!!itemNamed("pluginExplore-" + sourceId), "Installed services precede available plugins")
             itemNamed("pluginInventoryNext").forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+            tryCompare(itemNamed("sourcesView"), "page", 1)
+            verify(!itemNamed("pluginExplore-" + sourceId))
+            itemNamed("pluginInventoryPrevious").forceActiveFocus(Qt.TabFocusReason)
             keyClick(Qt.Key_Return)
             const explore = "pluginExplore-" + sourceId
             tryVerify(() => !!itemNamed(explore))
@@ -126,7 +130,7 @@ FolderCase {
             tryVerify(() => !!entry("record"))
             keyClick(Qt.Key_Escape)
             tryVerify(() => !app.searchOpen && !!itemNamed(explore)?.activeFocus)
-            compare(itemNamed("sourcesView").page, 1)
+            compare(itemNamed("sourcesView").page, 0)
             itemNamed("sourceDetails-" + sourceId).forceActiveFocus(Qt.TabFocusReason)
             keyClick(Qt.Key_Return)
             tryVerify(() => !!itemNamed("sourceDetailBack") && !!itemNamed(explore))
@@ -137,7 +141,7 @@ FolderCase {
             tryVerify(() => !app.searchOpen && !!itemNamed("sourceDetailBack") && !!itemNamed(explore)?.activeFocus)
             keyClick(Qt.Key_Escape)
             tryVerify(() => itemNamed("sourceDetails-" + sourceId)?.activeFocus)
-            compare(itemNamed("sourcesView").page, 1)
+            compare(itemNamed("sourcesView").page, 0)
         } finally {
             app.bundledPlugins = saved
             win.pluginInventoryPage = 0

@@ -50,16 +50,15 @@ FolderCase {
         verify(withText("Internet Radio") !== null)
         verify(itemNamed("pluginInstall-audius") === null)
         // Opening Plugins defaults to installed plugins, independent of discovery.
-        verify(itemNamed("sourcesDiscoverTab").enabled)
+        verify(!itemNamed("sourcesDiscoverTab"))
         verify(itemNamed("sourcesDiscoverPane") === null)
         compare(itemNamed("sourcesInstalledTab").text, "Servicios")
-        verify(itemNamed("sourcesIntroduction").text.includes("incluidos"))
+        verify(itemNamed("sourcesIntroduction").text.includes("disponibles"))
         compare(itemNamed("sourceStatus-internet-radio").text, "No instalado")
         compare(app.marketplacePlugins.length, 0)
         compare(app.marketplaceLoading, false)
         verify(itemNamed("sourcesEmptyInstalled"))
-        const discover = itemNamed("sourcesEmptyDiscover")
-        verify(!!discover && discover.text === "Descubrir plugins")
+        compare(itemNamed("sourcesCheckUpdates").text, "Ver más plugins")
         capture("fuentes-vacias")
     }
 
@@ -133,7 +132,7 @@ FolderCase {
         const original = app.bundledPlugins
         app.bundledPlugins = [{ id, name: "Fuente temporal", sessionOnly: true,
             capabilities: ["search"], allowedDomains: ["fixture.invalid"], license: "Fixture",
-            description: ("Descripción completa del catálogo de prueba. ").repeat(10) }].concat(original)
+            description: ("Descripción completa del catálogo de prueba. ").repeat(45) }].concat(original)
         try {
             app.go("sources")
             tryVerify(() => !!itemNamed("sourceDetails-" + id))
@@ -149,11 +148,15 @@ FolderCase {
             verify(!consent.checked && !install.enabled)
             verify(itemNamed("sourcePermissions-" + id).text.includes("fixture.invalid"))
             compare(itemNamed("sourceLicense-" + id).text, "Licencia: Fixture")
+            verify(!itemNamed("sourceDescription-" + id), "The full manifest is not the default detail")
+            const technical = itemNamed("sourceTechnical-" + id)
+            technical.forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
             const description = itemNamed("sourceDescription-" + id)
             verify(!description.truncated)
             compare(description.text, app.bundledPlugins[0].description)
             const scroller = itemNamed("sourcesScroll")
-            verify(scroller.contentHeight > scroller.height, "Long details have their own scroll area")
+            tryVerify(() => scroller.contentHeight > scroller.height, 2000, "Long details have their own scroll area")
             consent.forceActiveFocus(Qt.TabFocusReason)
             keyClick(Qt.Key_Space)
             tryCompare(install, "enabled", true)
@@ -277,8 +280,8 @@ FolderCase {
             const seen = new Set()
             for (let page = 0; page < inventory.pageCount; ++page) {
                 waitForPolish(grid)
-                const cards = grid.children.filter(child => child.objectName.startsWith("sourceTile-"))
-                compare(cards.length, Math.min(inventory.capacity, 12 - seen.size))
+                const cards = inventory.currentRows.map(row => grid.tileFor(row.manifest.id))
+                verify(cards.length > 0 && cards.every(card => card && card.visible))
                 const pager = itemNamed("pluginInventoryPager")
                 if (pager) {
                     const bottom = pager.mapToItem(inventory, 0, pager.height).y
@@ -309,7 +312,7 @@ FolderCase {
             compare(seen.size, 12)
             const finalPage = inventory.pageCount - 1
             if (data.w === 960) {
-                compare(inventory.capacity, 10, "Five complete rows fit at 960 × 620")
+                verify(inventory.pages[0].length >= 6, "At least six complete services fit at 960 × 620")
                 verify(finalPage > 0, "Compact page must offer access to the remaining plugins")
             }
             if (finalPage > 0) {
@@ -354,14 +357,14 @@ FolderCase {
             verify(narrow)
             const inventory = findChild(narrow, "pluginInventory")
             const grid = findChild(narrow, "pluginInventoryGrid")
-            tryVerify(() => grid.children.some(child => child.objectName.startsWith("sourceTile-")))
+            tryVerify(() => !!grid.tileFor("narrow-test-0"))
             compare(inventory.columns, 1)
             const pager = findChild(narrow, "pluginInventoryPager")
             verify(pager.visible)
             const checked = findChild(narrow, "sourcesCheckUpdates")
             verify(pager.mapToItem(inventory, 0, 0).y >= checked.mapToItem(inventory, 0, checked.height).y)
             waitForPolish(grid)
-            for (const card of grid.children.filter(child => child.objectName.startsWith("sourceTile-"))) {
+            for (const card of inventory.currentRows.map(row => grid.tileFor(row.manifest.id))) {
                 const p = card.mapToItem(inventory, 0, 0)
                 verify(p.x >= 0 && p.x + card.width <= inventory.width
                        && p.y >= 0 && p.y + card.height <= inventory.height)

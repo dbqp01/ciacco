@@ -8,6 +8,7 @@ Rectangle {
     required property var store
     required property string pluginId
     property bool compact: false
+    property string heading: qsTr("Cuenta de %1").arg(providerName)
 
     readonly property var info: typeof store.pluginById === "function" ? store.pluginById(pluginId) : null
     readonly property var manifest: info?.manifest || null
@@ -88,7 +89,7 @@ Rectangle {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 width: parent.width - statusLabel.width - 22
-                text: qsTr("Cuenta de ") + root.providerName
+                text: root.heading
                 textFormat: Text.PlainText
                 color: Theme.text
                 font.family: Theme.font

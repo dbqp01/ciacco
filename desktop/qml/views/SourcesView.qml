@@ -4,7 +4,8 @@ import QtQuick.Controls
 import QtQuick.Dialogs as Dialogs
 import Ciacco.Desktop
 
-// Browsing installed sources is local. Entering Discover can read catalogue indexes.
+// The inventory shows local and already-known catalogue entries. Only an explicit
+// catalogue action may fetch a new index; opening this page does not install or connect.
 Item {
     id: root
 
@@ -18,9 +19,20 @@ Item {
     property string pane: "installed"
     property int requestedPage: 0
     property string detailId: ""
-    readonly property var inventory: extraInstalled().map(info => ({ manifest: info.manifest, info: info }))
+    readonly property var localInventory: extraInstalled().map(info => ({ manifest: info.manifest, info: info }))
         .concat(bundled.map(manifest => ({ manifest: manifest, info: findPlugin(manifest.id) })))
-    readonly property var activeSources: inventory.filter(entry => {
+    readonly property var inventory: {
+        const seen = new Set(localInventory.map(row => row.manifest.id));
+        const result = localInventory.slice();
+        for (const listing of marketplace) {
+            if (!listing?.id || seen.has(listing.id)) continue;
+            seen.add(listing.id);
+            result.push({manifest: listing, info: null, listing});
+        }
+        // Keep active and installed services together; catalogues cannot replace local entries.
+        return result.filter(row => !!row.info).concat(result.filter(row => !row.info));
+    }
+    readonly property var activeSources: localInventory.filter(entry => {
         if (!internetEnabled || entry.info?.enabled !== true) return false;
         if (entry.manifest.service && entry.info.service?.state !== "running") return false;
         const feed = (entry.manifest.capabilities || []).includes("home") && typeof store.pluginHomeFor === "function"
@@ -40,6 +52,7 @@ Item {
     }
 
     function showDetails(pluginId, reason) {
+        returnFocus = null;
         detailId = pluginId;
         sourcesScroll.contentY = sourcesScroll.originY;
         detailBack.forceActiveFocus(reason);
@@ -53,18 +66,27 @@ Item {
         return true;
     }
 
+    property var returnFocus: null
     function focusTile(pluginId, reason, useDetails) {
-        const index = inventory.findIndex(entry => entry.manifest.id === pluginId);
-        if (index >= 0) pageRequested(Math.floor(index / inventoryPane.capacity));
-        Qt.callLater(function () {
-            const card = inventoryCards.itemAt(index - root.page * inventoryPane.capacity);
-            const target = useDetails ? card?.detailsAction : card?.primaryAction;
-            if (target?.visible && target.enabled)
-                target.forceActiveFocus(reason);
-            else
-                installedTab.forceActiveFocus(reason);
-        });
+        returnFocus = {pluginId, reason, useDetails};
+        Qt.callLater(restoreTileFocus);
     }
+    function restoreTileFocus() {
+        const task = returnFocus;
+        if (!task || detailId || pane !== "installed") return;
+        const n = inventoryPane.pages.findIndex(rows => rows.some(row => row.manifest.id === task.pluginId));
+        if (n >= 0 && n !== page) {
+            pageRequested(n);
+            return;
+        }
+        const card = inventoryGrid.tileFor(task.pluginId);
+        const target = task.useDetails ? card?.detailsAction : card?.primaryAction;
+        if (!target && n >= 0) return;  // The new page's Repeater will notify us.
+        returnFocus = null;
+        if (target?.visible && target.enabled) target.forceActiveFocus(task.reason);
+        else installedTab.forceActiveFocus(task.reason);
+    }
+    onPageChanged: if (returnFocus) Qt.callLater(restoreTileFocus)
     readonly property bool internetEnabled: settings.internetEnabled !== false
     readonly property bool catalogueOnline: internetEnabled && settings.pluginCatalogueOnline !== false
 
@@ -73,8 +95,6 @@ Item {
         detailId = "";
         pane = next;
         sourcesScroll.contentY = sourcesScroll.originY;
-        if (next === "discover" && typeof store.openPluginCatalog === "function")
-            store.openPluginCatalog();
     }
 
     // appDataDir is the same profile root passed to the core (AppPaths::downloads_dir).
@@ -89,7 +109,12 @@ Item {
     readonly property var bundled: store.bundledPlugins || []
     readonly property var registries: settings.pluginRegistries || []
     readonly property var marketplace: store.marketplacePlugins || []
-    readonly property real cardWidth: body.width >= 720 ? (body.width - 16) / 2 : body.width
+    readonly property real detailWidth: Math.min(740, readingWidth)
+    function consultCatalogue() {
+        if (!catalogueOnline || store.marketplaceLoading) return;
+        if (marketplace.length === 0) store.openPluginCatalog();
+        else store.fetchMarketplace();
+    }
 
     property string urlDraft: ""
     property string shaDraft: ""
@@ -176,6 +201,7 @@ Item {
         id: quiet
         property bool primary: false
         property bool selected: false
+        property bool actionStyle: false
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
         HoverHandler {
@@ -200,9 +226,10 @@ Item {
         }
         background: Rectangle {
             radius: 5
-            color: quiet.down || quiet.hovered ? Theme.hover : "transparent"
-            border.width: quiet.visualFocus ? 1 : 0
-            border.color: Theme.focusRing
+            color: quiet.down || quiet.hovered ? Theme.hover
+                : quiet.actionStyle && quiet.primary ? Theme.accentSoft : "transparent"
+            border.width: quiet.visualFocus || quiet.actionStyle ? 1 : 0
+            border.color: quiet.visualFocus ? Theme.focusRing : quiet.primary ? Theme.accentRing : Theme.glassBorderStrong
             Rectangle {
                 anchors.bottom: parent.bottom
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -246,7 +273,7 @@ Item {
 
     function resumeBrowsing(location) {
         if (!location?.fromSources) return false;
-        pane = location.pane;
+        pane = location.pane === "advanced" ? "advanced" : "installed";
         detailId = location.detailId || "";
         if (pane === "installed" && !detailEntry) {
             if (location.pluginId)
@@ -269,7 +296,7 @@ Item {
         returnTimer.stop();
         sourcesScroll.contentY = Math.max(sourcesScroll.originY, Math.min(location.y, bottom));
         if (!location.pluginId) return;
-        const action = detailLoader.item?.catalogueAction;
+        const action = detailEntry?.listing ? null : detailLoader.item?.catalogueAction;
         if (action?.enabled && action.visible)
             action.forceActiveFocus(location.keyboard ? Qt.TabFocusReason : Qt.MouseFocusReason);
         else
@@ -363,6 +390,39 @@ Item {
         }
     }
 
+    function packageHost(address) {
+        const parsed = /^https?:\/\/([^\s\/@?#]+)(?:[\/?#]|$)/i.exec(String(address || ""));
+        return parsed ? parsed[1] : "";
+    }
+
+    function serviceSummary(capabilities) {
+        const caps = capabilities || [];
+        const verbs = [];
+        if (caps.includes("search")) verbs.push(qsTr("buscar"));
+        if (caps.includes("stream")) verbs.push(qsTr("escuchar"));
+        if (caps.includes("download")) verbs.push(qsTr("descargar"));
+        if (verbs.length > 1) return qsTr("Puedes %1 y %2 música.").arg(verbs.slice(0, -1).join(", ")).arg(verbs[verbs.length - 1]);
+        if (verbs.length) return qsTr("Puedes %1 música.").arg(verbs[0]);
+        if (caps.includes("home")) return qsTr("Explora el catálogo de este servicio.");
+        return "";
+    }
+
+    component SectionLine: Rectangle {
+        width: parent?.width ?? 0
+        height: 1
+        color: Theme.glassBorder
+    }
+
+    component DetailCopy: Text {
+        width: parent?.width ?? 0
+        visible: text.length > 0
+        color: Theme.textSecondary
+        font.family: Theme.font
+        font.pixelSize: 13
+        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+        textFormat: Text.PlainText
+    }
+
     component AccountRequirements: Column {
         id: requirements
         property var value: null
@@ -426,7 +486,9 @@ Item {
         readonly property bool canUpdate: catalogueUpdate && root.catalogueOnline
             && typeof root.store.hasPinnedCataloguePackage === "function"
             && root.store.hasPinnedCataloguePackage(updateEntry)
-        readonly property bool updateConsentRequired: catalogueUpdate && managedService
+        readonly property bool updateRunsService: catalogueUpdate && (managedService ||
+            (typeof root.store.catalogueRequiresService === "function" && root.store.catalogueRequiresService(updateEntry)))
+        readonly property bool updateConsentRequired: catalogueUpdate && (updateRunsService || updateEntry.sessionOnly === true)
         readonly property bool requiresConsent: (!installed && (manifest.sessionOnly === true || managedService))
                                                 || updateConsentRequired
         readonly property bool browseAllowed: installed && serviceConnected && root.internetEnabled
@@ -443,6 +505,7 @@ Item {
 
     component PluginTile: PluginState {
         id: tile
+        property bool fromCatalogue: false
         readonly property bool canRetry: !!feedState?.error
         readonly property bool offersBrowse: browseAllowed && !canRetry
         readonly property bool hasDetailsLink: offersBrowse || canRetry
@@ -451,6 +514,7 @@ Item {
         readonly property var auth: serviceConnected && root.internetEnabled && capabilities.includes("auth")
             ? root.store.pluginAuthFor(manifest.id) : null
         readonly property string briefStatus: {
+            if (fromCatalogue && !busy) return qsTr("Disponible en el catálogo");
             if (busy || !root.internetEnabled || !serviceConnected || feedState?.error
                     || feedState?.loading || feedState?.health === "degraded") return !installed && !busy
                         ? qsTr("No instalado") : connectionLabel;
@@ -460,18 +524,11 @@ Item {
         }
         objectName: "sourceTile-" + manifest.id
         height: inventoryPane.tileHeight
-        color: rowHover.hovered ? Theme.hover : "transparent"
-        border.width: 0
-        radius: 5
+        color: rowHover.hovered ? Theme.glassCardHover : Theme.glassCard
+        border.width: 1
+        border.color: serviceConnected ? Theme.accentRing : Theme.glassBorder
+        radius: Theme.radiusSm
         HoverHandler { id: rowHover }
-
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: 1
-            color: Theme.glassBorder
-        }
 
         AbstractButton {
             id: labelAction
@@ -508,7 +565,7 @@ Item {
             contentItem: Item {
                 PluginMark {
                     id: mark
-                    x: 6
+                    x: 11
                     anchors.verticalCenter: parent.verticalCenter
                     manifest: tile.manifest
                 }
@@ -549,10 +606,11 @@ Item {
 
         QuietButton {
             id: tileAction
+            actionStyle: true
             objectName: tile.offersBrowse ? "pluginExplore-" + tile.manifest.id
                 : tile.canRetry ? "sourceRetry-" + tile.manifest.id : "sourceDetails-" + tile.manifest.id
             anchors.right: parent.right
-            anchors.rightMargin: 6
+            anchors.rightMargin: 10
             anchors.verticalCenter: parent.verticalCenter
             text: tile.offersBrowse
                 ? (tile.capabilities.includes("home") ? qsTr("Explorar") : qsTr("Buscar"))
@@ -578,17 +636,24 @@ Item {
         property bool consent: false
         property bool armedUninstall: false
         property bool editingConfig: false
+        property bool technicalOpen: false
+        property bool manageOpen: false
         property var drafts: ({})
 
         width: parent?.width ?? 0
-        height: cardCol.implicitHeight + 28
+        height: cardCol.implicitHeight + 12
+        color: "transparent"
+        border.width: 0
 
         onInstalledChanged: {
             editingConfig = false;
             armedUninstall = false;
             consent = false;
         }
-        onCatalogueUpdateChanged: consent = false
+        // Changed offer = a new review, even when the plugin ID is unchanged.
+        readonly property string updateIdentity: catalogueUpdate
+            ? [updateEntry.id, updateEntry.version, updateEntry.sha256, updateEntry.downloadUrl].join("|") : ""
+        onUpdateIdentityChanged: consent = false
 
         function resetDrafts() {
             const next = {};
@@ -654,8 +719,8 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.margins: 14
-            spacing: 8
+            anchors.margins: 0
+            spacing: 14
 
             Item {
                 width: parent.width
@@ -670,12 +735,12 @@ Item {
 
                     PluginMark {
                         manifest: card.manifest
-                        width: 38
-                        height: 38
+                        width: 48
+                        height: 48
                     }
 
                     Column {
-                        width: parent.width - 48
+                        width: parent.width - 58
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 1
 
@@ -684,7 +749,7 @@ Item {
                             text: card.manifest.name || card.manifest.id
                             color: Theme.text
                             font.family: Theme.display
-                            font.pixelSize: 17
+                            font.pixelSize: 23
                             font.weight: 700
                             textFormat: Text.PlainText
                             wrapMode: Text.WrapAtWordBoundaryOrAnywhere
@@ -716,11 +781,12 @@ Item {
                     color: card.statusInk
                     Behavior on color { ColorAnimation { duration: Theme.durFast } }
                     font.family: Theme.font
-                    font.pixelSize: 11
+                    font.pixelSize: 13
                     font.weight: 600
                 }
             }
 
+            DetailCopy { text: root.serviceSummary(card.capabilities) }
             Text {
                 objectName: "sourceCommunity-" + card.manifest.id
                 visible: card.manifest.id === "ytm-bridge"
@@ -732,341 +798,9 @@ Item {
                 font.pixelSize: 12
             }
 
-            // Consent for session-only external catalogs and managed services.
-            Rectangle {
-                width: parent.width
-                visible: card.requiresConsent
-                height: consentItem.height + 20
-                radius: Theme.radiusSm
-                color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.10)
-                border.width: 1
-                border.color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.32)
-
-                Item {
-                    id: consentItem
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    height: Math.max(consentSwitch.height, consentCopy.implicitHeight)
-
-                    ToggleSwitch {
-                        id: consentSwitch
-                        objectName: "pluginConsent-" + card.manifest.id
-                        anchors.left: parent.left
-                        anchors.verticalCenter: parent.verticalCenter
-                        checked: card.consent
-                        label: card.updateConsentRequired
-                            ? qsTr("Acepto descargar y ejecutar la actualización de ")
-                              + (card.manifest.name || card.manifest.id)
-                            : card.managedService
-                                ? qsTr("Acepto descargar y ejecutar el servicio de ")
-                                  + (card.manifest.name || card.manifest.id)
-                                : qsTr("Acepto usar el catálogo externo de ")
-                                  + (card.manifest.name || card.manifest.id)
-                        onToggled: function (value) { card.consent = value; }
-                    }
-
-                    Column {
-                        id: consentCopy
-                        anchors.left: consentSwitch.right
-                        anchors.leftMargin: 10
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 2
-
-                        Text {
-                            width: parent.width
-                            wrapMode: Text.WordWrap
-                            text: (card.updateConsentRequired ? qsTr("Antes de actualizar ")
-                                                              : qsTr("Antes de activar "))
-                                  + (card.manifest.name || card.manifest.id)
-                            color: Theme.text
-                            font.family: Theme.font
-                            font.pixelSize: 12
-                            font.weight: 600
-                        }
-                        Text {
-                            width: parent.width
-                            text: card.updateConsentRequired
-                                ? qsTr("Se descargarán los artefactos de la nueva versión, se verificará su SHA-256 y se reiniciará el servicio local supervisado. Tu configuración y sesión se conservan.")
-                                : card.managedService
-                                    ? qsTr("Se descargarán los artefactos declarados por el proveedor, se verificará su SHA-256 y se ejecutará un proceso local supervisado. Solo continúa si aceptas su licencia y origen.")
-                                    : qsTr("Es un catálogo público externo. Se busca en línea y solo se reproduce durante esta sesión: no se descarga, importa ni guarda nada al cerrar Ciacco.")
-                            textFormat: Text.PlainText
-                            color: Theme.textSecondary
-                            font.family: Theme.font
-                            font.pixelSize: 11
-                            wrapMode: Text.WordWrap
-                        }
-                        Text {
-                            width: parent.width
-                            text: root.domainSummary(card.manifest)
-                            textFormat: Text.PlainText
-                            wrapMode: Text.WordWrap
-                            color: Theme.textSecondary
-                            font.family: Theme.font
-                            font.pixelSize: 11
-                        }
-                    }
-                }
-            }
-
-            Row {
-                visible: card.installed
-                spacing: 8
-
-                ToggleSwitch {
-                    objectName: "sourceEnable-" + card.manifest.id
-                    anchors.verticalCenter: parent.verticalCenter
-                    checked: card.managedService ? card.serviceConnected : card.isActive
-                    enabled: !card.busy && (!card.managedService || root.internetEnabled || checked)
-                    label: card.manifest.name || card.manifest.id
-                    onToggled: function (value) {
-                        if (card.managedService && !value) {
-                            root.store.disconnectPlugin(card.manifest.id);
-                        } else if (card.managedService) {
-                            root.store.connectPlugin(card.manifest.id);
-                        } else {
-                            root.store.setPluginEnabled(card.manifest.id, value);
-                        }
-                    }
-                }
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: card.managedService ? qsTr("Servicio de la fuente") : qsTr("Usar esta fuente")
-                    color: Theme.textSecondary
-                    font.family: Theme.font
-                    font.pixelSize: 12
-                }
-            }
-
-            Flow {
-                width: parent.width
-                spacing: 8
-
-                ActionButton {
-                    objectName: "pluginUpdate-" + card.manifest.id
-                    visible: card.catalogueUpdate
-                    text: card.busy ? qsTr("Actualizando…")
-                        : qsTr("Actualizar a v%1").arg(card.updateVersion)
-                    icon: "refresh"
-                    primary: true
-                    small: true
-                    enabled: card.canUpdate && !card.busy && !root.store.pluginInstalling
-                        && (!card.updateConsentRequired || card.consent)
-                    onClicked: {
-                        const started = card.managedService
-                            && typeof root.store.installCatalogueAndConnect === "function"
-                            ? root.store.installCatalogueAndConnect(card.updateEntry)
-                            : root.store.installMarketplacePlugin(card.updateEntry);
-                        if (!started)
-                            root.store.showToast(qsTr("No se pudo iniciar la actualización."));
-                    }
-                }
-
-                ActionButton {
-                    objectName: "sourceServiceStop-" + card.manifest.id
-                    visible: card.installed && card.managedService && card.serviceConnected
-                    text: qsTr("Detener")
-                    icon: "pause"
-                    small: true
-                    enabled: !card.busy
-                    onClicked: root.store.disconnectPlugin(card.manifest.id)
-                }
-
-                ActionButton {
-                    objectName: "sourceServiceConnect-" + card.manifest.id
-                    visible: card.installed && card.managedService && !card.serviceConnected
-                    text: card.busy ? qsTr("Conectando…")
-                        : card.serviceStatus?.state === "failed" ? qsTr("Reintentar") : qsTr("Conectar")
-                    icon: card.serviceStatus?.state === "failed" ? "refresh" : "play"
-                    primary: true
-                    small: true
-                    enabled: root.internetEnabled && !card.busy
-                    onClicked: root.store.connectPlugin(card.manifest.id)
-                }
-
-                ActionButton {
-                    objectName: "pluginInstall-" + card.manifest.id
-                    visible: !card.installed
-                    text: card.installingThis ? qsTr("Instalando…") : qsTr("Instalar")
-                    icon: "plus"
-                    primary: true
-                    enabled: !root.store.pluginInstalling
-                             && !card.busy
-                             && (!card.managedService || root.internetEnabled)
-                             && ((card.manifest.sessionOnly !== true && !card.managedService)
-                                 || card.consent)
-                    onClicked: {
-                        if (card.managedService) {
-                            root.store.connectStreamingProvider({
-                                id: card.manifest.id,
-                                origin: "bundled",
-                                manifest: card.manifest
-                            });
-                        } else {
-                            root.store.installBundledPlugin(card.manifest.id);
-                        }
-                    }
-                }
-
-                ActionButton {
-                    id: browseAction
-                    objectName: "pluginExplore-" + card.manifest.id
-                    readonly property bool hasHome: card.capabilities.includes("home")
-                    visible: card.installed && (hasHome || card.capabilities.includes("search"))
-                    text: hasHome ? qsTr("Explorar") : qsTr("Buscar")
-                    icon: "search"
-                    small: true
-                    enabled: card.browseAllowed
-                    primary: enabled && !card.editingConfig
-                    onClicked: root.catalogueRequested(card.manifest.id, hasHome, visualFocus)
-                }
-
-                ActionButton {
-                    visible: card.installed && card.configSchema.length > 0
-                    text: card.editingConfig ? qsTr("Cerrar") : qsTr("Configurar")
-                    panelOpen: card.editingConfig
-                    small: true
-                    onClicked: {
-                        if (!card.editingConfig) card.resetDrafts();
-                        card.editingConfig = !card.editingConfig;
-                    }
-                }
-
-                ActionButton {
-                    visible: card.installed && card.capabilities.indexOf("import_likes") >= 0
-                    text: qsTr("Importar Me gustos")
-                    icon: "heart"
-                    small: true
-                    enabled: card.serviceConnected
-                        && root.store.pluginLibraryImportAvailable(card.manifest.id)
-                    onClicked: root.store.importPluginLikes(card.manifest.id)
-                }
-
-                ActionButton {
-                    visible: card.installed && card.capabilities.indexOf("import_subscriptions") >= 0
-                    text: qsTr("Importar suscripciones")
-                    small: true
-                    enabled: card.serviceConnected
-                        && root.store.pluginLibraryImportAvailable(card.manifest.id)
-                    onClicked: root.store.importPluginSubscriptions(card.manifest.id)
-                }
-
-                ActionButton {
-                    visible: card.installed
-                    objectName: "sourceUninstall-" + card.manifest.id
-                    text: card.armedUninstall ? qsTr("¿Desinstalar?") : qsTr("Desinstalar")
-                    icon: "trash"
-                    destructive: true
-                    small: true
-                    onClicked: card.requestUninstall()
-                }
-
-            }
-
-            Row {
-                width: parent.width
-                spacing: 8
-                visible: !!card.feedState?.error
-                Text {
-                    objectName: "sourceProblem-" + card.manifest.id
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: Math.max(1, parent.width - sourceRetry.width - parent.spacing)
-                    text: card.feedState?.error || ""
-                    textFormat: Text.PlainText
-                    wrapMode: Text.WordWrap
-                    color: Theme.textSecondary
-                    font.family: Theme.font
-                    font.pixelSize: 12
-                }
-                ActionButton {
-                    id: sourceRetry
-                    anchors.verticalCenter: parent.verticalCenter
-                    objectName: "sourceRetry-" + card.manifest.id
-                    text: qsTr("Reintentar")
-                    small: true
-                    enabled: root.internetEnabled && !card.feedState?.loading
-                    onClicked: root.store.refreshPluginHome(true, false, card.manifest.id)
-                }
-            }
-
-            PluginAccountPanel {
-                width: parent.width
-                store: root.store
-                pluginId: card.manifest.id
-                compact: true
-            }
-
-            Rectangle {
-                objectName: "pluginUpdateNotice-" + card.manifest.id
-                visible: card.catalogueUpdate
-                width: parent.width
-                height: updateNoticeText.implicitHeight + 16
-                radius: Theme.radiusSm
-                color: Theme.accentSoft
-                border.width: 1
-                border.color: Theme.accentRing
-
-                Text {
-                    id: updateNoticeText
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    text: card.managedService
-                          ? qsTr("Nueva versión v%1 disponible. Se verificará su SHA-256 y se reiniciará el servicio conservando tu configuración y sesión.").arg(card.updateVersion)
-                          : qsTr("Nueva versión v%1 disponible en el catálogo.").arg(card.updateVersion)
-                    color: Theme.text
-                    font.family: Theme.font
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-            }
-
-            Text {
-                objectName: "sourceDescription-" + card.manifest.id
-                width: parent.width
-                visible: (card.manifest.description || "").length > 0
-                text: card.manifest.description || ""
-                color: Theme.textSecondary
-                font.family: Theme.font
-                font.pixelSize: 12
-                textFormat: Text.PlainText
-                lineHeight: 1.15
-                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-            }
-
-            Text {
-                objectName: "sourceLicense-" + card.manifest.id
-                width: parent.width
-                visible: !!card.manifest.license
-                text: qsTr("Licencia: %1").arg(card.manifest.license || "")
-                textFormat: Text.PlainText
-                wrapMode: Text.WordWrap
-                color: Theme.textSecondary
-                font.family: Theme.font
-                font.pixelSize: 11
-            }
-
             AccountRequirements {
-                value: card.manifest.accountRequirements || null
-            }
-
-            Flow {
-                width: parent.width
-                spacing: 6
-                Repeater {
-                    model: root.capabilityList(card.capabilities)
-                    Badge { required property var modelData; label: modelData }
-                }
-                Badge {
-                    visible: card.manifest.sessionOnly === true
-                    label: qsTr("Solo esta sesión")
-                }
+                visible: rows.length > 0 && (card.requiresConsent || !card.installed || card.technicalOpen)
+                value: (card.catalogueUpdate ? card.updateEntry.accountRequirements : null) || card.manifest.accountRequirements || null
             }
 
             Rectangle {
@@ -1149,10 +883,379 @@ Item {
                 }
             }
 
+            Text {
+                objectName: "sourceLicense-" + card.manifest.id
+                width: parent.width
+                visible: !!card.manifest.license && (card.requiresConsent || !card.installed || card.technicalOpen)
+                text: qsTr("Licencia: %1").arg(card.manifest.license || "")
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 11
+            }
+
+            // Consent for session-only external catalogs and managed services.
+            Rectangle {
+                width: parent.width
+                visible: card.requiresConsent
+                height: consentItem.height + 20
+                radius: Theme.radiusSm
+                color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.10)
+                border.width: 1
+                border.color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.32)
+
+                Item {
+                    id: consentItem
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    height: Math.max(consentSwitch.height, consentCopy.implicitHeight)
+
+                    ToggleSwitch {
+                        id: consentSwitch
+                        objectName: "pluginConsent-" + card.manifest.id
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        checked: card.consent
+                        label: card.updateConsentRequired
+                            ? qsTr("Acepto descargar y ejecutar la actualización de ")
+                              + (card.manifest.name || card.manifest.id)
+                            : card.managedService
+                                ? qsTr("Acepto descargar y ejecutar el servicio de ")
+                                  + (card.manifest.name || card.manifest.id)
+                                : qsTr("Acepto usar el catálogo externo de ")
+                                  + (card.manifest.name || card.manifest.id)
+                        onToggled: function (value) { card.consent = value; }
+                    }
+
+                    Column {
+                        id: consentCopy
+                        anchors.left: consentSwitch.right
+                        anchors.leftMargin: 10
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 2
+
+                        Text {
+                            width: parent.width
+                            wrapMode: Text.WordWrap
+                            text: (card.updateConsentRequired ? qsTr("Antes de actualizar ")
+                                                              : qsTr("Antes de activar "))
+                                  + (card.manifest.name || card.manifest.id)
+                            color: Theme.text
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                            font.weight: 600
+                        }
+                        Text {
+                            width: parent.width
+                            text: card.updateConsentRequired
+                                ? (card.updateRunsService
+                                   ? qsTr("La actualización descargará y ejecutará un servicio local supervisado. Tu configuración y sesión se conservan.")
+                                   : qsTr("La nueva versión usará un catálogo externo durante esta sesión."))
+                                : card.managedService
+                                    ? qsTr("Se descargarán los artefactos declarados por el proveedor, se verificará su SHA-256 y se ejecutará un proceso local supervisado. Solo continúa si aceptas su licencia y origen.")
+                                    : qsTr("Es un catálogo público externo. Se busca en línea y solo se reproduce durante esta sesión: no se descarga, importa ni guarda nada al cerrar Ciacco.")
+                            textFormat: Text.PlainText
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
+                        Text {
+                            width: parent.width
+                            text: root.domainSummary(card.updateConsentRequired ? card.updateEntry : card.manifest)
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WordWrap
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                        }
+                    }
+                }
+            }
+
+            Row {
+                visible: card.installed && !card.managedService
+                spacing: 8
+
+                ToggleSwitch {
+                    objectName: "sourceEnable-" + card.manifest.id
+                    anchors.verticalCenter: parent.verticalCenter
+                    checked: card.managedService ? card.serviceConnected : card.isActive
+                    enabled: !card.busy && (!card.managedService || root.internetEnabled || checked)
+                    label: card.manifest.name || card.manifest.id
+                    onToggled: function (value) {
+                        if (card.managedService && !value) {
+                            root.store.disconnectPlugin(card.manifest.id);
+                        } else if (card.managedService) {
+                            root.store.connectPlugin(card.manifest.id);
+                        } else {
+                            root.store.setPluginEnabled(card.manifest.id, value);
+                        }
+                    }
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Usar este plugin")
+                    color: Theme.textSecondary
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                }
+            }
+
+            Flow {
+                width: parent.width
+                spacing: 8
+
+                ActionButton {
+                    objectName: "pluginUpdate-" + card.manifest.id
+                    visible: card.catalogueUpdate
+                    text: card.busy ? qsTr("Actualizando…")
+                        : qsTr("Actualizar a v%1").arg(card.updateVersion)
+                    icon: "refresh"
+                    primary: true
+                    small: true
+                    enabled: card.canUpdate && !card.busy && !root.store.pluginInstalling
+                        && (!card.updateConsentRequired || card.consent)
+                    onClicked: {
+                        const started = card.updateRunsService
+                            && typeof root.store.installCatalogueAndConnect === "function"
+                            ? root.store.installCatalogueAndConnect(card.updateEntry)
+                            : root.store.installMarketplacePlugin(card.updateEntry);
+                        if (!started)
+                            root.store.showToast(qsTr("No se pudo iniciar la actualización."));
+                    }
+                }
+
+                ActionButton {
+                    objectName: "sourceServiceConnect-" + card.manifest.id
+                    visible: card.installed && card.managedService && !card.serviceConnected
+                    text: card.busy ? qsTr("Conectando…")
+                        : card.serviceStatus?.state === "failed" ? qsTr("Reintentar") : qsTr("Conectar")
+                    icon: card.serviceStatus?.state === "failed" ? "refresh" : "play"
+                    primary: true
+                    small: true
+                    enabled: root.internetEnabled && !card.busy
+                    onClicked: root.store.connectPlugin(card.manifest.id)
+                }
+
+                ActionButton {
+                    objectName: "pluginInstall-" + card.manifest.id
+                    visible: !card.installed
+                    text: card.installingThis ? qsTr("Instalando…") : qsTr("Instalar")
+                    icon: "plus"
+                    primary: true
+                    enabled: !root.store.pluginInstalling
+                             && !card.busy
+                             && (!card.managedService || root.internetEnabled)
+                             && ((card.manifest.sessionOnly !== true && !card.managedService)
+                                 || card.consent)
+                    onClicked: {
+                        if (card.managedService) {
+                            root.store.connectStreamingProvider({
+                                id: card.manifest.id,
+                                origin: "bundled",
+                                manifest: card.manifest
+                            });
+                        } else {
+                            root.store.installBundledPlugin(card.manifest.id);
+                        }
+                    }
+                }
+
+                ActionButton {
+                    id: browseAction
+                    objectName: "pluginExplore-" + card.manifest.id
+                    readonly property bool hasHome: card.capabilities.includes("home")
+                    visible: card.installed && (hasHome || card.capabilities.includes("search"))
+                    text: hasHome ? qsTr("Explorar") : qsTr("Buscar")
+                    icon: "search"
+                    small: true
+                    enabled: card.browseAllowed
+                    primary: enabled && !card.editingConfig
+                    onClicked: root.catalogueRequested(card.manifest.id, hasHome, visualFocus)
+                }
+
+            }
+
+            Row {
+                width: parent.width
+                spacing: 8
+                visible: !!card.feedState?.error
+                Text {
+                    objectName: "sourceProblem-" + card.manifest.id
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.max(1, parent.width - sourceRetry.width - parent.spacing)
+                    text: card.feedState?.error || ""
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                    color: Theme.textSecondary
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                }
+                ActionButton {
+                    id: sourceRetry
+                    anchors.verticalCenter: parent.verticalCenter
+                    objectName: "sourceRetry-" + card.manifest.id
+                    text: qsTr("Reintentar")
+                    small: true
+                    enabled: root.internetEnabled && !card.feedState?.loading
+                    onClicked: root.store.refreshPluginHome(true, false, card.manifest.id)
+                }
+            }
+
+            PluginAccountPanel {
+                width: parent.width
+                store: root.store
+                pluginId: card.manifest.id
+                compact: true
+                heading: qsTr("Tu cuenta")
+            }
+
+            Flow {
+                width: parent.width
+                spacing: 8
+                visible: card.installed && card.serviceConnected
+                    && (card.capabilities.includes("import_likes") || card.capabilities.includes("import_subscriptions"))
+                    && root.store.pluginLibraryImportAvailable(card.manifest.id)
+                ActionButton {
+                    visible: card.installed && card.capabilities.indexOf("import_likes") >= 0
+                    text: qsTr("Importar Me gusta")
+                    icon: "heart"
+                    small: true
+                    enabled: card.serviceConnected
+                        && root.store.pluginLibraryImportAvailable(card.manifest.id)
+                    onClicked: root.store.importPluginLikes(card.manifest.id)
+                }
+                ActionButton {
+                    visible: card.installed && card.capabilities.indexOf("import_subscriptions") >= 0
+                    text: qsTr("Importar suscripciones")
+                    small: true
+                    enabled: card.serviceConnected
+                        && root.store.pluginLibraryImportAvailable(card.manifest.id)
+                    onClicked: root.store.importPluginSubscriptions(card.manifest.id)
+                }
+            }
+            Rectangle {
+                objectName: "pluginUpdateNotice-" + card.manifest.id
+                visible: card.catalogueUpdate
+                width: parent.width
+                height: updateNoticeText.implicitHeight + 16
+                radius: Theme.radiusSm
+                color: Theme.accentSoft
+                border.width: 1
+                border.color: Theme.accentRing
+
+                Text {
+                    id: updateNoticeText
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    text: card.updateRunsService
+                          ? qsTr("Nueva versión v%1 disponible. Se verificará su SHA-256 y se reiniciará el servicio conservando tu configuración y sesión.").arg(card.updateVersion)
+                          : qsTr("Nueva versión v%1 disponible en el catálogo.").arg(card.updateVersion)
+                    color: Theme.text
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
+            }
+
+            SectionLine {}
+            Flow {
+                width: parent.width
+                spacing: 8
+                QuietButton {
+                    visible: card.installed
+                    objectName: "sourceManage-" + card.manifest.id
+                    text: card.manageOpen ? qsTr("Cerrar gestión") : qsTr("Gestionar plugin")
+                    Accessible.name: text
+                    onClicked: {
+                        card.manageOpen = !card.manageOpen;
+                        if (!card.manageOpen) {
+                            card.armedUninstall = false;
+                            card.editingConfig = false;
+                        }
+                    }
+                }
+                QuietButton {
+                    objectName: "sourceTechnical-" + card.manifest.id
+                    text: card.technicalOpen ? qsTr("Ocultar información técnica") : qsTr("Información técnica")
+                    Accessible.name: text
+                    onClicked: card.technicalOpen = !card.technicalOpen
+                }
+            }
+            Flow {
+                visible: card.manageOpen && card.installed
+                width: parent.width
+                spacing: 8
+                ActionButton {
+                    visible: card.installed && card.configSchema.length > 0
+                    text: card.editingConfig ? qsTr("Cerrar") : qsTr("Configurar")
+                    panelOpen: card.editingConfig
+                    small: true
+                    onClicked: {
+                        if (!card.editingConfig) card.resetDrafts();
+                        card.editingConfig = !card.editingConfig;
+                    }
+                }
+                ActionButton {
+                    objectName: "sourceServiceStop-" + card.manifest.id
+                    visible: card.installed && card.managedService && card.serviceConnected
+                    text: qsTr("Detener")
+                    icon: "pause"
+                    small: true
+                    enabled: !card.busy
+                    onClicked: root.store.disconnectPlugin(card.manifest.id)
+                }
+                ActionButton {
+                    visible: card.installed
+                    objectName: "sourceUninstall-" + card.manifest.id
+                    text: card.armedUninstall ? qsTr("¿Desinstalar?") : qsTr("Desinstalar")
+                    icon: "trash"
+                    destructive: true
+                    small: true
+                    onClicked: card.requestUninstall()
+                }
+            }
+
+            Text {
+                objectName: "sourceDescription-" + card.manifest.id
+                width: parent.width
+                visible: card.technicalOpen && (card.manifest.description || "").length > 0
+                text: card.manifest.description || ""
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 12
+                textFormat: Text.PlainText
+                lineHeight: 1.15
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+            }
+
+            Flow {
+                visible: card.technicalOpen
+                width: parent.width
+                spacing: 6
+                Repeater {
+                    model: root.capabilityList(card.capabilities)
+                    Badge { required property var modelData; label: modelData }
+                }
+                Badge {
+                    visible: card.manifest.sessionOnly === true
+                    label: qsTr("Solo esta sesión")
+                }
+            }
+
             // Managed sidecars are downloaded only after explicit consent and
             // run under the host's process supervisor with a verifiable hash.
             Rectangle {
-                visible: card.managedService
+                visible: card.managedService && (card.technicalOpen || !!card.serviceStatus?.error)
                 width: parent.width
                 height: serviceCol.implicitHeight + 20
                 radius: Theme.radiusSm
@@ -1312,19 +1415,12 @@ Item {
         property bool consent: false
 
         objectName: "sourcesCatalogueCard-" + entry.id
-        width: root.cardWidth
+        width: parent?.width ?? 0
         height: listingContent.implicitHeight + 32
         radius: Theme.radiusLg
-        color: listingHover.hovered ? Theme.glassCardHover : Theme.glassCard
-        border.width: 1
-        border.color: listingHover.hovered ? Theme.glassBorderStrong : Theme.glassBorder
-        HoverHandler { id: listingHover }
-        transform: Translate {
-            y: Theme.motion && listingHover.hovered ? -2 : 0
-            Behavior on y { NumberAnimation { duration: Theme.motion ? 240 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.35 } }
-        }
-        Behavior on color { ColorAnimation { duration: Theme.durFast } }
-        Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
+        color: "transparent"
+        border.width: 0
+        property bool technicalOpen: false
         onEntryChanged: consent = false
         onInstalledChanged: consent = false
         onOutdatedChanged: consent = false
@@ -1334,8 +1430,8 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.margins: 16
-            spacing: 8
+            anchors.margins: 0
+            spacing: 14
 
             Row {
                 width: parent.width
@@ -1351,10 +1447,16 @@ Item {
                     textFormat: Text.PlainText
                     color: Theme.text
                     font.family: Theme.display
-                    font.pixelSize: 18
+                    font.pixelSize: 23
                     font.weight: 700
                     elide: Text.ElideRight
                 }
+            }
+            DetailCopy { text: root.serviceSummary(listing.entry.capabilities) }
+            DetailCopy {
+                readonly property string host: root.packageHost(listing.entry.downloadUrl)
+                text: host ? qsTr("Paquete de %1").arg(host) : ""
+                font.pixelSize: 12
             }
             Text {
                 visible: listing.entry.id === "ytm-bridge"
@@ -1395,28 +1497,8 @@ Item {
                 wrapMode: Text.WordWrap
             }
 
-            Text {
-                visible: text.length > 0
-                width: parent.width
-                text: listing.entry.description || ""
-                textFormat: Text.PlainText
-                color: Theme.textSecondary
-                font.family: Theme.font
-                font.pixelSize: 12
-                wrapMode: Text.WordWrap
-            }
-
             AccountRequirements {
                 value: listing.entry.accountRequirements || null
-            }
-
-            Flow {
-                width: parent.width
-                spacing: 6
-                Repeater {
-                    model: root.capabilityList(listing.entry.capabilities)
-                    Badge { required property var modelData; label: modelData }
-                }
             }
 
             Text {
@@ -1537,6 +1619,33 @@ Item {
                     onClicked: root.selectPane("installed")
                 }
             }
+            SectionLine {}
+            QuietButton {
+                objectName: "sourceTechnical-" + listing.entry.id
+                text: listing.technicalOpen ? qsTr("Ocultar información técnica") : qsTr("Información técnica")
+                onClicked: listing.technicalOpen = !listing.technicalOpen
+            }
+            Text {
+                visible: listing.technicalOpen && text.length > 0
+                width: parent.width
+                text: listing.entry.description || ""
+                textFormat: Text.PlainText
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
+
+            Flow {
+                visible: listing.technicalOpen
+                width: parent.width
+                spacing: 6
+                Repeater {
+                    model: root.capabilityList(listing.entry.capabilities)
+                    Badge { required property var modelData; label: modelData }
+                }
+            }
+
         }
     }
 
@@ -1561,6 +1670,9 @@ Item {
 
     Column {
         id: header
+        // Keep inventory geometry stable behind the detail; its target page
+        // must not change just because the shorter detail header is showing.
+        visible: !root.detailEntry
         anchors.top: parent.top
         anchors.topMargin: Math.max(22, root.chromeClearance + 5)
         anchors.horizontalCenter: parent.horizontalCenter
@@ -1584,7 +1696,7 @@ Item {
             text: {
                 if (root.pane !== "installed" || root.detailEntry || root.activeSources.length === 0)
                     return root.pane === "installed" && !root.detailEntry
-                        ? qsTr("Plugins instalados e incluidos con Ciacco.")
+                        ? qsTr("Plugins instalados y disponibles.")
                         : qsTr("Gestiona tus fuentes de música.");
                 if (root.activeSources.length > 1)
                     return qsTr("%1 fuentes activas").arg(root.activeSources.length);
@@ -1602,7 +1714,6 @@ Item {
         }
 
         Row {
-            visible: !root.detailEntry
             width: parent.width
             spacing: 12
             Accessible.role: Accessible.PageTabList
@@ -1617,14 +1728,6 @@ Item {
                 onClicked: root.selectPane("installed")
             }
             QuietButton {
-                objectName: "sourcesDiscoverTab"
-                text: qsTr("Descubrir")
-                selected: root.pane === "discover"
-                Accessible.role: Accessible.PageTab
-                Accessible.selected: selected
-                onClicked: root.selectPane("discover")
-            }
-            QuietButton {
                 objectName: "sourcesAdvancedTab"
                 text: qsTr("Avanzado")
                 selected: root.pane === "advanced"
@@ -1634,15 +1737,20 @@ Item {
             }
         }
 
-        ActionButton {
-            id: detailBack
-            objectName: "sourceDetailBack"
-            visible: !!root.detailEntry
-            text: qsTr("Volver a tus plugins")
-            icon: "chevron-left"
-            small: true
-            onClicked: root.closeDetails()
-        }
+    }
+
+    ActionButton {
+        id: detailBack
+        anchors.left: parent.left
+        anchors.leftMargin: (root.width - root.detailWidth) / 2
+        anchors.top: parent.top
+        anchors.topMargin: header.anchors.topMargin
+        objectName: "sourceDetailBack"
+        visible: !!root.detailEntry
+        text: qsTr("Volver a Plugins")
+        icon: "chevron-left"
+        small: true
+        onClicked: root.closeDetails()
     }
 
     component OfflineNotice: Item {
@@ -1681,15 +1789,42 @@ Item {
         anchors.topMargin: 12
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 12
-        anchors.left: header.left
-        anchors.right: header.right
-        readonly property int gap: 4
-        readonly property int columnGap: 28
-        readonly property int tileHeight: 59
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: root.readingWidth
+        readonly property int gap: 7
+        readonly property int columnGap: 15
+        readonly property int tileHeight: 58
+        readonly property int headingHeight: 24
+        readonly property int groupGap: 12
         readonly property int columns: Math.max(1, Math.min(2, Math.floor((width + columnGap) / (349 + columnGap))))
-        readonly property real spaceForTiles: height - inventoryTop.height - gap
-        readonly property int capacity: columns * Math.max(1, Math.floor((spaceForTiles + gap) / (tileHeight + gap)))
-        readonly property int pageCount: Math.max(1, Math.ceil(root.inventory.length / capacity))
+        // Charge the real heading and row height on each page, including when
+        // a new group would otherwise leave an orphan heading at the foot.
+        readonly property var pages: {
+            const result = [];
+            const room = height - inventoryTop.height - gap;
+            let pageRows = [], used = 0, groupCount = 0, installed = false;
+            for (const row of root.inventory) {
+                const state = !!row.info;
+                const groupStart = !pageRows.length || state !== installed;
+                const cost = groupStart ? (pageRows.length ? groupGap : 0) + headingHeight + tileHeight
+                                        : groupCount % columns === 0 ? tileHeight + gap : 0;
+                if (pageRows.length && used + cost > room) {
+                    result.push(pageRows);
+                    pageRows = []; used = 0; groupCount = 0;
+                }
+                if (!pageRows.length || state !== installed) {
+                    used += (pageRows.length ? groupGap : 0) + headingHeight + tileHeight;
+                    groupCount = 0;
+                } else if (groupCount % columns === 0) used += tileHeight + gap;
+                installed = state; pageRows.push(row); ++groupCount;
+            }
+            if (pageRows.length) result.push(pageRows);
+            return result;
+        }
+        readonly property int pageCount: Math.max(1, pages.length)
+        // Keep only this bounded page alive behind details so returning can
+        // focus exactly the original tile, including after an install moves it.
+        readonly property var currentRows: pages[root.page] || []
 
         Column {
             id: inventoryTop
@@ -1709,7 +1844,7 @@ Item {
                     anchors.right: pager.visible && !checkRow.compactToolbar ? pager.left : checkUpdates.left
                     anchors.rightMargin: 9
                     anchors.verticalCenter: checkUpdates.verticalCenter
-                    text: root.store.marketplaceError || (root.updateCount > 0
+                    text: root.store.marketplaceError || root.store.marketplaceNotice || (root.updateCount > 0
                         ? qsTr("Actualizaciones disponibles: %1").arg(root.updateCount)
                         : !root.catalogueOnline ? qsTr("Catálogo en línea desactivado")
                         : root.marketplace.length > 0 ? qsTr("Tus plugins están al día.") : "")
@@ -1725,10 +1860,13 @@ Item {
                 QuietButton {
                     id: checkUpdates
                     objectName: "sourcesCheckUpdates"
+                    actionStyle: root.catalogueOnline && !root.marketplace.length
                     anchors.right: parent.right
-                    text: root.store.marketplaceLoading ? qsTr("Consultando…") : qsTr("Buscar actualizaciones")
-                    enabled: root.catalogueOnline && !root.store.marketplaceLoading
-                    onClicked: root.store.fetchMarketplace()
+                    text: root.store.marketplaceLoading ? qsTr("Consultando…")
+                        : !root.catalogueOnline ? qsTr("Opciones del catálogo")
+                        : root.marketplace.length ? qsTr("Actualizar catálogo") : qsTr("Ver más plugins")
+                    enabled: !root.store.marketplaceLoading
+                    onClicked: root.catalogueOnline ? root.consultCatalogue() : root.selectPane("advanced")
                 }
 
                 Row {
@@ -1773,60 +1911,87 @@ Item {
                 }
             }
             OfflineNotice { visible: !root.internetEnabled }
-            Item {
+            Text {
                 objectName: "sourcesEmptyInstalled"
-                width: parent.width
-                height: Math.max(emptyText.implicitHeight, emptyDiscover.height)
                 visible: root.installedPlugins.length === 0
-                Text {
-                    id: emptyText
-                    anchors.left: parent.left
-                    anchors.right: emptyDiscover.left
-                    anchors.rightMargin: 12
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("Aún no hay plugins instalados. Puedes revisar los incluidos sin instalarlos.")
-                    color: Theme.textSecondary
-                    font.family: Theme.font
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-                ActionButton {
-                    id: emptyDiscover
-                    objectName: "sourcesEmptyDiscover"
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("Descubrir plugins")
-                    icon: "sparkle"
-                    small: true
-                    onClicked: root.selectPane("discover")
-                }
+                width: parent.width
+                text: qsTr("Elige un plugin para ver qué ofrece antes de instalarlo.")
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
             }
         }
 
-        Grid {
+        Column {
             id: inventoryGrid
             objectName: "pluginInventoryGrid"
             anchors.top: inventoryTop.bottom
             anchors.topMargin: inventoryPane.gap
             width: parent.width
-            columns: inventoryPane.columns
-            columnSpacing: inventoryPane.columnGap
-            rowSpacing: inventoryPane.gap
-            Repeater {
-                id: inventoryCards
-                model: inventoryPane.visible ? root.inventory.slice(root.page * inventoryPane.capacity,
-                    (root.page + 1) * inventoryPane.capacity) : []
-                PluginTile {
-                    required property var modelData
-                    manifest: modelData.manifest
-                    info: modelData.info
-                    width: (inventoryGrid.width - (inventoryGrid.columns - 1) * inventoryGrid.columnSpacing)
-                        / inventoryGrid.columns
+            spacing: inventoryPane.groupGap
+
+            function tileFor(id) {
+                return localGroup.tileFor(id) || availableGroup.tileFor(id);
+            }
+
+            component InventoryGroup: Column {
+                id: group
+                required property string title
+                required property var entries
+                width: inventoryGrid.width
+                visible: entries.length > 0
+
+                function tileFor(id) {
+                    const idx = entries.findIndex(row => row.manifest.id === id);
+                    return idx < 0 ? null : cards.itemAt(idx);
+                }
+
+                Text {
+                    width: parent.width
+                    height: inventoryPane.headingHeight
+                    text: group.title
+                    font.family: Theme.font
+                    font.pixelSize: 13
+                    font.weight: 650
+                    color: Theme.textSecondary
+                    textFormat: Text.PlainText
+                }
+                Grid {
+                    width: group.width
+                    columns: inventoryPane.columns
+                    columnSpacing: inventoryPane.columnGap
+                    rowSpacing: inventoryPane.gap
+                    Repeater {
+                        id: cards
+                        onItemAdded: if (root.returnFocus) Qt.callLater(root.restoreTileFocus)
+                        // A status/health refresh replaces the JS array even if the page
+                        // is identical. Keep row controls and their keyboard focus alive.
+                        model: group.entries.length
+                        PluginTile {
+                            required property int index
+                            readonly property var row: group.entries[index]
+                            manifest: row?.manifest || ({})
+                            info: row?.info || null
+                            fromCatalogue: !!row?.listing
+                            width: (group.width - (inventoryPane.columns - 1) * inventoryPane.columnGap) / inventoryPane.columns
+                        }
+                    }
                 }
             }
+            InventoryGroup {
+                id: localGroup
+                objectName: "installedPluginGroup"
+                title: qsTr("Instalados")
+                entries: inventoryPane.currentRows.filter(row => !!row.info)
+            }
+            InventoryGroup {
+                id: availableGroup
+                objectName: "availablePluginGroup"
+                title: qsTr("Disponibles")
+                entries: inventoryPane.currentRows.filter(row => !row.info)
+            }
         }
-
-
     }
 
     Flickable {
@@ -1837,8 +2002,8 @@ Item {
             pixelsPerLine: 40
             onStepped: root.pendingReturn = null
         }
-        visible: root.pane !== "installed" || !!root.detailEntry
-        anchors.top: header.bottom
+        visible: root.pane === "advanced" || !!root.detailEntry
+        anchors.top: root.detailEntry ? detailBack.bottom : header.bottom
         anchors.topMargin: 12
         anchors.left: parent.left
         anchors.right: parent.right
@@ -1860,19 +2025,30 @@ Item {
 
             Loader {
                 id: detailLoader
-                width: parent.width
+                width: root.detailWidth
+                anchors.horizontalCenter: parent.horizontalCenter
                 active: !!root.detailEntry && root.pane === "installed"
-                sourceComponent: PluginCard {
+                sourceComponent: root.detailEntry?.listing ? catalogueDetail : localDetail
+            }
+
+            Component {
+                id: catalogueDetail
+                CatalogueCard {
+                    entry: root.detailEntry?.listing || ({})
+                }
+            }
+            Component {
+                id: localDetail
+                PluginCard {
                     manifest: root.detailEntry?.manifest || ({})
                     info: root.detailEntry?.info || null
                 }
             }
 
             Column {
-                objectName: "sourcesDiscoverPane"
-                visible: root.pane === "discover"
+                visible: root.pane === "advanced"
                 width: parent.width
-                spacing: 12
+                spacing: 8
 
                 Row {
                     width: parent.width
@@ -1910,49 +2086,6 @@ Item {
                     wrapMode: Text.WordWrap
                 }
 
-                Text {
-                    visible: text.length > 0
-                    width: parent.width
-                    text: root.store.marketplaceError || root.store.marketplaceNotice
-                        || (root.store.marketplaceLoading ? qsTr("Buscando plugins…") : "")
-                    textFormat: Text.PlainText
-                    color: Theme.textSecondary
-                    font.family: Theme.font
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-
-                Flow {
-                    width: parent.width
-                    spacing: 16
-                    Repeater {
-                        model: root.pane === "discover" ? root.marketplace : []
-                        CatalogueCard {
-                            required property var modelData
-                            entry: modelData
-                        }
-                    }
-                }
-
-                Text {
-                    visible: root.catalogueOnline && !root.store.marketplaceLoading
-                        && !root.store.marketplaceError && !root.store.marketplaceNotice
-                        && root.marketplace.length === 0
-                    width: parent.width
-                    text: qsTr("Por ahora el catálogo no tiene plugins publicados.")
-                    color: Theme.muted
-                    font.family: Theme.font
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-
-                ActionButton {
-                    text: qsTr("Actualizar catálogo")
-                    icon: "refresh"
-                    small: true
-                    enabled: root.catalogueOnline && !root.store.marketplaceLoading
-                    onClicked: root.store.fetchMarketplace()
-                }
             }
 
             OfflineNotice { visible: !root.internetEnabled && root.pane !== "installed" }
@@ -2092,7 +2225,7 @@ Item {
                         Text {
                             visible: root.registries.length === 0
                             width: parent.width
-                            text: qsTr("Puedes añadir otros catálogos. El de Ciacco ya aparece en Descubrir.")
+                            text: qsTr("Puedes añadir otros catálogos. El de Ciacco ya está incluido en Servicios.")
                             color: Theme.muted
                             font.family: Theme.font
                             font.pixelSize: 11
