@@ -628,6 +628,10 @@ void CoreBridge::handleResponse(qint64 requestId,
         } else {
             emit pluginHomeReady(pending.subject, data.toObject().toVariantMap());
         }
+    } else if (kind == QStringLiteral("plugin_user_library")) {
+        if (pending.kind == kind)
+            emit pluginUserLibraryReady(QString::number(requestId), pending.subject, pending.collectionKind,
+                                        pending.collectionPage, data.toObject().toVariantMap(), error);
     } else if (kind == QStringLiteral("plugin_lyrics")) {
         if (pending.kind == kind)
             emit pluginLyricsReady(requestId, pending.subject, data.toObject().toVariantMap(), error);
@@ -2161,6 +2165,27 @@ int CoreBridge::fetchPluginHome(const QString &pluginId)
     if (request > 0)
         m_pluginHomeRequests.insert(pluginId, request);
     return request;
+}
+
+QString CoreBridge::requestPluginUserLibrary(const QString &pluginId, const QString &kind, qint64 page)
+{
+    if (!m_ready || pluginId.isEmpty() || page < 0 || page > 0xffffffffLL
+        || (kind != QStringLiteral("playlists") && kind != QStringLiteral("likes")))
+        return {};
+
+    const QByteArray idUtf8 = pluginId.toUtf8();
+    const QByteArray kindUtf8 = kind.toUtf8();
+    const QString raw = rustString(plugin_user_library_request(
+        **m_core->core, rustStr(idUtf8), rustStr(kindUtf8), quint32(page)));
+    QJsonValue data;
+    QString error;
+    if (!applyEnvelope(raw, &data, &error, false))
+        return {};
+    const auto requestId = qint64(data.toObject().value(QStringLiteral("requestId")).toDouble());
+    if (requestId <= 0)
+        return {};
+    m_pending.insert(requestId, PendingRequest{QStringLiteral("plugin_user_library"), -1, pluginId, kind, page});
+    return QString::number(requestId);
 }
 
 int CoreBridge::requestPluginLyrics(const QString &pluginId, const QString &remoteId)

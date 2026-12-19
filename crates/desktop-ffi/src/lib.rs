@@ -299,6 +299,12 @@ mod ffi {
         fn plugin_auth_status_request(core: &DesktopCore, plugin_id: &str) -> String;
         fn plugin_auth_start_request(core: &DesktopCore, plugin_id: &str) -> String;
         fn plugin_auth_logout_request(core: &DesktopCore, plugin_id: &str) -> String;
+        fn plugin_user_library_request(
+            core: &DesktopCore,
+            plugin_id: &str,
+            collection_kind: &str,
+            page: u32,
+        ) -> String;
         fn plugin_lyrics_request(core: &DesktopCore, plugin_id: &str, remote_id: &str) -> String;
         fn plugin_artist_request(core: &DesktopCore, plugin_id: &str, remote_id: &str) -> String;
         fn plugin_detail_request(
@@ -3448,6 +3454,39 @@ pub fn plugin_auth_logout_request(core: &DesktopCore, plugin_id: &str) -> String
     })
 }
 
+pub fn plugin_user_library_request(
+    core: &DesktopCore,
+    plugin_id: &str,
+    collection_kind: &str,
+    page: u32,
+) -> String {
+    use ciacco_core::plugins::PluginUserLibraryKind;
+
+    let kind = match collection_kind {
+        "playlists" => PluginUserLibraryKind::Playlists,
+        "likes" => PluginUserLibraryKind::Likes,
+        _ => return err_json("Tipo de biblioteca de fuente no válido."),
+    };
+    let plugin_id = plugin_id.to_owned();
+    let inner = Arc::clone(&core.inner);
+    let request = spawn_async(core, "plugin_user_library", async move {
+        let result = tokio::task::spawn_blocking(move || {
+            inner.plugins.get_user_library_page(&plugin_id, kind, page)
+        })
+        .await
+        .map_err(|_| "No se pudo consultar la biblioteca de la fuente.".to_string())?
+        .map_err(|err| match err {
+            ciacco_core::contracts::CoreError::Conflict(message) => message,
+            _ => "No se pudo consultar la biblioteca de la fuente.".to_string(),
+        })?;
+        serde_json::to_value(result).map_err(|err| err.to_string())
+    });
+    match request {
+        Ok(id) => request_started(id, "plugin_user_library"),
+        Err(err) => err_json(err),
+    }
+}
+
 pub fn plugin_lyrics_request(core: &DesktopCore, plugin_id: &str, remote_id: &str) -> String {
     if let Err(err) = core
         .inner
@@ -5349,6 +5388,62 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
                 .len(),
             0
         );
+
+        shutdown_core(&mut core);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn plugin_user_library_preserves_each_async_request_id_on_denial() {
+        let root = temp_root("plugin-account-library-errors");
+        let mut core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        let src = root.join("library_fixture");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("manifest.json"),
+            r#"{"id":"library-fixture","name":"Library fixture","version":"1.0.0",
+                "apiVersion":1,"entry":"index.js","capabilities":["auth","import_likes"]}"#,
+        )
+        .unwrap();
+        fs::write(src.join("index.js"), "globalThis.plugin = {};").unwrap();
+        core.inner.plugins.install_from_dir(&src).unwrap();
+
+        let denied = |kind, page| {
+            let request = ok_envelope(&plugin_user_library_request(
+                &core,
+                "library-fixture",
+                kind,
+                page,
+            ));
+            request["requestId"].as_u64().unwrap()
+        };
+        let playlists = denied("playlists", 0);
+        let likes = denied("likes", 3);
+        assert_ne!(playlists, likes);
+        let mut pending = std::collections::HashMap::from([
+            (playlists, "'import_playlists'"),
+            (likes, "No se pudo verificar la cuenta"),
+        ]);
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while !pending.is_empty() {
+            let responses: Vec<serde_json::Value> =
+                serde_json::from_str(&poll_responses_json(&core)).unwrap();
+            for response in responses {
+                let id = response["id"].as_u64().unwrap();
+                let expected = pending.remove(&id).expect("unique matching request");
+                assert_eq!(response["kind"], "plugin_user_library");
+                assert!(response["data"].is_null());
+                assert!(response["error"].as_str().unwrap().contains(expected));
+            }
+            assert!(Instant::now() < deadline || pending.is_empty());
+            if !pending.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        assert_eq!(poll_responses_json(&core), "[]");
+        assert!(core.inner.db.get_loved_tracks().unwrap().is_empty());
+        assert!(core.inner.db.get_custom_playlists().unwrap().is_empty());
 
         shutdown_core(&mut core);
         drop(core);

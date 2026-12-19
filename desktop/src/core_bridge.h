@@ -172,6 +172,7 @@ public:
     Q_INVOKABLE int beginPluginAuth(const QString &pluginId);
     Q_INVOKABLE int logoutPluginAuth(const QString &pluginId);
     Q_INVOKABLE int fetchPluginHome(const QString &pluginId);
+    Q_INVOKABLE QString requestPluginUserLibrary(const QString &pluginId, const QString &kind, qint64 page);
     Q_INVOKABLE int requestPluginLyrics(const QString &pluginId, const QString &remoteId);
     Q_INVOKABLE int openPluginArtist(const QString &pluginId, const QString &remoteId);
     Q_INVOKABLE int openPluginDetail(const QString &pluginId, const QString &kind, const QString &remoteId);
@@ -252,6 +253,8 @@ signals:
     void pluginAuthFailed(qint64 requestId, const QString &pluginId, const QString &error);
     void pluginHomeReady(const QString &pluginId, const QVariantMap &result);
     void pluginHomeFailed(const QString &pluginId, const QString &error);
+    void pluginUserLibraryReady(const QString &requestId, const QString &pluginId, const QString &kind,
+                                qint64 page, const QVariantMap &result, const QString &error);
     void pluginLyricsReady(qint64 requestId, const QString &trackPath,
                            const QVariantMap &lyrics, const QString &error);
     void pluginArtistReady(const QString &pluginId, const QVariantMap &result);
@@ -272,6 +275,8 @@ private:
         QString kind;
         qint64 trackId = -1;
         QString subject;
+        QString collectionKind = {};
+        qint64 collectionPage = 0;
     };
 
     void boot();
