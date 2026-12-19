@@ -33,7 +33,9 @@ Item {
         readonly property var recentAlbums: albums
         readonly property var recentAddedAlbums: albums
         readonly property var favoriteTracks: empty ? [] : [second]
-        readonly property var settings: ({ liteMode: true })
+        property var settings: ({ liteMode: true, pluginNudgeLastShownMs: Date.now() })
+        property var plugins: []
+        property bool onboardingOpen: false
         readonly property var meters: ({ low: 0, mid: 0, high: 0 })
         readonly property string greeting: "Buenas noches"
         readonly property string todayLabel: "SÁBADO, 12 DE DICIEMBRE"
@@ -72,6 +74,13 @@ Item {
         function openSettings() { action = "settings"; }
         function openSearch() { action = "search"; }
         function go(section) { action = section; }
+        function setSetting(key, value) {
+            action = "setting:" + key;
+            const next = Object.assign({}, settings);
+            next[key] = value;
+            settings = next;
+            return true;
+        }
         function openArtist(name) { action = "artist:" + name; }
         function openAlbum(key) { action = "album:" + key; }
         function togglePlay() { action = "toggle"; }
@@ -111,6 +120,10 @@ Item {
             fixture.currentTrack = fixture.first;
             fixture.action = "";
             fixture.played = [];
+            fixture.onboardingOpen = false;
+            fixture.plugins = [];
+            fixture.settings = ({ liteMode: true, pluginNudgeLastShownMs: Date.now() });
+            view.pluginNudgeVisible = false;
             findChild(view, "homeScroll").contentY = 0;
             wait(40);
         }
@@ -253,6 +266,53 @@ Item {
             fixture.empty = false;
             tryVerify(() => findChild(view, "homeEmpty") === null);
             verify(target("Lead").visible);
+        }
+
+        function test_plugin_nudge_is_weekly_and_opens_plugins() {
+            fixture.settings = ({
+                liteMode: true,
+                pluginNudgeLastShownMs: Date.now() - 8 * 24 * 60 * 60 * 1000
+            });
+            fixture.plugins = [];
+            fixture.action = "";
+            view.refreshPluginNudge();
+            waitForPolish(view);
+            const nudge = findChild(view, "homePluginsNudge");
+            verify(nudge && nudge.visible);
+            compare(fixture.action, "setting:pluginNudgeLastShownMs");
+            verify(Number(fixture.settings.pluginNudgeLastShownMs) > Date.now() - 60000);
+
+            const open = findChild(view, "homePluginsNudgeOpen");
+            verify(waitForRendering(open));
+            mouseClick(open);
+            compare(fixture.action, "sources");
+            verify(!nudge.visible);
+
+            // Within the week it stays hidden.
+            view.pluginNudgeVisible = false;
+            view.refreshPluginNudge();
+            verify(!nudge.visible);
+
+            // Active plugins already bring their own music to Inicio.
+            fixture.settings = ({ liteMode: true, pluginNudgeLastShownMs: 0 });
+            fixture.plugins = [{ enabled: true }];
+            view.refreshPluginNudge();
+            verify(!nudge.visible);
+        }
+
+        function test_plugin_nudge_can_be_dismissed() {
+            fixture.settings = ({ liteMode: true, pluginNudgeLastShownMs: 0 });
+            fixture.plugins = [];
+            view.refreshPluginNudge();
+            waitForPolish(view);
+            const nudge = findChild(view, "homePluginsNudge");
+            verify(nudge && nudge.visible);
+            fixture.action = "";
+            const dismiss = findChild(view, "homePluginsNudgeDismiss");
+            verify(waitForRendering(dismiss));
+            mouseClick(dismiss);
+            verify(!nudge.visible);
+            compare(fixture.action, "setting:pluginNudgeLastShownMs");
         }
 
         function reveal(name) {

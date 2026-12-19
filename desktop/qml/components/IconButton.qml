@@ -10,6 +10,8 @@ Control {
     property string tooltip: ""
     property bool active: false
     property string activeStyle: "pill" // "pill" | "underline"
+    property color activeColor: Theme.accentInk
+    property real audioPulse: 0
     property bool circular: false
     property bool filledIcon: false
     property real buttonSize: 32
@@ -62,10 +64,25 @@ Control {
         root.clicked();
     }
 
+    readonly property bool hasActionBurst: root.motion === "nudge-left" || root.motion === "nudge-right"
+                                           || root.motion === "shuffle" || root.motion === "repeat"
+                                           || root.motion === "volume" || root.motion === "eq"
+                                           || root.motion === "queue"
+    property real burstPhase: 1
+    NumberAnimation {
+        id: burstAnim
+        target: root
+        property: "burstPhase"
+        from: 0
+        to: 1
+        duration: 380
+    }
+
     function playMotion() {
         if (!gestureMotion || motion === "timer" || panelOpen) return;
         score.activate();
         if (motion === "queue") queueAnim.restart();
+        if (hasActionBurst) burstAnim.restart();
     }
 
     ButtonGesture {
@@ -131,6 +148,8 @@ Control {
 
     onGestureMotionChanged: {
         if (gestureMotion) return;
+        burstAnim.stop();
+        burstPhase = 1;
         if (motion === "heart") {
             pendingFavoriteKey = "";
             stopFavoriteMotion();
@@ -201,22 +220,30 @@ Control {
         property real sx: 1
         property real sy: 1
         property real rot: 0
-        property real hoverLift: root.motion === "timer" && root.gestureMotion && root.hovering ? -1.6 : 0
+        readonly property real dirSign: root.motion === "nudge-left" ? -1 : (root.motion === "nudge-right" ? 1 : 0)
+        property real hoverLift: root.gestureMotion && root.hovering ? (root.motion === "timer" ? -1.6 : -1.0) : 0
         scale: !root.gestureMotion ? 1
-               : pointer.pressed ? .94 : root.hovering ? (root.motion === "timer" ? 1.11 : 1.055) : 1
-        Behavior on scale { NumberAnimation { duration: root.gestureMotion ? 140 : 0; easing.type: Easing.OutCubic } }
-        Behavior on hoverLift { NumberAnimation { duration: root.gestureMotion ? 155 : 0; easing.type: Easing.OutBack } }
+               : pointer.pressed ? .91 : root.hovering ? (root.motion === "timer" ? 1.11 : 1.085) : 1
+        Behavior on scale { NumberAnimation { duration: root.gestureMotion ? 175 : 0; easing.type: Easing.OutBack } }
+        Behavior on hoverLift { NumberAnimation { duration: root.gestureMotion ? 165 : 0; easing.type: Easing.OutBack } }
 
         transform: [
             Translate {
+                x: iconWrap.dirSign * (2.2 * score.hoverImpulse + 4.5 * score.pressImpulse)
                 y: iconWrap.offsetY + iconWrap.hoverLift + (timerSplash.item?.jumpY ?? 0)
                    - (root.motion === "queue" ? 3.4 * score.release : 0)
+                   - (root.motion === "eq" ? 2.4 * score.pressImpulse : 0)
+                   - (root.motion === "shuffle" ? 2.6 * score.pressImpulse : 0)
+                   - (root.motion === "repeat" ? 2.0 * score.pressImpulse : 0)
             },
             Scale { origin.x: iconWrap.width / 2; origin.y: iconWrap.height / 2; xScale: iconWrap.sx; yScale: iconWrap.sy },
             Rotation {
                 origin.x: iconWrap.width / 2
                 origin.y: iconWrap.height / 2
                 angle: iconWrap.rot + (timerSplash.item?.twist ?? 0)
+                       + (root.motion === "shuffle" ? -11 * score.hoverImpulse + 18 * score.pressImpulse : 0)
+                       + (root.motion === "eq" ? -5 * score.hoverImpulse : 0)
+                       + (root.motion === "volume" ? -8 * score.pressImpulse : 0)
             }
         ]
 
@@ -227,8 +254,8 @@ Control {
             gesture: score
             filled: root.motion !== "heart" && root.filledIcon
             strokeWidth: root.iconStrokeWidth
-            color: root.active ? Theme.accent : root.filledIcon && root.motion === "heart" ? Theme.love
-                                               : (root.hovering ? Theme.text : root.baseColor)
+            color: root.active ? root.activeColor : root.filledIcon && root.motion === "heart" ? Theme.love
+                                                  : (root.hovering ? Theme.text : root.baseColor)
             Behavior on color { ColorAnimation { duration: root.gestureMotion ? Theme.durFast : 0 } }
         }
         Loader {
@@ -343,6 +370,176 @@ Control {
         }
     }
 
+    // Expressive filled particles fired on action confirmation (zero allocation at rest).
+    Loader {
+        id: actionBurst
+        active: root.gestureMotion && root.hasActionBurst && burstAnim.running
+        anchors.fill: parent
+        sourceComponent: Item {
+            id: burst
+            readonly property real t: root.burstPhase
+            readonly property color ink: root.active ? root.activeColor : Theme.text
+
+            // 1. Nudge Left / Right: 2 kinetic chevrons shooting out
+            Repeater {
+                model: (root.motion === "nudge-left" || root.motion === "nudge-right") ? 2 : 0
+                Shape {
+                    id: chevron
+                    required property int index
+                    readonly property real dir: root.motion === "nudge-left" ? -1 : 1
+                    readonly property real flight: Math.max(0, Math.min(1, (burst.t - index * 0.14) / 0.82))
+                    readonly property real reach: 1 - (1 - flight) * (1 - flight)
+                    width: 10
+                    height: 10
+                    x: burst.width / 2 - width / 2 + dir * (6 + index * 3)
+                    y: burst.height / 2 - height / 2 + (index === 0 ? -4 : 4)
+                    preferredRendererType: Shape.CurveRenderer
+                    rotation: dir > 0 ? 0 : 180
+                    scale: 1.05 - 0.55 * reach
+                    opacity: Math.min(1, flight * 8) * (1 - flight * flight) * 0.92
+                    visible: opacity > 0.01
+                    transform: Translate {
+                        x: chevron.dir * (14 + 5 * chevron.index) * chevron.reach
+                        y: (chevron.index === 0 ? -3 : 3) * chevron.reach
+                    }
+                    ShapePath {
+                        strokeWidth: -1
+                        fillColor: burst.ink
+                        PathSvg { path: "M2 1.5 L8 5 L2 8.5 L3.8 5 Z" }
+                    }
+                }
+            }
+
+            // 2. Shuffle: 3 diamond sparks arcing out with gravity
+            Repeater {
+                model: root.motion === "shuffle" ? 3 : 0
+                Shape {
+                    id: spark
+                    required property int index
+                    readonly property real flight: Math.max(0, Math.min(1, (burst.t - [0.04, 0.12, 0.18][index]) / 0.78))
+                    readonly property real reach: 1 - (1 - flight) * (1 - flight)
+                    width: 8
+                    height: 8
+                    x: burst.width / 2 - width / 2 + [-5, 1, 6][index]
+                    y: burst.height / 2 - height / 2 + [-4, -7, -3][index]
+                    preferredRendererType: Shape.CurveRenderer
+                    rotation: [0, 20, -15][index] + [-75, 45, 85][index] * reach
+                    scale: [1.0, 0.92, 0.85][index] * (1 - 0.4 * flight)
+                    opacity: Math.min(1, flight * 9) * (1 - flight * flight) * 0.95
+                    visible: opacity > 0.01
+                    transform: Translate {
+                        x: [-14, 2, 15][spark.index] * spark.reach
+                        y: [-20, -25, -18][spark.index] * spark.flight + [16, 18, 16][spark.index] * spark.flight * spark.flight
+                    }
+                    ShapePath {
+                        strokeWidth: -1
+                        fillColor: burst.ink
+                        PathSvg { path: "M4 0.5 L7.5 4 L4 7.5 L0.5 4 Z" }
+                    }
+                }
+            }
+
+            // 3. Repeat: 2 orbital comet droplets sweeping 210° around the glyph
+            Repeater {
+                model: root.motion === "repeat" ? 2 : 0
+                Shape {
+                    id: comet
+                    required property int index
+                    readonly property real flight: Math.max(0, Math.min(1, (burst.t - index * 0.10) / 0.86))
+                    readonly property real reach: 1 - (1 - flight) * (1 - flight)
+                    readonly property real theta: (index * Math.PI) + reach * (Math.PI * 1.16)
+                    readonly property real rad: 12 + 5 * Math.sin(Math.PI * flight)
+                    width: 7
+                    height: 7
+                    x: burst.width / 2 - width / 2 + Math.cos(theta) * rad
+                    y: burst.height / 2 - height / 2 + Math.sin(theta) * rad
+                    preferredRendererType: Shape.CurveRenderer
+                    rotation: theta * 180 / Math.PI + 90
+                    scale: (index === 0 ? 1.05 : 0.82) * (1 - 0.35 * flight)
+                    opacity: Math.min(1, flight * 8) * (1 - flight * flight) * 0.94
+                    visible: opacity > 0.01
+                    ShapePath {
+                        strokeWidth: -1
+                        fillColor: burst.ink
+                        PathSvg { path: "M3.5 0.5 C6 2.8 6 5.8 3.5 6.3 C1 5.8 1 2.8 3.5 0.5 Z" }
+                    }
+                }
+            }
+
+            // 4. EQ: 3 staggered capsule peaks bouncing above the 3 faders
+            Repeater {
+                model: root.motion === "eq" ? 3 : 0
+                Rectangle {
+                    id: peak
+                    required property int index
+                    readonly property real flight: Math.max(0, Math.min(1, (burst.t - [0.02, 0.11, 0.20][index]) / 0.74))
+                    width: 3.5
+                    height: 8
+                    radius: 1.75
+                    x: burst.width / 2 - width / 2 + [-6, 0, 6][index]
+                    y: burst.height / 2 - height / 2 - 5
+                    color: burst.ink
+                    opacity: Math.min(1, flight * 8) * (1 - flight * flight) * 0.92
+                    visible: opacity > 0.01
+                    scale: 1 - 0.35 * flight
+                    transform: Translate {
+                        y: [-16, -21, -17][peak.index] * peak.flight + [18, 22, 19][peak.index] * peak.flight * peak.flight
+                    }
+                }
+            }
+
+            // 5. Queue: 2 floating bars lifting cleanly out of the stack
+            Repeater {
+                model: root.motion === "queue" ? 2 : 0
+                Rectangle {
+                    id: barParticle
+                    required property int index
+                    readonly property real flight: Math.max(0, Math.min(1, (burst.t - index * 0.12) / 0.82))
+                    readonly property real reach: 1 - (1 - flight) * (1 - flight)
+                    width: index === 0 ? 11 : 8
+                    height: 2.5
+                    radius: 1.25
+                    x: burst.width / 2 - width / 2
+                    y: burst.height / 2 - height / 2 - 6
+                    color: burst.ink
+                    opacity: Math.min(1, flight * 8) * (1 - flight * flight) * 0.90
+                    visible: opacity > 0.01
+                    scale: 1 + 0.20 * reach
+                    transform: Translate {
+                        y: -(10 + 7 * barParticle.index) * barParticle.reach
+                    }
+                }
+            }
+
+            // 6. Volume: 2 acoustic waves expanding rightward
+            Repeater {
+                model: root.motion === "volume" ? 2 : 0
+                Shape {
+                    id: waveRing
+                    required property int index
+                    readonly property real flight: Math.max(0, Math.min(1, (burst.t - index * 0.16) / 0.78))
+                    readonly property real reach: 1 - (1 - flight) * (1 - flight)
+                    width: 10
+                    height: 16
+                    x: burst.width / 2 + 2
+                    y: burst.height / 2 - height / 2
+                    preferredRendererType: Shape.CurveRenderer
+                    scale: 0.8 + 0.55 * reach
+                    opacity: Math.min(1, flight * 8) * (1 - flight * flight) * 0.90
+                    visible: opacity > 0.01
+                    transform: Translate { x: (6 + 7 * waveRing.index) * waveRing.reach }
+                    ShapePath {
+                        strokeWidth: 2.1
+                        strokeColor: burst.ink
+                        fillColor: "transparent"
+                        capStyle: ShapePath.RoundCap
+                        PathSvg { path: "M2 3 Q8 8 2 13" }
+                    }
+                }
+            }
+        }
+    }
+
     // Animated accent underline indicator for transport toggles (shuffle / repeat)
     Rectangle {
         id: underlineBar
@@ -353,12 +550,12 @@ Control {
         width: 12
         height: 2
         radius: 1
-        color: Theme.accent
-        opacity: root.active ? 1 : 0
+        color: root.activeColor
+        opacity: root.active ? (0.85 + 0.15 * Math.max(0, Math.min(1, root.audioPulse))) : 0
         transform: Scale {
             origin.x: underlineBar.width / 2
             origin.y: underlineBar.height / 2
-            xScale: root.active ? 1 : 0
+            xScale: root.active ? (1 + 0.22 * Math.max(0, Math.min(1, root.audioPulse))) : 0
             Behavior on xScale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
         }
         Behavior on opacity { NumberAnimation { duration: Theme.durFast } }

@@ -37,7 +37,7 @@ FolderCase {
         verify(!ids.includes("audius"), ids.join(","))
         verify(withText("Internet Radio") !== null)
         verify(itemNamed("pluginInstall-audius") === null)
-        // Opening Fuentes defaults to installed sources, independent of discovery.
+        // Opening Plugins defaults to installed plugins, independent of discovery.
         verify(itemNamed("sourcesDiscoverTab").enabled)
         verify(itemNamed("sourcesDiscoverPane") === null)
         compare(app.marketplacePlugins.length, 0)
@@ -53,5 +53,21 @@ FolderCase {
         const displayed = label.text.replace(/\\/g, "/")
         compare(displayed, base + "/downloads")
         verify(itemNamed("pluginDownloadsNotice").visible)
+    }
+
+    function test_installed_pane_exposes_explicit_update_check() {
+        app.go("sources")
+        tryVerify(() => itemNamed("sourcesCheckUpdates") !== null)
+        const check = itemNamed("sourcesCheckUpdates")
+        verify(check.visible && check.enabled)
+        verify(itemNamed("sourcesInstalledUpdates").visible)
+        compare(app.marketplaceLoading, false)
+    }
+
+    function test_plugin_nudge_setting_roundtrips_through_core() {
+        const original = Number(app.settings.pluginNudgeLastShownMs || 0)
+        verify(app.setSetting("pluginNudgeLastShownMs", 1700000000123))
+        compare(Number(app.settings.pluginNudgeLastShownMs), 1700000000123)
+        verify(app.setSetting("pluginNudgeLastShownMs", original))
     }
 }

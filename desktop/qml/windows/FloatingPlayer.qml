@@ -26,6 +26,11 @@ Window {
     property int baseHeight: 112
     readonly property bool useGlass: !store.settings.liteMode
         && GraphicsInfo.api !== GraphicsInfo.Software && GraphicsInfo.api !== GraphicsInfo.Unknown
+    readonly property bool audioLive: store.playing && visible && Theme.motion && !store.settings.liteMode
+    readonly property real audioEnergy: audioLive
+        ? Math.max(0, Math.min(1, (store.meters?.low ?? store.meters?.level ?? 0) * 2.2))
+        : 0
+    readonly property color playerAccent: Theme.vividAccent(Theme.accent, Theme.dark)
     readonly property string lyric: {
         if (!showLyric || !track || store.lyricsTrackId !== track.id) return "";
         const lines = store.lyricLines;
@@ -72,7 +77,7 @@ Window {
     Rectangle {
         anchors.fill: parent
         radius: Theme.radiusLg
-        color: Theme.dark ? "#161e22" : "#eef2f6"
+        color: Theme.elevated
         clip: true
         layer.enabled: root.useGlass
         layer.effect: MultiEffect {
@@ -98,11 +103,26 @@ Window {
             anchors.fill: parent
             radius: Theme.radiusLg
             gradient: Gradient {
-                GradientStop { position: 0; color: Theme.dark ? "#37252930" : "#70ffffff" }
-                GradientStop { position: 1; color: Theme.dark ? "#a114191e" : "#b6edf2f6" }
+                GradientStop { position: 0; color: Qt.rgba(Theme.elevated.r, Theme.elevated.g, Theme.elevated.b, Theme.dark ? 0.22 : 0.44) }
+                GradientStop { position: 1; color: Qt.rgba(Theme.bg.r, Theme.bg.g, Theme.bg.b, Theme.dark ? 0.66 : 0.72) }
             }
             border.width: 1
-            border.color: Theme.dark ? "#5056686d" : "#6292a6af"
+            border.color: Theme.glassBorderStrong
+        }
+
+        // Subtle audio-reactive perimeter rim: opacity only, 0 fps idle.
+        Rectangle {
+            anchors.fill: parent
+            radius: Theme.radiusLg
+            color: "transparent"
+            border.width: 1
+            border.color: root.playerAccent
+            visible: root.audioLive
+            opacity: root.audioLive ? (0.14 + root.audioEnergy * 0.42) : 0
+            Behavior on opacity {
+                enabled: root.audioLive
+                NumberAnimation { duration: 110; easing.type: Easing.OutQuad }
+            }
         }
 
         Rectangle {
@@ -123,7 +143,7 @@ Window {
                 x: 12
                 anchors.verticalCenter: parent.verticalCenter
                 text: qsTr("Ciacco")
-                color: Theme.faint
+                color: Theme.muted
                 font.family: Theme.font
                 font.pixelSize: 11
                 font.weight: 600
@@ -142,10 +162,36 @@ Window {
             }
         }
 
+        // Subtle audio-reactive cover accent halo: transform/opacity only, 0 fps idle.
+        Rectangle {
+            anchors.centerIn: cover
+            width: cover.width + 20
+            height: cover.height + 20
+            radius: Theme.radiusMd + 4
+            color: root.playerAccent
+            visible: root.audioLive
+            opacity: root.audioLive ? (0.08 + root.audioEnergy * 0.22) : 0
+            scale: root.audioLive ? (0.94 + root.audioEnergy * 0.14) : 0.94
+            Behavior on opacity {
+                enabled: root.audioLive
+                NumberAnimation { duration: 110; easing.type: Easing.OutQuad }
+            }
+            Behavior on scale {
+                enabled: root.audioLive
+                NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+            }
+        }
+
         CoverArt {
             id: cover
-            scale: root.store.playing ? 1 : 0.93
-            Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic } }
+            scale: coverHover.hovered ? 1.045 : (root.store.playing ? 1 : 0.93)
+            Behavior on scale {
+                NumberAnimation {
+                    duration: Theme.durMed
+                    easing.type: Easing.OutBack
+                    easing.overshoot: 1.35
+                }
+            }
             x: 12
             anchors.top: dragBar.bottom
             width: 72
@@ -155,6 +201,7 @@ Window {
             source: root.track && typeof root.store.coverUrlForTrack === "function"
                 ? root.store.coverUrlForTrack(root.track)
                 : (root.track?.artworkId ? root.store.fileUrl(root.track.artworkId) : "")
+            HoverHandler { id: coverHover }
         }
 
         Column {
@@ -194,10 +241,26 @@ Window {
 
             Text {
                 width: parent.width
-                visible: !root.showLyric
+                visible: !root.showLyric || opacity > 0.01
+                opacity: root.showLyric ? 0 : 1
+                transform: Translate {
+                    y: root.showLyric ? -4 : 0
+                    Behavior on y {
+                        NumberAnimation {
+                            duration: root.showLyric ? Theme.durFast : Theme.durMed
+                            easing.type: root.showLyric ? Easing.InCubic : Easing.OutCubic
+                        }
+                    }
+                }
+                Behavior on opacity {
+                    NumberAnimation {
+                        duration: root.showLyric ? Theme.durFast : Theme.durMed
+                        easing.type: root.showLyric ? Easing.InCubic : Easing.OutCubic
+                    }
+                }
                 text: root.store.formatTime(root.store.positionMs)
                       + qsTr(" / ") + root.store.formatTime(root.store.durationMs)
-                color: Theme.faint
+                color: Theme.muted
                 font.family: Theme.mono
                 font.pixelSize: 10
             }
@@ -229,7 +292,7 @@ Window {
                 Accessible.name: root.store.playing ? qsTr("Pausar") : qsTr("Reproducir")
                 background: Rectangle {
                     radius: Theme.radiusSm
-                    color: Theme.accent
+                    color: root.playerAccent
                     border.width: play.visualFocus ? 2 : 0
                     border.color: Theme.focusRing
                 }
@@ -240,7 +303,7 @@ Window {
                         hovered: play.hovered
                         pressed: play.down
                         playing: root.store.playing
-                        color: Theme.accentText
+                        color: Theme.readableInk(root.playerAccent)
                     }
                 }
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
@@ -279,11 +342,28 @@ Window {
             }
         }
         Text {
-            visible: root.showLyric
+            id: lyricText
+            visible: root.showLyric || opacity > 0.01
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             anchors.margins: 12
+            opacity: root.showLyric ? 1 : 0
+            transform: Translate {
+                y: root.showLyric ? 0 : 8
+                Behavior on y {
+                    NumberAnimation {
+                        duration: root.showLyric ? Theme.durMed : Theme.durFast
+                        easing.type: root.showLyric ? Easing.OutCubic : Easing.InCubic
+                    }
+                }
+            }
+            Behavior on opacity {
+                NumberAnimation {
+                    duration: root.showLyric ? Theme.durMed : Theme.durFast
+                    easing.type: root.showLyric ? Easing.OutCubic : Easing.InCubic
+                }
+            }
             color: Theme.text
             horizontalAlignment: Text.AlignHCenter
             elide: Text.ElideRight

@@ -183,22 +183,26 @@ Column {
         font.letterSpacing: -.35
     }
     component Touch: GestureButton {
+        id: touchBtn
+        property bool pointerFocus: false
         textCue: false
         padding: 0; horizontalPadding: 0
         focusPolicy: Qt.StrongFocus
+        onPressed: pointerFocus = true
+        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
         onVisualFocusChanged: root.reveal(this)
         Accessible.name: text
         function triggerAction() { if (enabled) clicked(); }
-        Keys.onReturnPressed: triggerAction()
-        Keys.onEnterPressed: triggerAction()
+        Keys.onReturnPressed: { pointerFocus = false; triggerAction(); }
+        Keys.onEnterPressed: { pointerFocus = false; triggerAction(); }
         Keys.onShortcutOverride: event => {
-            if (event.key === Qt.Key_Space && !event.modifiers) event.accepted = true;
+            if (event.key === Qt.Key_Space && !touchBtn.pointerFocus && !event.modifiers) event.accepted = true;
         }
         HoverHandler { cursorShape: Qt.PointingHandCursor }
         background: Rectangle {
             radius: 9
             color: "transparent"
-            border.color: parent.visualFocus ? Theme.focusRing : "transparent"
+            border.color: (!touchBtn.pointerFocus && touchBtn.visualFocus) ? Theme.focusRing : "transparent"
         }
     }
 
@@ -340,7 +344,7 @@ Column {
                     background: Rectangle {
                         radius: height / 2
                         color: visit.surface
-                        border.color: visit.visualFocus ? Theme.focusRing : "transparent"
+                        border.color: (!visit.pointerFocus && visit.visualFocus) ? Theme.focusRing : "transparent"
                         border.width: 2
                     }
                     contentItem: Item {
@@ -391,7 +395,7 @@ Column {
                     background: Rectangle {
                         radius: height / 2
                         color: refresh.hovered ? Theme.glassCardHover : Theme.glassCard
-                        border.color: refresh.visualFocus ? Theme.focusRing : Theme.glassBorderStrong
+                        border.color: (!refresh.pointerFocus && refresh.visualFocus) ? Theme.focusRing : Theme.glassBorderStrong
                     }
                     contentItem: Item {
                         Row {
@@ -429,7 +433,7 @@ Column {
                     background: Rectangle {
                         radius: height / 2
                         color: follow.hovered ? Theme.glassCardHover : Theme.glassCard
-                        border.color: follow.visualFocus ? Theme.focusRing : Theme.glassBorderStrong
+                        border.color: (!follow.pointerFocus && follow.visualFocus) ? Theme.focusRing : Theme.glassBorderStrong
                     }
                     contentItem: Copy {
                         id: followLabel
@@ -494,7 +498,7 @@ Column {
                 height: Math.max(25, implicitHeight)
                 verticalAlignment: Text.AlignVCenter
                 color: root.biography ? Theme.text : root.quiet
-                text: root.restricted ? qsTr("Para esta fuente, Ciacco no consulta biografías en otros servicios.")
+                text: root.restricted ? qsTr("Para este plugin, Ciacco no consulta biografías en otros servicios.")
                       : root.biography || (root.loading ? qsTr("Buscando información del artista…")
                         : !root.artist ? qsTr("Esta pista no tiene un artista acreditado.")
                         : root.record ? qsTr("Sin biografía verificada")

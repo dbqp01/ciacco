@@ -104,7 +104,7 @@ FolderCase {
         }
         if (data.route === "lyrics") compare(win.sectionLabel, "Letras")
         if (data.route === "sources") {
-            compare(win.sectionLabel, "Fuentes")
+            compare(win.sectionLabel, "Plugins")
             verify(itemNamed("sourcesView") !== null)
         }
         tryCompare(button, "active", true)

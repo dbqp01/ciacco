@@ -521,7 +521,7 @@ Item {
             compare(trigger.visible, true)
             const lyrics = findChild(player, "nowLyrics")
             compare(lyrics.hasText, true)
-            verify(lyrics.sourceLabel.includes("Letra de la fuente") || lyrics.sourceLabel.includes("Letra local"))
+            verify(lyrics.sourceLabel.includes("Letra del plugin") || lyrics.sourceLabel.includes("Letra local"))
             const info = findChild(player, "lyricsMetadataTrigger")
             tryCompare(info, "visible", true)
             tryVerify(() => info.width > 0 && info.height > 0)

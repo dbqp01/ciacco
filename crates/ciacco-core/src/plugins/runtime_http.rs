@@ -328,9 +328,9 @@ impl PluginProvider for HttpPluginAdapter {
     }
 }
 
-/// Root shared with local sidecars: `%LOCALAPPDATA%\ciacco\plugins` on Windows,
-/// `$XDG_DATA_HOME/ciacco/plugins` (fallback `~/.local/share`) elsewhere.
-/// `CIACCO_PLUGIN_TOKEN_DIR` overrides it for tests and custom installs.
+/// Fallback root for local sidecars when no per-profile token root is supplied.
+/// The profile normally uses `<app_data>/plugins`; `CIACCO_PLUGIN_TOKEN_DIR`
+/// overrides the fallback for tests and custom installs.
 fn auto_token_root() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("CIACCO_PLUGIN_TOKEN_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(dir));

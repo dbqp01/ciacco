@@ -7,8 +7,8 @@ Prueba en un perfil separado con `Abrir-Ciacco.cmd`; no reemplaza tu instalació
 
 - **Descubrir plugins** carga el catálogo configurado de Ciacco sin pegar
   URLs. Buscar, instalar y activar son acciones separadas. El catálogo puede
-  existir vacío; las fuentes instaladas se gestionan por separado.
-- **Inicio y Buscar** reúnen música local y fuentes activas. Los resultados
+  existir vacío; los plugins instalados se gestionan por separado.
+- **Inicio y Buscar** reúnen música local y plugins activos. Los resultados
   indican su origen; no se copian pistas remotas a la biblioteca al buscar.
 - **Integrar un proveedor**: [guía rápida y ejemplos](proveedores-instalables-v5.md)
   y [contrato de llamadas](plugins.md). El host admite JS y HTTP. El proveedor
@@ -19,7 +19,7 @@ Prueba en un perfil separado con `Abrir-Ciacco.cmd`; no reemplaza tu instalació
 - El descriptor público de YouTube Music aún necesita un servicio externo:
   **esta entrega no instala ni ejecuta su servicio y no prueba su audio**.
   Descubrir un proveedor o ver «Instalado» no significa que responda.
-- Si una fuente falla o no tiene red, los archivos locales y las demás fuentes
+- Si un plugin falla o no tiene red, los archivos locales y los demás plugins
   siguen disponibles. Si tampoco hay caché de catálogo, no se pueden descubrir
   entradas remotas hasta recuperar la conexión.
 - Si el ZIP no coincide con el catálogo, se debe rechazar antes de activarlo.

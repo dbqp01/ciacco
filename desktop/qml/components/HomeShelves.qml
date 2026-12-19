@@ -13,7 +13,7 @@ Column {
     required property var artistLabel
 
     spacing: 28
-    readonly property color muted: Theme.dark ? Qt.rgba(1, 1, 1, 0.58) : Theme.textSecondary
+    readonly property color shelfAccent: Theme.vividAccent(Theme.accent, Theme.dark)
     readonly property color rule: Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, Theme.dark ? 0.065 : 0.09)
     readonly property var shelf: {
         const seen = new Set();
@@ -42,7 +42,8 @@ Column {
             Text {
                 anchors.baseline: caption.baseline
                 text: head.number
-                font.family: "Palatino Linotype"
+                font.family: Theme.editorial
+                font.features: ({ "tnum": 1 })
                 font.italic: true
                 font.pixelSize: 14
                 color: Theme.text
@@ -52,7 +53,7 @@ Column {
                 text: head.title
                 height: 28
                 verticalAlignment: Text.AlignVCenter
-                font.family: "Segoe UI"
+                font.family: Theme.font
                 font.pixelSize: 19
                 font.weight: 700
                 font.letterSpacing: -0.38
@@ -85,8 +86,12 @@ Column {
         required property var tracks
         readonly property var track: tracks[index] || null
         readonly property bool current: !!track && root.store.currentTrack?.id === track.id
-        readonly property bool highlighted: touch.containsMouse || activeFocus
+        property bool pointerFocus: false
+        readonly property bool keyboardCue: activeFocus && !pointerFocus
+        readonly property bool highlighted: touch.containsMouse || keyboardCue
         readonly property bool held: touch.pressed
+        PointHandler { onActiveChanged: if (active) target.pointerFocus = true }
+        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
         activeFocusOnTab: !!track
         Accessible.role: Accessible.Button
         Accessible.name: (track?.title || track?.fileName || "") + " · " + root.artistLabel(track, false)
@@ -104,6 +109,11 @@ Column {
             actions.popup(target, x, y);
         }
         Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_Space && pointerFocus) {
+                event.accepted = false;
+                return;
+            }
+            pointerFocus = false;
             if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
                 play();
             else if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && event.modifiers & Qt.ShiftModifier))
@@ -225,6 +235,14 @@ Column {
                     id: arrow
                     textCue: false
                     required property string glyph
+                    property bool pointerFocus: false
+                    readonly property bool keyboardCue: visualFocus && !pointerFocus
+                    PointHandler { onActiveChanged: if (active) arrow.pointerFocus = true }
+                    onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+                    Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
+                    Keys.onShortcutOverride: event => {
+                        if (event.key === Qt.Key_Space && !arrow.pointerFocus) event.accepted = true;
+                    }
                     width: 32
                     height: 32
                     padding: 8
@@ -233,7 +251,8 @@ Column {
                     background: Rectangle {
                         radius: 16
                         color: arrow.hovered ? Theme.hover : Theme.glassCard
-                        border.color: arrow.visualFocus ? Theme.focusRing : Theme.glassBorder
+                        border.width: arrow.keyboardCue ? 2 : 1
+                        border.color: arrow.keyboardCue ? Theme.focusRing : Theme.glassBorder
                     }
                     contentItem: AppIcon {
                         name: arrow.glyph
@@ -301,10 +320,24 @@ Column {
                         Item {
                             width: parent.width
                             height: width
-                            scale: !Theme.motion ? 1 : tile.held ? 0.98 : tile.highlighted ? 1.015 : 1
-                            y: Theme.motion && tile.highlighted ? -3 : 0
-                            Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutQuart } }
-                            Behavior on y { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutQuart } }
+                            scale: !Theme.motion ? 1 : tile.held ? 0.98 : tile.highlighted ? 1.02 : 1
+                            transform: Translate {
+                                y: Theme.motion && tile.highlighted ? -3 : 0
+                                Behavior on y {
+                                    NumberAnimation {
+                                        duration: Theme.durMed
+                                        easing.type: Easing.OutBack
+                                        easing.overshoot: 1.35
+                                    }
+                                }
+                            }
+                            Behavior on scale {
+                                NumberAnimation {
+                                    duration: Theme.durMed
+                                    easing.type: Easing.OutBack
+                                    easing.overshoot: 1.35
+                                }
+                            }
                             SoftShadow {
                                 anchors.fill: parent
                                 radius: 10
@@ -326,8 +359,8 @@ Column {
                                 anchors.fill: parent
                                 radius: 10
                                 color: "transparent"
-                                border.color: tile.activeFocus ? Theme.focusRing : tile.current ? Theme.accent : root.rule
-                                border.width: tile.activeFocus || tile.current ? 2 : 1
+                                border.color: tile.keyboardCue ? Theme.focusRing : tile.current ? root.shelfAccent : root.rule
+                                border.width: tile.keyboardCue || tile.current ? 2 : 1
                             }
                             Rectangle {
                                 x: tile.feature ? 12 : 8
@@ -340,10 +373,11 @@ Column {
                                     id: number
                                     anchors.centerIn: parent
                                     text: String(tile.index + 1).padStart(2, "0")
-                                    font.family: "Palatino Linotype"
+                                    font.family: Theme.editorial
+                                    font.features: ({ "tnum": 1 })
                                     font.italic: true
                                     font.pixelSize: tile.feature ? 13 : 11
-                                    color: "#f4f4f4"
+                                    color: Qt.rgba(1, 1, 1, 0.96)
                                 }
                             }
                             Rectangle {
@@ -353,10 +387,16 @@ Column {
                                 height: width
                                 radius: 22
                                 opacity: tile.highlighted ? 1 : 0
-                                scale: Theme.motion && !tile.highlighted ? 0.88 : 1
-                                color: Theme.accent
+                                scale: Theme.motion && !tile.highlighted ? 0.85 : 1
+                                color: root.shelfAccent
                                 Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
-                                Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutQuart } }
+                                Behavior on scale {
+                                    NumberAnimation {
+                                        duration: Theme.durMed
+                                        easing.type: Easing.OutBack
+                                        easing.overshoot: 1.5
+                                    }
+                                }
                                 AppIcon {
                                     anchors.centerIn: parent
                                     width: 16
@@ -364,7 +404,7 @@ Column {
                                     name: "play"
                                     gesture: tile.gesture
                                     filled: true
-                                    color: Theme.accentText
+                                    color: Theme.readableInk(root.shelfAccent)
                                 }
                             }
                         }
@@ -375,7 +415,7 @@ Column {
                             height: tile.feature ? 26 : 22
                             text: root.compactTitle(tile.track)
                             font.pixelSize: tile.feature ? 18 : 15
-                            font.family: "Segoe UI"
+                            font.family: Theme.font
                             font.weight: 600
                             textFormat: Text.PlainText
                             verticalAlignment: Text.AlignVCenter
@@ -388,7 +428,7 @@ Column {
                             height: 20
                             text: root.artistLabel(tile.track, true)
                             font.pixelSize: 14
-                            font.family: "Segoe UI"
+                            font.family: Theme.font
                             textFormat: Text.PlainText
                             verticalAlignment: Text.AlignVCenter
                             elide: Text.ElideRight
@@ -410,7 +450,8 @@ Column {
             anchors.fill: parent
             radius: song.chart ? 0 : 4
             color: song.current ? Theme.accentSoft : song.highlighted ? Theme.hover : "transparent"
-            border.color: song.activeFocus ? Theme.focusRing : "transparent"
+            border.width: song.keyboardCue ? 2 : 0
+            border.color: song.keyboardCue ? Theme.focusRing : "transparent"
             Rectangle {
                 visible: song.chart
                 width: parent.width
@@ -424,10 +465,11 @@ Column {
             horizontalAlignment: Text.AlignRight
             anchors.verticalCenter: parent.verticalCenter
             text: song.chart ? String(song.index + 1).padStart(2, "0") : String(song.index + 1)
-            font.family: song.chart ? "Palatino Linotype" : "Segoe UI"
+            font.family: song.chart ? Theme.editorial : Theme.mono
+            font.features: ({ "tnum": 1 })
             font.pixelSize: song.chart ? 20 : 12
             font.italic: song.chart
-            color: song.highlighted || (song.chart && song.index < 3) ? Theme.text : root.muted
+            color: song.highlighted || (song.chart && song.index < 3) ? Theme.text : Theme.muted
         }
         CoverArt {
             id: art
@@ -451,17 +493,17 @@ Column {
                 width: parent.width
                 text: song.track?.title || song.track?.fileName || ""
                 textFormat: Text.PlainText
-                font.family: "Segoe UI"
+                font.family: Theme.font
                 font.pixelSize: 14
                 font.weight: 600
-                color: Theme.text
+                color: song.current ? Theme.accentInk : Theme.text
                 elide: Text.ElideRight
             }
             Text {
                 width: parent.width
                 text: root.artistLabel(song.track, false)
                       + (!song.chart && song.track?.albumTitle ? "   " + song.track.albumTitle : "")
-                font.family: "Segoe UI"
+                font.family: Theme.font
                 font.pixelSize: 12
                 color: Theme.textSecondary
                 textFormat: Text.PlainText
@@ -473,9 +515,10 @@ Column {
             anchors.right: parent.right
             anchors.rightMargin: song.chart ? 52 : 8
             anchors.verticalCenter: parent.verticalCenter
-            color: root.muted
+            color: Theme.muted
             text: song.chart ? String(song.track?.playCount || 0) + "×" : root.store.formatTime(song.track?.durationMs || 0)
-            font.family: "Segoe UI"
+            font.family: Theme.mono
+            font.features: ({ "tnum": 1 })
             font.pixelSize: 12
         }
         IconButton {
@@ -514,11 +557,12 @@ Column {
                 height: 28
                 verticalAlignment: Text.AlignVCenter
                 text: qsTr("%1 en el índice").arg(root.ranked.length).toUpperCase()
-                font.family: "Segoe UI"
+                font.family: Theme.font
+                font.features: ({ "tnum": 1 })
                 font.pixelSize: 11
                 font.weight: 600
                 font.letterSpacing: 0.8
-                color: root.muted
+                color: Theme.muted
             }
         }
         Column {
@@ -546,6 +590,14 @@ Column {
             GestureButton {
                 id: playLoved
                 textCue: false
+                property bool pointerFocus: false
+                readonly property bool keyboardCue: visualFocus && !pointerFocus
+                PointHandler { onActiveChanged: if (active) playLoved.pointerFocus = true }
+                onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+                Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
+                Keys.onShortcutOverride: event => {
+                    if (event.key === Qt.Key_Space && !playLoved.pointerFocus) event.accepted = true;
+                }
                 anchors.right: parent.right
                 objectName: "homePlayAll"
                 visible: root.loved.length > 0
@@ -555,9 +607,18 @@ Column {
                 text: qsTr("Reproducir todo")
                 Keys.onReturnPressed: clicked()
                 onClicked: root.store.playTracksList(root.loved, 0)
+                scale: !Theme.motion ? 1 : playLoved.down ? 0.96 : playLoved.hovered ? 1.025 : 1
+                Behavior on scale {
+                    NumberAnimation {
+                        duration: Theme.durMed
+                        easing.type: Easing.OutBack
+                        easing.overshoot: 1.4
+                    }
+                }
                 background: Rectangle {
                     color: playLoved.hovered ? Theme.hover : Theme.accentSoft
-                    border.color: playLoved.visualFocus ? Theme.focusRing : Theme.accentGlow
+                    border.width: playLoved.keyboardCue ? 2 : 1
+                    border.color: playLoved.keyboardCue ? Theme.focusRing : Theme.accentGlow
                     radius: Theme.radiusSm
                 }
                 contentItem: Item {
@@ -565,7 +626,7 @@ Column {
                         anchors.centerIn: parent
                         spacing: 6
                         AppIcon { gesture: playLoved.gesture; anchors.verticalCenter: parent.verticalCenter; name: "play"; width: 12; height: 12; filled: true }
-                        Text { text: playLoved.text; color: Theme.text; font.family: "Segoe UI"; font.pixelSize: 14; font.weight: 500 }
+                        Text { text: playLoved.text; color: Theme.text; font.family: Theme.font; font.pixelSize: 14; font.weight: 500 }
                     }
                 }
             }
@@ -597,7 +658,7 @@ Column {
                 anchors.centerIn: parent
                 width: parent.width - 40
                 text: qsTr("Toca el corazón en cualquier canción para armar tu lista de Me gusta.")
-                font.family: "Segoe UI"
+                font.family: Theme.font
                 font.pixelSize: 14
                 wrapMode: Text.WordWrap
                 color: Theme.textSecondary

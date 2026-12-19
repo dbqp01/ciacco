@@ -508,7 +508,7 @@ Item {
             });
             tryVerify(() => findChild(tour, "pluginAuthLogout-ytm-bridge")?.visible);
             verify(!findChild(tour, "pluginAuthStart-ytm-bridge").visible);
-            verify(withTextContaining("Sesión iniciada con Google") !== null);
+            verify(withTextContaining("Sesión iniciada. Ciacco") !== null);
             const logout = findChild(tour, "pluginAuthLogout-ytm-bridge");
             logout.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);

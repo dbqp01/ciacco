@@ -11,6 +11,21 @@ Item {
     implicitHeight: Math.max(46, Math.max(titleText.implicitHeight + (subtitleText.visible ? subtitleText.implicitHeight + 2 : 0), slot.height) + 18)
     height: implicitHeight
 
+    HoverHandler { id: rowHover }
+    Rectangle {
+        anchors.fill: parent
+        anchors.leftMargin: -8
+        anchors.rightMargin: -8
+        anchors.topMargin: 2
+        anchors.bottomMargin: 3
+        radius: Theme.radiusSm
+        color: Theme.hover
+        opacity: rowHover.hovered ? 0.6 : 0
+        Behavior on opacity {
+            NumberAnimation { duration: Theme.motion ? 140 : 0; easing.type: Easing.OutCubic }
+        }
+    }
+
     Text {
         id: titleText
         anchors.left: parent.left
@@ -24,6 +39,12 @@ Item {
         font.pixelSize: 14
         font.weight: 500
         elide: Text.ElideRight
+        transform: Translate {
+            x: rowHover.hovered && Theme.motion ? 1.5 : 0
+            Behavior on x {
+                NumberAnimation { duration: Theme.motion ? 130 : 0; easing.type: Easing.OutCubic }
+            }
+        }
     }
 
     Text {

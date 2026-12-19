@@ -80,7 +80,7 @@ Rectangle {
     property bool applied: false
     readonly property var chapters: [
         "", qsTr("Sinestesia"), qsTr("Biblioteca"), qsTr("Audio"), qsTr("Letras"),
-        qsTr("Sincronización"), qsTr("Fuentes"), qsTr("Resumen")
+        qsTr("Sincronización"), qsTr("Plugins"), qsTr("Resumen")
     ]
     readonly property var themes: [
         ["dark", qsTr("Oscuro")], ["light", qsTr("Claro")], ["system", qsTr("Sistema")]
@@ -1642,7 +1642,7 @@ Rectangle {
                         }
                         Text {
                             width: parent.width
-                            text: qsTr("No necesitas cuenta para escuchar tus archivos locales. Cuando quieras, vuelve a Fuentes para conectar un proveedor de streaming.")
+                            text: qsTr("No necesitas cuenta para escuchar tus archivos locales. Cuando quieras, vuelve a Plugins para conectar un proveedor de streaming.")
                             color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 12

@@ -8,12 +8,13 @@ marca por sí solo el checklist de producto.
 | Carpeta | Qué es | Uso actual |
 |---|---|---|
 | `bench/native/` | Arnés C++/Qt Quick que carga el QML del mock; mide FPS, p95, CPU y RAM sin el suelo de Python | **Canónico para UI/mock**. Ver `bench/native/README.md` |
+| `bench/windows-memory.ps1` | Tour del ejecutable real de Windows con FLAC, biblioteca sintética y telemetría por vista | Línea base de memoria del escritorio Release |
 | `bench/mock/` | Mock funcional de la UI en PySide6; hizo falta para validar la experiencia antes del shell C++ | Histórico de investigación; no usar como gate |
 | `bench/effects/` | Medición aislada de bloom, glass, karaoke y flotante en PySide6 | Histórico de investigación |
 | `bench/mobile/` | Prototipo QML en Android | Histórico: la app móvil v5 es Jetpack Compose en `devices/` |
 
-Ningún bench mide todavía la app C++ real completa con audio del motor; el mock usa
-bandas simuladas. No presentes resultados del mock como medición final de la app.
+El mock usa bandas simuladas. Las mediciones del ejecutable real se toman con
+el arnés de Windows y se comprueban por separado de las del mock.
 
 ## Protocolo común de medición
 
@@ -54,6 +55,71 @@ $env:QT_ASSUME_STDERR_HAS_CONSOLE = "1"
 ```
 
 Opciones y método detallado: `bench/native/README.md`.
+
+## Medir la memoria del escritorio real en Windows
+
+Compilar Release según [M2](../docs/verificacion-v5.md#m2--escritorio-release-gate-local-de-qt).
+Ejecutar con PowerShell 7, el runtime Qt del build y FFmpeg en `PATH`.
+
+```powershell
+.\bench\windows-memory.ps1 -Executable .\target\qt-release\ciacco_desktop.exe `
+  -Variant full,empty,no-art,no-bloom
+```
+
+El arnés crea un perfil aislado y genera 416 FLAC, 104 álbumes y 104 portadas de
+768 × 768. Prepara el índice antes de medir y vuelve a arrancar el proceso entre
+corridas. Usa volumen de Ciacco en cero y ejecuta el tour con WASAPI y D3D11 en
+un escritorio privado. Cada corrida produce `startup.log`, `samples.json` y
+`phases.csv` en `target/bench-memory-*`. Los CSV descartan el primer punto de
+cada fase para el promedio. El pico incluye todos los puntos de esa fase.
+Compara medianas de las tres corridas y anota su rango.
+
+`empty` mide el suelo sin biblioteca. `no-art` conserva las pistas y metadatos
+y omite las portadas. `no-bloom` cambia solo la intensidad de Sinestesia a
+«off». Las dos últimas variantes son diagnósticas. Para guardar capturas de
+referencia, usa una pasada aparte con `-Rounds 1 -Capture`. La captura añade
+trabajo de lectura de la GPU. El conteo en escritorio privado registra trabajo
+de Qt y no acredita cadencia visible a 144 Hz, p95 de cuadros ni ausencia de
+cortes audibles. El test de PCM/EOF sigue en `scripts/windows/runtime-baseline.ps1`.
+
+### Rutas dirigidas y reuso del fixture
+
+El tour completo es acumulativo. Para atribuir una vista concreta, reutiliza un
+fixture ya generado y ejecuta una ruta por proceso:
+
+```powershell
+$env:QT_ROOT_DIR = 'C:\Qt\6.12.1\mingw_64'
+$env:PATH = "C:\Qt\Tools\mingw1510_64\bin;$env:QT_ROOT_DIR\bin;$env:PATH"
+pwsh -NoProfile -File bench/windows-memory.ps1 `
+  -Executable target/qt-release/ciacco_desktop.exe `
+  -FixtureRoot target/bench-memory-<id> -Routes -Rounds 1 -ProbeMs 150
+```
+
+`phases.csv` sale ordenado alfabéticamente por fase, no en el orden del tour:
+para interpretar el recorrido usa `samples.json`, que conserva la secuencia real
+con `elapsedMs`, `phase`, `privateMiB` y `residentMiB`.
+
+`-FixtureRoot` reutiliza `art/` y `no-art/` (416 FLAC y 104 portadas) sin lanzar
+FFmpeg; el índice se reconstruye en un perfil nuevo. `-RouteList` limita las rutas
+y `-Cycles N` repite abrir/cerrar N veces dentro del mismo proceso. Cada ruta mide
+`route-home`, la apertura, el cierre y la retención a 10 y 60 s, y escribe
+`samples.json` y `phases.csv` con privada, residente, CPU, cuadros y GPU dedicada y
+compartida por PID. `-ProbeMs` fija el muestreo (150 ms por defecto).
+
+Rutas disponibles: `home-settings-home`, `home-queue-home`,
+`home-settings-library-audio-library`, `settings-queue-settings`, `home-eq-home`,
+`home-nowplaying-home`, `home-studio-home`, `home-genres-home` y
+`home-library-home` (esta última recorre Álbumes, Canciones, Artistas y Géneros).
+Necesitan PowerShell 7, Qt 6.12.1 y el MinGW de Qt en `PATH`; FFmpeg solo si no se
+usa `-FixtureRoot`.
+
+Sondas de atribución, todas reversibles y solo activas con `--smoke`: `-Gc` fuerza
+dos recolecciones JS al salir (`route-gc`), `-DropLatches` descarga los `Loader`
+retenidos 3 s después de dejar la vista, `-NoImageCache` desactiva la caché de
+imágenes de `CoverArt` y `-HeapTrim` pide a Windows que decomise páginas libres
+(`HeapCompact` + limpieza del conjunto residente). Compara siempre la misma ruta
+con y sin la sonda: la retención a +60 s y el residente se mueven juntos solo si
+el recurso era real.
 
 ## Salida esperada de un reporte
 

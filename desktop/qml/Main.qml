@@ -21,6 +21,9 @@ Window {
     property alias store: app
     property int smokeIndex: -1
     property bool smokeDone: false
+    function qaSmokePhase() {
+        return smokeMode ? (smokeDone ? "finished" : activeSmokeSteps()[smokeIndex]?.name ?? "startup") : "";
+    }
     property Item focusBeforeSearch: null
     property var collectionBeforeSearch: null
 
@@ -74,7 +77,7 @@ Window {
         case "artists": return qsTr("Artistas");
         case "genres": return qsTr("Géneros");
         case "lyrics": return qsTr("Letras");
-        case "sources": return qsTr("Fuentes");
+        case "sources": return qsTr("Plugins");
         case "settings": return qsTr("Ajustes");
         default: return qsTr("Inicio");
         }
@@ -94,6 +97,136 @@ Window {
     }
 
     readonly property bool journeySmoke: smokeMode && Qt.application.arguments.includes("--smoke-journey")
+    // Directed routes close one surface and return, unlike the cumulative tour.
+    readonly property string smokeRoute: {
+        for (const arg of Qt.application.arguments) {
+            if (arg.startsWith("--smoke-route=")) return arg.slice(14);
+        }
+        return "";
+    }
+    readonly property int smokeCycles: {
+        for (const arg of Qt.application.arguments) {
+            if (arg.startsWith("--smoke-cycles="))
+                return Math.max(0, Math.min(20, Number(arg.slice(15)) || 0));
+        }
+        return 0;
+    }
+    // QA-only probe: force a JS collection after leaving, to tell garbage from live cache.
+    readonly property bool smokeGc: smokeMode && Qt.application.arguments.includes("--smoke-gc")
+    // QA-only probe: drop the retention latches a few seconds after leaving, to measure them.
+    readonly property bool qaDropLatches: smokeMode && Qt.application.arguments.includes("--qa-drop-latches")
+    // QA-only probe: ask Windows to decommit free heap pages after leaving.
+    readonly property bool qaTrim: smokeMode && Qt.application.arguments.includes("--qa-heap-trim")
+
+    function routeStep(name, action, hold) {
+        return {
+            name: name,
+            hold: hold || 0,
+            run: function () {
+                if (action) action();
+                return true;
+            }
+        };
+    }
+
+    function routeHome() {
+        app.closeOverlays();
+        app.go("home");
+        if (app.tracks.length > 0) {
+            app.playTracksList(app.tracks, 0);
+            app.pause();
+        }
+    }
+
+    function routeOpen(route) {
+        if (route === "home-settings-home") {
+            app.openSettings(3);
+        } else if (route === "home-settings-library-audio-library") {
+            app.openSettings(0);
+        } else if (route === "home-queue-home") {
+            app.queueOpen = true;
+        } else if (route === "settings-queue-settings") {
+            app.openSettings(3);
+            app.queueOpen = true;
+        } else if (route === "home-eq-home") {
+            app.eqOpen = true;
+        } else if (route === "home-nowplaying-home") {
+            app.openNowPlaying();
+        } else if (route === "home-studio-home") {
+            app.nowPlayingOpen = false;
+            app.studioOpen = true;
+        } else if (route === "home-library-home") {
+            app.setLibraryTab("albums");
+        } else if (route === "home-genres-home") {
+            app.section = "genres";
+            app.selectedGenre = "";
+        }
+    }
+
+    function routeClose(route) {
+        if (route === "home-settings-home" || route === "home-settings-library-audio-library") {
+            app.go("home");
+        } else if (route === "home-queue-home" || route === "settings-queue-settings") {
+            app.queueOpen = false;
+        } else if (route === "home-eq-home") {
+            app.eqOpen = false;
+        } else if (route === "home-nowplaying-home") {
+            app.nowPlayingOpen = false;
+        } else if (route === "home-studio-home") {
+            app.studioOpen = false;
+        } else if (route === "home-library-home" || route === "home-genres-home") {
+            app.go("home");
+        }
+    }
+
+    function buildRouteSteps() {
+        const known = ["home-settings-home", "home-queue-home",
+                       "home-settings-library-audio-library", "settings-queue-settings",
+                       "home-library-home", "home-genres-home",
+                       "home-eq-home", "home-nowplaying-home", "home-studio-home"];
+        if (!smokeMode || known.indexOf(smokeRoute) < 0) return [];
+        const steps = [routeStep("route-home", routeHome, 3200),
+                       routeStep("route-paused", function () { app.pause(); }, 1200)];
+        if (smokeCycles > 0) {
+            // Library cycles alternate shelves through the sidebar path so a
+            // repeated switch measures what a user's tab click costs.
+            const alternateLibrary = smokeRoute === "home-library-home";
+            for (let i = 1; i <= smokeCycles; ++i) {
+                steps.push(routeStep("cycle-" + i + "-open", alternateLibrary
+                    ? function () { app.setLibraryTab(i % 2 ? "songs" : "albums"); }
+                    : function () { routeOpen(smokeRoute); }, 1200));
+                steps.push(routeStep("cycle-" + i + "-closed", function () { routeClose(smokeRoute); }, 1200));
+            }
+        } else if (smokeRoute === "home-settings-library-audio-library") {
+            steps.push(routeStep("settings-biblioteca", function () { app.openSettings(0); }));
+            steps.push(routeStep("settings-audio", function () { app.openSettings(1); }));
+            steps.push(routeStep("settings-biblioteca-again", function () { app.openSettings(0); }));
+            steps.push(routeStep("settings-closed", function () { app.go("home"); }));
+        } else if (smokeRoute === "home-library-home") {
+            steps.push(routeStep("library-albums", function () { app.setLibraryTab("albums"); }));
+            steps.push(routeStep("library-songs", function () { app.setLibraryTab("songs"); }));
+            steps.push(routeStep("library-artists", function () {
+                app.section = "artists";
+                app.selectedArtist = "";
+            }));
+            steps.push(routeStep("library-genres", function () {
+                app.section = "genres";
+                app.selectedGenre = "";
+            }));
+            steps.push(routeStep("library-closed", function () { app.go("home"); }));
+        } else {
+            steps.push(routeStep("route-open", function () { routeOpen(smokeRoute); }));
+            steps.push(routeStep("route-close", function () { routeClose(smokeRoute); }));
+        }
+        if (smokeGc)
+            steps.push(routeStep("route-gc", function () { gc(); gc(); }, 1500));
+        if (qaTrim)
+            steps.push(routeStep("route-trim", function () { shell.qaTrimHeap(); }, 2000));
+        steps.push(routeStep("route-retained-10", null, 10000));
+        steps.push(routeStep("route-retained-60", null, 50000));
+        return steps;
+    }
+    readonly property var routeSmokeSteps: buildRouteSteps()
     // Let a perf run hold each step long enough to sample a steady state.
     readonly property int smokeHold: {
         for (const arg of Qt.application.arguments) {
@@ -385,22 +518,38 @@ Window {
                 return true;
             }
         }
-    ].concat(journeySmoke ? journeySteps : [])
+    ].concat(journeySmoke ? journeySteps : [],
+             smokeMode && smokeRoute.length === 0 && Qt.application.arguments.includes("--qa-frame-count") ? [
+        {
+            name: "home-paused",
+            run: function () {
+                if (!app.playing) return false;
+                app.pause();
+                return true;
+            }
+        }
+    ] : [])
+
+    function activeSmokeSteps() {
+        return smokeRoute.length > 0 ? routeSmokeSteps : smokeSteps;
+    }
 
     function runSmokeStep() {
         smokeIndex += 1;
-        if (smokeIndex >= smokeSteps.length) {
+        const steps = activeSmokeSteps();
+        if (smokeIndex >= steps.length) {
             smokeDone = true;
             smokeFinish.start();
             return;
         }
-        const step = smokeSteps[smokeIndex];
+        const step = steps[smokeIndex];
         const accepted = step.run();
         if (smokeDone) return;
         if (accepted === false) {
             runSmokeStep();
             return;
         }
+        smokeCapture.interval = step.hold > 0 ? step.hold : win.smokeHold;
         smokeCapture.start();
     }
 
@@ -422,8 +571,9 @@ Window {
         id: smokeCapture
         interval: win.smokeHold
         onTriggered: {
-            const step = win.smokeIndex >= 0 && win.smokeIndex < win.smokeSteps.length
-                         ? win.smokeSteps[win.smokeIndex] : null;
+            const steps = win.activeSmokeSteps();
+            const step = win.smokeIndex >= 0 && win.smokeIndex < steps.length
+                         ? steps[win.smokeIndex] : null;
             if (step && typeof step.pending === "function" && step.pending()) {
                 if (++win.smokeWaits >= 30) {
                     win.failSmoke(step.name + " did not finish in time");
@@ -470,7 +620,39 @@ Window {
         onTriggered: Qt.quit()
     }
 
+    Component {
+        id: ciaccoToolTipBg
+        Rectangle {
+            radius: 5
+            color: Theme.dark ? Qt.rgba(0.07, 0.07, 0.09, 0.96) : Qt.rgba(0.99, 0.99, 1.0, 0.96)
+            border.width: 1
+            border.color: Theme.dark ? Qt.rgba(1, 1, 1, 0.12) : Theme.borderStrong
+        }
+    }
+
+    Component {
+        id: ciaccoToolTipContent
+        Text {
+            text: glassScene.ToolTip.toolTip.text
+            font.family: Theme.font
+            font.pixelSize: 11
+            font.weight: 500
+            color: Theme.text
+        }
+    }
+
     Component.onCompleted: {
+        const tip = glassScene.ToolTip.toolTip;
+        if (tip) {
+            tip.topPadding = 4;
+            tip.bottomPadding = 4;
+            tip.leftPadding = 8;
+            tip.rightPadding = 8;
+            tip.margins = 8;
+            const host = tip.contentItem ? tip.contentItem.parent : glassScene;
+            tip.background = ciaccoToolTipBg.createObject(host);
+            tip.contentItem = ciaccoToolTipContent.createObject(host);
+        }
         if (smokeMode) {
             width = 1536;
             height = 864;
@@ -668,17 +850,76 @@ Window {
         width: Math.min(1600, win.width - sidebar.width)
         height: Math.max(0, win.height - y - footer.height)
         z: 1
-        // Reuse only the two expensive repeat destinations. Other routes continue
-        // to release their views on departure. Hidden pages can't take input.
+        // Reuse expensive repeat destinations. Cold routes (search, lyrics,
+        // sources) continue to release their views on departure. Hidden pages
+        // cannot take input.
         property bool genresVisited: false
         property bool settingsVisited: false
-        readonly property Item item: route === "genres" ? genreSlot.item
-                                   : route === "settings" ? settingsSlot.item : normalSlot.item
+        property bool libraryVisited: false
+        property bool artistsVisited: false
+        property bool highlightsVisited: false
+        // QA-only: settle 3 s after the last route change, then ignore the latches.
+        property bool qaSettled: false
+        readonly property bool latchesOff: win.qaDropLatches && qaSettled
+        Timer {
+            id: qaSettleTimer
+            interval: 3000
+            onTriggered: viewLoader.qaSettled = true
+        }
+        readonly property bool searchActive: app.searchOpen || app.section === "search"
+        readonly property bool libraryActive: !searchActive && app.section === "library"
+        readonly property bool artistsActive: !searchActive && app.section === "artists"
+        readonly property bool highlightsActive: !searchActive && app.section === "highlights"
+        readonly property bool genresActive: !searchActive && app.section === "genres"
+        readonly property bool settingsActive: !searchActive && app.section === "settings"
+        readonly property bool normalActive: !libraryActive && !artistsActive
+                                             && !highlightsActive && !genresActive && !settingsActive
+        readonly property Item item: genresActive ? genreSlot.item
+                                   : settingsActive ? settingsSlot.item
+                                   : libraryActive ? librarySlot.item
+                                   : artistsActive ? artistsSlot.item
+                                   : highlightsActive ? highlightsSlot.item
+                                   : normalSlot.item
+        Component.onCompleted: {
+            if (libraryActive) libraryVisited = true;
+            if (artistsActive) artistsVisited = true;
+            if (highlightsActive) highlightsVisited = true;
+            if (genresActive) genresVisited = true;
+            if (settingsActive) settingsVisited = true;
+        }
+        Loader {
+            id: librarySlot
+            anchors.fill: parent
+            active: viewLoader.libraryActive
+                    || (viewLoader.libraryVisited && !viewLoader.latchesOff)
+            visible: viewLoader.libraryActive
+            enabled: visible
+            sourceComponent: libraryViewComponent
+        }
+        Loader {
+            id: artistsSlot
+            anchors.fill: parent
+            active: viewLoader.artistsActive
+                    || (viewLoader.artistsVisited && !viewLoader.latchesOff)
+            visible: viewLoader.artistsActive
+            enabled: visible
+            sourceComponent: artistsViewComponent
+        }
+        Loader {
+            id: highlightsSlot
+            anchors.fill: parent
+            active: viewLoader.highlightsActive
+                    || (viewLoader.highlightsVisited && !viewLoader.latchesOff)
+            visible: viewLoader.highlightsActive
+            enabled: visible
+            sourceComponent: highlightsViewComponent
+        }
         Loader {
             id: genreSlot
             anchors.fill: parent
-            active: viewLoader.genresVisited || viewLoader.route === "genres"
-            visible: viewLoader.route === "genres"
+            active: viewLoader.genresActive
+                    || (viewLoader.genresVisited && !viewLoader.latchesOff)
+            visible: viewLoader.genresActive
             enabled: visible
             sourceComponent: genresViewComponent
         }
@@ -686,8 +927,9 @@ Window {
             id: settingsSlot
             asynchronous: true
             anchors.fill: parent
-            active: viewLoader.settingsVisited || viewLoader.route === "settings"
-            visible: viewLoader.route === "settings"
+            active: viewLoader.settingsActive
+                    || (viewLoader.settingsVisited && !viewLoader.latchesOff)
+            visible: viewLoader.settingsActive
             enabled: visible
             sourceComponent: settingsViewComponent
         }
@@ -712,13 +954,24 @@ Window {
         onRouteChanged: {
             const previous = lastRoute;
             lastRoute = route;
-            if (route === "genres") genresVisited = true;
-            if (route === "settings") settingsVisited = true;
+            viewLoader.qaSettled = false;
+            if (win.qaDropLatches) qaSettleTimer.restart();
+            if (libraryActive) libraryVisited = true;
+            if (artistsActive) artistsVisited = true;
+            if (highlightsActive) highlightsVisited = true;
+            if (genresActive) genresVisited = true;
+            if (settingsActive) settingsVisited = true;
             if (!previous || previous === route) return;
             nowPlayingLoader.item?.finishDeparture();
+            if (previous === "artists" && route !== "artists" && artistsSlot.item)
+                artistsSlot.item.albumKey = "";
             // Picking a different destination instead of dismissing Buscar
             // must not restore a stale browsing position on a later visit.
-            if (previous === "search") win.collectionBeforeSearch = null;
+            if (previous === "search") {
+                win.collectionBeforeSearch = null;
+                if (route !== "songs" && librarySlot.item && typeof librarySlot.item.resetSongsBrowsing === "function")
+                    librarySlot.item.resetSongsBrowsing();
+            }
             const shelves = ["albums", "songs", "folders", "playlists", "favorites"];
             // LibraryView keeps its own loader and scroll state between shelves.
             if (shelves.includes(previous) && shelves.includes(route)) {
@@ -743,16 +996,11 @@ Window {
         Loader {
             id: normalSlot
             anchors.fill: parent
-            active: viewLoader.route !== "genres" && viewLoader.route !== "settings"
+            active: viewLoader.normalActive
             visible: active
             sourceComponent: {
-                if (app.searchOpen || app.section === "search") {
-                    return searchViewComponent;
-                }
+                if (viewLoader.searchActive) return searchViewComponent;
                 switch (app.section) {
-                case "highlights": return highlightsViewComponent;
-                case "library": return libraryViewComponent;
-                case "artists": return artistsViewComponent;
                 case "lyrics": return lyricsAiViewComponent;
                 case "sources": return sourcesViewComponent;
                 default: return homeViewComponent;
@@ -770,7 +1018,7 @@ Window {
         anchors.bottom: parent.bottom
         height: Theme.footerHeight
         store: app
-        backdropSource: glassScene
+        backdropSource: stageBackdrop
         z: 10
         // The dock gives up its cover, not a second fading copy of it.
         opacity: 1 - Math.min(1, Math.max(nowPlayingLoader.item?.arrival ?? 0,
@@ -807,7 +1055,7 @@ Window {
         // actual drawer only on first use and retain its scroll/editor state.
         property bool instantiated: false
         readonly property Item entryFocus: item?.entryFocus ?? null
-        active: app.queueOpen || instantiated
+        active: app.queueOpen || (instantiated && !viewLoader.latchesOff)
         onLoaded: {
             instantiated = true;
             if (app.queueOpen && previousFocus && !activeFocus)
@@ -916,7 +1164,7 @@ Window {
         // Keep the mixer out of the cold start. Once opened, retain its
         // in-memory editing and focus state for the rest of the session.
         property bool mixerLoaded: false
-        active: app.eqOpen || mixerLoaded
+        active: app.eqOpen || (mixerLoaded && !viewLoader.latchesOff)
         onLoaded: {
             mixerLoaded = true;
             Qt.callLater(restoreMixerFocus);
@@ -1003,7 +1251,7 @@ Window {
         id: nowPlayingLoader
         objectName: "nowLayer"
         property bool instantiated: false
-        active: app.nowPlayingOpen || instantiated
+        active: app.nowPlayingOpen || (instantiated && !viewLoader.latchesOff)
         onLoaded: {
             instantiated = true;
             if (app.nowPlayingOpen) {
@@ -1040,7 +1288,7 @@ Window {
         id: studioLoader
         objectName: "studioSlot"
         property bool instantiated: false
-        active: app.studioOpen || instantiated
+        active: app.studioOpen || (instantiated && !viewLoader.latchesOff)
         onLoaded: {
             instantiated = true;
             if (app.studioOpen) item.replayFirstEntry();

@@ -241,7 +241,7 @@ TestCase {
         const lyricView = findChild(view, "nowLyrics")
         tryVerify(() => lyricView.visible && lyricView.hasText)
         compare(lyricView.plain, app.lyricsData.text)
-        verify(lyricView.sourceLabel.indexOf("fuente") >= 0)
+        verify(lyricView.sourceLabel.indexOf("plugin") >= 0)
         select(2)
         compare(api.providerLyricCalls.length, 3)
         compare(api.providerLyricCalls[2].remoteId, "ab2")

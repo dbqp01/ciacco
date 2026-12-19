@@ -20,14 +20,16 @@ Item {
     Accessible.onIncreaseAction: root.commit(Math.min(root.maximum, root.gainDb + 0.5))
     Accessible.onDecreaseAction: root.commit(Math.max(-root.maximum, root.gainDb - 0.5))
 
-    readonly property color muted: Theme.dark ? "#949494" : Theme.muted
-    readonly property color boostInk: {
-        const a = Theme.luminance(Theme.accent), b = Theme.luminance(Theme.bg)
-        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 4.5 ? Theme.accent : Theme.text
-    }
+    readonly property color muted: Theme.muted
+    readonly property color vividAccent: Theme.vividAccent(Theme.accent, Theme.dark)
+    readonly property color boostInk: Theme.accentInk
+    property bool pointerFocus: false
+    readonly property bool showKeyFocus: activeFocus && !pointerFocus
     readonly property real clamped: Math.max(-maximum, Math.min(maximum, gainDb))
     // Screen Y grows downwards: the top is +12 dB, as in valueAt().
     readonly property real normalized: (maximum - clamped) / (maximum * 2)
+
+    onActiveFocusChanged: if (!activeFocus) pointerFocus = false
 
     function commit(value) {
         const rounded = Math.round(Math.max(-maximum, Math.min(maximum, value)) * 2) / 2;
@@ -39,9 +41,10 @@ Item {
         anchors.top: parent.top
         text: (root.gainDb > 0 ? "+" : "") + root.gainDb.toFixed(root.gainDb % 1 ? 1 : 0)
         color: root.gainDb > 0 ? root.boostInk : root.gainDb < 0 ? Theme.textSecondary : root.muted
-        font.family: "Segoe UI"
+        font.family: Theme.mono
         font.pixelSize: 11
         font.weight: root.gainDb > 0 ? Font.DemiBold : Font.Normal
+        font.features: { "tnum": 1 }
     }
 
     Item {
@@ -63,7 +66,8 @@ Item {
             }
 
             onPressed: function (mouse) {
-                root.forceActiveFocus();
+                root.pointerFocus = true;
+                root.forceActiveFocus(Qt.MouseFocusReason);
                 root.commit(valueAt(mouse.y));
             }
             onPositionChanged: function (mouse) {
@@ -89,7 +93,7 @@ Item {
             anchors.centerIn: parent
             width: track.width + 8
             height: 1
-            color: Theme.borderStrong
+            color: Theme.glassBorderStrong
         }
 
         Rectangle {
@@ -98,20 +102,32 @@ Item {
             width: track.width
             height: (1 - root.normalized) * parent.height
             radius: width / 2
-            color: Theme.accent
+            color: root.vividAccent
         }
 
         Rectangle {
+            id: thumb
             objectName: "eqBandThumb"
             anchors.horizontalCenter: parent.horizontalCenter
             width: root.largeTargets ? 20 : 13
             height: width
             radius: width / 2
-            color: Theme.text
+            color: sliderPointer.pressed ? root.vividAccent : Theme.text
+            border.width: sliderPointer.pressed ? 0 : 1
+            border.color: Theme.glassBorderStrong
             y: root.normalized * parent.height - height / 2
-            scale: sliderPointer.containsMouse || root.activeFocus ? 1.2 : 1
-            Behavior on scale {
-                NumberAnimation { duration: Theme.motion ? 120 : 0; easing.type: Easing.OutQuart }
+            transform: Scale {
+                origin.x: thumb.width / 2
+                origin.y: thumb.height / 2
+                xScale: sliderPointer.pressed ? 1.3 : (sliderPointer.containsMouse || root.showKeyFocus ? 1.18 : 1.0)
+                yScale: xScale
+                Behavior on xScale {
+                    NumberAnimation {
+                        duration: Theme.motion ? 170 : 0
+                        easing.type: Easing.OutBack
+                        easing.overshoot: 1.3
+                    }
+                }
             }
         }
 
@@ -122,7 +138,7 @@ Item {
             color: "transparent"
             border.width: 1
             border.color: Theme.accentRing
-            visible: root.activeFocus
+            visible: root.showKeyFocus
         }
     }
 
@@ -131,21 +147,26 @@ Item {
         anchors.bottom: parent.bottom
         text: root.label
         color: root.muted
-        font.family: "Segoe UI"
+        font.family: Theme.font
         font.pixelSize: 11
+        font.features: { "tnum": 1 }
     }
 
     Keys.onPressed: function (event) {
         if (event.key === Qt.Key_Up || event.key === Qt.Key_Right) {
+            root.pointerFocus = false;
             root.commit(Math.min(root.maximum, root.gainDb + 0.5));
             event.accepted = true;
         } else if (event.key === Qt.Key_Down || event.key === Qt.Key_Left) {
+            root.pointerFocus = false;
             root.commit(Math.max(-root.maximum, root.gainDb - 0.5));
             event.accepted = true;
         } else if (event.key === Qt.Key_Home) {
+            root.pointerFocus = false;
             root.commit(root.maximum);
             event.accepted = true;
         } else if (event.key === Qt.Key_End) {
+            root.pointerFocus = false;
             root.commit(-root.maximum);
             event.accepted = true;
         }

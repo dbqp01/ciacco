@@ -16,6 +16,29 @@ Item {
         songsLoader.item?.resumeBrowsing(location);
     }
 
+    function resetSongsBrowsing() {
+        const view = songsLoader.item;
+        if (!view) return;
+        view.sortBy = "title";
+        view.ascending = true;
+        view.filterOpen = false;
+    }
+
+    property bool songsVisited: false
+    property bool albumsVisited: false
+    readonly property bool latchesOff: typeof win !== "undefined" && win.qaDropLatches === true
+        && (parent?.parent?.latchesOff === true)
+    readonly property string activeTab: store.libraryTab
+    Component.onCompleted: {
+        lastShelf = shelfIndex;
+        if (activeTab === "songs") songsVisited = true;
+        if (activeTab === "albums") albumsVisited = true;
+    }
+    onActiveTabChanged: {
+        if (activeTab === "songs") songsVisited = true;
+        if (activeTab === "albums") albumsVisited = true;
+    }
+
     readonly property var favoriteContext: store.libraryTab === "favorites" ? store.favoriteTracks : []
 
     // Move one shelf, not thousands of delegates. The rail order is not
@@ -23,7 +46,6 @@ Item {
     readonly property int shelfIndex: ["albums", "songs", "folders", "playlists", "favorites"].indexOf(store.libraryTab)
     property int lastShelf: -1
     property int shelfDirection: 1
-    Component.onCompleted: lastShelf = shelfIndex
     onShelfIndexChanged: {
         if (lastShelf >= 0 && shelfIndex >= 0) {
             shelfDirection = shelfIndex < lastShelf ? -1 : 1;
@@ -225,6 +247,9 @@ Item {
             id: songsLoader
             anchors.fill: parent
             active: root.store.libraryTab === "songs"
+                    || (root.songsVisited && !root.latchesOff)
+            visible: root.store.libraryTab === "songs"
+            enabled: visible
             sourceComponent: TracksView { store: root.store }
         }
 
@@ -438,8 +463,12 @@ Item {
         }
 
         Loader {
+            id: albumsLoader
             anchors.fill: parent
             active: root.store.libraryTab === "albums"
+                    || (root.albumsVisited && !root.latchesOff)
+            visible: root.store.libraryTab === "albums"
+            enabled: visible
             sourceComponent: AlbumsView { store: root.store }
         }
 

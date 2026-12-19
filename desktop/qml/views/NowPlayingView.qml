@@ -306,13 +306,15 @@ Item {
         const mime = playerState.streamMime || "";
         const sample = track.sampleRate || 0;
         const rate = track.bitRate || playerState.streamBitrate || 0;
+        const audioSource = playerState.streamSource
+            ? qsTr("Audio: %1").arg(playerState.streamSource) : "";
         const format = mime
             ? mime.split("/").pop().replace(/^x-/, "").toUpperCase()
             : (extension >= 0 ? name.slice(extension + 1).toUpperCase() : "");
         return [format,
                 sample ? (sample / 1000).toFixed(sample % 1000 === 0 ? 0 : 1) + " kHz" : "",
                 rate ? Math.round(rate) + " kbps" : "",
-                root.pluginSourceName(track.path)].filter(Boolean).join(" · ");
+                root.pluginSourceName(track.path), audioSource].filter(Boolean).join(" · ");
     }
 
     function pluginSourceName(path) {
@@ -325,10 +327,15 @@ Item {
     component MetadataLink: Text {
         id: link
         property bool navigable: true
+        property bool pointerFocus: false
+        readonly property bool keyboardCue: activeFocus && !pointerFocus
+        PointHandler { onActiveChanged: if (active) link.pointerFocus = true }
+        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+        Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
         signal activated()
         elide: Text.ElideRight
-        font.family: "Segoe UI"
-        font.underline: navigable && (hover.containsMouse || activeFocus)
+        font.family: Theme.font
+        font.underline: navigable && (hover.containsMouse || keyboardCue)
         textFormat: Text.PlainText
         activeFocusOnTab: navigable
         Accessible.role: navigable ? Accessible.Link : Accessible.StaticText
@@ -359,7 +366,7 @@ Item {
         Text {
             text: qsTr("No se está reproduciendo nada")
             color: Theme.text
-            font.family: "Segoe UI"
+            font.family: Theme.font
             font.pixelSize: 24
         }
         ActionButton {
@@ -492,7 +499,7 @@ Item {
                                 anchors.fill: parent
                                 radius: 14
                                 color: Theme.shadowColor
-                                fillColor: Theme.dark ? "#161618" : "#ffffff"
+                                fillColor: Theme.elevated
                                 blur: 0.8
                                 verticalOffset: 22
                                 blurMax: 56
@@ -503,7 +510,7 @@ Item {
                                 anchors.fill: parent
                                 visible: !cover.visible
                                 radius: 14
-                                color: Theme.dark ? "#121212" : Theme.coverBg
+                                color: Theme.coverBg
                                 AppIcon {
                                     anchors.centerIn: parent
                                     width: 36
@@ -522,7 +529,8 @@ Item {
                                 masked: true
                                 title: root.track ? root.track.title : ""
                                 source: root.coverSource
-                                scale: 1 + (Theme.motion && root.store.playing ? 0.012 * Math.min(1, root.store.meters.low * 2) : 0)
+                                scale: 1 + (Theme.motion && root.store.playing && root.visible && !(root.store.settings?.liteMode ?? false)
+                                    ? 0.012 * Math.min(1, (root.store.meters?.low ?? 0) * 2) : 0)
                             }
                             Rectangle {
                                 anchors.fill: parent
@@ -601,7 +609,7 @@ Item {
                             ToolTip.text: root.fullTrackTitle
                             textFormat: Text.PlainText
                             color: Theme.text
-                            font.family: "Segoe UI"
+                            font.family: Theme.font
                             font.pixelSize: hero.width < 385 ? 23 : 29
                             font.letterSpacing: -0.36
                             font.weight: 600
@@ -624,15 +632,23 @@ Item {
                                     model: 3
                                     delegate: Rectangle {
                                         required property int index
+                                        readonly property bool eqLive: root.store.playing && root.visible && Theme.motion && !(root.store.settings?.liteMode ?? false)
                                         width: 3
+                                        height: 15
                                         radius: 1.5
                                         anchors.bottom: parent.bottom
                                         anchors.bottomMargin: 3
-                                        color: Theme.accent
-                                        opacity: root.store.playing ? 0.85 : 0.65
-                                        height: !Theme.motion || !root.store.playing ? 4
-                                                : 4 + 11 * Math.min(1, (root.store.meters[["low", "mid", "high"][index]] || 0) * 2)
-                                        Behavior on height { NumberAnimation { duration: Theme.motion ? 120 : 0 } }
+                                        color: Theme.vividAccent(Theme.accent, Theme.dark)
+                                        opacity: root.store.playing ? 0.88 : 0.62
+                                        transform: Scale {
+                                            origin.y: 15
+                                            yScale: !eqLive ? 0.27
+                                                : Math.max(0.27, Math.min(1, 0.27 + (root.store.meters[["low", "mid", "high"][index]] || 0) * 1.46))
+                                            Behavior on yScale {
+                                                enabled: eqLive
+                                                NumberAnimation { duration: 110; easing.type: Easing.OutQuad }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -656,6 +672,14 @@ Item {
                             GestureButton {
                                 id: creditsButton
                                 objectName: "nowMoreCredits"
+                                property bool pointerFocus: false
+                                readonly property bool keyboardCue: visualFocus && !pointerFocus
+                                PointHandler { onActiveChanged: if (active) creditsButton.pointerFocus = true }
+                                onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+                                Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
+                                Keys.onShortcutOverride: event => {
+                                    if (event.key === Qt.Key_Space && !creditsButton.pointerFocus) event.accepted = true;
+                                }
                                 visible: root.fullTrackArtists.length > artists.count
                                 text: qsTr("+%1").arg(root.fullTrackArtists.length - artists.count)
                                 width: 37
@@ -665,7 +689,7 @@ Item {
                                 background: Rectangle {
                                     radius: height / 2
                                     color: creditsButton.hovered ? Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.10) : "transparent"
-                                    border.width: creditsButton.visualFocus ? 2 : 0
+                                    border.width: creditsButton.keyboardCue ? 2 : 0
                                     border.color: Theme.focusRing
                                 }
                                 contentItem: Text {
@@ -697,7 +721,7 @@ Item {
                                 visible: artists.count === 0
                                 text: qsTr("Artista desconocido")
                                 color: root.secondary
-                                font.family: "Segoe UI"
+                                font.family: Theme.font
                                 font.pixelSize: 15
                             }
                         }
@@ -719,7 +743,8 @@ Item {
                                 visible: !!text
                                 text: root.track && root.track.year > 0 ? String(root.track.year) : ""
                                 color: root.secondary
-                                font.family: "Segoe UI"
+                                font.family: Theme.mono
+                                font.features: ({ "tnum": 1 })
                                 font.pixelSize: 13
                             }
                             Text {
@@ -729,7 +754,7 @@ Item {
                                 text: root.qualityLabel
                                 textFormat: Text.PlainText
                                 color: root.detail
-                                font.family: "Segoe UI"
+                                font.family: Theme.font
                                 font.pixelSize: 13
                                 elide: Text.ElideRight
                             }
@@ -742,7 +767,7 @@ Item {
                                   : (root.track?.moodLabel || "")
                             color: root.store.sleepRemainingSec > 0 ? Theme.warning : root.secondary
                             textFormat: Text.PlainText
-                            font.family: "Segoe UI"
+                            font.family: Theme.font
                             font.pixelSize: 13
                             elide: Text.ElideRight
                         }
@@ -896,7 +921,8 @@ Item {
                             horizontalAlignment: Text.AlignRight
                             text: root.store.formatTime(root.store.positionMs)
                             color: root.secondary
-                            font.family: "Segoe UI"
+                            font.family: Theme.mono
+                            font.features: ({ "tnum": 1 })
                             font.pixelSize: 11
                         }
                         SeekBar {
@@ -923,7 +949,8 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             text: root.store.formatTime(root.store.durationMs)
                             color: root.detail
-                            font.family: "Segoe UI"
+                            font.family: Theme.mono
+                            font.features: ({ "tnum": 1 })
                             font.pixelSize: 11
                         }
                     }
@@ -982,7 +1009,7 @@ Item {
                         }
                         IconButton {
                             objectName: "nowEq"
-                            panelOpen: root.store.eqOpen
+                            panelOpen: !!root.store.eqOpen
                             icon: "eq"
                             buttonSize: 36
                             iconSize: 17
@@ -1075,6 +1102,14 @@ Item {
                         required property int index
                         required property string modelData
                         objectName: "nowTab" + index
+                        property bool pointerFocus: false
+                        readonly property bool keyboardCue: visualFocus && !pointerFocus
+                        PointHandler { onActiveChanged: if (active) panelTab.pointerFocus = true }
+                        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+                        Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
+                        Keys.onShortcutOverride: event => {
+                            if (event.key === Qt.Key_Space && !panelTab.pointerFocus) event.accepted = true;
+                        }
                         width: Math.max(48, label.implicitWidth + 18)
                         height: tabs.height
                         padding: 0
@@ -1088,7 +1123,8 @@ Item {
                         background: Rectangle {
                             radius: 6
                             color: panelTab.hovered && root.tab !== panelTab.index ? Theme.hover : "transparent"
-                            border.color: panelTab.visualFocus ? Theme.focusRing : "transparent"
+                            border.width: panelTab.keyboardCue ? 2 : 0
+                            border.color: panelTab.keyboardCue ? Theme.focusRing : "transparent"
                         }
                         contentItem: Text {
                             id: label
@@ -1108,16 +1144,21 @@ Item {
             Rectangle {
                 id: tabUnderline
                 objectName: "nowPaneIndicator"
+                x: tabs.x
                 y: tabs.y + tabs.height - height
                 height: 3
                 radius: 1.5
-                color: Theme.ink
+                color: Theme.vividAccent(Theme.accent, Theme.dark)
                 readonly property Item activeTab: root.tab >= 0 && root.tab < tabRepeater.count
                                                   ? tabRepeater.itemAt(root.tab) : null
-                x: tabs.x + (activeTab ? activeTab.x + (activeTab.width - width) / 2 : 0)
                 width: activeTab ? Math.min(32, activeTab.width * 0.62) : 0
                 visible: activeTab !== null
-                Behavior on x { NumberAnimation { duration: Theme.motion ? 280 : 0; easing.type: Easing.OutCubic } }
+                transform: Translate {
+                    x: tabUnderline.activeTab
+                        ? tabUnderline.activeTab.x + (tabUnderline.activeTab.width - tabUnderline.width) / 2
+                        : 0
+                    Behavior on x { NumberAnimation { duration: Theme.motion ? 280 : 0; easing.type: Easing.OutCubic } }
+                }
             }
 
             // Keep the workbench tools beside the tabs, not spread across
@@ -1247,14 +1288,30 @@ Item {
                                     Repeater {
                                         model: [-50, 0, 50]
                                         delegate: GestureButton {
+                                            id: shiftBtn
                                             required property int modelData
                                             objectName: "lyricPreviewShift" + modelData
+                                            property bool pointerFocus: false
+                                            readonly property bool keyboardCue: visualFocus && !pointerFocus
+                                            PointHandler { onActiveChanged: if (active) shiftBtn.pointerFocus = true }
+                                            onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+                                            Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
+                                            Keys.onShortcutOverride: event => {
+                                                if (event.key === Qt.Key_Space && !shiftBtn.pointerFocus) event.accepted = true;
+                                            }
                                             readonly property int shift: root.lyricPreviewOffsetMs
                                             width: (parent.width - 8) / 3
                                             height: 32
                                             text: modelData === 0
                                                   ? qsTr("%1 ms").arg(shift > 0 ? "+" + shift : shift)
                                                   : modelData < 0 ? qsTr("−50 ms") : qsTr("+50 ms")
+                                            font.family: Theme.mono
+                                            font.features: ({ "tnum": 1 })
+                                            transform: Translate {
+                                                x: Theme.motion && shiftBtn.hovered && shiftBtn.enabled
+                                                    ? (shiftBtn.modelData < 0 ? -2 : shiftBtn.modelData > 0 ? 2 : 0) : 0
+                                                Behavior on x { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
+                                            }
                                             Accessible.name: modelData === 0
                                                              ? qsTr("Restablecer el desfase de la letra (%1)").arg(text)
                                                              : modelData < 0 ? qsTr("Retrasar la letra 50 milisegundos")
@@ -1520,7 +1577,7 @@ Item {
                         }
                         ActionButton {
                             visible: root.artistName.length > 0
-                            text: qsTr("Buscar artista en la fuente")
+                            text: qsTr("Buscar artista en el plugin")
                             icon: "search"
                             small: true
                             onClicked: root.store.openPluginArtistSearchForCurrentTrack()

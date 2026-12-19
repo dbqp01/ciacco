@@ -26,8 +26,8 @@ use crate::db::{Database, PluginStateRow};
 use crate::settings::SettingsStore;
 
 pub use manifest::{
-    is_url_allowed, redact_config, validate_plugin_id, PluginCapability, PluginConfigField,
-    PluginManifest, PluginRuntimeKind, PluginServiceArtifact, PluginServiceSpec,
+    is_url_allowed, redact_config, validate_plugin_id, PluginAccountRequirements, PluginCapability,
+    PluginConfigField, PluginManifest, PluginRuntimeKind, PluginServiceArtifact, PluginServiceSpec,
 };
 pub use registry::RegistryEntry;
 pub use registry_catalog::{normalize_registry_address, RegistryCatalogue, RegistryRefresh};
@@ -112,6 +112,11 @@ pub struct PluginHomeShelf {
     pub subtitle: String,
     #[serde(default)]
     pub items: Vec<PluginSearchItem>,
+    /// `Some(true)` marks a user-library shelf (saved albums, followed artists,
+    /// playlists...). `Some(false)` marks discovery-only content that must not
+    /// leak into the unified library. `None` preserves legacy provider behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -384,7 +389,7 @@ pub struct PluginAuthStatus {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedStream {
     pub url: String,
@@ -394,6 +399,16 @@ pub struct ResolvedStream {
     pub mime: Option<String>,
     #[serde(default)]
     pub bitrate: Option<u32>,
+    /// Provider-declared attenuation for loudness normalization, in dB.
+    /// Positive values reduce playback gain; downloads stay untouched.
+    #[serde(default)]
+    pub loudness_db: Option<f32>,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    /// Human-visible origin of the resolved audio when it differs from the
+    /// metadata provider, for example a YouTube match for Spotify Free.
+    #[serde(default)]
+    pub source: Option<String>,
     #[serde(default)]
     pub expires_at: Option<String>,
 }
@@ -1285,9 +1300,26 @@ impl PluginManager {
         remote_id: &str,
         quality: Option<&str>,
     ) -> CoreResult<ResolvedStream> {
-        self.prepare_operation(plugin_id, PluginCapability::Stream)?
+        let mut resolved = self
+            .prepare_operation(plugin_id, PluginCapability::Stream)?
             .into_provider()?
-            .resolve_stream(remote_id, quality)
+            .resolve_stream(remote_id, quality)?;
+        resolved.loudness_db = resolved
+            .loudness_db
+            .filter(|value| value.is_finite())
+            .map(|value| value.clamp(0.0, 24.0))
+            .filter(|value| *value >= 0.01);
+        resolved.duration_ms = resolved
+            .duration_ms
+            .filter(|value| *value > 0 && *value <= 7 * 24 * 60 * 60 * 1000);
+        resolved.source = resolved.source.and_then(|source| {
+            let cleaned = source.trim();
+            (!cleaned.is_empty()
+                && cleaned.chars().count() <= 120
+                && !cleaned.chars().any(char::is_control))
+            .then(|| cleaned.to_string())
+        });
+        Ok(resolved)
     }
 
     pub fn resolve_uri(

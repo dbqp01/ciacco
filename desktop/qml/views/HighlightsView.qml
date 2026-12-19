@@ -35,10 +35,9 @@ Flickable {
     readonly property real totalPlays: entries.reduce((sum, entry) => sum + entry.plays, 0)
     readonly property string currentKey: store.currentTrack?.albumKey ?? ""
     readonly property string backdropId: store.currentTrack?.artworkId ?? entries[0]?.album.artworkId ?? ""
-    readonly property color secondary: Theme.dark ? Qt.rgba(1, 1, 1, 0.72) : Theme.textSecondary
-    readonly property color muted: Theme.dark ? Qt.rgba(1, 1, 1, 0.56) : Theme.muted
-    readonly property color accentInk: (Theme.luminance(Theme.accent) > 0.2) === Theme.dark
-                                      ? Theme.accent : Theme.text
+    readonly property color secondary: Theme.textSecondary
+    readonly property color muted: Theme.muted
+    readonly property color accentInk: Theme.accentInk
 
     function artist(album) {
         if (album?.albumArtists?.length) return album.albumArtists.join(", ");
@@ -59,7 +58,7 @@ Flickable {
     }
 
     component LabelText: Text {
-        font.family: "Segoe UI"
+        font.family: Theme.font
         color: Theme.text
         verticalAlignment: Text.AlignVCenter
         textFormat: Text.PlainText
@@ -122,7 +121,9 @@ Flickable {
         readonly property string rankText: String(rank).padStart(2, "0")
         readonly property string by: root.artist(album)
         readonly property bool current: !!root.currentKey && root.currentKey === album?.albumKey
-        readonly property bool showPlay: hovered || visualFocus
+        property bool pointerFocus: false
+        readonly property bool showKeyFocus: visualFocus && !pointerFocus
+        readonly property bool showPlay: hovered || showKeyFocus
         readonly property real plays: entry?.plays || 0
         Accessible.name: qsTr("Reproducir %1 de %2").arg(album?.title || "").arg(by)
         padding: 0
@@ -130,26 +131,34 @@ Flickable {
         focusPolicy: Qt.StrongFocus
         hoverEnabled: true
         enabled: !!album
+        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+        PointHandler { onActiveChanged: if (active) button.pointerFocus = true }
+        Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
         onClicked: if (album) root.store.playAlbum(album)
         Keys.onReturnPressed: clicked()
         Keys.onEnterPressed: clicked()
         Keys.onShortcutOverride: function(event) {
-            if (event.key === Qt.Key_Space) event.accepted = true;
+            if (event.key === Qt.Key_Space && !button.pointerFocus) event.accepted = true;
         }
-        onVisualFocusChanged: if (visualFocus) root.reveal(button)
+        onVisualFocusChanged: if (showKeyFocus) root.reveal(button)
         Rise {
             id: intro
-            delay: button.rank <= 3 ? 120 + (button.rank - 1) * 80 : 300 + (button.rank - 4) * 35
-            span: button.rank <= 3 ? 560 : 460
+            delay: button.rank <= 3 ? (button.rank - 1) * 28 : 80 + (button.rank - 4) * 14
+            span: button.rank <= 3 ? 240 : 200
         }
         opacity: intro.fraction
         transform: Translate { y: 18 * (1 - intro.fraction) }
     }
 
     // A small local texture under the V4 scrim also works on the software renderer.
+    // Pinned to root.contentY with z: -1 and clip: true so the root stays a Flickable.
     Item {
+        z: -1
+        y: root.contentY
         width: root.width
         height: root.height
+        clip: true
+        visible: root.visible
         Image {
             anchors.fill: parent
             source: root.artwork(root.backdropId)
@@ -190,7 +199,7 @@ Flickable {
                 height: sub.y + sub.height
                 opacity: headingRise.fraction
                 transform: Translate { y: 18 * (1 - headingRise.fraction) }
-                Rise { id: headingRise }
+                Rise { id: headingRise; span: 200 }
                 Row {
                     y: 2
                     spacing: 6
@@ -252,7 +261,8 @@ Flickable {
                     id: number
                     height: Math.max(36, Math.min(50, root.windowWidth * 0.04))
                     text: root.totalPlays.toLocaleString(Qt.locale(), "f", 0)
-                    font.family: "Palatino Linotype"
+                    font.family: Theme.editorial
+                    font.features: ({ "tnum": 1 })
                     font.pixelSize: Math.round(height)
                     font.letterSpacing: -0.02 * height
                 }
@@ -329,10 +339,12 @@ Flickable {
                             height: width
                             album: tile.album
                             radius: 10
-                            y: Theme.motion && tile.hovered && !tile.down ? -4 : 0
-                            scale: !Theme.motion ? 1 : tile.down ? 0.985 : tile.hovered ? 1.012 : 1
-                            Behavior on y { NumberAnimation { duration: Theme.motion ? 300 : 0; easing.type: Easing.OutQuart } }
-                            Behavior on scale { NumberAnimation { duration: Theme.motion ? 300 : 0; easing.type: Easing.OutQuart } }
+                            scale: !Theme.motion ? 1 : tile.down ? 0.985 : tile.hovered ? 1.015 : 1
+                            transform: Translate {
+                                y: Theme.motion && tile.hovered && !tile.down ? -4 : 0
+                                Behavior on y { NumberAnimation { duration: Theme.motion ? 260 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
+                            }
+                            Behavior on scale { NumberAnimation { duration: Theme.motion ? 260 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.35 } }
                             Rectangle {
                                 anchors.fill: parent
                                 radius: parent.radius
@@ -346,10 +358,10 @@ Flickable {
                                 anchors.fill: parent
                                 anchors.margins: -2
                                 color: "transparent"
-                                visible: tile.current || tile.visualFocus
+                                visible: tile.current || tile.showKeyFocus
                                 radius: parent.radius + 2
                                 border.width: 2
-                                border.color: tile.visualFocus ? Theme.focusRing : Theme.accent
+                                border.color: tile.showKeyFocus ? Theme.focusRing : Theme.vividAccent(Theme.accent, Theme.dark)
                             }
                             Rectangle {
                                 anchors.fill: parent
@@ -362,15 +374,16 @@ Flickable {
                                     width: 46
                                     height: 46
                                     radius: 23
-                                    color: "white"
-                                    scale: !Theme.motion || tile.hovered ? 1 : 0.9
-                                    Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutBack } }
+                                    color: Theme.vividAccent(Theme.accent, Theme.dark)
+                                    scale: !Theme.motion || tile.hovered ? 1 : 0.88
+                                    Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutBack; easing.overshoot: 1.5 } }
                                     AppIcon {
                                         width: 18
                                         height: 18
                                         anchors.centerIn: parent
                                         name: "play"
-                                        color: "#0b0d10"
+                                        filled: true
+                                        color: Theme.readableInk(Theme.vividAccent(Theme.accent, Theme.dark))
                                         gesture: tile.gesture
                                     }
                                 }
@@ -380,8 +393,9 @@ Flickable {
                                 y: 6
                                 height: Math.max(38, Math.min(60, root.windowWidth * 0.046))
                                 text: tile.rankText
-                                color: "#ffffff"
-                                font.family: "Palatino Linotype"
+                                color: Qt.rgba(1, 1, 1, 0.96)
+                                font.family: Theme.editorial
+                                font.features: ({ "tnum": 1 })
                                 font.italic: true
                                 font.pixelSize: Math.round(height)
                                 font.letterSpacing: -0.03 * height
@@ -443,7 +457,7 @@ Flickable {
                     height: 61
                     background: Rectangle {
                         color: row.hovered ? Qt.alpha(Theme.text, 0.04) : "transparent"
-                        border.color: row.visualFocus ? Theme.focusRing : "transparent"
+                        border.color: row.showKeyFocus ? Theme.focusRing : "transparent"
                         Behavior on color { ColorAnimation { duration: Theme.durFast } }
                         Rectangle { width: parent.width; height: 1; color: Theme.border }
                     }
@@ -455,7 +469,8 @@ Flickable {
                             height: 60
                             horizontalAlignment: Text.AlignRight
                             text: row.rankText
-                            font.family: "Palatino Linotype"
+                            font.family: Theme.editorial
+                            font.features: ({ "tnum": 1 })
                             font.italic: true
                             font.pixelSize: 17
                             color: row.current || row.showPlay ? root.accentInk : root.muted
@@ -498,24 +513,29 @@ Flickable {
                             height: 60
                             text: row.plays > 0 ? qsTr("%1×").arg(String(row.plays)) : "—"
                             color: root.muted
+                            font.family: Theme.mono
+                            font.features: ({ "tnum": 1 })
                             font.pixelSize: 12
                         }
                         Rectangle {
-                            x: parent.width - 34 - (row.showPlay || !Theme.motion ? 0 : 3)
+                            x: parent.width - 34
                             y: 17
                             width: 28
                             height: 28
                             radius: 14
-                            color: row.down ? Theme.accent : "transparent"
+                            color: row.down ? Theme.vividAccent(Theme.accent, Theme.dark) : "transparent"
                             opacity: row.showPlay ? 1 : 0
+                            transform: Translate {
+                                x: row.showPlay || !Theme.motion ? 0 : -4
+                                Behavior on x { NumberAnimation { duration: Theme.motion ? 200 : 0; easing.type: Easing.OutCubic } }
+                            }
                             Behavior on opacity { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutQuart } }
-                            Behavior on x { NumberAnimation { duration: Theme.motion ? 200 : 0; easing.type: Easing.OutQuart } }
                             AppIcon {
                                 anchors.centerIn: parent
                                 width: 13
                                 height: 13
                                 name: "play"
-                                color: row.down ? Theme.accentText : root.accentInk
+                                color: row.down ? Theme.readableInk(Theme.vividAccent(Theme.accent, Theme.dark)) : root.accentInk
                                 gesture: row.gesture
                             }
                         }

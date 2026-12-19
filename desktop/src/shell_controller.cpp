@@ -464,6 +464,15 @@ bool ShellController::captureWindow(QObject *object, const QString &path)
     return image.save(path);
 }
 
+void ShellController::qaTrimHeap()
+{
+#ifdef Q_OS_WIN
+    HeapCompact(GetProcessHeap(), 0);
+    SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1),
+                             static_cast<SIZE_T>(-1));
+#endif
+}
+
 void ShellController::openExternal(const QString &pathOrUrl)
 {
     const QFileInfo local(pathOrUrl);

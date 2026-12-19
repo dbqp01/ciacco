@@ -147,6 +147,18 @@ pub fn download_plugin_track(
     let resolved = operation
         .into_provider()?
         .resolve_stream(remote_id, quality)?;
+    let mut effective_track = track.clone();
+    if effective_track.duration_ms == 0 {
+        if let Some(duration_ms) = resolved.duration_ms {
+            effective_track.duration_ms = duration_ms;
+        }
+    }
+    if effective_track.mime_type.is_none() {
+        effective_track.mime_type = resolved.mime.clone();
+    }
+    if effective_track.bitrate.is_none() {
+        effective_track.bitrate = resolved.bitrate;
+    }
     let mut header_map = HeaderMap::new();
     for (k, v) in &resolved.headers {
         let name = HeaderName::from_bytes(k.trim().as_bytes())
@@ -158,24 +170,24 @@ pub fn download_plugin_track(
 
     let (job_id, cancel) = jobs.create("plugin_download", None, None);
     jobs.start(&job_id);
-    let label = if track.title.trim().is_empty() {
+    let label = if effective_track.title.trim().is_empty() {
         remote_id
     } else {
-        track.title.trim()
+        effective_track.title.trim()
     };
     jobs.progress(&job_id, 0.0, &format!("Downloading {label}"));
 
     let artist_dir = sanitize_segment(
-        track
+        effective_track
             .artists
             .first()
             .map(String::as_str)
             .unwrap_or("Unknown Artist"),
     );
-    let album_dir = sanitize_segment(if track.album.trim().is_empty() {
+    let album_dir = sanitize_segment(if effective_track.album.trim().is_empty() {
         "Singles"
     } else {
-        track.album.trim()
+        effective_track.album.trim()
     });
     let file_stem = sanitize_segment(label);
     let target_dir = downloads_dir
@@ -214,30 +226,38 @@ pub fn download_plugin_track(
     // Every error past this point must end the job: a Running job is never
     // evicted and keeps the UI stuck on a download that already failed.
     let finalized = (|| -> CoreResult<(String, Option<i64>)> {
-        let tagged = write_basic_tags(&dest_path, track, artwork.as_ref());
+        let tagged = write_basic_tags(&dest_path, &effective_track, artwork.as_ref());
         if !tagged {
             if let Some(artwork) = artwork.as_ref() {
                 write_folder_cover(&dest_path, artwork);
             }
-            write_metadata_sidecar(&dest_path, track);
+            write_metadata_sidecar(&dest_path, &effective_track);
         }
 
         fs::create_dir_all(downloads_dir)?;
         db.add_folder(&downloads_dir.to_string_lossy())
             .map_err(CoreError::from)?;
-        indexer.index_all_sync(db).map_err(CoreError::from)?;
+        indexer
+            .index_file_sync(db, &dest_path)
+            .map_err(CoreError::from)?;
 
         let dest_str = dest_path.to_string_lossy().into_owned();
-        let indexed = db
-            .get_track_by_path(&dest_str)
-            .map_err(CoreError::from)?
-            .or_else(|| {
-                canonicalize_clean(&dest_path).ok().and_then(|canon| {
-                    db.get_track_by_path(&canon.to_string_lossy())
-                        .ok()
-                        .flatten()
-                })
-            });
+        let lookup_indexed = || -> CoreResult<Option<crate::models::Track>> {
+            if let Some(track) = db.get_track_by_path(&dest_str).map_err(CoreError::from)? {
+                return Ok(Some(track));
+            }
+            if let Ok(canon) = canonicalize_clean(&dest_path) {
+                return db
+                    .get_track_by_path(&canon.to_string_lossy())
+                    .map_err(CoreError::from);
+            }
+            Ok(None)
+        };
+        let mut indexed = lookup_indexed()?;
+        if indexed.is_none() {
+            indexer.index_all_sync(db).map_err(CoreError::from)?;
+            indexed = lookup_indexed()?;
+        }
 
         let local_track_id = indexed.as_ref().map(|t| t.id);
         let final_path = indexed.map(|t| t.path).unwrap_or(dest_str);
@@ -245,14 +265,14 @@ pub fn download_plugin_track(
         db.upsert_plugin_track_map(&PluginTrackMapRow {
             plugin_uri: plugin_uri.clone(),
             local_track_id,
-            title: track.title.clone(),
-            artist: track.artists.join(", "),
-            album: track.album.clone(),
-            duration_ms: track.duration_ms,
+            title: effective_track.title.clone(),
+            artist: effective_track.artists.join(", "),
+            album: effective_track.album.clone(),
+            duration_ms: effective_track.duration_ms,
             artwork_url,
-            mime_type: track.mime_type.clone().unwrap_or_default(),
-            bitrate: track.bitrate.unwrap_or(0),
-            lossless: track.lossless.unwrap_or(false),
+            mime_type: effective_track.mime_type.clone().unwrap_or_default(),
+            bitrate: effective_track.bitrate.unwrap_or(0),
+            lossless: effective_track.lossless.unwrap_or(false),
             updated_at: 0,
         })
         .map_err(CoreError::from)?;
@@ -526,6 +546,7 @@ async fn stream_to_disk(
             mime_hint,
             extension_hint: None,
             internet: None,
+            normalization_gain: 1.0,
         },
         content_type.as_deref(),
     )

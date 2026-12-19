@@ -30,13 +30,15 @@ Item {
                        base.g * (1 - weight) + tint.g * weight,
                        base.b * (1 - weight) + tint.b * weight, alpha);
     }
-    readonly property color menuTop: glassTint(Qt.color(Theme.dark ? "#373042" : "#fffdfd"),
+    readonly property color menuTop: glassTint(
+        Theme.dark ? Qt.rgba(55 / 255, 48 / 255, 66 / 255, 1) : Qt.rgba(255 / 255, 253 / 255, 253 / 255, 1),
         Theme.dark ? 0.13 : 0.08, glassy ? 0.91 : 1)
-    readonly property color menuBase: glassTint(Qt.color(Theme.dark ? "#1c1825" : "#eeeaf4"),
+    readonly property color menuBase: glassTint(
+        Theme.dark ? Qt.rgba(28 / 255, 24 / 255, 37 / 255, 1) : Qt.rgba(238 / 255, 234 / 255, 244 / 255, 1),
         Theme.dark ? 0.15 : 0.06, glassy ? 0.94 : 1)
     readonly property color menuHover: Theme.dark ? Qt.rgba(1, 1, 1, 0.065) : Qt.rgba(0, 0, 0, 0.055)
-    readonly property color menuTextInk: Theme.dark ? "#faf6ff" : "#21192a"
-    readonly property color menuGlyphInk: Theme.dark ? "#e1d4eb" : "#54465e"
+    readonly property color menuTextInk: Theme.dark ? Qt.rgba(250 / 255, 246 / 255, 255 / 255, 1) : Qt.rgba(33 / 255, 25 / 255, 42 / 255, 1)
+    readonly property color menuGlyphInk: Theme.dark ? Qt.rgba(225 / 255, 212 / 255, 235 / 255, 1) : Qt.rgba(84 / 255, 70 / 255, 94 / 255, 1)
     readonly property color menuFocusInk: Theme.focusRing
     readonly property string trackKey: String(store.playbackInteractionKey || "")
     readonly property string alignState: store.lyricsAlignmentState || "idle"
@@ -194,7 +196,7 @@ Item {
             icon: "search",
             label: online
                 ? qsTr("Buscar mejor letra")
-                : (plugin ? qsTr("Actualizar letra de la fuente") : qsTr("Actualizar letra local"))
+                : (plugin ? qsTr("Actualizar letra del plugin") : qsTr("Actualizar letra local"))
         };
         if (canAlign && !words && hasReference && (!remote || timed))
             result.push({id: "sync", icon: "sparkle", label: qsTr("Sincronizar letra")});
@@ -329,8 +331,10 @@ Item {
                 anchors.left: parent.left
                 anchors.leftMargin: 7
                 anchors.verticalCenter: parent.verticalCenter
-                anchors.verticalCenterOffset: trigger.hovered && Theme.motion ? -1 : 0
-                Behavior on anchors.verticalCenterOffset { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
+                transform: Translate {
+                    y: trigger.hovered && Theme.motion ? -1 : 0
+                    Behavior on y { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
+                }
                 AppIcon {
                     anchors.fill: parent
                     visible: !root.phase

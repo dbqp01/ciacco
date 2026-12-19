@@ -9,8 +9,12 @@ Item {
     required property var store
 
     property real windowWidth: width + Theme.sidebarWidth
-    readonly property color detail: Theme.dark ? Qt.rgba(1, 1, 1, 0.58) : Theme.textSecondary
     readonly property color hairline: Theme.dark ? Qt.rgba(1, 1, 1, 0.065) : Qt.rgba(0, 0, 0, 0.08)
+    readonly property color heroAccent: Theme.vividAccent(Theme.accent, Theme.dark)
+    readonly property bool audioLive: !!store.currentTrack && store.playing && visible && Theme.motion && !(store.settings?.liteMode ?? false)
+    readonly property real bassEnergy: audioLive
+        ? Math.max(0, Math.min(1, (store.meters?.low ?? store.meters?.level ?? 0) * 2.2))
+        : 0
     readonly property var recent: store.recentTracks.length ? store.recentTracks : store.recentlyAdded
     readonly property var lead: store.currentTrack || recent[0] || null
     readonly property string leadArtwork: typeof store.coverUrlForTrack === "function"
@@ -60,6 +64,14 @@ Item {
         required property string value
         required property string label
         property bool first: false
+        property bool pointerFocus: false
+        readonly property bool keyboardCue: visualFocus && !pointerFocus
+        PointHandler { onActiveChanged: if (active) metric.pointerFocus = true }
+        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+        Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
+        Keys.onShortcutOverride: event => {
+            if (event.key === Qt.Key_Space && !metric.pointerFocus) event.accepted = true;
+        }
         hoverEnabled: enabled
         focusPolicy: enabled ? Qt.StrongFocus : Qt.NoFocus
         padding: 0
@@ -69,9 +81,10 @@ Item {
         Accessible.name: value + " " + label
         Keys.onReturnPressed: if (enabled) clicked()
         background: Rectangle {
-            radius: 4
+            radius: Theme.radiusSm
             color: metric.hovered && metric.enabled ? Theme.hover : "transparent"
-            border.color: metric.visualFocus ? Theme.focusRing : "transparent"
+            border.width: metric.keyboardCue ? 2 : 0
+            border.color: metric.keyboardCue ? Theme.focusRing : "transparent"
             Rectangle {
                 width: 1
                 height: parent.height
@@ -80,6 +93,16 @@ Item {
             }
         }
         contentItem: Item {
+            transform: Translate {
+                y: Theme.motion && metric.enabled && (metric.hovered || metric.keyboardCue) ? -2 : 0
+                Behavior on y {
+                    NumberAnimation {
+                        duration: Theme.durMed
+                        easing.type: Easing.OutBack
+                        easing.overshoot: 1.35
+                    }
+                }
+            }
             Column {
                 id: labels
                 x: metric.first ? 0 : 19
@@ -88,16 +111,23 @@ Item {
                     height: 27
                     text: metric.value
                     color: metric.enabled ? Theme.text : Theme.textSecondary
-                    font.family: "Palatino Linotype"
+                    font.family: Theme.editorial
+                    font.features: ({ "tnum": 1 })
                     font.pixelSize: 27
                     font.letterSpacing: -0.54
                     verticalAlignment: Text.AlignVCenter
+                    transform: Translate {
+                        y: Theme.motion && metric.enabled && metric.hovered ? -1 : 0
+                        Behavior on y {
+                            NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic }
+                        }
+                    }
                 }
                 Text {
                     height: 15
                     text: metric.label.toUpperCase()
-                    color: root.detail
-                    font.family: "Segoe UI"
+                    color: Theme.muted
+                    font.family: Theme.font
                     font.pixelSize: 10
                     font.weight: 600
                     font.letterSpacing: 1
@@ -111,6 +141,14 @@ Item {
         id: chip
         required property string captionText
         property bool selected: false
+        property bool pointerFocus: false
+        readonly property bool keyboardCue: visualFocus && !pointerFocus
+        PointHandler { onActiveChanged: if (active) chip.pointerFocus = true }
+        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+        Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
+        Keys.onShortcutOverride: event => {
+            if (event.key === Qt.Key_Space && !chip.pointerFocus) event.accepted = true;
+        }
         width: caption.implicitWidth + 24
         height: 30
         padding: 0
@@ -120,12 +158,21 @@ Item {
         Accessible.name: captionText
         Accessible.selected: selected
         Keys.onReturnPressed: clicked()
+        scale: !Theme.motion ? 1 : chip.down ? 0.95 : chip.selected ? 1.03 : chip.hovered ? 1.02 : 1
+        Behavior on scale {
+            NumberAnimation {
+                duration: Theme.durMed
+                easing.type: Easing.OutBack
+                easing.overshoot: 1.45
+            }
+        }
         background: Rectangle {
-            radius: 15
+            radius: Theme.radiusMd
             color: chip.selected ? Theme.accentSoft
                 : chip.hovered ? Theme.hover : Theme.glassCard
-            border.width: chip.visualFocus ? 2 : 1
-            border.color: chip.visualFocus ? Theme.focusRing : Theme.glassBorder
+            border.width: chip.keyboardCue ? 2 : 1
+            border.color: chip.keyboardCue ? Theme.focusRing
+                : chip.selected ? Theme.accentRing : Theme.glassBorder
         }
         contentItem: Text {
             id: caption
@@ -135,7 +182,7 @@ Item {
             font.family: Theme.font
             font.pixelSize: 12
             font.weight: chip.selected ? 650 : 500
-            color: Theme.text
+            color: chip.selected ? Theme.accentInk : Theme.text
             elide: Text.ElideRight
         }
     }
@@ -146,8 +193,16 @@ Item {
         property string caption: ""
         property bool filled: false
         property bool primary: false
+        property bool pointerFocus: false
+        readonly property bool keyboardCue: visualFocus && !pointerFocus
+        PointHandler { onActiveChanged: if (active) button.pointerFocus = true }
+        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+        Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
+        Keys.onShortcutOverride: event => {
+            if (event.key === Qt.Key_Space && !button.pointerFocus) event.accepted = true;
+        }
         readonly property bool loved: glyph === "heart" && filled && !caption
-        readonly property color ink: primary ? Theme.accentText : loved ? Theme.love : Theme.text
+        readonly property color ink: primary ? Theme.readableInk(root.heroAccent) : loved ? Theme.love : Theme.text
         padding: 0
         hoverEnabled: true
         height: 48
@@ -155,16 +210,34 @@ Item {
         Accessible.name: text
         Keys.onReturnPressed: if (enabled) clicked()
         textCue: false
+        scale: !Theme.motion ? 1 : button.down ? 0.94 : (button.hovered || button.keyboardCue) ? (button.primary ? 1.05 : 1.03) : 1
+        Behavior on scale {
+            NumberAnimation {
+                duration: button.down ? Theme.durPress : Theme.durMed
+                easing.type: button.down ? Easing.OutQuad : Easing.OutBack
+                easing.overshoot: 1.5
+            }
+        }
+        transform: Translate {
+            y: !Theme.motion ? 0 : button.down ? 0.5 : (button.hovered || button.keyboardCue) ? -2.5 : 0
+            Behavior on y {
+                NumberAnimation {
+                    duration: button.down ? Theme.durPress : Theme.durMed
+                    easing.type: button.down ? Easing.OutQuad : Easing.OutBack
+                    easing.overshoot: 1.45
+                }
+            }
+        }
         background: Item {
             Rectangle {
                 anchors.centerIn: parent
                 width: parent.width
                 height: button.primary ? 48 : 40
                 radius: Theme.radiusSm
-                color: button.primary ? Theme.accent : button.hovered ? Theme.hover
+                color: button.primary ? root.heroAccent : button.hovered ? Theme.hover
                      : Theme.dark ? Qt.rgba(0, 0, 0, 0.3) : Qt.rgba(1, 1, 1, 0.72)
-                border.width: button.visualFocus ? 2 : button.primary ? 0 : 1
-                border.color: button.visualFocus ? Theme.focusRing : button.loved ? Theme.love
+                border.width: button.keyboardCue ? 2 : button.primary ? 0 : 1
+                border.color: button.keyboardCue ? Theme.focusRing : button.loved ? Theme.love
                             : Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.15)
             }
         }
@@ -186,7 +259,8 @@ Item {
                     visible: button.caption.length > 0
                     anchors.verticalCenter: parent.verticalCenter
                     text: button.caption
-                    font.family: "Segoe UI"
+                    font.family: Theme.font
+                    font.features: ({ "tnum": 1 })
                     font.pixelSize: 14
                     font.weight: 600
                     color: button.ink
@@ -200,6 +274,18 @@ Item {
 
     component LeadLink: Text {
         id: link
+        property bool pointerFocus: false
+        readonly property bool keyboardCue: activeFocus && !pointerFocus
+        PointHandler { onActiveChanged: if (active) link.pointerFocus = true }
+        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+        Keys.onPressed: event => {
+            if (event.key === Qt.Key_Space && pointerFocus) {
+                event.accepted = false;
+                return;
+            }
+            pointerFocus = false;
+            event.accepted = false;
+        }
         ButtonGesture {
             id: captionGesture
             anchors.fill: parent
@@ -212,17 +298,17 @@ Item {
         height: 23
         textFormat: Text.PlainText
         elide: Text.ElideRight
-        font.family: "Segoe UI"
+        font.family: Theme.font
         font.pixelSize: 16
-        font.underline: enabled && (hover.containsMouse || activeFocus)
-        color: activeFocus || hover.containsMouse ? Theme.text : Theme.dark ? "#b8b8b8" : Theme.textSecondary
+        font.underline: enabled && (hover.containsMouse || keyboardCue)
+        color: keyboardCue || hover.containsMouse ? Theme.text : Theme.textSecondary
         verticalAlignment: Text.AlignVCenter
         activeFocusOnTab: enabled
         Accessible.role: enabled ? Accessible.Link : Accessible.StaticText
         Accessible.name: text
         Accessible.onPressAction: if (enabled) activated()
         Keys.onReturnPressed: if (enabled) activated()
-        Keys.onSpacePressed: if (enabled) activated()
+        Keys.onSpacePressed: if (enabled && !pointerFocus) activated()
         MouseArea {
             id: hover
             anchors.fill: parent
@@ -247,11 +333,67 @@ Item {
         ? (store.homeSources || []).map(source => source.id) : pluginHomeSourceId ? [""] : []
     readonly property bool showPluginHome: homePluginIds.length > 0
     readonly property bool showRemoteHome: showPluginHome && root.libraryFilter !== "local"
-    onEmptyChanged: if (scroller) scroller.contentY = 0
+    readonly property var installedPlugins: store.plugins || []
+    readonly property bool hasActivePlugin: installedPlugins.some(plugin => plugin && plugin.enabled === true)
+    readonly property bool pluginNudgeSupported: typeof store.setSetting === "function"
+    readonly property double pluginNudgeIntervalMs: 7 * 24 * 60 * 60 * 1000
+    property bool pluginNudgeVisible: false
+
+    function refreshPluginNudge() {
+        if (!pluginNudgeSupported || hasActivePlugin || root.store.onboardingOpen === true
+                || (root.empty && !root.showPluginHome)) {
+            pluginNudgeVisible = false;
+            return;
+        }
+        if (pluginNudgeVisible) return;
+        const now = Date.now();
+        const last = Number(root.store.settings?.pluginNudgeLastShownMs || 0);
+        if (last > 0 && now - last < pluginNudgeIntervalMs) {
+            pluginNudgeVisible = false;
+            return;
+        }
+        if (root.store.setSetting("pluginNudgeLastShownMs", now) === false) {
+            pluginNudgeVisible = false;
+            return;
+        }
+        pluginNudgeVisible = true;
+    }
+
+    function dismissPluginNudge() {
+        pluginNudgeVisible = false;
+        if (pluginNudgeSupported)
+            root.store.setSetting("pluginNudgeLastShownMs", Date.now());
+    }
+
+    function openPlugins() {
+        pluginNudgeVisible = false;
+        root.store.go("sources");
+    }
+
+    onEmptyChanged: {
+        if (scroller) scroller.contentY = 0;
+        refreshPluginNudge();
+    }
+    onHasActivePluginChanged: refreshPluginNudge()
+    onVisibleChanged: if (visible) {
+        Qt.callLater(refreshPluginNudge);
+        Qt.callLater(resumeSource);
+    }
+    Component.onCompleted: {
+        Qt.callLater(refreshPluginNudge);
+        Qt.callLater(resumeSource);
+    }
     onLibraryProvidersChanged: {
         if (root.libraryFilter
                 && !root.libraryProviders.some(provider => provider.id === root.libraryFilter))
             root.libraryFilter = "";
+    }
+
+    Connections {
+        target: root.store && root.store.onboardingOpen !== undefined ? root.store : null
+        function onOnboardingOpenChanged() {
+            if (!root.store.onboardingOpen) Qt.callLater(root.refreshPluginNudge);
+        }
     }
 
     // Main loads a fresh page after closing Search. Return to the exact shelf
@@ -281,9 +423,6 @@ Item {
             if (root.visible && !scroller.moving) restoreY();
         });
     }
-    Component.onCompleted: Qt.callLater(resumeSource)
-    onVisibleChanged: if (visible) Qt.callLater(resumeSource)
-
     Flickable {
         id: scroller
         objectName: "homeScroll"
@@ -316,7 +455,7 @@ Item {
                     spacing: 6
                     Text {
                         text: qsTr("Ciacco · biblioteca").toUpperCase()
-                        font.family: "Segoe UI"
+                        font.family: Theme.font
                         font.pixelSize: 11
                         font.weight: 600
                         font.letterSpacing: 1.6
@@ -329,7 +468,7 @@ Item {
                         width: parent.width
                         text: root.store.greeting
                         color: Theme.text
-                        font.family: "Segoe UI"
+                        font.family: Theme.font
                         readonly property int px: Math.round(Math.min(46, Math.max(32, root.windowWidth * 0.038)))
                         font.pixelSize: px
                         font.weight: 700
@@ -344,8 +483,8 @@ Item {
                         width: parent.width
                         height: 17
                         text: root.store.todayLabel.toUpperCase()
-                        color: root.detail
-                        font.family: "Segoe UI"
+                        color: Theme.muted
+                        font.family: Theme.font
                         font.pixelSize: 12
                         font.weight: 600
                         font.letterSpacing: 0.9
@@ -487,7 +626,7 @@ Item {
                             width: parent.width
                             text: qsTr("Tu música, tu biblioteca")
                             color: Theme.text
-                            font.family: "Segoe UI"
+                            font.family: Theme.font
                             font.pixelSize: 32
                             font.weight: 700
                             font.letterSpacing: -0.8
@@ -502,7 +641,7 @@ Item {
                             width: parent.width
                             text: qsTr("Indícale a Ciacco las carpetas donde vive tu música. Lee las etiquetas que ya tienes, arma las portadas y guarda la cola donde la dejaste.")
                             color: Theme.textSecondary
-                            font.family: "Segoe UI"
+                            font.family: Theme.font
                             font.pixelSize: 15
                             lineHeightMode: Text.FixedHeight
                             lineHeight: 23.25
@@ -517,6 +656,11 @@ Item {
                             GestureButton {
                                 id: chooseFolder
                                 objectName: "homeAddFolder"
+                                property bool pointerFocus: false
+                                readonly property bool keyboardCue: visualFocus && !pointerFocus
+                                PointHandler { onActiveChanged: if (active) chooseFolder.pointerFocus = true }
+                                onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+                                Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
                                 text: root.store.scanning ? qsTr("Escaneando…") : qsTr("Agregar carpeta de música")
                                 enabled: !root.store.scanning
                                 hoverEnabled: true
@@ -529,14 +673,14 @@ Item {
                                 Keys.onReturnPressed: clicked()
                                 Keys.onEnterPressed: clicked()
                                 Keys.onShortcutOverride: function(event) {
-                                    if (event.key === Qt.Key_Space) event.accepted = true;
+                                    if (event.key === Qt.Key_Space && !chooseFolder.pointerFocus) event.accepted = true;
                                 }
                                 onClicked: root.store.requestMusicFolder()
                                 background: Rectangle {
-                                    color: chooseFolder.hovered ? Qt.lighter(Theme.accent, 1.07) : Theme.accent
+                                    color: chooseFolder.hovered ? Qt.lighter(root.heroAccent, 1.07) : root.heroAccent
                                     radius: Theme.radiusSm
-                                    border.width: chooseFolder.visualFocus ? 2 : 0
-                                    border.color: Theme.accentText
+                                    border.width: chooseFolder.keyboardCue ? 2 : 0
+                                    border.color: Theme.readableInk(root.heroAccent)
                                 }
                                 contentItem: Row {
                                     spacing: 8
@@ -546,15 +690,15 @@ Item {
                                         gesture: chooseFolder.gesture
                                         width: 16
                                         height: 16
-                                        color: Theme.accentText
+                                        color: Theme.readableInk(root.heroAccent)
                                     }
                                     Text {
                                         anchors.verticalCenter: parent.verticalCenter
                                         text: chooseFolder.text
-                                        font.family: "Segoe UI"
+                                        font.family: Theme.font
                                         font.pixelSize: 15
                                         font.weight: 600
-                                        color: Theme.accentText
+                                        color: Theme.readableInk(root.heroAccent)
                                     }
                                 }
                             }
@@ -570,6 +714,13 @@ Item {
                                 }
                                 onClicked: root.store.scanLibrary(false)
                             }
+                            ActionButton {
+                                objectName: "homeEmptyPlugins"
+                                text: qsTr("Explorar plugins")
+                                icon: "sparkle"
+                                height: 44
+                                onClicked: root.openPlugins()
+                            }
                         }
 
                         Text {
@@ -579,7 +730,7 @@ Item {
                             text: root.store.folderFeedback
                             textFormat: Text.PlainText
                             color: Theme.textSecondary
-                            font.family: "Segoe UI"
+                            font.family: Theme.font
                             font.pixelSize: 14
                             wrapMode: Text.Wrap
                         }
@@ -625,7 +776,7 @@ Item {
                                         width: parent.width - x - 14
                                         text: parent.modelData.label
                                         color: Theme.textSecondary
-                                        font.family: "Segoe UI"
+                                        font.family: Theme.font
                                         font.pixelSize: 14
                                         lineHeightMode: Text.FixedHeight
                                         lineHeight: 18.9
@@ -655,6 +806,91 @@ Item {
                     width: body.alongside ? body.width - 310 : body.width
                     spacing: 28
 
+                    Rectangle {
+                        id: pluginsNudge
+                        objectName: "homePluginsNudge"
+                        visible: root.pluginNudgeVisible
+                        width: parent.width
+                        height: visible ? Math.max(64, nudgeCopy.implicitHeight + 24) : 0
+                        radius: Theme.radiusLg
+                        color: Theme.glassCard
+                        border.width: 1
+                        border.color: Theme.glassBorder
+
+                        Row {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.leftMargin: 16
+                            anchors.rightMargin: 14
+                            spacing: 12
+
+                            Rectangle {
+                                id: nudgeIcon
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 38
+                                height: 38
+                                radius: 10
+                                color: Theme.accentSoft
+                                border.width: 1
+                                border.color: Theme.accentRing
+                                AppIcon {
+                                    anchors.centerIn: parent
+                                    width: 18
+                                    height: 18
+                                    name: "sparkle"
+                                    color: root.heroAccent
+                                }
+                            }
+
+                            Column {
+                                id: nudgeCopy
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: Math.max(120, parent.width - nudgeIcon.width - nudgeActions.width - 36)
+                                spacing: 2
+
+                                Text {
+                                    width: parent.width
+                                    text: qsTr("Hay más música en Plugins")
+                                    color: Theme.text
+                                    font.family: Theme.display
+                                    font.pixelSize: 15
+                                    font.weight: 700
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    width: parent.width
+                                    text: qsTr("Conecta radio, catálogos y servicios de música desde Plugins.")
+                                    color: Theme.textSecondary
+                                    font.family: Theme.font
+                                    font.pixelSize: 12
+                                    wrapMode: Text.WordWrap
+                                }
+                            }
+
+                            Row {
+                                id: nudgeActions
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 8
+
+                                ActionButton {
+                                    objectName: "homePluginsNudgeOpen"
+                                    text: qsTr("Ver plugins")
+                                    icon: "sparkle"
+                                    primary: true
+                                    small: true
+                                    onClicked: root.openPlugins()
+                                }
+                                ActionButton {
+                                    objectName: "homePluginsNudgeDismiss"
+                                    text: qsTr("Ahora no")
+                                    small: true
+                                    onClicked: root.dismissPluginNudge()
+                                }
+                            }
+                        }
+                    }
+
                     // In 4.6.2 the lead is a track, not the first album
                     // alphabetically. Its surface opens the player; the
                     // circular control toggles playback independently.
@@ -670,7 +906,7 @@ Item {
                                 anchors.fill: hero
                                 radius: hero.radius
                                 color: Theme.shadowColor
-                                fillColor: Theme.dark ? "#0d0d0f" : "#ffffff"
+                                fillColor: Theme.hero
                                 blur: 0.78
                                 verticalOffset: 16
                                 blurMax: 48
@@ -684,6 +920,18 @@ Item {
                             readonly property bool live: !!root.store.currentTrack && root.store.playing
                             readonly property bool loved: (root.lead?.love || 0) === 1
                             readonly property bool lifted: Theme.motion && surface.containsMouse
+                            property bool pointerFocus: false
+                            readonly property bool keyboardCue: activeFocus && !pointerFocus
+                            PointHandler { onActiveChanged: if (active) hero.pointerFocus = true }
+                            onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+                            Keys.onPressed: event => {
+                                if (event.key === Qt.Key_Space && hero.pointerFocus) {
+                                    event.accepted = false;
+                                    return;
+                                }
+                                hero.pointerFocus = false;
+                                event.accepted = false;
+                            }
                             width: parent.width
                             height: Math.max(292, 2 * inset + Math.max(copyBlock.height, sleeve.height + 6))
                             radius: Math.min(28, Math.max(18, root.windowWidth * 0.022))
@@ -696,14 +944,14 @@ Item {
                                     color: Theme.hasAmbientColor ? Qt.tint(Theme.hero, Theme.accentSoft) : Theme.hero
                                 }
                             }
-                            border.width: activeFocus ? 2 : 1
-                            border.color: activeFocus ? Theme.focusRing : Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.14)
+                            border.width: hero.keyboardCue ? 2 : 1
+                            border.color: hero.keyboardCue ? Theme.focusRing : Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.14)
                             activeFocusOnTab: !!root.lead
                             Accessible.role: Accessible.Button
                             Accessible.name: root.store.currentTrack ? qsTr("Abrir reproducción actual") : qsTr("Reproducir pista destacada")
                             Accessible.onPressAction: openLead()
                             Keys.onReturnPressed: openLead()
-                            Keys.onSpacePressed: openLead()
+                            Keys.onSpacePressed: if (!hero.pointerFocus) openLead()
 
                             function openLead() {
                                 if (root.store.currentTrack) root.store.openNowPlaying();
@@ -757,6 +1005,21 @@ Item {
                                 }
                             }
 
+                            // Audio-reactive perimeter rim on hero: opacity only, 0 fps idle.
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: hero.radius
+                                color: "transparent"
+                                border.width: 1
+                                border.color: root.heroAccent
+                                visible: root.audioLive
+                                opacity: root.audioLive ? (0.08 + root.bassEnergy * 0.30) : 0
+                                Behavior on opacity {
+                                    enabled: root.audioLive
+                                    NumberAnimation { duration: 110; easing.type: Easing.OutQuad }
+                                }
+                            }
+
                             MouseArea {
                                 id: surface
                                 anchors.fill: parent
@@ -785,9 +1048,19 @@ Item {
                                             Rectangle {
                                                 required property string modelData
                                                 width: 2
-                                                anchors.bottom: parent.bottom
-                                                color: Theme.text
-                                                height: 3 + (Theme.motion && hero.live ? 8 * root.store.meters[modelData] : 3)
+                                                height: 11
+                                                radius: 1.5
+                                                color: root.heroAccent
+                                                transform: Scale {
+                                                    origin.y: 11
+                                                    yScale: root.audioLive
+                                                        ? Math.max(0.28, Math.min(1, 0.28 + (root.store.meters?.[modelData] ?? 0) * 1.8))
+                                                        : 0.45
+                                                    Behavior on yScale {
+                                                        enabled: root.audioLive
+                                                        NumberAnimation { duration: 110; easing.type: Easing.OutQuad }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -795,7 +1068,7 @@ Item {
                                         anchors.verticalCenter: parent.verticalCenter
                                         text: (root.store.currentTrack ? qsTr("En reproducción") : qsTr("Última reproducción")).toUpperCase()
                                         color: Theme.text
-                                        font.family: "Segoe UI"
+                                        font.family: Theme.font
                                         font.pixelSize: 11
                                         font.weight: 600
                                         font.letterSpacing: 1.6
@@ -812,7 +1085,7 @@ Item {
                                         text: root.lead?.title || root.lead?.fileName || ""
                                         textFormat: Text.PlainText
                                         color: Theme.text
-                                        font.family: "Segoe UI"
+                                        font.family: Theme.font
                                         readonly property int px: Math.round(Math.min(48, Math.max(30, root.windowWidth * 0.038)))
                                         font.pixelSize: px
                                         font.weight: 700
@@ -854,7 +1127,7 @@ Item {
                                     Text {
                                         visible: albumName.visible && root.leadArtists.length > 0
                                         text: "·"
-                                        color: root.detail
+                                        color: Theme.muted
                                         anchors.verticalCenter: parent.verticalCenter
                                     }
                                     LeadLink {
@@ -889,16 +1162,18 @@ Item {
                                     Text {
                                         anchors.bottom: parent.bottom
                                         text: root.store.formatTime(root.store.positionMs)
-                                        color: root.detail
+                                        color: Theme.muted
                                         font.family: Theme.mono
+                                        font.features: ({ "tnum": 1 })
                                         font.pixelSize: 10
                                     }
                                     Text {
                                         anchors.right: parent.right
                                         anchors.bottom: parent.bottom
                                         text: root.store.formatTime(root.store.durationMs)
-                                        color: root.detail
+                                        color: Theme.muted
                                         font.family: Theme.mono
+                                        font.features: ({ "tnum": 1 })
                                         font.pixelSize: 10
                                     }
                                 }
@@ -956,11 +1231,30 @@ Item {
                                 anchors.rightMargin: hero.inset
                                 anchors.verticalCenter: parent.verticalCenter
                                 anchors.verticalCenterOffset: -3
+                                // Audio-reactive halo behind featured cover: transform/opacity only, 0 fps idle.
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: parent.width + 32
+                                    height: parent.height + 32
+                                    radius: 22
+                                    color: root.heroAccent
+                                    visible: root.audioLive
+                                    opacity: root.audioLive ? (0.08 + root.bassEnergy * 0.22) : 0
+                                    scale: root.audioLive ? (0.94 + root.bassEnergy * 0.12) : 0.94
+                                    Behavior on opacity {
+                                        enabled: root.audioLive
+                                        NumberAnimation { duration: 110; easing.type: Easing.OutQuad }
+                                    }
+                                    Behavior on scale {
+                                        enabled: root.audioLive
+                                        NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+                                    }
+                                }
                                 SoftShadow {
                                     anchors.fill: parent
                                     radius: 14
                                     color: Theme.shadowColor
-                                    fillColor: Theme.dark ? "#161618" : "#ffffff"
+                                    fillColor: Theme.elevated
                                     blur: 0.78
                                     verticalOffset: 18
                                     blurMax: 48
@@ -968,25 +1262,34 @@ Item {
                                 Rectangle {
                                     width: parent.width
                                     height: width
-                                    x: hero.lifted ? 20 : 14
-                                    y: x
+                                    x: 14
+                                    y: 14
                                     radius: 14
                                     rotation: hero.lifted ? 3 : 2.2
-                                    color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.26)
-                                    Behavior on x { NumberAnimation { duration: Theme.motion ? 520 : 0; easing.type: Easing.OutQuart } }
+                                    color: Qt.rgba(root.heroAccent.r, root.heroAccent.g, root.heroAccent.b, 0.26)
+                                    transform: Translate {
+                                        x: hero.lifted ? 6 : 0
+                                        y: hero.lifted ? 6 : 0
+                                        Behavior on x { NumberAnimation { duration: Theme.motion ? 520 : 0; easing.type: Easing.OutQuart } }
+                                        Behavior on y { NumberAnimation { duration: Theme.motion ? 520 : 0; easing.type: Easing.OutQuart } }
+                                    }
                                     Behavior on rotation { NumberAnimation { duration: Theme.motion ? 520 : 0; easing.type: Easing.OutQuart } }
                                 }
                                 Rectangle {
                                     width: parent.width
                                     height: width
-                                    x: hero.lifted ? -13 : -9
-                                    y: hero.lifted ? 23 : 17
+                                    x: -9
+                                    y: 17
                                     radius: 14
                                     rotation: hero.lifted ? -2.8 : -2
                                     color: "transparent"
                                     border.color: Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.14)
-                                    Behavior on x { NumberAnimation { duration: Theme.motion ? 520 : 0; easing.type: Easing.OutQuart } }
-                                    Behavior on y { NumberAnimation { duration: Theme.motion ? 520 : 0; easing.type: Easing.OutQuart } }
+                                    transform: Translate {
+                                        x: hero.lifted ? -4 : 0
+                                        y: hero.lifted ? 6 : 0
+                                        Behavior on x { NumberAnimation { duration: Theme.motion ? 520 : 0; easing.type: Easing.OutQuart } }
+                                        Behavior on y { NumberAnimation { duration: Theme.motion ? 520 : 0; easing.type: Easing.OutQuart } }
+                                    }
                                     Behavior on rotation { NumberAnimation { duration: Theme.motion ? 520 : 0; easing.type: Easing.OutQuart } }
                                 }
                                 Rectangle {
@@ -1049,7 +1352,7 @@ Item {
                                 }
                                 Text {
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: qsTr("Tu música local y las fuentes conectadas")
+                                    text: qsTr("Tu música local y los plugins conectados")
                                     color: Theme.textSecondary
                                     font.family: Theme.font
                                     font.pixelSize: 12
@@ -1063,7 +1366,7 @@ Item {
                                     model: root.libraryProviderChoices
                                     LibraryFilterChip {
                                         required property var modelData
-                                        captionText: (modelData.name || qsTr("Fuente"))
+                                        captionText: (modelData.name || qsTr("Plugin"))
                                             + (modelData.lossless ? "  Lossless" : "")
                                         selected: root.libraryFilter === modelData.id
                                         objectName: "homeLibraryProvider-" + (modelData.id || "all")

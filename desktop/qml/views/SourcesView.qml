@@ -60,6 +60,26 @@ Item {
         return installedPlugins.filter(p => p.manifest && !isBundled(p.manifest.id));
     }
 
+    function catalogueEntryFor(pluginId) {
+        const list = root.marketplace || [];
+        for (let i = 0; i < list.length; ++i) {
+            if (list[i] && list[i].id === pluginId) return list[i];
+        }
+        return null;
+    }
+
+    readonly property int updateCount: {
+        let count = 0;
+        const rows = extraInstalled();
+        for (let i = 0; i < rows.length; ++i) {
+            const info = rows[i];
+            const entry = info?.manifest?.id ? catalogueEntryFor(info.manifest.id) : null;
+            if (entry && entry.version && info.manifest.version !== entry.version)
+                ++count;
+        }
+        return count;
+    }
+
     function iconFor(manifest) {
         if (manifest.id === "internet-radio") return "radio";
         if (manifest.id === "audius") return "sparkle";
@@ -69,7 +89,7 @@ Item {
     function domainSummary(manifest) {
         const domains = manifest.allowedDomains || [];
         if (manifest.allowLocalhost === true) {
-            const local = qsTr("Se conecta mediante un servicio local, que puede usar Internet.");
+            const local = qsTr("Usa un servicio local que puede conectarse a Internet.");
             return domains.length ? local + " " + qsTr("Dominios declarados: %1.").arg(domains.join(", ")) : local;
         }
         if (domains.length === 0) return qsTr("No se conecta a ningún servidor externo.");
@@ -80,6 +100,20 @@ Item {
         if (typeof store.pluginCapabilityLabels === "function")
             return store.pluginCapabilityLabels(capabilities);
         return capabilities || [];
+    }
+
+    function accountRequirementList(requirements) {
+        if (!requirements) return [];
+        const rows = [];
+        if (requirements.catalog)
+            rows.push(qsTr("Catálogo: %1").arg(requirements.catalog));
+        if (requirements.audio)
+            rows.push(qsTr("Audio: %1").arg(requirements.audio));
+        if (requirements.lossless)
+            rows.push(qsTr("Sin pérdida: %1").arg(requirements.lossless));
+        if (requirements.import)
+            rows.push(qsTr("Importación: %1").arg(requirements.import));
+        return rows;
     }
 
     function openSearchFor(pluginId) {
@@ -147,11 +181,35 @@ Item {
                 anchors.fill: parent
                 verticalAlignment: Text.AlignVCenter
                 text: field.placeholder
-                color: Theme.faint
+                color: Theme.muted
                 font.family: Theme.font
                 font.pixelSize: 11
                 elide: Text.ElideRight
                 visible: input.text.length === 0
+            }
+        }
+    }
+
+    component AccountRequirements: Column {
+        id: requirements
+        property var value: null
+        readonly property var rows: root.accountRequirementList(value)
+        visible: rows.length > 0
+        width: parent ? parent.width : 0
+        spacing: 2
+
+        Repeater {
+            model: requirements.rows
+            Text {
+                required property var modelData
+                width: parent.width
+                text: modelData
+                textFormat: Text.PlainText
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 11
+                lineHeight: 1.15
+                wrapMode: Text.WordWrap
             }
         }
     }
@@ -178,6 +236,14 @@ Item {
         readonly property var currentConfig: info ? (info.config || ({})) : ({})
         readonly property var feedState: installed && serviceConnected && capabilities.includes("home")
             && typeof root.store.pluginHomeFor === "function" ? root.store.pluginHomeFor(manifest.id) : null
+        readonly property var updateEntry: root.catalogueEntryFor(manifest.id)
+        readonly property string updateVersion: updateEntry?.version || ""
+        readonly property bool catalogueUpdate: installed && !!updateEntry
+            && !!updateEntry.version && updateEntry.version !== (manifest.version || "0.1.0")
+        readonly property bool canUpdate: catalogueUpdate && root.catalogueOnline
+            && typeof root.store.hasPinnedCataloguePackage === "function"
+            && root.store.hasPinnedCataloguePackage(updateEntry)
+        readonly property bool updateConsentRequired: catalogueUpdate && managedService
 
         property bool consent: false
         property bool armedUninstall: false
@@ -187,16 +253,24 @@ Item {
         width: root.cardWidth
         height: cardCol.implicitHeight + 36
         radius: Theme.radiusLg
-        color: Theme.glassCard
+        color: cardHover.hovered ? Theme.glassCardHover : Theme.glassCard
         border.width: 1
-        border.color: isActive ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.34)
-                              : Theme.glassBorder
+        border.color: isActive ? Qt.rgba(Theme.vividAccent(Theme.accent, Theme.dark).r, Theme.vividAccent(Theme.accent, Theme.dark).g, Theme.vividAccent(Theme.accent, Theme.dark).b, 0.38)
+                              : (cardHover.hovered ? Theme.glassBorderStrong : Theme.glassBorder)
+        HoverHandler { id: cardHover }
+        transform: Translate {
+            y: Theme.motion && cardHover.hovered ? -2 : 0
+            Behavior on y { NumberAnimation { duration: Theme.motion ? 240 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.35 } }
+        }
+        Behavior on color { ColorAnimation { duration: Theme.durFast } }
+        Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
 
         onInstalledChanged: {
             editingConfig = false;
             armedUninstall = false;
             consent = false;
         }
+        onCatalogueUpdateChanged: consent = false
 
         function resetDrafts() {
             const next = {};
@@ -313,6 +387,8 @@ Item {
                                 const parts = ["v" + (card.manifest.version || "0.1.0")];
                                 if (card.manifest.author) parts.push(card.manifest.author);
                                 if (card.manifest.license) parts.push(card.manifest.license);
+                                if (card.catalogueUpdate)
+                                    parts.push(qsTr("Catálogo v%1").arg(card.updateVersion));
                                 return parts.join(" · ");
                             }
                             color: Theme.muted
@@ -333,11 +409,39 @@ Item {
                              : (card.isActive ? qsTr("Activa") : qsTr("Desactivada")))
                           : (card.installingThis ? qsTr("Instalando…") : qsTr("No instalada"))
                     color: card.serviceConnected ? Theme.success
-                           : (card.installingThis || card.busy ? Theme.accent
+                           : (card.installingThis || card.busy ? Theme.vividAccent(Theme.accent, Theme.dark)
                               : card.serviceStatus?.state === "failed" ? Theme.warning : Theme.muted)
+                    Behavior on color { ColorAnimation { duration: Theme.durFast } }
                     font.family: Theme.font
                     font.pixelSize: 11
                     font.weight: 600
+                }
+            }
+
+            Rectangle {
+                objectName: "pluginUpdateNotice-" + card.manifest.id
+                visible: card.catalogueUpdate
+                width: parent.width
+                height: updateNoticeText.implicitHeight + 16
+                radius: Theme.radiusSm
+                color: Theme.accentSoft
+                border.width: 1
+                border.color: Theme.accentRing
+
+                Text {
+                    id: updateNoticeText
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    text: card.managedService
+                          ? qsTr("Nueva versión v%1 disponible. Se verificará su SHA-256 y se reiniciará el servicio conservando tu configuración y sesión.").arg(card.updateVersion)
+                          : qsTr("Nueva versión v%1 disponible en el catálogo.").arg(card.updateVersion)
+                    color: Theme.text
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
                 }
             }
 
@@ -350,6 +454,10 @@ Item {
                 font.pixelSize: 12
                 lineHeight: 1.25
                 wrapMode: Text.WordWrap
+            }
+
+            AccountRequirements {
+                value: card.manifest.accountRequirements || null
             }
 
             Flow {
@@ -502,8 +610,9 @@ Item {
             // Consent for session-only external catalogs and managed services.
             Rectangle {
                 width: parent.width
-                visible: !card.installed
-                    && (card.manifest.sessionOnly === true || card.managedService)
+                visible: (!card.installed
+                          && (card.manifest.sessionOnly === true || card.managedService))
+                    || card.updateConsentRequired
                 height: consentItem.height + 20
                 radius: Theme.radiusSm
                 color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.10)
@@ -525,11 +634,14 @@ Item {
                         anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
                         checked: card.consent
-                        label: card.managedService
-                            ? qsTr("Acepto descargar y ejecutar el servicio de ")
+                        label: card.updateConsentRequired
+                            ? qsTr("Acepto descargar y ejecutar la actualización de ")
                               + (card.manifest.name || card.manifest.id)
-                            : qsTr("Acepto usar el catálogo externo de ")
-                              + (card.manifest.name || card.manifest.id)
+                            : card.managedService
+                                ? qsTr("Acepto descargar y ejecutar el servicio de ")
+                                  + (card.manifest.name || card.manifest.id)
+                                : qsTr("Acepto usar el catálogo externo de ")
+                                  + (card.manifest.name || card.manifest.id)
                         onToggled: function (value) { card.consent = value; }
                     }
 
@@ -542,7 +654,9 @@ Item {
                         spacing: 2
 
                         Text {
-                            text: qsTr("Antes de activar ") + (card.manifest.name || card.manifest.id)
+                            text: (card.updateConsentRequired ? qsTr("Antes de actualizar ")
+                                                              : qsTr("Antes de activar "))
+                                  + (card.manifest.name || card.manifest.id)
                             color: Theme.text
                             font.family: Theme.font
                             font.pixelSize: 12
@@ -550,9 +664,11 @@ Item {
                         }
                         Text {
                             width: parent.width
-                            text: card.managedService
-                                ? qsTr("Se descargarán los artefactos declarados por el proveedor, se verificará su SHA-256 y se ejecutará un proceso local supervisado. Solo continúa si aceptas su licencia y origen.")
-                                : qsTr("Es un catálogo público externo. Se busca en línea y solo se reproduce durante esta sesión: no se descarga, importa ni guarda nada al cerrar Ciacco.")
+                            text: card.updateConsentRequired
+                                ? qsTr("Se descargarán los artefactos de la nueva versión, se verificará su SHA-256 y se reiniciará el servicio local supervisado. Tu configuración y sesión se conservan.")
+                                : card.managedService
+                                    ? qsTr("Se descargarán los artefactos declarados por el proveedor, se verificará su SHA-256 y se ejecutará un proceso local supervisado. Solo continúa si aceptas su licencia y origen.")
+                                    : qsTr("Es un catálogo público externo. Se busca en línea y solo se reproduce durante esta sesión: no se descarga, importa ni guarda nada al cerrar Ciacco.")
                             color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 11
@@ -633,6 +749,26 @@ Item {
             Flow {
                 width: parent.width
                 spacing: 8
+
+                ActionButton {
+                    objectName: "pluginUpdate-" + card.manifest.id
+                    visible: card.catalogueUpdate
+                    text: card.busy ? qsTr("Actualizando…")
+                        : qsTr("Actualizar a v%1").arg(card.updateVersion)
+                    icon: "refresh"
+                    primary: true
+                    small: true
+                    enabled: card.canUpdate && !card.busy && !root.store.pluginInstalling
+                        && (!card.updateConsentRequired || card.consent)
+                    onClicked: {
+                        const started = card.managedService
+                            && typeof root.store.installCatalogueAndConnect === "function"
+                            ? root.store.installCatalogueAndConnect(card.updateEntry)
+                            : root.store.installMarketplacePlugin(card.updateEntry);
+                        if (!started)
+                            root.store.showToast(qsTr("No se pudo iniciar la actualización."));
+                    }
+                }
 
                 ActionButton {
                     objectName: "sourceServiceStop-" + card.manifest.id
@@ -794,7 +930,7 @@ Item {
                                              ? qsTr("Guardado (dejar vacío para mantener)")
                                              : qsTr("Introducir secreto"))
                                           : (modelData.type === "json" ? qsTr("JSON") : "")
-                                    color: Theme.faint
+                                    color: Theme.muted
                                     font.family: Theme.font
                                     font.pixelSize: 11
                                     elide: Text.ElideRight
@@ -819,7 +955,6 @@ Item {
         id: listing
 
         required property var entry
-        property bool reviewing: false
         readonly property var installed: root.findPlugin(entry.id)
         readonly property bool outdated: !!installed && installed.manifest.version !== entry.version
         readonly property bool canInstall: !installed || outdated
@@ -827,17 +962,27 @@ Item {
             && root.store.hasPinnedCataloguePackage(entry)
         readonly property bool requiresService: typeof root.store.catalogueRequiresService === "function"
             && root.store.catalogueRequiresService(entry)
+        readonly property bool needsConsent: requiresService || entry.sessionOnly === true
         readonly property bool installing: root.store.pluginInstalling && root.store.pluginInstallingId === entry.id
+        property bool consent: false
 
         objectName: "sourcesCatalogueCard-" + entry.id
         width: root.cardWidth
         height: listingContent.implicitHeight + 32
         radius: Theme.radiusLg
-        color: Theme.glassCard
+        color: listingHover.hovered ? Theme.glassCardHover : Theme.glassCard
         border.width: 1
-        border.color: reviewing ? Theme.accentRing : Theme.glassBorder
-        onEntryChanged: reviewing = false
-        onInstalledChanged: reviewing = false
+        border.color: listingHover.hovered ? Theme.glassBorderStrong : Theme.glassBorder
+        HoverHandler { id: listingHover }
+        transform: Translate {
+            y: Theme.motion && listingHover.hovered ? -2 : 0
+            Behavior on y { NumberAnimation { duration: Theme.motion ? 240 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.35 } }
+        }
+        Behavior on color { ColorAnimation { duration: Theme.durFast } }
+        Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
+        onEntryChanged: consent = false
+        onInstalledChanged: consent = false
+        onOutdatedChanged: consent = false
 
         Column {
             id: listingContent
@@ -879,7 +1024,7 @@ Item {
                 objectName: "sourcesCatalogueService-" + listing.entry.id
                 visible: listing.requiresService
                 width: parent.width
-                text: qsTr("Incluye un servicio externo gestionado")
+                text: qsTr("Incluye un servicio local gestionado")
                 color: Theme.warning
                 font.family: Theme.font
                 font.pixelSize: 12
@@ -896,6 +1041,10 @@ Item {
                 font.family: Theme.font
                 font.pixelSize: 12
                 wrapMode: Text.WordWrap
+            }
+
+            AccountRequirements {
+                value: listing.entry.accountRequirements || null
             }
 
             Flow {
@@ -919,16 +1068,80 @@ Item {
 
             Text {
                 width: parent.width
-                visible: listing.reviewing || (!listing.installed && !listing.pinned)
-                text: listing.reviewing
-                    ? (listing.requiresService
-                       ? qsTr("Al confirmar se descargará y verificará su SHA-256 y se ejecutará el servicio externo declarado en tu equipo. No se usa ningún conector oficial.")
-                       : qsTr("Revisa los permisos de arriba. Se instala apagado y solo se activa si tú lo decides."))
-                    : qsTr("El catálogo no publicó una huella verificable para el paquete.")
+                visible: listing.canInstall && !listing.pinned
+                text: qsTr("Este catálogo no publica una verificación de integridad; no se puede instalar.")
                 color: Theme.muted
                 font.family: Theme.font
                 font.pixelSize: 12
                 wrapMode: Text.WordWrap
+            }
+
+            Rectangle {
+                visible: listing.canInstall && listing.needsConsent
+                width: parent.width
+                height: listingConsent.height + 20
+                radius: Theme.radiusSm
+                color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.10)
+                border.width: 1
+                border.color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.32)
+
+                Item {
+                    id: listingConsent
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    height: Math.max(listingConsentSwitch.height, listingConsentCopy.implicitHeight)
+
+                    ToggleSwitch {
+                        id: listingConsentSwitch
+                        objectName: "sourcesCatalogueConsent-" + listing.entry.id
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        checked: listing.consent
+                        label: (listing.outdated ? qsTr("Acepto actualizar ") : qsTr("Acepto instalar "))
+                            + (listing.entry.name || listing.entry.id)
+                        onToggled: function (value) { listing.consent = value; }
+                    }
+
+                    Column {
+                        id: listingConsentCopy
+                        anchors.left: listingConsentSwitch.right
+                        anchors.leftMargin: 10
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 2
+
+                        Text {
+                            width: parent.width
+                            text: listing.outdated && listing.requiresService
+                                ? qsTr("Se conserva tu configuración y sesión.")
+                                : listing.requiresService
+                                    ? qsTr("Ciacco descargará y supervisará un servicio local verificado.")
+                                    : listing.outdated
+                                        ? qsTr("Se instalará la nueva versión de este plugin.")
+                                        : qsTr("Funciona solo durante esta sesión.")
+                            color: Theme.text
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                            font.weight: 600
+                            wrapMode: Text.WordWrap
+                        }
+                        Text {
+                            width: parent.width
+                            text: listing.outdated && listing.requiresService
+                                ? qsTr("Se instalará la nueva versión y se reiniciará el servicio local. Puedes detenerlo o desinstalarlo cuando quieras.")
+                                : listing.requiresService
+                                    ? qsTr("Puedes detenerlo o desinstalarlo cuando quieras; no se ejecuta nada sin tu permiso.")
+                                    : qsTr("No guarda pistas ni listas al cerrar Ciacco.")
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
             }
 
             Row {
@@ -937,34 +1150,22 @@ Item {
                     objectName: "sourcesCatalogueInstall-" + listing.entry.id
                     visible: listing.canInstall
                     text: listing.installing ? qsTr("Instalando…")
-                        : listing.reviewing
-                            ? (listing.outdated
-                                ? (listing.requiresService ? qsTr("Actualizar y conectar") : qsTr("Confirmar actualización"))
-                                : (listing.requiresService ? qsTr("Instalar y conectar") : qsTr("Confirmar instalación")))
-                            : (listing.outdated ? qsTr("Actualizar") : qsTr("Instalar"))
-                    icon: listing.reviewing ? "check" : "plus"
+                        : listing.outdated
+                            ? (listing.requiresService ? qsTr("Actualizar y conectar") : qsTr("Actualizar"))
+                            : (listing.requiresService ? qsTr("Instalar y conectar") : qsTr("Instalar"))
+                    icon: listing.outdated ? "refresh" : "plus"
                     primary: true
                     small: true
                     enabled: root.catalogueOnline && listing.pinned && !root.store.pluginInstalling
+                        && (!listing.needsConsent || listing.consent)
                     onClicked: {
-                        if (listing.reviewing) {
-                            const started = listing.requiresService
-                                && typeof root.store.installCatalogueAndConnect === "function"
-                                ? root.store.installCatalogueAndConnect(listing.entry)
-                                : root.store.installMarketplacePlugin(listing.entry);
-                            if (started)
-                                listing.reviewing = false;
-                        } else {
-                            listing.reviewing = true;
-                        }
+                        const started = listing.requiresService
+                            && typeof root.store.installCatalogueAndConnect === "function"
+                            ? root.store.installCatalogueAndConnect(listing.entry)
+                            : root.store.installMarketplacePlugin(listing.entry);
+                        if (!started)
+                            root.store.showToast(qsTr("No se pudo iniciar la instalación."));
                     }
-                }
-                ActionButton {
-                    visible: listing.reviewing
-                    objectName: "sourcesCatalogueCancel-" + listing.entry.id
-                    text: qsTr("Cancelar")
-                    small: true
-                    onClicked: listing.reviewing = false
                 }
                 ActionButton {
                     visible: !!listing.installed && !listing.outdated
@@ -1025,7 +1226,7 @@ Item {
 
                     Text {
                         text: qsTr("TU MÚSICA · CONECTADA")
-                        color: Theme.accent
+                        color: Theme.accentInk
                         font.family: Theme.font
                         font.pixelSize: 11
                         font.weight: 700
@@ -1033,7 +1234,7 @@ Item {
                     }
 
                     Text {
-                        text: qsTr("Fuentes")
+                        text: qsTr("Plugins")
                         color: Theme.text
                         font.family: Theme.display
                         font.pixelSize: 34
@@ -1043,7 +1244,7 @@ Item {
 
                     Text {
                         width: parent.width
-                        text: qsTr("Radio por internet y plugins para buscar, escuchar en streaming o importar tus listas.")
+                        text: qsTr("Amplía tu música con plugins para buscar, escuchar en streaming o importar tus listas.")
                         color: Theme.textSecondary
                         font.family: Theme.font
                         font.pixelSize: 13
@@ -1072,6 +1273,7 @@ Item {
                         text: root.activeCount + " / " + root.installedPlugins.length
                         color: root.activeCount > 0 ? Theme.success : Theme.muted
                         font.family: Theme.editorial
+                        font.features: ({ "tnum": 1 })
                         font.pixelSize: 18
                         font.italic: true
                     }
@@ -1107,6 +1309,51 @@ Item {
                     small: true
                     primary: root.pane === "advanced"
                     onClicked: root.selectPane("advanced")
+                }
+            }
+
+            Row {
+                objectName: "sourcesInstalledUpdates"
+                visible: root.pane === "installed"
+                width: parent.width
+                spacing: 10
+
+                ActionButton {
+                    id: checkUpdates
+                    objectName: "sourcesCheckUpdates"
+                    text: root.store.marketplaceLoading
+                          ? qsTr("Buscando actualizaciones…")
+                          : qsTr("Buscar actualizaciones")
+                    icon: "refresh"
+                    small: true
+                    enabled: root.catalogueOnline && !root.store.marketplaceLoading
+                        && !root.store.pluginInstalling
+                    onClicked: root.store.fetchMarketplace("refresh")
+                }
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.max(1, parent.width - checkUpdates.width - parent.spacing)
+                    text: {
+                        if (root.store.marketplaceLoading) return qsTr("Consultando catálogos…");
+                        if (root.store.marketplaceError) return root.store.marketplaceError;
+                        if (!root.catalogueOnline)
+                            return qsTr("Activa Internet y el catálogo en línea para buscar actualizaciones.");
+                        if (root.updateCount > 0) {
+                            return root.updateCount === 1
+                                ? qsTr("1 actualización disponible.")
+                                : qsTr("%1 actualizaciones disponibles.").arg(root.updateCount);
+                        }
+                        if (root.marketplace.length > 0)
+                            return qsTr("Tus plugins instalados están al día.");
+                        return qsTr("Pulsa para buscar versiones nuevas en el catálogo.");
+                    }
+                    color: root.updateCount > 0
+                           ? Theme.vividAccent(Theme.accent, Theme.dark)
+                           : Theme.textSecondary
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
                 }
             }
 
@@ -1205,7 +1452,7 @@ Item {
 
                 Text {
                     width: parent.width
-                    text: qsTr("Las fuentes que permiten descargas guardan aquí, en subcarpetas por fuente. Ciacco añade cada pista a la biblioteca al terminar.")
+                    text: qsTr("Los plugins que permiten descargas guardan aquí, en subcarpetas por plugin. Ciacco añade cada pista a la biblioteca al terminar.")
                     color: Theme.textSecondary
                     font.family: Theme.font
                     font.pixelSize: 13
@@ -1244,7 +1491,7 @@ Item {
 
                     Text {
                         width: parent.width
-                        text: qsTr("Instálalas con un clic. Se ejecutan aisladas y solo acceden a los dominios indicados.")
+                        text: qsTr("Instálalos con un clic. Se ejecutan aislados y solo acceden a los dominios indicados.")
                         color: Theme.textSecondary
                         font.family: Theme.font
                         font.pixelSize: 12
@@ -1270,7 +1517,7 @@ Item {
                 Text {
                     visible: root.bundled.length === 0
                     width: parent.width
-                    text: qsTr("No hay fuentes incluidas disponibles en esta versión.")
+                    text: qsTr("No hay plugins incluidos disponibles en esta versión.")
                     color: Theme.muted
                     font.family: Theme.font
                     font.pixelSize: 12
@@ -1284,7 +1531,7 @@ Item {
                 visible: root.pane === "installed" && root.extraInstalled().length > 0
 
                 Text {
-                    text: qsTr("Otras fuentes instaladas")
+                    text: qsTr("Otros plugins instalados")
                     color: Theme.text
                     font.family: Theme.display
                     font.pixelSize: 18
@@ -1339,7 +1586,7 @@ Item {
 
                         Text {
                             width: parent.width
-                            text: qsTr("Instala fuentes desde un archivo o URL, o añade catálogos de la comunidad.")
+                            text: qsTr("Instala plugins desde un archivo o URL, o añade catálogos de la comunidad.")
                             color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 12

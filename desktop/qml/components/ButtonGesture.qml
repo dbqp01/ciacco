@@ -20,6 +20,10 @@ Item {
     readonly property real choice: action === "choice" ? wave : 0
     readonly property real release: action === "close" ? wave : 0
     readonly property real wave: running ? Math.sin(Math.PI * phase) : 0
+    // Asymmetric curve: quicker snap-in and softer elastic tail than wave.
+    readonly property real impulse: running ? Math.sin(Math.PI * Math.pow(Math.max(0, Math.min(1, phase)), 0.72)) : 0
+    readonly property real hoverImpulse: action === "hover" ? impulse : 0
+    readonly property real pressImpulse: action === "press" ? impulse : 0
     property real phase: 1
     property string action: ""
     property bool ready: false

@@ -51,7 +51,7 @@ Column {
     }
     readonly property string sourceName: combined
         ? (combinedSourceFilter ? (sourceFor(combinedSourceFilter)?.name || combinedSourceFilter)
-            : qsTr("Fuentes conectadas"))
+            : qsTr("Plugins conectados"))
         : (source ? (source.name || source.id) : sourceId)
     readonly property var shelves: {
         if (combined) {
@@ -761,7 +761,7 @@ Column {
                 Text {
                     width: parent.width
                     text: root.source && (root.source.capabilities || []).includes("search")
-                          ? qsTr("Puedes buscar en la fuente o volver a pedir su inicio.")
+                          ? qsTr("Puedes buscar en el plugin o volver a pedir su inicio.")
                           : qsTr("Vuelve a intentarlo en un momento.")
                     color: Theme.textSecondary
                     font.family: Theme.font
