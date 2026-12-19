@@ -46,7 +46,7 @@ FolderCase {
         for (let i = 0; i < 90; ++i)
             app.setRemoteLyricsCache("plugin://fixture/" + i, {text: "Verso " + i})
         compare(Object.keys(app.remoteLyricsCache).length, 80)
-        verify(!Object.hasOwn(app.remoteLyricsCache, "plugin://fixture/0"))
+        verify(!Object.prototype.hasOwnProperty.call(app.remoteLyricsCache, "plugin://fixture/0"))
         compare(app.remoteLyricsCache["plugin://fixture/89"].text, "Verso 89")
         compare(app.remoteLyricsCache["plugin://fixture/88"].text, "Verso 88")
     }
