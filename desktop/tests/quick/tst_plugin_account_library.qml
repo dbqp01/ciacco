@@ -19,9 +19,8 @@ TestCase {
             property string destination: ""
             signal pluginAccountCollectionReceived(string requestId, string pluginId, string kind, int page, var result, string error)
 
-            function pluginAccountSources(kind) {
-                return [{id: "alpha", name: "Fuente A de prueba"}, {id: "beta", name: "Fuente B de prueba"}]
-            }
+            property var sources: [{id: "alpha", name: "Fuente A de prueba"}, {id: "beta", name: "Fuente B de prueba"}]
+            function pluginAccountSources(kind) { return sources }
             function pluginAccountAccess(id, kind) { return access[id] || "unavailable" }
             function requestPluginAccountCollection(id, collection, page) {
                 const requestId = "fixture:" + (requests.length + 1)
@@ -118,6 +117,29 @@ TestCase {
         selectSource(page, "beta")
         compare(store.requests.length, 1)
         verify(button(page, "accountCollectionStatus").text.includes("Esta sesión no da acceso"))
+    }
+
+    function test_single_provider_shows_its_status_without_reading_account() {
+        const store = createTemporaryObject(fixtureStore, null)
+        store.sources = [store.sources[0]]
+        store.access = {alpha: "signed-out"}
+        const page = visit("playlists", 1536, store)
+        compare(page.sourceId, "alpha")
+        tryVerify(() => findChild(page, "accountCollectionStatus")?.visible
+                       && findChild(page, "accountCollectionStatus").text.includes("Conecta tu cuenta en Plugins"))
+        const settings = findChild(page, "accountCollectionSources")
+        verify(settings.visible)
+        compare(settings.text, "Ir a Plugins")
+        compare(store.requests.length, 0)
+
+        store.access = {alpha: "ready"}
+        const load = button(page, "accountCollectionLoad")
+        compare(store.requests.length, 0)
+        load.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        tryVerify(() => store.requests.length === 1)
+        compare(store.requests[0].id, "alpha")
+        compare(store.requests[0].collection, "playlists")
     }
 
     function test_source_page_and_disconnect_ignore_old_responses() {

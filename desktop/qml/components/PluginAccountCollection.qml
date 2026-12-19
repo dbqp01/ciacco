@@ -14,8 +14,11 @@ FocusScope {
 
     readonly property bool likes: collection === "likes"
     readonly property var providers: store.pluginAccountSources(collection)
-    property string sourceId: ""
-    property string sourceName: ""
+    property string chosenSourceId: ""
+    readonly property var selectedSource: providers.find(source => source.id === chosenSourceId)
+        || (providers.length === 1 ? providers[0] : null)
+    readonly property string sourceId: selectedSource?.id || ""
+    readonly property string sourceName: selectedSource?.name || ""
     readonly property string access: sourceId ? store.pluginAccountAccess(sourceId, collection) : ""
     property var request: null
     property var rows: []
@@ -37,16 +40,12 @@ FocusScope {
     // this visit saw. Do not fetch under a new connection without another click.
     onAccessChanged: if (access !== "ready") clear()
     onCollectionChanged: clear()
+    onSourceIdChanged: clear()
 
     function chooseSource(source) {
-        if (source.id === sourceId) {
-            if (!loaded && !loading && access === "ready") fetch(0);
-            return;
-        }
-        clear();
-        sourceName = source.name;
-        sourceId = source.id;
-        if (access === "ready") fetch(0);
+        chosenSourceId = source.id;
+        // Showing a lone provider's connection state does not read its account.
+        if (sourceId === source.id && !loaded && !loading && access === "ready") fetch(0);
     }
 
     function fetch(page) {
@@ -103,9 +102,9 @@ FocusScope {
     readonly property string message: {
         switch (access) {
         case "offline": return qsTr("Internet está desactivado en Ciacco. Tus archivos locales siguen disponibles.");
-        case "disconnected": return qsTr("La fuente se desconectó. Vuelve a conectarla en Fuentes y plugins.");
+        case "disconnected": return qsTr("La fuente se desconectó. Vuelve a conectarla en Plugins.");
         case "checking": return qsTr("Comprobando el acceso de la cuenta…");
-        case "signed-out": return qsTr("Conecta tu cuenta en Fuentes y plugins para consultar su biblioteca.");
+        case "signed-out": return qsTr("Conecta tu cuenta en Plugins para consultar su biblioteca.");
         case "denied": return qsTr("Esta sesión no da acceso a la biblioteca guardada de la fuente.");
         case "unavailable": return sourceId ? qsTr("Esta fuente no ofrece la consulta de esta colección.") : "";
         }
@@ -234,7 +233,7 @@ FocusScope {
             ActionButton {
                 objectName: "accountCollectionSources"
                 visible: ["disconnected", "signed-out", "denied"].includes(root.access)
-                text: qsTr("Ir a Fuentes y plugins")
+                text: qsTr("Ir a Plugins")
                 icon: "settings"
                 small: true
                 onClicked: root.store.go("sources")
