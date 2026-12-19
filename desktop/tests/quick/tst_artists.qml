@@ -201,20 +201,36 @@ FolderCase {
     }
 
     function test_guest_credit_and_immediate_portrait_do_not_fetch() {
-        const page = pageWith(["Sol", "Invitada"])
+        const page = pageWith(["Sol", "Invitada", "Otra persona"], 960)
+        const art = shell.localFolderPath(musicFolder) + "/Crédito #1 100%.png"
+        const ownArt = String(musicFolder) + "/Disco%20Sol.png"
+        saveSyntheticCover(art)
+        saveSyntheticCover(shell.localFolderPath(musicFolder) + "/Disco Sol.png")
         const app = page.store
         const api = app.core
         api.settings = Object.assign({}, api.settings, {downloadArtistInformation: true})
         api.library = {
             artists: [{name: "Sol", albumCount: 1, trackCount: 2},
-                      {name: "Invitada", albumCount: 1, trackCount: 1}],
-            albums: [{albumKey: "a", title: "Disco de Sol", artworkId: "C:/cover.jpg",
+                      {name: "Invitada", albumCount: 1, trackCount: 1},
+                      {name: "Otra persona", albumCount: 0, trackCount: 0}],
+            albums: [{albumKey: "a", title: "Disco de Sol", artworkId: ownArt,
                       artists: ["Sol", "Invitada"], albumArtists: ["Sol"]}],
-            tracks: [{id: 1, albumKey: "a", title: "Pulso de prueba",
+            tracks: [{id: 1, albumKey: "a", title: "Pulso de prueba", artworkId: art,
                       artists: ["Sol", "Invitada"], albumArtists: ["Sol"]},
                      {id: 2, albumKey: "a", title: "Otra canción",
                       artists: ["Sol"], albumArtists: ["Sol"]}]
         }
+        const tile = visibleItem(i => i.objectName.startsWith("artistTile-") && i.text === "Invitada", page)
+        verify(tile)
+        const tilePhoto = part(tile, "artistTilePortrait")
+        tryCompare(tilePhoto, "hasSleeve", true)
+        verify(tilePhoto.Accessible.description.includes("no un retrato"))
+        const indexRow = visibleItem(i => i.objectName.startsWith("artistRow-") && i.text === "Invitada", page)
+        verify(indexRow)
+        tryCompare(part(indexRow, "artistIndexPortrait"), "hasSleeve", true)
+        const another = visibleItem(i => i.objectName.startsWith("artistTile-") && i.text === "Otra persona", page)
+        verify(another)
+        compare(part(another, "artistTilePortrait").libraryArtwork, "")
         app.openArtist("Invitada")
         compare(page.artist, "Invitada")
         compare(page.albumGroups.main.length, 0)
@@ -223,15 +239,33 @@ FolderCase {
         compare(page.songs.main.length, 0)
         const face = part(page, "artistHeroPortrait")
         compare(face.photo, "")
-        compare(face.libraryArtwork, "")
-        compare(face.initial, "I")
-        verify(visibleItem(i => i.objectName === "artistPortraitInitial", face))
+        compare(face.libraryArtwork, art)
+        tryCompare(face, "hasSleeve", true)
+        verify(!visibleItem(i => i.objectName === "artistPortraitInitial", face))
         wait(320) // Past the old viewport prefetch timer.
         compare(api.requests.length, 0)
         app.openArtist("Sol")
-        compare(part(page, "artistHeroPortrait").libraryArtwork, "C:/cover.jpg")
+        compare(part(page, "artistHeroPortrait").libraryArtwork, ownArt)
         compare(page.albumGroups.main.length, 1)
         compare(api.requests.length, 0)
+    }
+
+    function test_provider_portrait_never_inherits_homonym_artwork() {
+        const page = pageWith(["Sol"], 960)
+        const app = page.store
+        const cover = String(musicFolder) + "/imagen-sintetica.png"
+        app.core.settings = Object.assign({}, app.core.settings, {internetEnabled:false})
+        app.core.plugins = ["first", "second"].map(id => ({enabled:true,
+            manifest:{id, name:id, capabilities:["search"]}}))
+        for (const id of ["first", "second"])
+            app.setPluginHomeRecord(id, {feed:{shelves:[{items:[{kind:"artist", name:"Sol", remoteId:"same-id",
+                artworkUrl: id === "first" ? cover : ""}]}]}})
+        const entry = {local:false, name:"Sol", remoteId:"same-id", artworkUrl:cover}
+        compare(page.providerPortrait(Object.assign({}, entry, {source:{id:"first"}})), cover)
+        compare(page.providerPortrait(Object.assign({}, entry, {source:{id:"second"}})), "")
+        compare(page.providerPortrait(Object.assign({}, entry, {source:{id:"first"}, remoteId:"other"})), "")
+        compare(page.providerPortrait(Object.assign({}, entry, {source:{id:"first"}, local:true})), "")
+        compare(app.core.requests.length, 0)
     }
 
     function part(page, name) {
@@ -637,6 +671,15 @@ FolderCase {
         }
     }
 
+    function saveSyntheticCover(path) {
+        const sample = createTemporaryObject(swatch, win.contentItem)
+        verify(waitForRendering(sample))
+        let saved = false
+        verify(sample.grabToImage(image => saved = image.saveToFile(path)))
+        tryVerify(() => saved)
+        sample.visible = false
+    }
+
     function test_cached_portrait() {
         const page = pageWith(["Sol", "Luna"])
         const portrait = part(page, "artistHeroPortrait")
@@ -645,12 +688,7 @@ FolderCase {
         verify(folder.startsWith("file:///"))
         const url = folder.slice(0, folder.lastIndexOf("/") + 1)
         const path = decodeURIComponent(url.slice(7)).replace(/^\/(?=[a-z]:\/)/i, "") + "Retrato #1 100%.png"
-        const sample = createTemporaryObject(swatch, win.contentItem)
-        verify(waitForRendering(sample))
-        let saved = false
-        verify(sample.grabToImage(image => saved = image.saveToFile(path)))
-        tryVerify(() => saved)
-        sample.visible = false
+        saveSyntheticCover(path)
 
         page.store.openArtist("Sol")
         page.store.core.artistInfoReady("Sol", {name: "Sol", imagePath: path})
@@ -850,15 +888,19 @@ FolderCase {
         const store = win.store
         compare(store.settings.downloadArtistInformation, false)
         const folder = fixture.createHighlightsFixture()
-        verify(String(folder).length > 0 && store.addFolder(folder))
+        verify(String(folder).length > 0)
+        saveSyntheticCover(shell.localFolderPath(folder) + "/cover.png")
+        verify(store.addFolder(folder))
         tryCompare(store, "trackCount", 2, 10000)
         tryVerify(() => store.scanJob?.state === "done", 10000)
         compare(store.artists.length, 1)
         compare(store.artists[0].name, "Darsena")
         const key = store.albums[0].albumKey
         const tracks = store.albumTracks(key)
+        verify(tracks[0].artworkId, "The native scanner indexed the synthetic cover")
         mouseClick(itemNamed("rail-artists"))
         tryVerify(() => itemNamed("artistTile-0") !== null)
+        tryCompare(itemNamed("artistTilePortrait"), "hasSleeve", true)
         capture("artists-grid")
         mouseClick(itemNamed("artistTile-0"))
         tryCompare(store, "selectedArtist", "Darsena")

@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Window
+import QtQuick.Controls
 import QtQuick.Shapes
 import Ciacco.Desktop
 
@@ -14,7 +15,7 @@ Item {
     property bool sleeve: false
     property bool localPhoto: true
     // The sleeve is a separate illustration, never a substitute imagePath.
-    // Omit it on small index rows and for artists outside the library.
+    // It can represent a credited guest, not just the owner of a record.
     property string libraryArtwork: ""
     property string libraryArtworkUrl: ""
     property real lift: 0
@@ -36,6 +37,10 @@ Item {
     }
     readonly property bool hasPhoto: picture.item?.ready === true
     readonly property bool hasSleeve: record.item?.loaded === true
+    Accessible.description: hasSleeve ? qsTr("Portada de una canción acreditada, no un retrato") : ""
+    ToolTip.visible: hasSleeve && width < 72 && sleeveHover.hovered
+    ToolTip.text: Accessible.description
+    HoverHandler { id: sleeveHover }
     implicitWidth: 42
     implicitHeight: width
 
@@ -95,6 +100,7 @@ Item {
         sourceComponent: Item {
             id: art
             readonly property bool loaded: jacket.status === Image.Ready
+            readonly property bool decorative: portrait.width >= 72
             readonly property color pigment: Theme.accentWash(portrait.accent, Theme.text, .25, 1)
             readonly property int key: {
                 let value = 0;
@@ -103,6 +109,7 @@ Item {
             }
             Rectangle {
                 id: vinyl
+                visible: art.decorative
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 width: art.loaded ? parent.width * .74 : parent.width
@@ -111,7 +118,7 @@ Item {
                 border.color: Theme.accentWash(color, art.pigment, .54, 1)
                 rotation: art.key + portrait.lift * 22
                 Repeater {
-                    model: 5
+                    model: art.decorative ? 5 : 0
                     Rectangle {
                         required property int index
                         anchors.centerIn: parent
@@ -133,7 +140,7 @@ Item {
                 }
                 // Off-axis reflections make the disc turn during a single gesture.
                 Repeater {
-                    model: 2
+                    model: art.decorative ? 2 : 0
                     Rectangle {
                         required property int index
                         x: (parent.width - width) / 2
@@ -147,7 +154,7 @@ Item {
             Image {
                 id: jacket
                 anchors.verticalCenter: parent.verticalCenter
-                width: parent.width * .78; height: width
+                width: parent.width * (art.decorative ? .78 : 1); height: width
                 asynchronous: true
                 fillMode: Image.PreserveAspectCrop
                 sourceSize: Qt.size(Theme.rasterPixels(width, Screen.devicePixelRatio, 1.06),
@@ -156,9 +163,10 @@ Item {
                     ? (portrait.libraryArtworkUrl || portrait.fileSource(portrait.libraryArtwork))
                     : ""
                 visible: art.loaded
-                rotation: -4 - 4 * portrait.lift
-                transform: Translate { x: -3 * portrait.lift }
+                rotation: art.decorative ? -4 - 4 * portrait.lift : 0
+                transform: Translate { x: art.decorative ? -3 * portrait.lift : 0 }
                 Rectangle {
+                    visible: art.decorative
                     anchors.bottom: parent.bottom; width: parent.width
                     height: caption.height + 5
                     color: "#db0c0c10"

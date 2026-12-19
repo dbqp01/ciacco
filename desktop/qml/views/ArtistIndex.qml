@@ -11,6 +11,8 @@ Rectangle {
     required property color accent
     required property color ink
     property var artists: null
+    property var libraryCovers: null
+    property var providerPortrait: null
     signal choose(string name)
     signal play(string name)
     signal viewportChanged()
@@ -251,6 +253,7 @@ Rectangle {
             readonly property var record: root.directory.rows[index]
             readonly property var entry: record?.entry
             readonly property string artist: entry?.name || ""
+            readonly property string providerPhoto: root.providerPortrait ? root.providerPortrait(entry) : ""
             property alias action: selectArtist
             width: list.width
             height: record?.heading ? 38 : 56
@@ -288,17 +291,20 @@ Rectangle {
                         width: 42; height: 42
                         radius: 21
                         masked: true
-                        visible: row.entry?.local === false && !!row.entry?.artworkUrl
+                        visible: !!row.providerPhoto
                         title: row.artist
-                        source: row.entry?.artworkUrl || ""
+                        source: row.providerPhoto
                     }
                     ArtistPortrait {
+                        objectName: "artistIndexPortrait"
                         x: 10; y: 7
+                        localPhoto: row.entry?.local !== false
+                        libraryArtwork: root.libraryCovers?.get(row.artist.toLowerCase()) || ""
                         artist: row.artist
                         scale: 1 + .09 * selectArtist.gesture.approach - .14 * selectArtist.gesture.press
                         accent: root.accent
                         store: root.store
-                        visible: !(row.entry?.local === false && !!row.entry?.artworkUrl)
+                        visible: !row.providerPhoto
                     }
                     LabelText {
                         x: 64; y: 7; width: parent.width - (playingBars.visible ? 98 : 74); height: 22

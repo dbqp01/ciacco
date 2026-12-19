@@ -23,20 +23,53 @@ Item {
         return key ? store.artists.find(a => a.name.toLowerCase() === key)?.name || "" : "";
     }
     readonly property var info: artist ? store.artistInfoFor(artist) : null
-    // Artist.artworkId can be either an old photo or an album. Resolve a real
-    // sleeve once per library snapshot, not once per gallery delegate.
+    // Use indexed credits, not Artist.artworkId (which is not a portrait).
+    // Build once per library snapshot; delegates only look up their name.
     readonly property var libraryCovers: {
         const covers = new Map();
         if (!visible) return covers;
-        for (const album of store.albums) {
-            if (typeof album.artworkId !== "string" || !album.artworkId) continue;
-            const names = primaryAlbumCredits(album);
-            for (const name of names) {
+        const albumArt = new Map();
+        const guestCovers = new Map();
+        function add(target, names, path) {
+            for (const name of names || []) {
                 const key = name.toLowerCase();
-                if (!covers.has(key)) covers.set(key, album.artworkId);
+                if (!target.has(key)) target.set(key, path);
             }
         }
+        for (const album of store.albums) {
+            if (!album.artworkId) continue;
+            if (album.albumKey) albumArt.set(album.albumKey, album.artworkId);
+            add(covers, primaryAlbumCredits(album), album.artworkId);
+        }
+        for (const track of store.tracks) {
+            const path = track.artworkId || albumArt.get(track.albumKey);
+            if (!path) continue;
+            add(covers, track.albumArtists, path);
+            add(covers, track.artists?.slice(0, 1), path);
+            add(guestCovers, track.artists?.slice(1), path);
+        }
+        for (const [key, path] of guestCovers)
+            if (!covers.has(key)) covers.set(key, path);
         return covers;
+    }
+    readonly property var providerPortraits: {
+        const portraits = new Map();
+        if (!visible || typeof store.pluginHomeFor !== "function") return portraits;
+        for (const source of (store.librarySources || [])) {
+            for (const shelf of (store.pluginHomeFor(source.id)?.feed?.shelves || [])) {
+                for (const item of (shelf.items || [])) {
+                    if (item.kind === "artist" && item.remoteId && item.artworkUrl)
+                        portraits.set(JSON.stringify([source.id, String(item.remoteId)]), item.artworkUrl);
+                }
+            }
+        }
+        return portraits;
+    }
+    function providerPortrait(entry) {
+        if (entry?.local !== false || !entry.source?.id || !entry.remoteId || !entry.artworkUrl) return "";
+        const original = providerPortraits.get(JSON.stringify([entry.source.id, String(entry.remoteId)]));
+        // Name matches in the unified catalog can carry artwork from another provider.
+        return original === entry.artworkUrl ? original : "";
     }
     readonly property bool loading: !!artist && (store.artistInfoLoading || "").toLowerCase() === artist.toLowerCase()
     readonly property color accent: Theme.vividAccent(Theme.accent, Theme.dark)
@@ -268,6 +301,8 @@ Item {
         height: parent.height
         store: root.store; artist: root.artist
         artists: root.artistEntries
+        libraryCovers: root.libraryCovers
+        providerPortrait: root.providerPortrait
         accent: root.accent; ink: root.ink
         onChoose: name => root.choose(name)
         onPlay: name => root.playArtist(name)
@@ -632,6 +667,7 @@ Item {
                         id: tile
                         required property int index
                         readonly property var entry: root.artistEntries[line.offset + index]
+                        readonly property string providerPhoto: root.providerPortrait(entry)
                         objectName: "artistTile-" + (line.offset + index)
                         width: details.cardWidth; height: line.height - 18
                         text: entry?.name || ""
@@ -661,19 +697,21 @@ Item {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 radius: width / 2
                                 masked: true
-                                visible: tile.entry?.local === false && !!tile.entry?.artworkUrl
+                                visible: !!tile.providerPhoto
                                 title: tile.text
-                                source: tile.entry?.artworkUrl || ""
+                                source: tile.providerPhoto
                             }
                             ArtistPortrait {
                                 id: photo
+                                objectName: "artistTilePortrait"
+                                localPhoto: tile.entry?.local !== false
                                 width: Math.min(parent.width, 168); height: width
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 store: root.store; artist: tile.text; accent: root.accent
                                 libraryArtwork: root.libraryCovers.get(tile.text.toLowerCase()) || ""
                                 lift: tile.gesture.approach - .6 * tile.gesture.press
                                 scale: 1 + .025 * lift
-                                visible: !(tile.entry?.local === false && !!tile.entry?.artworkUrl)
+                                visible: !tile.providerPhoto
                             }
                             LabelText {
                                 y: photo.height + 8
