@@ -616,16 +616,24 @@ FocusScope {
                     ToolTip.text: text
                 }
             }
-            Row {
+            Item {
                 id: actions
                 anchors.right: parent.right
                 anchors.rightMargin: 19
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 8
-                // Manual precision stays reachable even when model notices,
-                // draft text or validation grow inside the scrolling editor.
+                readonly property int spacing: 8
+                width: more.width + saveAction.width + closeAction.width + 2 * spacing
+                     + (precisionAction.visible ? precisionAction.width + spacing : 0)
+                height: Math.max(precisionAction.height, more.height, saveAction.height, closeAction.height)
+                // The draft arrives after creation. A Row can cull the initially
+                // hidden button until its next polish even after visible turns true.
+                // Anchors keep this hit target ready with its visibility binding.
                 Tool {
+                    id: precisionAction
                     objectName: "studioAdvanced"
+                    anchors.right: more.left
+                    anchors.rightMargin: actions.spacing
+                    anchors.verticalCenter: parent.verticalCenter
                     visible: !!root.line
                     text: qsTr("Precisión")
                     tip: qsTr("Ajustar tiempos por milisegundos")
@@ -639,6 +647,9 @@ FocusScope {
                 IconButton {
                     id: more
                     objectName: "studioMore"
+                    anchors.right: saveAction.left
+                    anchors.rightMargin: actions.spacing
+                    anchors.verticalCenter: parent.verticalCenter
                     panelOpen: options.opened
                     icon: "more"
                     tooltip: qsTr("Opciones de edición")
@@ -647,14 +658,21 @@ FocusScope {
                     onClicked: options.open()
                 }
                 Tool {
+                    id: saveAction
                     objectName: "studioSave"
+                    anchors.right: closeAction.left
+                    anchors.rightMargin: actions.spacing
+                    anchors.verticalCenter: parent.verticalCenter
                     text: qsTr("Aplicar cambios")
                     primary: true
                     enabled: root.dirty && root.editable
                     onClicked: root.save()
                 }
                 IconButton {
+                    id: closeAction
                     objectName: "studioClose"
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
                     panelOpen: confirmDiscard.opened
                     icon: "close"
                     tooltip: qsTr("Cerrar")
