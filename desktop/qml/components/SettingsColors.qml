@@ -7,9 +7,11 @@ Column {
     id: colors
     required property var store
     required property bool stacked
-    property bool tight: false
+    property bool compact: false
     property var glyphFits: _ => true
-    readonly property real posterHeight: tight ? 68 : Window.window && Window.window.height < 690 ? 87 : 149
+    signal motionRequested()
+    function focusMotionLink() { motionLink.forceActiveFocus(Qt.TabFocusReason); }
+    readonly property real posterHeight: Window.window && Window.window.height < 690 ? 82 : 115
     readonly property color ink: Theme.accentInk
     readonly property var settings: store.settings || ({})
     readonly property string accent: String(settings.accentColor || "").toLowerCase()
@@ -51,28 +53,48 @@ Column {
         return hex === fallback || store.setSetting("fallbackAccentColor", hex);
     }
 
-    Text {
-        text: qsTr("Tema y color")
-        color: Theme.text
-        font.family: Theme.display
-        font.pixelSize: colors.width < 376 ? 20 : 23
-        font.weight: 620
-        font.letterSpacing: -.32
+    Item {
+        width: parent.width
+        height: Math.max(32, title.implicitHeight)
+        Text {
+            id: title
+            anchors.verticalCenter: parent.verticalCenter
+            text: qsTr("Tema y color")
+            color: Theme.text
+            font.family: Theme.display
+            font.pixelSize: colors.width < 376 ? 20 : 23
+            font.weight: 620
+            font.letterSpacing: -.32
+        }
+        ActionButton {
+            id: motionLink
+            objectName: "settingsJumpMotion"
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            visible: colors.compact
+            text: qsTr("Ir a Luz y movimiento")
+            small: true
+            onClicked: colors.motionRequested()
+        }
     }
 
     Column {
         id: rows
         width: parent.width
-        spacing: colors.tight ? 3 : 6
+        spacing: 6
 
-        Choices {
-            name: "themeMode"
-            label: qsTr("Tema")
-            options: colors.modes
-            value: colors.settings.theme || "dark"
-            swatches: false
-            onChosen: key => {
-                if (key !== value) colors.store.setSetting("theme", key);
+        ToneLine {
+            title: qsTr("Tema")
+            showCaption: colors.compact
+            Choices {
+                name: "themeMode"
+                label: qsTr("Tema")
+                options: colors.modes
+                value: colors.settings.theme || "dark"
+                swatches: false
+                onChosen: key => {
+                    if (key !== value) colors.store.setSetting("theme", key);
+                }
             }
         }
 
@@ -152,7 +174,7 @@ Column {
             panelOpen: colors.customOpen
             objectName: "themeCustom"
             width: rows.width
-            height: colors.tight ? 38 : 48
+            height: 48
             leftPadding: 0
             rightPadding: leftPadding
             text: qsTr("Colores personalizados")
@@ -201,7 +223,7 @@ Column {
             readonly property color cover: "#48236b"
             readonly property color effective: colors.follows ? cover : (colors.accent || Theme.accent)
             width: parent.width
-            height: colors.tight ? 32 : 42
+            height: 40
             radius: 7
             color: Theme.accentWash(Theme.elevated, effective, .46, 1)
             Behavior on color {
@@ -242,14 +264,17 @@ Column {
         required property string title
         property string hint: ""
         property bool beside: false
+        property bool showCaption: true
         default property alias action: slot.data
-        readonly property bool wrap: colors.stacked && !beside
+        readonly property bool wrap: showCaption && colors.stacked && !beside
         readonly property int inset: 0
         width: rows.width
-        height: Math.max(48, 16 + (wrap ? caption.height + 10 + slot.height : Math.max(caption.height, slot.height)))
+        height: !showCaption ? slot.height : Math.max(52,
+            16 + (wrap ? caption.height + 10 + slot.height : Math.max(caption.height, slot.height)))
 
         Column {
             id: caption
+            visible: line.showCaption
             x: line.inset
             y: line.wrap ? 8 : (line.height - height) / 2
             width: line.wrap ? line.width : slot.x - x - 16
@@ -282,7 +307,12 @@ Column {
             width: line.wrap ? line.width : childrenRect.width
             height: childrenRect.height
         }
-        Rectangle { anchors.bottom: parent.bottom; width: line.width; height: 1; color: Theme.border }
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: line.width; height: 1
+            visible: line.showCaption
+            color: Theme.border
+        }
     }
 
     // Every choice group fits one row. Flow can wrap the third sleeve
@@ -296,9 +326,10 @@ Column {
         property bool swatches: true
         readonly property int selected: options.findIndex(option => option.value === value)
         // Keep a 24 px hit target and space for the label next to eight colors.
-        readonly property int target: colors.stacked ? Math.min(44, Math.max(30, Math.floor((rows.width - 14) / 8)))
-                                   : colors.tight ? Math.max(24, Math.min(30, Math.floor((rows.width - 147) / 8))) : 30
-        width: colors.stacked || !swatches ? rows.width : options.length * (target + 2) - 2
+        readonly property bool compactTheme: !swatches && colors.compact
+        readonly property int target: colors.stacked ? Math.min(44, Math.max(30, Math.floor((rows.width - 14) / 8))) : 30
+        width: compactTheme ? Math.min(rows.width, 348)
+                            : colors.stacked || !swatches ? rows.width : options.length * (target + 2) - 2
         spacing: swatches ? 2 : 8
         padding: 0
         Accessible.role: Accessible.Grouping
@@ -320,7 +351,7 @@ Column {
                 Accessible.checkable: true
                 Accessible.checked: selected
                 Accessible.onPressAction: choose(index, false)
-                height: group.swatches ? group.target : colors.posterHeight + 43
+                height: group.swatches ? group.target : group.compactTheme ? 38 : colors.posterHeight + 43
                 width: group.swatches ? group.target
                     : (group.width - (buttons.count - 1) * group.spacing) / buttons.count
                 padding: 0
@@ -367,10 +398,53 @@ Column {
                     }
                 }
 
+                Loader {
+                    active: group.compactTheme
+                    anchors.fill: parent
+                    sourceComponent: Item {
+                        Row {
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Rectangle {
+                                width: 14; height: 14; radius: 4
+                                anchors.verticalCenter: parent.verticalCenter
+                                border.color: Theme.textSecondary
+                                gradient: Gradient {
+                                    orientation: Gradient.Horizontal
+                                    GradientStop {
+                                        position: .49
+                                        color: option.modelData.value === "light" ? "#f6f4ff" : "#211e2d"
+                                    }
+                                    GradientStop {
+                                        position: .5
+                                        color: option.modelData.value === "dark" ? "#211e2d" : "#f6f4ff"
+                                    }
+                                }
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: option.modelData.label
+                                color: option.selected ? Theme.text : Theme.textSecondary
+                                font.family: Theme.font
+                                font.pixelSize: 13
+                                font.weight: option.selected ? 650 : 500
+                            }
+                            AppIcon {
+                                id: themeCheck
+                                visible: option.selected && option.width >= 89 && colors.glyphFits(themeCheck)
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 12; height: 12
+                                name: "check"
+                                color: colors.ink
+                            }
+                        }
+                    }
+                }
+
                 // Compare the same sleeve in the three themes. On hover the
                 // record slips out; changing palette recolors the label.
                 Loader {
-                    active: !group.swatches
+                    active: !group.swatches && !group.compactTheme
                     anchors.fill: parent
                     anchors.margins: 4
                     sourceComponent: Item {

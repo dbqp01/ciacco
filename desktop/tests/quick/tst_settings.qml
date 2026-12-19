@@ -63,7 +63,7 @@ FolderCase {
 
     function test_geometry(data) {
         win.width = data.width
-        if (data.width === 1001 || data.width === 1400) win.height = 926
+        if (data.width === 1001 || data.width === 1400) win.height = 900
         const page = openSettings()
         const nav = itemNamed("settingsNavigation")
         const content = itemNamed("settingsContent")
@@ -108,6 +108,24 @@ FolderCase {
         }
         compare(itemNamed("settingsBack").Accessible.name, "Volver a la biblioteca")
         compare(app.settingsTab, 3)
+        const theme = itemNamed("settingsThemeSection")
+        const motion = itemNamed("settingsMotionSection")
+        const themePos = theme.mapToItem(content, 0, 0)
+        const motionPos = motion.mapToItem(content, 0, 0)
+        if (data.width === 1400) {
+            // Both lanes still have room for a readable label and its control.
+            verify(theme.width >= 475 && motion.width >= 475)
+            compare(themePos.y, motionPos.y)
+            verify(motionPos.x >= themePos.x + theme.width + 18)
+            verify(!itemNamed("settingsJumpMotion"))
+        } else {
+            // A 960px window is not 960px of settings: it shares the app rail.
+            compare(themePos.x, motionPos.x)
+            verify(theme.width >= content.width - 12)
+            verify(motionPos.y >= themePos.y + theme.height + 18)
+            verify(!!itemNamed("settingsJumpMotion"))
+            verify(!itemNamed("settingsLens"))
+        }
         if (data.width === 1056) {
             const custom = itemNamed("themeCustom")
             // Custom colors can scroll but must remain discoverable by focus.
@@ -167,18 +185,48 @@ FolderCase {
         verify(app.setSetting("bloomIntensity", "intense"))
         try {
             openSettings(3)
-            const play = itemNamed("settingsPlayPreview")
-            const sample = () => visibleItem(x => x.objectName.startsWith("bloomField-"))
-            tryVerify(() => !!play && play.enabled)
+            const prefs = JSON.stringify(app.settings)
+            const jump = itemNamed("settingsJumpMotion")
+            const content = itemNamed("settingsContent")
+            verify(!!jump && jump.mapToItem(content, 0, 0).y + jump.height <= content.height)
+            // The shortcut is reachable without looking below the Theme controls.
+            jump.forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+            const backToTheme = itemNamed("settingsJumpTheme")
+            tryCompare(backToTheme, "activeFocus", true)
+            tryVerify(() => {
+                const y = itemNamed("settingsMotionSection").mapToItem(content, 0, 0).y
+                return y >= 0 && y <= 3
+            })
+            compare(app.settingsTab, 3)
+            compare(JSON.stringify(app.settings), prefs)
+            verify(!itemNamed("settingsLens"))
+            capture("settings-motion-compact")
             const lava = itemNamed("bloomStyle-lava")
             verify(!!lava)
             lava.forceActiveFocus(Qt.TabFocusReason)
-            verify(!sample(), "A style may show a still on focus without allocating its scene")
+            verify(!itemNamed("settingsLens"), "A focused style must not mount the preview")
+            const show = itemNamed("settingsShowAppearancePreview")
+            verify(!!show)
+            show.forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+            tryVerify(() => !!itemNamed("settingsLens"))
+            const sample = () => visibleItem(x => x.objectName.startsWith("bloomField-"))
+            verify(!sample(), "Opening the preview mounts only the still")
+            tryVerify(() => !!itemNamed("settingsPlayPreview")?.enabled)
+            const play = itemNamed("settingsPlayPreview")
             play.forceActiveFocus(Qt.TabFocusReason)
             keyClick(Qt.Key_Return)
             tryVerify(() => !!sample(), 1800)
             keyClick(Qt.Key_Return)
             tryVerify(() => !sample(), 1800)
+            show.forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+            tryVerify(() => !itemNamed("settingsLens"))
+            backToTheme.forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+            tryCompare(jump, "activeFocus", true)
+            tryVerify(() => content.contentY < 3)
             compare(app.playing, false)
         } finally {
             verify(app.setSetting("reducedMotion", savedReduced))

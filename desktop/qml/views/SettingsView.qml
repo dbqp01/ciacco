@@ -91,7 +91,9 @@ Item {
     // collection rail can take 152 logical pixels away at a breakpoint.
     readonly property bool stacked: width < 720
     readonly property real inset: stacked ? 16 : Math.round(Math.min(60, width * .035))
-    readonly property bool paired: content.width >= 718
+    // A true two-column layout needs room for both labels and their controls.
+    // The app's 960 px minimum (less the navigation rail) stays a single lane.
+    readonly property bool paired: content.width >= 1020
     readonly property real gutter: paired ? Math.round(Math.min(34, width * .022)) : 16
     readonly property real columnWidth: paired ? (panels.width - gutter) / 2 : panels.width
     readonly property bool strong: Qt.HighContrast !== undefined
@@ -339,6 +341,15 @@ Item {
             content.cancelFlick();
             content.contentY = offset;
         }
+    }
+
+    function showAppearanceBlock(item, alignTop) {
+        holdViewport();
+        content.cancelFlick();
+        const top = item.mapToItem(content.contentItem, 0, 0).y;
+        const limit = Math.max(content.originY, content.originY + content.contentHeight - content.height);
+        const target = alignTop ? top : Math.max(content.contentY, top + item.height + 10 - content.height);
+        content.contentY = Math.min(limit, Math.max(content.originY, target));
     }
 
     // Qt's software Shape renderer can paint glyph paths outside Flickable's
@@ -633,7 +644,8 @@ Item {
                                          && root.settings.bloomIntensity !== "off"
         property real part: 0
         objectName: "settingsLens"
-        height: root.height < 560 && width >= 350 ? 130 : root.paired ? 192 : 166
+        implicitHeight: width < 375 ? 120 : root.paired ? 138 : 112
+        height: implicitHeight
         clip: true
         Accessible.role: Accessible.Graphic
         Accessible.name: label + ". " + meaning
@@ -776,7 +788,7 @@ Item {
                 color: Theme.text
                 font.family: Theme.editorial
                 font.italic: true
-                font.pixelSize: lens.width > 420 ? 36 : lens.width < 352 ? 23 : 29
+                font.pixelSize: lens.width > 420 ? 29 : lens.width < 352 ? 21 : 25
                 transform: Translate { y: 2 * (sample.running ? Math.sin(lens.part * 2 * Math.PI) : 0) }
             }
             Text {
@@ -831,7 +843,7 @@ Item {
         id: bloomCard
         required property string mode
         required property string label
-        required property Lens lens
+        property Lens lens: null
         readonly property bool selected: (root.settings.bloomStyle || "bokeh") === mode
         readonly property string meaning: mode === "lava" ? qsTr("Peso del bajo")
                                                 : mode === "rorschach" ? qsTr("Ancho estéreo") : qsTr("Pulso y frase")
@@ -839,7 +851,7 @@ Item {
         activeFocusOnTab: true
         Accessible.role: Accessible.RadioButton
         Accessible.name: label
-        Accessible.description: meaning + (lens.canPlay ? qsTr(". Hay una muestra sin sonido.") : "")
+        Accessible.description: meaning + (lens?.canPlay ? qsTr(". Hay una muestra sin sonido.") : "")
         Accessible.checkable: true
         Accessible.checked: selected
         Accessible.onPressAction: choose()
@@ -879,18 +891,18 @@ Item {
         function choose() {
             bloomScore.activate();
             root.save("bloomStyle", mode);
-            lens.rehearse(bloomCard);
+            lens?.rehearse(bloomCard);
         }
         onActiveFocusChanged: {
-            if (activeFocus) lens.rehearse(bloomCard);
-            else if (!bloomHover.hovered) lens.release(bloomCard);
+            if (activeFocus) lens?.rehearse(bloomCard);
+            else if (!bloomHover.hovered) lens?.release(bloomCard);
         }
         HoverHandler {
             id: bloomHover
             cursorShape: Qt.PointingHandCursor
             onHoveredChanged: {
-                if (hovered) bloomCard.lens.rehearse(bloomCard);
-                else if (!bloomCard.activeFocus) bloomCard.lens.release(bloomCard);
+                if (hovered) bloomCard.lens?.rehearse(bloomCard);
+                else if (!bloomCard.activeFocus) bloomCard.lens?.release(bloomCard);
             }
         }
         TapHandler { id: tap; onTapped: bloomCard.choose() }
@@ -1169,6 +1181,7 @@ Item {
 
     component Section: Column {
         required property int destination
+        property real endPadding: 40
         objectName: "settingsPanel-" + destination
         width: destination === 3 ? panels.width : root.columnWidth
         spacing: 15
@@ -1212,7 +1225,8 @@ Item {
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: width
-        contentHeight: panels.y + panels.height + 40
+        contentHeight: panels.y + panels.height
+            + (panels.children[root.store.settingsTab]?.item?.endPadding ?? 40)
         onContentHeightChanged: root.scheduleDestinationReveal()
         onHeightChanged: root.scheduleDestinationReveal()
         ScrollBar.vertical: ScrollBar {
@@ -1891,26 +1905,58 @@ Item {
                 destination: 3
                 sourceComponent: Section {
                     destination: 3
+                    // Let the jump align the second heading with the viewport,
+                    // even when all motion controls are shorter than one screen.
+                    endPadding: root.paired ? 40 : Math.max(40, content.height - movement.height + 2)
 
                     Flow {
                         width: parent.width
-                        spacing: root.gutter
+                        spacing: root.paired ? root.gutter : 24
 
                         SettingsColors {
+                            id: colorSection
+                            objectName: "settingsThemeSection"
                             width: root.columnWidth
                             store: root.store
                             glyphFits: item => root.glyphFits(item)
-                            tight: root.paired && root.height < 602
-                            stacked: width < 376 && !tight
+                            compact: !root.paired
+                            stacked: width < 376
+                            onMotionRequested: {
+                                root.showAppearanceBlock(movement, true);
+                                backToTheme.forceActiveFocus(Qt.TabFocusReason);
+                            }
                         }
 
                         Column {
+                            id: movement
+                            objectName: "settingsMotionSection"
                             width: root.columnWidth
-                            spacing: root.height < 560 ? 10 : 13
+                            spacing: 10
+                            property bool previewOpen: false
+                            onVisibleChanged: if (!visible) previewOpen = false
 
-                            SectionTitle { text: qsTr("Luz y movimiento") }
-
-                            Lens { id: lensDemo; width: parent.width }
+                            Item {
+                                width: parent.width
+                                height: Math.max(32, motionTitle.implicitHeight)
+                                SectionTitle {
+                                    id: motionTitle
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: qsTr("Luz y movimiento")
+                                }
+                                ActionButton {
+                                    id: backToTheme
+                                    objectName: "settingsJumpTheme"
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    visible: !root.paired
+                                    text: qsTr("Volver a Tema y color")
+                                    small: true
+                                    onClicked: {
+                                        root.showAppearanceBlock(colorSection, true);
+                                        colorSection.focusMotionLink();
+                                    }
+                                }
+                            }
                             Row {
                                 id: styleRow
                                 width: parent.width
@@ -1923,7 +1969,7 @@ Item {
                                         { mode: "rorschach", label: qsTr("Rorschach") }
                                     ]
                                     BloomCard {
-                                        lens: lensDemo
+                                        lens: preview.item
                                         width: (styleRow.width - 2 * styleRow.spacing) / 3
                                     }
                                 }
@@ -1976,6 +2022,25 @@ Item {
                                     checked: root.settings.reducedMotion === true
                                     onToggled: value => root.save("reducedMotion", value)
                                 }
+                            }
+
+                            ActionButton {
+                                objectName: "settingsShowAppearancePreview"
+                                visible: !root.paired
+                                small: true
+                                text: movement.previewOpen ? qsTr("Ocultar vista previa") : qsTr("Ver vista previa")
+                                onClicked: movement.previewOpen = !movement.previewOpen
+                            }
+                            Loader {
+                                id: preview
+                                width: parent.width
+                                height: item?.implicitHeight || 0
+                                visible: status === Loader.Ready
+                                active: root.visible && (root.paired || movement.previewOpen)
+                                sourceComponent: Lens { width: preview.width }
+                                onLoaded: if (!root.paired) Qt.callLater(() => {
+                                    if (active && item) root.showAppearanceBlock(item, false);
+                                })
                             }
                         }
                     }
