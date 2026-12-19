@@ -58,16 +58,18 @@ FolderCase {
     }
 
     function test_geometry_data() {
-        return [960, 1001, 1056, 1400].map(width => ({tag: String(width), width: width}))
+        return [960, 1001, 1056, 1400, 1917].map(width => ({tag: String(width), width: width}))
     }
 
     function test_geometry(data) {
         win.width = data.width
         if (data.width === 1001 || data.width === 1400) win.height = 900
+        if (data.width === 1917) win.height = 1023
         const page = openSettings()
         const nav = itemNamed("settingsNavigation")
         const content = itemNamed("settingsContent")
-        const margin = page.width < 720 ? 16 : Math.round(Math.min(60, page.width * .035))
+        const padding = page.width < 720 ? 16 : Math.round(Math.min(60, page.width * .035))
+        const margin = Math.max(padding, (page.width - 1240) / 2)
         const rail = itemNamed("settingsRail")
         const origin = nav.mapToItem(page, 0, 0)
         compare(nav.Accessible.role, Accessible.PageTabList)
@@ -112,9 +114,10 @@ FolderCase {
         const motion = itemNamed("settingsMotionSection")
         const themePos = theme.mapToItem(content, 0, 0)
         const motionPos = motion.mapToItem(content, 0, 0)
-        if (data.width === 1400) {
+        if (data.width >= 1400) {
             // Both lanes still have room for a readable label and its control.
             verify(theme.width >= 475 && motion.width >= 475)
+            verify(theme.width <= 620 && motion.width <= 620)
             compare(themePos.y, motionPos.y)
             verify(motionPos.x >= themePos.x + theme.width + 18)
             verify(!itemNamed("settingsJumpMotion"))

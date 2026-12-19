@@ -90,7 +90,10 @@ Item {
     // Measure the available canvas, not the screen. Opening the expanded
     // collection rail can take 152 logical pixels away at a breakpoint.
     readonly property bool stacked: width < 720
-    readonly property real inset: stacked ? 16 : Math.round(Math.min(60, width * .035))
+    // Keep labels and controls in the same reading area on maximized desktops.
+    // At most two ~600-pixel lanes; spare space becomes an outer margin.
+    readonly property real pagePadding: stacked ? 16 : Math.round(Math.min(60, width * .035))
+    readonly property real inset: Math.max(pagePadding, (width - 1240) / 2)
     // A true two-column layout needs room for both labels and their controls.
     // The app's 960 px minimum (less the navigation rail) stays a single lane.
     readonly property bool paired: content.width >= 1020
