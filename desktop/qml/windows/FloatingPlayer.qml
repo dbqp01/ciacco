@@ -357,7 +357,6 @@ Window {
 
         Text {
             objectName: "floatingLyricLine"
-            objectName: "floatingLyricLine"
             visible: root.showLyric || opacity > 0.01
             anchors.left: parent.left
             anchors.right: parent.right
