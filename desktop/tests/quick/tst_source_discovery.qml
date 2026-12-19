@@ -171,6 +171,19 @@ FolderCase {
         verify(!itemNamed("playlistEntry-0"))
     }
 
+    function test_public_source_does_not_offer_private_account_collections() {
+        win.width = 960
+        win.height = 620
+        enableSource()
+        app.setLibraryTab("playlists")
+        tryVerify(() => !!itemNamed("catalogueFrom-playlists"))
+        verify(!itemNamed("pluginPersonalPlaylists"))
+        app.setLibraryTab("favorites")
+        tryVerify(() => itemNamed("libraryShelf")?.visible)
+        verify(!itemNamed("pluginPersonalLikes"))
+        compare(app.favoriteTracks.length, 0)
+    }
+
     function test_search_requires_submission_and_local_switch() {
         enableSource()
         openBrowse()

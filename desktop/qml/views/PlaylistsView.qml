@@ -14,6 +14,10 @@ Item {
     readonly property var disk: store.playlists
     readonly property bool hasCatalogue: store.internetEnabled !== false
         && ((store.searchSources || []).length > 0 || (store.homeSources || []).length > 0)
+    readonly property bool hasAccountLists: typeof store.pluginAccountSources === "function"
+        && store.pluginAccountSources("playlists").length > 0
+    property bool accountListsOpen: false
+    onVisibleChanged: if (!visible) accountListsOpen = false
     readonly property string chosenId: store.selectedPlaylistPath
     readonly property var external: disk.find(p => p.path === chosenId) || null
     readonly property var custom: !chosenId ? own[0] || null : own.find(p => p.id === chosenId) || null
@@ -265,6 +269,7 @@ Item {
     Rectangle {
         id: pane
         objectName: "playlistBrowser"
+        visible: !root.accountListsOpen
         width: 260; height: root.height
         color: Theme.side
 
@@ -290,7 +295,7 @@ Item {
             x: 14; y: 65
             width: pane.width - 28
             spacing: 6
-            visible: root.hasCatalogue
+            visible: root.hasCatalogue || root.hasAccountLists
             ActionButton {
                 objectName: "catalogueFrom-playlists"
                 visible: root.hasCatalogue
@@ -298,6 +303,14 @@ Item {
                 icon: "search"
                 small: true
                 onClicked: root.store.browseCatalogue("playlist")
+            }
+            ActionButton {
+                id: myLists
+                objectName: "pluginPersonalPlaylists"
+                visible: root.hasAccountLists
+                text: qsTr("Mis listas")
+                small: true
+                onClicked: root.accountListsOpen = true
             }
         }
         Rectangle { x: 10; y: 68 + root.sourceActionsSpace; width: pane.width - 20; height: 1; color: Theme.border }
@@ -470,6 +483,7 @@ Item {
     Item {
         id: detail
         objectName: "playlistDetail"
+        visible: !root.accountListsOpen
         x: pane.width + 20; y: 14
         width: Math.max(0, root.width - x - 20)
         height: Math.max(0, root.height - y - 16)
@@ -740,6 +754,20 @@ Item {
                 } else {
                     root.togglePicker();
                 }
+            }
+        }
+    }
+
+    Loader {
+        anchors.fill: parent
+        active: root.visible && root.accountListsOpen
+        sourceComponent: PluginAccountCollection {
+            store: root.store
+            collection: "playlists"
+            backLabel: qsTr("Listas locales")
+            onCloseRequested: {
+                root.accountListsOpen = false;
+                if (myLists.visible) myLists.forceActiveFocus(Qt.TabFocusReason);
             }
         }
     }

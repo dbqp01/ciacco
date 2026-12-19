@@ -38,9 +38,14 @@ Item {
     onActiveTabChanged: {
         if (activeTab === "songs") songsVisited = true;
         if (activeTab === "albums") albumsVisited = true;
+        if (activeTab !== "favorites") accountLikesOpen = false;
     }
+    onVisibleChanged: if (!visible) accountLikesOpen = false
 
     readonly property var favoriteContext: store.libraryTab === "favorites" ? store.favoriteTracks : []
+    readonly property var accountLikesSources: typeof store.pluginAccountSources === "function"
+        ? store.pluginAccountSources("likes") : []
+    property bool accountLikesOpen: false
 
     // Move one shelf, not thousands of delegates. The rail order is not
     // the same as the compact tab strip (albums precede songs there).
@@ -111,7 +116,7 @@ Item {
             spacing: 8
 
             ActionButton {
-                visible: trackList.count > 0 && store.libraryTab === "favorites"
+                visible: trackList.count > 0 && store.libraryTab === "favorites" && !root.accountLikesOpen
                 text: qsTr("Reproducir")
                 icon: "play"
                 primary: true
@@ -119,7 +124,7 @@ Item {
             }
 
             ActionButton {
-                visible: trackList.count > 0 && store.libraryTab === "favorites"
+                visible: trackList.count > 0 && store.libraryTab === "favorites" && !root.accountLikesOpen
                 text: qsTr("Aleatorio")
                 icon: "shuffle"
                 onClicked: store.shuffleTracksList(root.favoriteContext)
@@ -257,17 +262,18 @@ Item {
         // ----- Favorites -----
         Item {
             anchors.fill: parent
-            visible: root.store.libraryTab === "favorites"
+            visible: root.store.libraryTab === "favorites" && !root.accountLikesOpen
 
             Row {
                 id: songToolbar
-                visible: trackList.count > 0
+                visible: trackList.count > 0 || root.accountLikesSources.length > 0
                 x: Theme.pagePadding + 8
                 y: 12
                 spacing: 8
 
                 ActionButton {
                     id: sortButton
+                    visible: trackList.count > 0
                     panelOpen: sortMenu.opened
                     text: {
                         switch (root.store.trackSort) {
@@ -285,6 +291,7 @@ Item {
                 }
 
                 IconButton {
+                    visible: trackList.count > 0
                     icon: "chevron-right"
                     tooltip: root.store.sortAscending ? qsTr("Orden ascendente") : qsTr("Orden descendente")
                     buttonSize: 26
@@ -295,10 +302,24 @@ Item {
 
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
+                    visible: trackList.count > 0
                     text: root.favoriteContext.length + qsTr(" favoritas")
                     color: Theme.muted
                     font.family: Theme.font
                     font.pixelSize: 12
+                }
+
+                ActionButton {
+                    id: sourceLikes
+                    objectName: "pluginPersonalLikes"
+                    visible: root.accountLikesSources.length > 0
+                    readonly property string name: root.accountLikesSources.length === 1
+                        ? root.accountLikesSources[0].name : ""
+                    text: name && name.length < 24 ? qsTr("Me gusta de %1").arg(name) : qsTr("Me gusta de fuentes")
+                    Accessible.name: name ? qsTr("Me gusta de %1").arg(name) : text
+                    icon: "heart"
+                    small: true
+                    onClicked: root.accountLikesOpen = true
                 }
             }
 
@@ -461,6 +482,20 @@ Item {
                 body: qsTr("Marca una canción con el corazón y aparecerá aquí.")
                 actionText: qsTr("Ver canciones")
                 onAction: root.store.setLibraryTab("songs")
+            }
+        }
+
+        Loader {
+            anchors.fill: parent
+            active: root.visible && root.store.libraryTab === "favorites" && root.accountLikesOpen
+            sourceComponent: PluginAccountCollection {
+                store: root.store
+                collection: "likes"
+                backLabel: qsTr("Favoritas locales")
+                onCloseRequested: {
+                    root.accountLikesOpen = false;
+                    if (sourceLikes.visible) sourceLikes.forceActiveFocus(Qt.TabFocusReason);
+                }
             }
         }
 
