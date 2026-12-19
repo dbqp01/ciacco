@@ -24,6 +24,61 @@ Item {
     ]
     readonly property var groupForPanel: [2, 1, 1, 0, 2, 3, 3, 3, 3]
     readonly property int activeGroup: groupForPanel[store.settingsTab] ?? 0
+    // An index of real destinations, never of actions. Matching a permission
+    // or an update only opens its section; it cannot change the preference.
+    readonly property var destinations: [
+        { hint: qsTr("Carpetas, escaneo y análisis de audio"), terms: qsTr("archivo indexación detectar cambios ánimo CLAP") },
+        { hint: qsTr("Dispositivo de salida, ecualizador y ReplayGain"), terms: qsTr("altavoces auriculares volumen graves agudos EQ ganancia normalizar") },
+        { hint: qsTr("Transiciones, modo ambiente y reproductor flotante"), terms: qsTr("crossfade fundido gapless volumen ventana mini barra controles") },
+        { hint: qsTr("Tema, colores, efectos y movimiento"), terms: qsTr("oscuro claro sinestesia lava Rorschach animación lite paleta contraste") },
+        { hint: qsTr("Origen de la letra, sincronización de voz y modelos"), terms: qsTr("Whisper LRC TTML karaoke transcribir Turbo Studio descarga") },
+        { hint: qsTr("Servidor local y emparejamiento con otros dispositivos"), terms: qsTr("Android móvil QR puerto red token dispositivos") },
+        { hint: qsTr("Acceso a Internet, plugins, Discord e información de artistas"), terms: qsTr("permiso privacidad conexión Wikipedia fuentes datos") },
+        { hint: qsTr("Versiones de Ciacco y comprobación de actualizaciones"), terms: qsTr("actualizar actualización GitHub nueva versión") },
+        { hint: qsTr("Versión instalada, licencias y diagnóstico"), terms: qsTr("Qt LGPL MIT registro ruta código fuente información") }
+    ]
+    property int searchIndex: 0
+    readonly property bool finding: searchField.text.trim().length > 0
+    readonly property var matches: {
+        const tokens = searchable(searchField.text).split(/\s+/).filter(x => x);
+        if (!tokens.length) return [];
+        return destinations.map((entry, i) => ({
+            tab: i,
+            title: store.settingsSections[i],
+            hint: entry.hint,
+            group: groups[groupForPanel[i]].label,
+            terms: entry.terms
+        })).filter(entry => {
+            const haystack = searchable([entry.title, entry.group, entry.hint, entry.terms].join(" "));
+            return tokens.every(token => haystack.includes(token));
+        });
+    }
+    function searchable(text) {
+        return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    }
+    function clearSearch() {
+        searchField.clear();
+        searchIndex = 0;
+    }
+    function focusResult(index) {
+        const row = resultRows.itemAt(index);
+        if (!row) return;
+        searchIndex = index;
+        row.forceActiveFocus(Qt.TabFocusReason);
+        const top = row.mapToItem(searchResults.contentItem, 0, 0).y;
+        const bottom = top + row.height;
+        if (top < searchResults.contentY) searchResults.contentY = top;
+        else if (bottom > searchResults.contentY + searchResults.height)
+            searchResults.contentY = bottom - searchResults.height;
+    }
+    function openResult(tab) {
+        clearSearch();
+        const target = sectionTabs.itemAt(groupForPanel[tab]);
+        target?.forceActiveFocus(Qt.TabFocusReason);
+        if (store.settingsTab === tab) requestDestinationReveal();
+        else store.settingsTab = tab;
+    }
+
     // Measure the available canvas, not the screen. Opening the expanded
     // collection rail can take 152 logical pixels away at a breakpoint.
     readonly property bool stacked: width < 720
@@ -57,6 +112,7 @@ Item {
         else {
             pairingVisible = false;
             waitingKeyboardTab = null;
+            clearSearch();
         }
     }
     onPairingVisibleChanged: ensureSyncQr()
@@ -214,6 +270,7 @@ Item {
         }
         function onSettingsTabChanged() {
             root.pairingVisible = false;
+            root.clearSearch();
             root.requestDestinationReveal();
         }
     }
@@ -221,6 +278,7 @@ Item {
     function openGroup(index, pointer) {
         const item = sectionTabs.itemAt(index);
         if (!item) return;
+        clearSearch();
         item.forceActiveFocus(pointer ? Qt.MouseFocusReason : Qt.TabFocusReason);
         if (store.settingsTab === groups[index].start) requestDestinationReveal();
         else store.settingsTab = groups[index].start;
@@ -331,7 +389,6 @@ Item {
         x: root.inset
         y: root.topInset
         width: Math.max(1, root.width - 2 * x)
-        readonly property bool oneLine: width >= 790
         height: navigation.y + navigation.height + 1
 
         IconButton {
@@ -360,21 +417,89 @@ Item {
             font.letterSpacing: -.55
         }
 
+        TextField {
+            id: searchField
+            objectName: "settingsSearch"
+            anchors.right: parent.right
+            anchors.verticalCenter: back.verticalCenter
+            width: Math.min(330, Math.max(170, rail.width * .43))
+            height: 38
+            leftPadding: 35
+            rightPadding: clearButton.visible ? 37 : 12
+            placeholderText: qsTr("Buscar en ajustes")
+            placeholderTextColor: Theme.textSecondary
+            Accessible.name: placeholderText
+            Accessible.description: qsTr("Busca una sección sin modificar tus preferencias.")
+            selectByMouse: true
+            font.family: Theme.font
+            font.pixelSize: 13
+            color: Theme.text
+            selectionColor: root.pigment
+            selectedTextColor: Theme.readableInk(root.pigment)
+            background: Rectangle {
+                radius: 8
+                color: Theme.glassCard
+                border.width: searchField.activeFocus && root.strong ? 2 : 1
+                border.color: searchField.activeFocus ? Theme.focusRing : Theme.glassBorder
+            }
+            onTextChanged: {
+                root.searchIndex = 0;
+                searchResults.contentY = 0;
+            }
+            Keys.onShortcutOverride: event => {
+                if (event.key === Qt.Key_Escape && root.finding) event.accepted = true;
+            }
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_Escape && root.finding) {
+                    root.clearSearch();
+                } else if (root.matches.length && (event.key === Qt.Key_Down || event.key === Qt.Key_Up)) {
+                    root.focusResult(event.key === Qt.Key_Down ? 0 : root.matches.length - 1);
+                } else if (root.matches.length && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                    root.openResult(root.matches[root.searchIndex].tab);
+                } else {
+                    return;
+                }
+                event.accepted = true;
+            }
+            AppIcon {
+                x: 12
+                anchors.verticalCenter: parent.verticalCenter
+                width: 15; height: 15
+                name: "search"
+                color: Theme.textSecondary
+            }
+            IconButton {
+                id: clearButton
+                objectName: "settingsSearchClear"
+                anchors.right: parent.right
+                anchors.rightMargin: 4
+                anchors.verticalCenter: parent.verticalCenter
+                buttonSize: 30
+                iconSize: 13
+                icon: "close"
+                tooltip: qsTr("Borrar búsqueda")
+                visible: searchField.text.length > 0
+                onClicked: {
+                    root.clearSearch();
+                    searchField.forceActiveFocus(Qt.OtherFocusReason);
+                }
+            }
+        }
+
         Item {
             id: navigation
             objectName: "settingsNavigation"
-            x: rail.oneLine ? Math.max(title.x + title.width + 24, rail.width - tabs.implicitWidth) : 0
-            y: rail.oneLine ? 1 : 44
-            width: rail.width - x
+            y: 48
+            width: rail.width
             height: tabs.implicitHeight
             Accessible.role: Accessible.PageTabList
             Accessible.name: qsTr("Secciones de ajustes")
 
             Flow {
                 id: tabs
-                width: rail.oneLine ? 695 : navigation.width
-                spacing: rail.oneLine ? Math.min(28, root.width / 58) : 6
-                readonly property bool twoColumn: !rail.oneLine && width < 430
+                width: navigation.width
+                spacing: 8
+                readonly property bool twoColumn: width < 600
 
                 Repeater {
                     id: sectionTabs
@@ -386,11 +511,11 @@ Item {
                         readonly property bool selected: root.activeGroup === index
                         readonly property color ink: selected || tabHover.hovered ? Theme.text : Theme.textSecondary
                         objectName: "settingsTab-" + index
-                        width: tabs.twoColumn ? Math.floor((tabs.width - tabs.spacing) / 2)
-                            : Math.min(tabs.width, Math.ceil(measure.advanceWidth) + (rail.oneLine ? 46 : 40))
+                        width: Math.floor((tabs.width - (tabs.twoColumn ? 1 : 3) * tabs.spacing)
+                                          / (tabs.twoColumn ? 2 : 4))
                         height: 40
                         padding: 0
-                        activeFocusOnTab: selected
+                        activeFocusOnTab: selected || activeFocus
                         Accessible.role: Accessible.PageTab
                         Accessible.selected: selected
                         Accessible.name: modelData.label
@@ -401,14 +526,14 @@ Item {
                         }
                         background: Rectangle {
                             radius: 9
-                            color: tabHover.hovered ? Theme.hover : "transparent"
+                            color: tab.selected ? Theme.accentSoft : tabHover.hovered ? Theme.hover : "transparent"
                             border.width: tab.visualFocus ? (root.strong ? 3 : 1) : 0
                             border.color: Theme.focusRing
                             Behavior on color { ColorAnimation { duration: root.motion ? 130 : 0 } }
                         }
                         AppIcon {
                             objectName: "settingsTabIcon-" + tab.index
-                            x: rail.oneLine ? 10 : 7
+                            x: 11
                             anchors.verticalCenter: parent.verticalCenter
                             width: 16
                             height: 16
@@ -420,14 +545,9 @@ Item {
                             }
                             color: tab.selected ? root.pigment : tab.ink
                         }
-                        TextMetrics {
-                            id: measure
-                            text: tab.modelData.label
-                            font: label.font
-                        }
                         Text {
                             id: label
-                            x: rail.oneLine ? 34 : 30
+                            x: 35
                             anchors.verticalCenter: parent.verticalCenter
                             width: parent.width - x - 5
                             text: tab.modelData.label
@@ -435,8 +555,8 @@ Item {
                             font.family: Theme.font
                             font.pixelSize: 14
                             font.weight: 550
-                            wrapMode: tabs.twoColumn ? Text.WordWrap : Text.NoWrap
-                            maximumLineCount: tabs.twoColumn ? 2 : 1
+                            wrapMode: Text.WordWrap
+                            maximumLineCount: 2
                             elide: Text.ElideRight
                         }
                         HoverHandler { id: tabHover; cursorShape: Qt.PointingHandCursor }
@@ -1087,7 +1207,8 @@ Item {
         WheelFlow { view: content; pixelsPerLine: 40; onStepped: root.holdViewport() }
         onMovementStarted: root.holdViewport()
         x: root.inset
-        y: rail.y + rail.height + Math.max(3, (root.height < 560 ? 12 : 26) - (root.topInset - 25))
+        y: rail.y + rail.height + 10
+        visible: !root.finding
         width: Math.max(1, parent.width - 2 * x)
         height: Math.max(1, parent.height - y)
         clip: true
@@ -1754,7 +1875,7 @@ Item {
                         SettingsColors {
                             width: root.columnWidth
                             store: root.store
-                            tight: root.paired && !rail.oneLine && root.height < 602
+                            tight: root.paired && root.height < 602
                             stacked: width < 376 && !tight
                         }
 
@@ -2795,6 +2916,113 @@ Item {
             }
 
 
+        }
+    }
+
+    Flickable {
+        id: searchResults
+        objectName: "settingsSearchResults"
+        anchors.fill: content
+        visible: root.finding
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        contentWidth: width
+        contentHeight: resultList.height + 20
+        ScrollBar.vertical: ScrollBar {}
+        WheelFlow { view: searchResults; pixelsPerLine: 40 }
+
+        Column {
+            id: resultList
+            width: Math.min(searchResults.width - 12, 740)
+            spacing: 7
+
+            SectionTitle {
+                width: parent.width
+                text: root.matches.length > 0 ? qsTr("Ir a una sección") : qsTr("No hay resultados")
+            }
+            Text {
+                width: parent.width
+                visible: !root.matches.length
+                text: qsTr("Prueba con carpeta, ecualizador, permiso o actualización.")
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 13
+                wrapMode: Text.Wrap
+            }
+            Repeater {
+                id: resultRows
+                model: root.matches
+                delegate: Button {
+                    id: result
+                    required property int index
+                    required property var modelData
+                    objectName: "settingsSearchResult-" + modelData.tab
+                    width: resultList.width
+                    height: Math.max(55, resultText.implicitHeight + 19)
+                    activeFocusOnTab: true
+                    hoverEnabled: true
+                    Accessible.name: modelData.title
+                    Accessible.description: modelData.group + ". " + modelData.hint
+                    onClicked: root.openResult(modelData.tab)
+                    Keys.onShortcutOverride: event => {
+                        if (event.key === Qt.Key_Escape) event.accepted = true;
+                    }
+                    Keys.onUpPressed: event => {
+                        if (result.index > 0) root.focusResult(result.index - 1);
+                        else searchField.forceActiveFocus(Qt.TabFocusReason);
+                        event.accepted = true;
+                    }
+                    Keys.onDownPressed: event => {
+                        root.focusResult((result.index + 1) % root.matches.length);
+                        event.accepted = true;
+                    }
+                    Keys.onEscapePressed: {
+                        root.clearSearch();
+                        searchField.forceActiveFocus(Qt.OtherFocusReason);
+                    }
+                    background: Rectangle {
+                        radius: 8
+                        color: root.searchIndex === result.index || result.hovered ? Theme.hover : Theme.glassCard
+                        border.width: result.visualFocus && root.strong ? 2 : 1
+                        border.color: result.visualFocus ? Theme.focusRing : Theme.glassBorder
+                    }
+                    contentItem: Item {
+                        Column {
+                            id: resultText
+                            x: 10
+                            width: parent.width - 44
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 3
+                            Text {
+                                width: parent.width
+                                text: result.modelData.title
+                                    + (result.modelData.title === result.modelData.group ? "" : "  ·  " + result.modelData.group)
+                                color: Theme.text
+                                font.family: Theme.font
+                                font.pixelSize: 14
+                                font.weight: 600
+                                wrapMode: Text.Wrap
+                            }
+                            Text {
+                                width: parent.width
+                                text: result.modelData.hint
+                                color: Theme.textSecondary
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                        AppIcon {
+                            anchors.right: parent.right
+                            anchors.rightMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 15; height: 15
+                            name: "arrow-right"
+                            color: root.pigment
+                        }
+                    }
+                }
+            }
         }
     }
 

@@ -72,7 +72,13 @@ FolderCase {
         const origin = nav.mapToItem(page, 0, 0)
         compare(nav.Accessible.role, Accessible.PageTabList)
         compare(nav.Accessible.name, "Secciones de ajustes")
-        // A horizontal rail now shares the heading row when there is room.
+        // The header has its own search row, below the window chrome and
+        // above the persistent category tabs.
+        const search = itemNamed("settingsSearch")
+        const at = search.mapToItem(page, 0, 0)
+        verify(at.x >= margin && at.x + search.width <= page.width - margin)
+        verify(at.y >= 25 && at.y + search.height < origin.y)
+        compare(search.Accessible.name, "Buscar en ajustes")
         compare(rail.x, margin)
         compare(rail.width, page.width - 2 * margin)
         verify(origin.x >= margin)
@@ -104,10 +110,52 @@ FolderCase {
         compare(app.settingsTab, 3)
         if (data.width === 1056) {
             const custom = itemNamed("themeCustom")
-            verify(custom.mapToItem(content, 0, 0).y + custom.height <= content.height)
+            // Custom colors can scroll but must remain discoverable by focus.
+            custom.forceActiveFocus(Qt.TabFocusReason)
+            tryVerify(() => custom.mapToItem(content, 0, 0).y + custom.height <= content.height)
         }
         if (data.width === 960 || data.width === 1400)
             capture(data.width === 960 ? "settings-compact" : "settings-normal")
+    }
+
+    function test_search_finds_destinations_without_changing_preferences() {
+        openSettings(3)
+        const search = itemNamed("settingsSearch")
+        const settings = JSON.stringify(app.settings)
+        const update = JSON.stringify(app.updateInfo)
+        search.forceActiveFocus(Qt.TabFocusReason)
+        for (const [query, tab] of [["actualizacion", 7], ["permiso", 6], ["ecualizador", 1],
+                                    ["CARPETA", 0], ["Whisper", 4], ["flotante", 2]]) {
+            search.text = query
+            const name = "settingsSearchResult-" + tab
+            tryVerify(() => !!itemNamed(name), 1000, query)
+            const item = itemNamed(name)
+            compare(item.Accessible.name, app.settingsSections[tab])
+            verify(item.Accessible.description.length > item.Accessible.name.length)
+        }
+        search.text = "no hay coincidencia xyz"
+        tryVerify(() => !!withText("No hay resultados"))
+        keyClick(Qt.Key_Escape)
+        compare(search.text, "")
+        compare(app.section, "settings")
+        compare(app.settingsTab, 3)
+        search.text = "actualización GitHub"
+        tryVerify(() => !!itemNamed("settingsSearchResult-7"))
+        capture("settings-search")
+        keyClick(Qt.Key_Down)
+        tryCompare(itemNamed("settingsSearchResult-7"), "activeFocus", true)
+        keyClick(Qt.Key_Space)
+        compare(app.settingsTab, 7)
+        compare(search.text, "")
+        tryVerify(() => !!itemNamed("settingsPanel-7"))
+        const panel = itemNamed("settingsPanel-7")
+        const content = itemNamed("settingsContent")
+        tryVerify(() => {
+            const y = panel.mapToItem(content, 0, 0).y
+            return y >= 0 && y + 28 <= content.height
+        })
+        compare(JSON.stringify(app.updateInfo), update)
+        compare(JSON.stringify(app.settings), settings)
     }
 
     function test_back_and_general_entry() {
@@ -272,6 +320,8 @@ FolderCase {
         const back = itemNamed("settingsBack")
         back.forceActiveFocus(Qt.TabFocusReason)
         keyClick(Qt.Key_Tab)
+        tryCompare(itemNamed("settingsSearch"), "activeFocus", true)
+        keyClick(Qt.Key_Tab)
         tryCompare(tabAt(0), "activeFocus", true)
         for (const [key, index] of [[Qt.Key_Right, 1], [Qt.Key_Down, 2], [Qt.Key_End, 3],
                                      [Qt.Key_Right, 0], [Qt.Key_Up, 3], [Qt.Key_Left, 2],
@@ -285,6 +335,8 @@ FolderCase {
         tryVerify(() => !!visibleItem(x => x.activeFocus && x.activeFocusOnTab, content))
         keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
         tryCompare(tabAt(0), "activeFocus", true)
+        keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+        tryCompare(itemNamed("settingsSearch"), "activeFocus", true)
         keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
         tryCompare(back, "activeFocus", true)
         keyClick(Qt.Key_Return)
@@ -359,7 +411,7 @@ FolderCase {
         const nav = visibleItem(x => x.objectName === "settingsNavigation", page)
         waitForPolish(frame)
         compare(nav.width, page.width - 32)
-        compare(nav.height, data.width === 720 ? 40 : 86)
+        compare(nav.height, data.width === 720 ? 40 : 88)
         for (let i = 0; i < 4; i++) {
             verifyTab(i, page)
             const button = visibleItem(x => x.objectName === "settingsTab-" + i, page)
@@ -373,6 +425,8 @@ FolderCase {
         const back = visibleItem(x => x.objectName === "settingsBack", page)
         back.forceActiveFocus(Qt.TabFocusReason)
         tryCompare(back, "activeFocus", true)
+        keyClick(Qt.Key_Tab)
+        tryCompare(visibleItem(x => x.objectName === "settingsSearch", page), "activeFocus", true)
         keyClick(Qt.Key_Tab)
         tryVerify(() => frame.activeFocusItem?.objectName === "settingsTab-3", 900)
         keyClick(Qt.Key_Right)
