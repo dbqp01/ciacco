@@ -190,12 +190,36 @@ impl Indexer {
         token: &CancelToken,
         progress: impl Fn(f32, &str),
     ) -> DbResult<usize> {
-        scan_library(db, full, Some(token), &progress)
+        scan_library(db, full, Some(token), None, &progress)
+    }
+
+    /// Reconcile only the authorized roots which the desktop watcher could
+    /// register. Distinct from the manual scan: neither roots nor auxiliary
+    /// artwork/lyrics/sidecar reads may follow links out of the watched tree.
+    pub fn scan_watched_library_sync(
+        &self,
+        db: &Database,
+        watched_roots: &[PathBuf],
+        excluded: &[PathBuf],
+        token: &CancelToken,
+        progress: impl Fn(f32, &str),
+    ) -> DbResult<usize> {
+        let scope = WatchedScope {
+            roots: watched_roots
+                .iter()
+                .map(|path| safe_path(&path.to_string_lossy()))
+                .collect(),
+            excluded: excluded
+                .iter()
+                .map(|path| safe_path(&path.to_string_lossy()))
+                .collect(),
+        };
+        scan_library(db, false, Some(token), Some(&scope), &progress)
     }
 }
 
 fn index_all_sync(db: &Database) -> DbResult<usize> {
-    scan_library(db, false, None, &|_, _| {})
+    scan_library(db, false, None, None, &|_, _| {})
 }
 
 /// One worker pool for metadata and cover extraction. Errors cannot silently
@@ -255,10 +279,142 @@ fn check_scan(token: Option<&CancelToken>) -> DbResult<()> {
     Ok(())
 }
 
+struct WatchedScope {
+    roots: HashSet<String>,
+    excluded: Vec<String>,
+}
+
+impl WatchedScope {
+    fn excludes(&self, path: &Path) -> bool {
+        path.to_str().is_none_or(|path| {
+            self.excluded
+                .iter()
+                .any(|prefix| is_path_under_folder(path, prefix))
+        })
+    }
+
+    fn directory(&self, path: &Path) -> bool {
+        path.to_str()
+            .is_some_and(|path| self.roots.contains(&safe_path(path)))
+            && !self.excludes(path)
+            && plain_metadata(path).is_ok_and(|md| md.is_dir())
+    }
+
+    fn file(&self, path: &Path) -> bool {
+        !self.excludes(path) && plain_metadata(path).is_ok_and(|md| md.is_file())
+    }
+}
+
+fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT includes Windows junctions and cloud aliases.
+        metadata.file_attributes() & 0x0400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+/// Stop at a link before inspecting any child. In particular, do not use
+/// WalkDir for this policy: it may open a directory before returning the entry.
+fn plain_metadata(path: &Path) -> std::io::Result<fs::Metadata> {
+    use std::io::{Error, ErrorKind};
+    use std::path::Component;
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return Err(Error::new(ErrorKind::InvalidInput, "invalid watched path"));
+    }
+    let parts: Vec<_> = path.ancestors().filter(|part| part.is_absolute()).collect();
+    for part in parts.into_iter().rev() {
+        let metadata = fs::symlink_metadata(part)?;
+        if is_link_or_reparse(&metadata) {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "watched path is a link",
+            ));
+        }
+        if part == path {
+            return Ok(metadata);
+        }
+        if !metadata.is_dir() {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "watched parent is not a directory",
+            ));
+        }
+    }
+    Err(Error::new(ErrorKind::InvalidInput, "no watched path"))
+}
+
+fn walk_watched_folder(
+    folder: &Path,
+    scope: &WatchedScope,
+    token: Option<&CancelToken>,
+    protected: &mut Vec<String>,
+    mut file: impl FnMut(&Path, Option<fs::Metadata>),
+) -> DbResult<()> {
+    let mut directories = vec![folder.to_owned()];
+    while let Some(dir) = directories.pop() {
+        check_scan(token)?;
+        if !plain_metadata(&dir).is_ok_and(|md| md.is_dir()) {
+            protected.push(safe_path(&dir.to_string_lossy()));
+            continue;
+        }
+        let read = match fs::read_dir(&dir) {
+            Ok(read) => read,
+            Err(_) => {
+                protected.push(safe_path(&dir.to_string_lossy()));
+                continue;
+            }
+        };
+        for entry in read {
+            check_scan(token)?;
+            let Ok(entry) = entry else {
+                // The OS did not report which child failed.
+                protected.push(safe_path(&dir.to_string_lossy()));
+                continue;
+            };
+            let path = entry.path();
+            if scope.excludes(&path) {
+                protected.push(safe_path(&path.to_string_lossy()));
+                continue;
+            }
+            match entry.metadata() {
+                Ok(md) if !is_link_or_reparse(&md) && md.is_dir() => directories.push(path),
+                Ok(md) if !is_link_or_reparse(&md) && md.is_file() => file(&path, Some(md)),
+                _ => protected.push(safe_path(&path.to_string_lossy())),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn confirmed_missing_in_watched_scan(
+    path: &Path,
+    safe: &str,
+    walked: &[String],
+    protected: &[String],
+    scope: &WatchedScope,
+) -> bool {
+    !scope.excludes(path)
+        && walked.iter().any(|root| is_path_under_folder(safe, root))
+        && !protected
+            .iter()
+            .any(|prefix| is_path_under_folder(safe, prefix))
+        && proves_absent(plain_metadata(path))
+}
+
+fn proves_absent(result: std::io::Result<fs::Metadata>) -> bool {
+    result.is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+}
+
 fn scan_library(
     db: &Database,
     full: bool,
     token: Option<&CancelToken>,
+    watched: Option<&WatchedScope>,
     progress: &dyn Fn(f32, &str),
 ) -> DbResult<usize> {
     check_scan(token)?;
@@ -298,56 +454,42 @@ fn scan_library(
     for folder in folders.iter().filter(|folder| folder.show_in_collection) {
         check_scan(token)?;
         let folder_path = Path::new(&folder.path);
-        if !folder_path.is_dir() {
+        if !watched.map_or_else(
+            || folder_path.is_dir(),
+            |scope| scope.directory(folder_path),
+        ) {
             log::warn!("[Indexer] Folder unavailable, skipping: {}", folder.path);
             protected_prefixes.push(safe_path(&folder.path));
             continue;
         }
         walked_prefixes.push(safe_path(&folder.path));
 
-        for entry in WalkDir::new(folder_path).follow_links(true) {
-            check_scan(token)?;
-            let entry = match entry {
-                Ok(e) => e,
-                Err(err) => {
-                    let failed = err
-                        .path()
-                        .map(|p| p.to_string_lossy().to_string())
-                        .unwrap_or_else(|| folder.path.clone());
-                    log::warn!("[Indexer] Failed to read {failed}: {err}");
-                    protected_prefixes.push(safe_path(&failed));
-                    continue;
-                }
-            };
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let path = entry.path();
+        let mut add_file = |path: &Path, inspected: Option<fs::Metadata>| {
             if !is_supported_audio_file(path) {
-                continue;
+                return;
             }
 
             let Some(path_str) = path.to_str() else {
                 log::warn!("[Indexer] Skipping non-UTF-8 path: {}", path.display());
-                continue;
+                return;
             };
             let sp = safe_path(path_str);
             let roots = folder_links
                 .entry(sp.clone())
                 .or_insert_with(|| Vec::with_capacity(1));
             if roots.last() == Some(&folder.id) {
-                continue;
+                return;
             }
             roots.push(folder.id);
             if roots.len() > 1 {
-                continue;
+                return;
             }
 
-            let metadata = match fs::metadata(path) {
+            let metadata = match inspected.map_or_else(|| fs::metadata(path), Ok) {
                 Ok(m) => m,
                 Err(err) => {
                     log::warn!("[Indexer] Failed to stat {}: {err}", path.display());
-                    continue;
+                    return;
                 }
             };
 
@@ -367,7 +509,7 @@ fn scan_library(
                     if !existing_artwork.contains(&art_key) {
                         artwork_candidates.push((art_key, path.to_path_buf()));
                     }
-                    continue;
+                    return;
                 }
             }
 
@@ -377,6 +519,29 @@ fn scan_library(
                 date_created,
                 date_modified,
             });
+        };
+        if let Some(scope) = watched {
+            walk_watched_folder(folder_path, scope, token, &mut protected_prefixes, add_file)?;
+            continue;
+        }
+        for entry in WalkDir::new(folder_path).follow_links(true) {
+            check_scan(token)?;
+            let entry = match entry {
+                Ok(e) => e,
+                Err(err) => {
+                    let failed = err
+                        .path()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_else(|| folder.path.clone());
+                    log::warn!("[Indexer] Failed to read {failed}: {err}");
+                    protected_prefixes.push(safe_path(&failed));
+                    continue;
+                }
+            };
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            add_file(entry.path(), None);
         }
     }
 
@@ -396,11 +561,15 @@ fn scan_library(
     check_scan(token)?;
     let metadata_workers = if scan_jobs.len() < 4 { 1 } else { num_workers };
     let scanned_tracks = map_scan_jobs(&scan_jobs, metadata_workers, token, |job| {
-        let track = extract_track_metadata(
+        if watched.is_some_and(|scope| !scope.file(&job.path)) {
+            return None;
+        }
+        let track = extract_track_metadata_scoped(
             &job.path,
             job.file_size,
             job.date_created,
             job.date_modified,
+            watched,
         );
         // The file may have disappeared between stat and extraction. Don't
         // replace an existing recording's tags with a fallback and a NULL hash.
@@ -446,7 +615,10 @@ fn scan_library(
         artwork_workers,
         token,
         |(album_key, paths)| {
-            extract_album_cover(album_key, paths, &cover_art_dir)
+            if watched.is_some() && !plain_metadata(&cover_art_dir).is_ok_and(|md| md.is_dir()) {
+                return None;
+            }
+            extract_album_cover_scoped(album_key, paths, &cover_art_dir, watched)
                 .map(|artwork_id| (album_key.clone(), artwork_id))
         },
     )?;
@@ -457,7 +629,8 @@ fn scan_library(
     // A removable drive may have gone offline since the initial walkthrough.
     for folder in folders.iter().filter(|folder| folder.show_in_collection) {
         check_scan(token)?;
-        if !Path::new(&folder.path).is_dir() {
+        let path = Path::new(&folder.path);
+        if !watched.map_or_else(|| path.is_dir(), |scope| scope.directory(path)) {
             protected_prefixes.push(safe_path(&folder.path));
         }
     }
@@ -465,6 +638,20 @@ fn scan_library(
     for (sp, entry) in &existing {
         check_scan(token)?;
         if folder_links.contains_key(sp) {
+            continue;
+        }
+        if let Some(scope) = watched {
+            // Background work must never prune a path we did not actually
+            // walk, or turn access-denied into proof of deletion.
+            if confirmed_missing_in_watched_scan(
+                Path::new(&entry.path),
+                sp,
+                &walked_prefixes,
+                &protected_prefixes,
+                scope,
+            ) {
+                to_remove.push((entry.track_id, entry.path.clone(), sp.clone()));
+            }
             continue;
         }
         if protected_prefixes
@@ -536,8 +723,15 @@ pub(crate) fn metadata_sidecar_path(audio_path: &Path) -> PathBuf {
     audio_path.with_file_name(format!("{file_name}.ciacco.json"))
 }
 
-fn read_metadata_sidecar(audio_path: &Path) -> Option<AudioMetadataSidecar> {
-    let raw = fs::read(metadata_sidecar_path(audio_path)).ok()?;
+fn read_metadata_sidecar(
+    audio_path: &Path,
+    scope: Option<&WatchedScope>,
+) -> Option<AudioMetadataSidecar> {
+    let path = metadata_sidecar_path(audio_path);
+    if scope.is_some_and(|scope| !scope.file(&path)) {
+        return None;
+    }
+    let raw = fs::read(path).ok()?;
     let sidecar: AudioMetadataSidecar = serde_json::from_slice(&raw).ok()?;
     let has_metadata = !sidecar.title.trim().is_empty()
         || !sidecar.artists.is_empty()
@@ -571,6 +765,16 @@ fn extract_track_metadata(
     date_file_created: i64,
     date_file_modified: i64,
 ) -> IndexedTrackData {
+    extract_track_metadata_scoped(path, file_size, date_file_created, date_file_modified, None)
+}
+
+fn extract_track_metadata_scoped(
+    path: &Path,
+    file_size: i64,
+    date_file_created: i64,
+    date_file_modified: i64,
+    scope: Option<&WatchedScope>,
+) -> IndexedTrackData {
     let path_str = path.to_string_lossy().to_string();
     let sp = safe_path(&path_str);
     let file_name = path
@@ -598,7 +802,10 @@ fn extract_track_metadata(
     let mut year: i64 = 0;
     let mut bit_rate: i64 = 0;
     let mut sample_rate: i64 = 0;
-    let mut has_lyrics = has_adjacent_lrc(path);
+    let mut has_lyrics = scope.map_or_else(
+        || has_adjacent_lrc(path),
+        |scope| scope.file(&path.with_extension("lrc")),
+    );
     let mut rg_track_gain: Option<f64> = None;
     let mut rg_track_peak: Option<f64> = None;
     let mut rg_album_gain: Option<f64> = None;
@@ -664,7 +871,7 @@ fn extract_track_metadata(
         }
     }
 
-    if let Some(sidecar) = read_metadata_sidecar(path) {
+    if let Some(sidecar) = read_metadata_sidecar(path, scope) {
         if !sidecar.title.trim().is_empty() {
             track_title = sidecar.title.trim().to_string();
         }
@@ -752,9 +959,23 @@ fn has_adjacent_lrc(audio_path: &Path) -> bool {
 /// Tries every candidate track of an album until one yields embedded art, then falls
 /// back to the folder cover next to the first existing candidate.
 fn extract_album_cover(album_key: &str, paths: &[PathBuf], cover_art_dir: &Path) -> Option<String> {
+    extract_album_cover_scoped(album_key, paths, cover_art_dir, None)
+}
+
+fn extract_album_cover_scoped(
+    album_key: &str,
+    paths: &[PathBuf],
+    cover_art_dir: &Path,
+    scope: Option<&WatchedScope>,
+) -> Option<String> {
     for path in paths {
+        if scope.is_some_and(|scope| !scope.file(path)) {
+            continue;
+        }
         if let Some(bytes) = read_embedded_art_from_file(path) {
-            if let Some(id) = save_cover_bytes(&bytes, album_key, cover_art_dir) {
+            if let Some(id) =
+                save_cover_bytes_scoped(&bytes, album_key, cover_art_dir, scope.is_some())
+            {
                 return Some(id);
             }
         }
@@ -768,9 +989,14 @@ fn extract_album_cover(album_key: &str, paths: &[PathBuf], cover_art_dir: &Path)
         if !checked_parents.insert(parent) {
             continue;
         }
-        if let Some(folder_cover) = find_folder_cover(path) {
+        if scope.is_some_and(|scope| !scope.file(path)) {
+            continue;
+        }
+        if let Some(folder_cover) = find_folder_cover_scoped(path, scope) {
             if let Ok(bytes) = fs::read(&folder_cover) {
-                if let Some(id) = save_cover_bytes(&bytes, album_key, cover_art_dir) {
+                if let Some(id) =
+                    save_cover_bytes_scoped(&bytes, album_key, cover_art_dir, scope.is_some())
+                {
                     return Some(id);
                 }
             }
@@ -804,7 +1030,17 @@ pub(crate) fn extract_and_save_cover_art(
 static COVER_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Resizes raw image bytes to a JPEG under `<cover_art_dir>/<ArtworkID>.jpg`.
+#[cfg(test)]
 fn save_cover_bytes(raw_bytes: &[u8], album_key: &str, cover_art_dir: &Path) -> Option<String> {
+    save_cover_bytes_scoped(raw_bytes, album_key, cover_art_dir, false)
+}
+
+fn save_cover_bytes_scoped(
+    raw_bytes: &[u8],
+    album_key: &str,
+    cover_art_dir: &Path,
+    watched: bool,
+) -> Option<String> {
     let reader = image::ImageReader::new(std::io::Cursor::new(raw_bytes))
         .with_guessed_format()
         .ok()?;
@@ -834,7 +1070,13 @@ fn save_cover_bytes(raw_bytes: &[u8], album_key: &str, cover_art_dir: &Path) -> 
         .encode(&rgb, rgb.width(), rgb.height(), ExtendedColorType::Rgb8)
         .ok()?;
 
-    fs::create_dir_all(cover_art_dir).ok()?;
+    if watched {
+        if !plain_metadata(cover_art_dir).is_ok_and(|md| md.is_dir()) {
+            return None;
+        }
+    } else {
+        fs::create_dir_all(cover_art_dir).ok()?;
+    }
     let artwork_id = deterministic_artwork_id(COVER_ART_ID_PREFIX, album_key);
     let out_path = cover_art_dir.join(format!("{artwork_id}.jpg"));
     // Write-then-rename with a per-write temp name so concurrent scans of case-differing
@@ -843,7 +1085,25 @@ fn save_cover_bytes(raw_bytes: &[u8], album_key: &str, cover_art_dir: &Path) -> 
         "{artwork_id}.{}.jpg.tmp",
         COVER_TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
-    fs::write(&tmp_path, &jpeg_buf).ok()?;
+    if watched {
+        if fs::symlink_metadata(&out_path).is_ok_and(|md| is_link_or_reparse(&md)) {
+            return None;
+        }
+        // create_new also rejects an existing dangling reparse point.
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .ok()?;
+        let write = std::io::Write::write_all(&mut file, &jpeg_buf);
+        drop(file);
+        if write.is_err() {
+            let _ = fs::remove_file(&tmp_path);
+            return None;
+        }
+    } else {
+        fs::write(&tmp_path, &jpeg_buf).ok()?;
+    }
     if fs::rename(&tmp_path, &out_path).is_err() {
         let _ = fs::remove_file(&tmp_path);
         return None;
@@ -874,13 +1134,18 @@ fn read_embedded_art_from_file(audio_path: &Path) -> Option<Vec<u8>> {
     }
 }
 
+#[cfg(test)]
 fn find_folder_cover(audio_path: &Path) -> Option<PathBuf> {
+    find_folder_cover_scoped(audio_path, None)
+}
+
+fn find_folder_cover_scoped(audio_path: &Path, scope: Option<&WatchedScope>) -> Option<PathBuf> {
     let parent = audio_path.parent()?;
     let entries = fs::read_dir(parent).ok()?;
     let mut lower_map: HashMap<String, PathBuf> = HashMap::new();
     for entry in entries.filter_map(Result::ok) {
         let p = entry.path();
-        if p.is_file() {
+        if scope.map_or_else(|| p.is_file(), |scope| scope.file(&p)) {
             if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
                 lower_map.insert(name.to_lowercase(), p);
             }
@@ -898,6 +1163,24 @@ fn system_time_to_millis(time: Option<SystemTime>) -> i64 {
     time.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod watched_scope_tests {
+    use super::*;
+
+    #[test]
+    fn watched_pruning_distinguishes_missing_from_permission_or_io_failure() {
+        use std::io::{Error, ErrorKind};
+        assert!(proves_absent(Err(Error::from(ErrorKind::NotFound))));
+        for kind in [
+            ErrorKind::PermissionDenied,
+            ErrorKind::InvalidInput,
+            ErrorKind::Other,
+        ] {
+            assert!(!proves_absent(Err(Error::from(kind))));
+        }
+    }
 }
 
 #[cfg(test)]
