@@ -264,6 +264,47 @@ FolderCase {
         compare(api.requests.length, 0)
     }
 
+    function test_already_rendered_sleeve_and_portrait_survive_detail_and_return() {
+        const page = pageWith(["Sol", "Luna"], 1917)
+        const app = page.store
+        const art = shell.localFolderPath(emptyFolder) + "/Portada de vuelta.png"
+        const photo = shell.localFolderPath(emptyFolder) + "/Retrato de vuelta.png"
+        saveSyntheticCover(art)
+        saveSyntheticCover(photo)
+        const library = app.core.library
+        app.core.library = Object.assign({}, library, {albums: [
+            {albumKey: "a", title: "Mar", albumArtists: ["Sol"], artworkId: art}
+        ]})
+        app.core.artistInfoReady("Luna", {name: "Luna", imagePath: photo})
+        const sol = part(part(page, "artistTile-0"), "artistTilePortrait")
+        const luna = part(part(page, "artistTile-1"), "artistTilePortrait")
+        tryCompare(sol, "hasSleeve", true)
+        tryCompare(luna, "hasPhoto", true)
+
+        app.openArtist("Sol")
+        compare(page.artist, "Sol")
+        verify(!sol.visible && !luna.visible)
+        compare(sol.hasSleeve, true)
+        compare(luna.hasPhoto, true)
+        mouseClick(part(page, "artistAll"))
+        compare(page.artist, "")
+        compare(part(part(page, "artistTile-0"), "artistTilePortrait"), sol)
+        compare(part(part(page, "artistTile-1"), "artistTilePortrait"), luna)
+        compare(sol.hasSleeve, true)
+        compare(luna.hasPhoto, true)
+        verify(!visibleItem(i => i.objectName === "artistPortraitInitial", sol))
+        verify(!visibleItem(i => i.objectName === "artistPortraitInitial", luna))
+        page.visible = false
+        page.visible = true
+        compare(sol.hasSleeve, true, "Leaving the section keeps the seen cover warm")
+        compare(luna.hasPhoto, true, "Leaving the section keeps the seen portrait warm")
+
+        // React to a changed library, rather than remembering a stale image.
+        app.core.library = Object.assign({}, library, {albums: []})
+        tryCompare(sol, "hasSleeve", false)
+        compare(app.core.requests.length, 0)
+    }
+
     function test_provider_portrait_never_inherits_homonym_artwork() {
         const page = pageWith(["Sol"], 960)
         const app = page.store
@@ -340,11 +381,12 @@ FolderCase {
         compare(details.columns, data.columns)
         compare(details.count, 1)
         verify(!findChild(page, "artistJumps").visible)
-        const portrait = part(page, "artistHeroPortrait")
-        compare(portrait.width, data.edge)
-        compare(portrait.artist, "")
+        const overview = part(page, "artistHeroPortrait")
+        compare(overview.width, data.edge)
+        compare(overview.artist, "")
         mouseClick(part(page, "artistTile-0"))
         compare(page.artist, "Sol")
+        const portrait = part(page, "artistHeroPortrait")
         compare(portrait.initial, "S")
         compare(portrait.photo, "")
         compare(page.store.core.plays.length, 0)
@@ -353,7 +395,7 @@ FolderCase {
         verify(shuffle.mapToItem(page, shuffle.width, 0).x <= page.width)
         compare(play.height, 44)
         waitForPolish(win)
-        verify(details.atYBeginning)
+        verify(part(page, "artistDetails").atYBeginning)
         const pos = play.mapToItem(page, 0, 0)
         verify(pos.y >= 0 && pos.y + play.height < page.height)
         mouseClick(play)
@@ -374,6 +416,7 @@ FolderCase {
 
     function test_rapid_navigation() {
         const page = pageWith(["Sol", "Luna", "Mar", "Un nombre de artista que ocupa varias líneas"])
+        page.store.openArtist("Sol")
         const details = part(page, "artistDetails")
         const title = part(page, "artistHeroName")
         const previousMotion = Theme.motion
@@ -696,7 +739,6 @@ FolderCase {
 
     function test_cached_portrait() {
         const page = pageWith(["Sol", "Luna"])
-        const portrait = part(page, "artistHeroPortrait")
         // Synthetic landscape image in the runner's temporary profile.
         const folder = String(musicFolder)
         verify(folder.startsWith("file:///"))
@@ -705,6 +747,7 @@ FolderCase {
         saveSyntheticCover(path)
 
         page.store.openArtist("Sol")
+        const portrait = part(page, "artistHeroPortrait")
         page.store.core.artistInfoReady("Sol", {name: "Sol", imagePath: path})
         tryCompare(portrait, "hasPhoto", true)
         tryVerify(() => {
@@ -828,10 +871,10 @@ FolderCase {
                     trackNumber: i % 10 + 1, artists: ["Sol"], albumArtists: [], durationMs: 81000}
         })
         api.library = {artists: page.store.artists, albums, tracks}
-        const details = part(page, "artistDetails")
-        compare(details.count, 1)
+        compare(part(page, "artistDetails").count, 1)
         page.store.openArtist("Sol")
         waitForPolish(win)
+        const details = part(page, "artistDetails")
         compare(details.count, 421)
         const notes = part(page, "artistNotes")
         notes.forceActiveFocus(Qt.TabFocusReason)
@@ -877,8 +920,9 @@ FolderCase {
         compare(part(page, "artistTrack-245").track.playCount, 1)
         mouseClick(part(page, "artistAll"))
         waitForPolish(win)
-        compare(details.count, 1)
-        verify(details.atYBeginning)
+        const overview = part(page, "artistDetails")
+        compare(overview.count, 1)
+        verify(overview.atYBeginning)
     }
 
     Component {

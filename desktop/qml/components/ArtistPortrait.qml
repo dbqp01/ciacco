@@ -18,6 +18,10 @@ Item {
     // It can represent a credited guest, not just the owner of a record.
     property string libraryArtwork: ""
     property string libraryArtworkUrl: ""
+    // Retain only the already loaded sleeve of a virtualized browser row.
+    property bool retainSleeve: false
+    readonly property string sleeveSource: localPhoto && artist
+        ? (libraryArtworkUrl || fileSource(libraryArtwork)) : ""
     property real lift: 0
     readonly property real corner: Math.round(width * .12)
     readonly property string initial: (artist.trim().charAt(0) || "#").toUpperCase()
@@ -94,8 +98,10 @@ Item {
         // The artist name and fallback are already interactive; incubate only
         // this decorative sleeve instead of blocking the entire route for it.
         asynchronous: !portrait.hero
-        active: portrait.visible && portrait.localPhoto && !!portrait.artist && !portrait.hasPhoto
-                && (!!portrait.libraryArtwork || !!portrait.libraryArtworkUrl)
+        property string loadedSource: ""
+        active: !!portrait.sleeveSource && !portrait.hasPhoto
+            && (portrait.visible || (portrait.retainSleeve && loadedSource === portrait.sleeveSource))
+        onActiveChanged: if (!active) loadedSource = ""
         visible: portrait.hasSleeve
         sourceComponent: Item {
             id: art
@@ -159,9 +165,8 @@ Item {
                 fillMode: Image.PreserveAspectCrop
                 sourceSize: Qt.size(Theme.rasterPixels(width, Screen.devicePixelRatio, 1.06),
                                     Theme.rasterPixels(height, Screen.devicePixelRatio, 1.06))
-                source: portrait.localPhoto
-                    ? (portrait.libraryArtworkUrl || portrait.fileSource(portrait.libraryArtwork))
-                    : ""
+                source: portrait.sleeveSource
+                onStatusChanged: if (status === Image.Ready) record.loadedSource = portrait.sleeveSource
                 visible: art.loaded
                 rotation: art.decorative ? -4 - 4 * portrait.lift : 0
                 transform: Translate { x: art.decorative ? -3 * portrait.lift : 0 }

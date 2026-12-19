@@ -27,7 +27,6 @@ Item {
     // Build once per library snapshot; delegates only look up their name.
     readonly property var libraryCovers: {
         const covers = new Map();
-        if (!visible) return covers;
         const albumArt = new Map();
         const guestCovers = new Map();
         function add(target, names, path) {
@@ -144,14 +143,15 @@ Item {
         return {main, guest, rows};
     }
     readonly property var primary: songs.main.length ? songs.main : songs.guest
-    readonly property int albums: artist ? albumGroups.main.length
-        : (typeof store.unifiedLibraryCollections === "function"
-            ? store.unifiedLibraryCollections("album", "").length : store.albums.length)
-    readonly property int tracks: artist ? songs.main.length
-        : (typeof store.unifiedLibraryTracks === "function"
-            ? store.unifiedLibraryTracks("").length : store.tracks.length)
+    readonly property int libraryAlbumCount: typeof store.unifiedLibraryCollections === "function"
+        ? store.unifiedLibraryCollections("album", "").length : store.albums.length
+    readonly property int libraryTrackCount: typeof store.unifiedLibraryTracks === "function"
+        ? store.unifiedLibraryTracks("").length : store.tracks.length
+    readonly property string librarySummary: albumCount(libraryAlbumCount) + "  ·  " + songCount(libraryTrackCount)
+    readonly property int albums: artist ? albumGroups.main.length : libraryAlbumCount
+    readonly property int tracks: artist ? songs.main.length : libraryTrackCount
     readonly property string summary: {
-        if (!artist) return albumCount(albums) + "  ·  " + songCount(tracks);
+        if (!artist) return librarySummary;
         const parts = [];
         if (albums) parts.push(albumCount(albums));
         if (tracks) parts.push(songCount(tracks));
@@ -166,7 +166,6 @@ Item {
         albumKey = "";
         if (name) store.openArtist(name);
         else store.selectedArtist = "";
-        details.positionViewAtBeginning();
     }
 
     function playArtist(name) {
@@ -177,10 +176,12 @@ Item {
 
     onArtistChanged: {
         albumKey = "";
-        if (details) details.positionViewAtBeginning();
+        detailPane.item?.positionViewAtBeginning();
     }
 
     function toggleAlbum(key) {
+        const details = detailPane.item;
+        if (!details) return;
         // Changing the number of rows resets a ListView. Leave the visible
         // sleeve under the pointer, as in the WebView's shared detail scroller.
         const offset = details.contentY - details.originY;
@@ -308,20 +309,42 @@ Item {
         onPlay: name => root.playArtist(name)
     }
 
-    // The two panes scroll independently. Only visible rows of portraits or
-    // tracks are created, even for a large library.
-    ListView {
+    // Keep the visible virtualized overview alive while the detail shows
+    // songs. Replacing the overview's model destroyed ready image delegates
+    // and flashed the initials on every return.
+    Loader {
+        anchors.left: directory.right; anchors.right: parent.right
+        height: parent.height
+        property bool visited: false
+        active: visible || visited
+        visible: !root.artist
+        enabled: visible
+        onLoaded: visited = true
+        sourceComponent: ArtistPane { browsing: true }
+    }
+
+    Loader {
+        id: detailPane
+        anchors.left: directory.right; anchors.right: parent.right
+        height: parent.height
+        active: !!root.artist
+        visible: active
+        enabled: visible
+        sourceComponent: ArtistPane { browsing: false }
+    }
+
+    component ArtistPane: ListView {
         id: details
         objectName: "artistDetails"
+        required property bool browsing
+        readonly property string displayArtist: browsing ? "" : root.artist
         WheelFlow { view: details }
-        anchors.left: directory.right
-        anchors.right: parent.right
-        height: parent.height
+        cacheBuffer: browsing ? 0 : 320
         readonly property bool stacked: width <= 560
         readonly property int columns: Math.max(1, Math.floor((width - 36 + 14) / (124 + 14)))
         readonly property real cardWidth: Math.max(1, (width - 36 - 14 * (columns - 1)) / columns)
         readonly property int gridRows: Math.ceil(root.artistEntries.length / columns)
-        model: root.artist ? root.songs.rows.length : gridRows
+        model: browsing ? gridRows : root.songs.rows.length
         keyNavigationEnabled: false
         // A list normally pins the first song when its header grows. An artist
         // switch should reveal the portrait, without resetting a scrolled list.
@@ -454,9 +477,9 @@ Item {
                     }
                     objectName: "artistHeroPortrait"
                     hero: true
-                    libraryArtwork: root.libraryCovers.get(root.artist.toLowerCase()) || ""
+                    libraryArtwork: root.libraryCovers.get(details.displayArtist.toLowerCase()) || ""
                     lift: portraitArrival.crest
-                    store: root.store; artist: root.artist; accent: root.accent
+                    store: root.store; artist: details.displayArtist; accent: root.accent
                     x: hero.inset
                     y: details.stacked ? hero.topInset : hero.height - hero.base - width
                     width: details.stacked ? 112 : details.width <= 860 ? 150 : 200
@@ -464,6 +487,7 @@ Item {
                 }
                 Column {
                     id: copy
+                    visible: hero.visible
                     x: details.stacked ? hero.inset : portrait.x + portrait.width + 28
                     y: hero.height - hero.base - height
                     width: Math.max(1, hero.width - x - hero.inset)
@@ -473,14 +497,14 @@ Item {
                         kickerRise.start(); titleRise.start(); summaryRise.start(); actionsRise.start();
                     }
                     Connections {
-                        target: root
-                        function onArtistChanged() { copy.appear(); }
+                        target: details
+                        function onDisplayArtistChanged() { copy.appear(); }
                     }
                     Component.onCompleted: appear()
                     LabelText {
                         opacity: kickerRise.progress
                         transform: Rise { id: kickerRise; delay: 30 }
-                        text: (root.artist ? qsTr("Artista") : qsTr("Biblioteca")).toUpperCase()
+                        text: (details.browsing ? qsTr("Biblioteca") : qsTr("Artista")).toUpperCase()
                         color: root.ink
                         height: 15; font.pixelSize: 11; font.letterSpacing: 1.7; font.weight: Font.Bold
                     }
@@ -490,7 +514,7 @@ Item {
                         transform: Rise { id: titleRise; delay: 70 }
                         objectName: "artistHeroName"
                         width: parent.width
-                        text: root.artist || qsTr("Todos los artistas")
+                        text: details.displayArtist || qsTr("Todos los artistas")
                         height: Math.ceil(font.pixelSize * 1.02) * Math.max(1, lineCount)
                         wrapMode: Text.Wrap
                         maximumLineCount: 2
@@ -505,7 +529,7 @@ Item {
                         transform: Rise { id: summaryRise; delay: 110 }
                         objectName: "artistHeroSummary"
                         width: parent.width; height: 15 * Math.max(1, lineCount)
-                        text: root.summary.toUpperCase()
+                        text: (details.browsing ? root.librarySummary : root.summary).toUpperCase()
                         font.pixelSize: 11; font.letterSpacing: 0.95; font.weight: Font.Bold
                         wrapMode: Text.WordWrap
                         color: Theme.accentWash(Theme.text, Theme.bg, .16, 1)
@@ -513,7 +537,7 @@ Item {
                     Item {
                         opacity: actionsRise.progress
                         transform: Rise { id: actionsRise; delay: 150 }
-                        visible: root.primary.length > 0
+                        visible: !details.browsing && root.primary.length > 0
                         width: parent.width; height: actions.implicitHeight + 6
                         Flow {
                             id: actions
@@ -553,7 +577,7 @@ Item {
             ActionButton {
                 objectName: "catalogueFrom-artists"
                 x: details.stacked ? 20 : 32
-                visible: !root.artist && (root.store.streamingSources || []).length > 0
+                visible: details.browsing && (root.store.streamingSources || []).length > 0
                 text: qsTr("Explorar")
                 Accessible.name: qsTr("Explorar artistas de tus plugins")
                 icon: "search"
@@ -562,7 +586,7 @@ Item {
             }
             Flow {
                 objectName: "artistProviders"
-                visible: !root.artist && root.unified && root.providerChoices.length > 1
+                visible: details.browsing && root.unified && root.providerChoices.length > 1
                 x: details.stacked ? 20 : 32
                 width: parent.width - x * 2
                 height: visible ? 32 : 0
@@ -599,25 +623,25 @@ Item {
                     }
                 }
             }
-            Item { width: 1; height: 8; visible: !root.artist }
+            Item { width: 1; height: 8; visible: details.browsing }
             ArtistShelf {
                 width: parent.width
-                store: root.store; artist: root.artist
-                albums: root.albumGroups.main
+                store: root.store; artist: details.displayArtist
+                albums: details.browsing ? [] : root.albumGroups.main
                 selectedKey: root.albumKey; selection: directory.selected
                 onToggle: key => root.toggleAlbum(key)
             }
             ArtistShelf {
                 width: parent.width
-                store: root.store; artist: root.artist
-                albums: root.albumGroups.guest; featured: true
+                store: root.store; artist: details.displayArtist
+                albums: details.browsing ? [] : root.albumGroups.guest; featured: true
                 selectedKey: root.albumKey; selection: directory.selected
                 onToggle: key => root.toggleAlbum(key)
             }
             Row {
                 x: details.stacked ? 20 : 32
                 width: parent.width - x * 2; height: 46
-                visible: !!root.filteredAlbum
+                visible: !details.browsing && !!root.filteredAlbum
                 topPadding: 14; spacing: 12
                 LabelText {
                     height: 32
@@ -643,7 +667,7 @@ Item {
             }
             LabelText {
                 width: parent.width; height: 84
-                visible: !!root.artist && root.songs.rows.length === 0
+                visible: !details.browsing && root.songs.rows.length === 0
                 text: qsTr("No se encontraron canciones.")
                 font.pixelSize: 14; color: directory.muted
                 horizontalAlignment: Text.AlignHCenter
@@ -653,7 +677,7 @@ Item {
         delegate: Item {
             id: line
             required property int index
-            readonly property var modelData: root.artist ? root.songs.rows[index] : null
+            readonly property var modelData: details.browsing ? null : root.songs.rows[index]
             readonly property int offset: index * details.columns
             width: details.width
             readonly property bool songRow: !!modelData
@@ -662,7 +686,7 @@ Item {
             Row {
                 x: 18; spacing: 14
                 Repeater {
-                    model: root.artist ? 0 : Math.max(0, Math.min(details.columns, root.artistEntries.length - line.offset))
+                    model: details.browsing ? Math.max(0, Math.min(details.columns, root.artistEntries.length - line.offset)) : 0
                     ArtistButton {
                         id: tile
                         required property int index
@@ -704,6 +728,7 @@ Item {
                             ArtistPortrait {
                                 id: photo
                                 objectName: "artistTilePortrait"
+                                retainSleeve: true
                                 localPhoto: tile.entry?.local !== false
                                 width: Math.min(parent.width, 168); height: width
                                 anchors.horizontalCenter: parent.horizontalCenter
@@ -803,8 +828,8 @@ Item {
         // Keep the editorial page below the songs, in the same scroller.
         footer: Item {
             width: details.width
-            height: root.artist ? profile.height + 18 : 0
-            visible: !!root.artist
+            height: details.browsing ? 0 : profile.height + 18
+            visible: !details.browsing
             function focusNotes() { profile.focusSource(); }
             ArtistProfile {
                 id: profile
@@ -814,8 +839,8 @@ Item {
                 width: Math.max(1, parent.width - 2 * x)
                 viewport: details
                 store: root.store
-                artist: root.artist
-                info: root.info
+                artist: details.displayArtist
+                info: details.browsing ? null : root.info
                 onChoose: name => root.choose(name)
             }
         }

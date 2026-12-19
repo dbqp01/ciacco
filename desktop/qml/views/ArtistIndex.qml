@@ -297,6 +297,7 @@ Rectangle {
                     }
                     ArtistPortrait {
                         objectName: "artistIndexPortrait"
+                        retainSleeve: true
                         x: 10; y: 7
                         localPhoto: row.entry?.local !== false
                         libraryArtwork: root.libraryCovers?.get(row.artist.toLowerCase()) || ""
