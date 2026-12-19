@@ -47,6 +47,28 @@ Item {
         else store.openSearch();
     }
 
+    function openMusicSearch() {
+        const host = root.Window.window;
+        const sourceId = soleSearchSource?.id || "";
+        if (sourceId && typeof store.openPluginSource === "function") {
+            if (typeof host?.focusSearch === "function") host.focusSearch(sourceId);
+            else store.openPluginSource(sourceId, true);
+        } else {
+            openSearch(host);
+        }
+    }
+
+    function showSourceFeed() {
+        libraryFilter = "";
+        Qt.callLater(() => {
+            if (!unifiedHomeFeed.visible) return;
+            const y = unifiedHomeFeed.mapToItem(scroller.contentItem, 0, 0).y;
+            scroller.cancelFlick();
+            scroller.contentY = Math.max(0, Math.min(y - 12, scroller.contentHeight - scroller.height));
+            unifiedHomeFeed.forceActiveFocus(Qt.TabFocusReason);
+        });
+    }
+
     function playLead() {
         if (store.currentTrack) store.togglePlay();
         else if (recent.length) store.playTracksList(recent, 0);
@@ -321,6 +343,12 @@ Item {
 
     readonly property bool empty: store.trackCount === 0
     readonly property bool canSearchMusic: store.internetEnabled !== false && store.canFindStreamableMusic === true
+    readonly property bool canBrowseMusic: store.internetEnabled !== false && store.canBrowseStreamableMusic === true
+    readonly property var streamSearchSources: canSearchMusic
+        ? (store.searchSources || []).filter(source => (source.capabilities || []).includes("stream")) : []
+    readonly property var soleSearchSource: streamSearchSources.length === 1 ? streamSearchSources[0] : null
+    readonly property string searchMusicLabel: soleSearchSource?.name && soleSearchSource.name.length <= 38
+        ? qsTr("Buscar en %1").arg(soleSearchSource.name) : qsTr("Buscar música")
     readonly property var libraryProviders: typeof store.unifiedLibraryProviders === "function"
         ? store.unifiedLibraryProviders() : []
     readonly property bool unifiedLibrary: (store.streamingSources || []).length > 0
@@ -498,7 +526,7 @@ Item {
                 Item {
                     id: compactActions
                     visible: root.windowWidth <= 1000
-                    readonly property bool hasSearch: !(root.empty && root.canSearchMusic)
+                    readonly property bool hasSearch: !root.canSearchMusic
                     width: hasSearch ? 94 : 44
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
@@ -544,33 +572,12 @@ Item {
                     id: metrics
                     // Utility actions remain reachable even when the collection counts
                     // share a narrow header with the greeting.
-                    visible: (!root.empty || root.showPluginHome)
-                        && width + masthead.utilityWidth + 190 <= masthead.width
+                    visible: !root.empty && width + masthead.utilityWidth + 190 <= masthead.width
                     anchors.right: parent.right
                     anchors.rightMargin: masthead.utilityWidth
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: 19
-                    spacing: root.empty ? 8 : 0
-                    ActionButton {
-                        objectName: "homeSearchSources"
-                        visible: root.empty && root.showPluginHome && root.canSearchMusic
-                        text: qsTr("Buscar música")
-                        icon: "search"
-                        primary: true
-                        small: true
-                        anchors.verticalCenter: parent.verticalCenter
-                        onClicked: root.openSearch(root.Window.window)
-                    }
-                    ActionButton {
-                        objectName: "homeAddLocalFolder"
-                        visible: root.empty && root.showPluginHome
-                        text: root.store.scanning ? qsTr("Escaneando…") : qsTr("Añadir carpeta")
-                        icon: "folder"
-                        enabled: !root.store.scanning
-                        small: true
-                        anchors.verticalCenter: parent.verticalCenter
-                        onClicked: root.store.requestMusicFolder()
-                    }
+                    spacing: 0
                     MetricBlock {
                         visible: !root.empty
                         first: true
@@ -608,6 +615,40 @@ Item {
                 }
             }
 
+            // Keep the listening entry above the library, even once local files
+            // are present. It describes the destination, not account status.
+            Flow {
+                width: parent.width
+                spacing: 9
+                visible: (!root.empty || root.showPluginHome)
+                    && (root.canSearchMusic || root.canBrowseMusic || root.empty)
+
+                ActionButton {
+                    objectName: "homeSearchSources"
+                    visible: root.canSearchMusic
+                    text: root.searchMusicLabel
+                    icon: "search"
+                    primary: true
+                    onClicked: root.openMusicSearch()
+                }
+                ActionButton {
+                    objectName: "homeBrowseSources"
+                    visible: !root.canSearchMusic && root.canBrowseMusic
+                    text: qsTr("Explorar catálogo")
+                    icon: "radio"
+                    primary: true
+                    onClicked: root.showSourceFeed()
+                }
+                ActionButton {
+                    objectName: "homeAddLocalFolder"
+                    visible: root.empty
+                    text: root.store.scanning ? qsTr("Escaneando…") : qsTr("Añadir carpeta")
+                    icon: "folder"
+                    enabled: !root.store.scanning
+                    onClicked: root.store.requestMusicFolder()
+                }
+            }
+
             // With no catalog shelves yet, discovery comes before local imports.
             Loader {
                 active: root.empty && !root.showPluginHome
@@ -639,8 +680,8 @@ Item {
 
                         Text {
                             width: parent.width
-                            text: root.canSearchMusic ? qsTr("Busca en tus fuentes conectadas, sin importar archivos.")
-                                : emptyHome.online ? qsTr("Explora tus fuentes o conecta un plugin para escuchar.")
+                            text: root.canSearchMusic ? qsTr("Busca música en línea sin importar archivos.")
+                                : emptyHome.online ? qsTr("Elige un plugin para escuchar en línea.")
                                 : qsTr("Internet está desactivado. Puedes añadir música de tu equipo.")
                             color: Theme.textSecondary
                             font.family: Theme.font
@@ -657,16 +698,16 @@ Item {
                                 primary: true
                                 height: 44
                                 icon: root.canSearchMusic ? "search" : "radio"
-                                text: root.canSearchMusic ? qsTr("Buscar música") : qsTr("Ver fuentes")
+                                text: root.canSearchMusic ? root.searchMusicLabel : qsTr("Ver plugins")
                                 onClicked: {
-                                    if (root.canSearchMusic) root.openSearch(root.Window.window);
+                                    if (root.canSearchMusic) root.openMusicSearch();
                                     else root.openPlugins();
                                 }
                             }
                             ActionButton {
                                 objectName: "homeEmptyPlugins"
                                 visible: root.canSearchMusic
-                                text: qsTr("Ver fuentes")
+                                text: qsTr("Ver plugins")
                                 icon: "sparkle"
                                 height: 44
                                 onClicked: root.openPlugins()
@@ -822,7 +863,7 @@ Item {
 
                                 ActionButton {
                                     objectName: "homePluginsNudgeOpen"
-                                    text: qsTr("Ver fuentes")
+                                    text: qsTr("Ver plugins")
                                     icon: "sparkle"
                                     primary: true
                                     small: true
@@ -1299,7 +1340,7 @@ Item {
                                 }
                                 Text {
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: qsTr("Tu música local y los plugins conectados")
+                                    text: qsTr("Música local y catálogos de plugins")
                                     color: Theme.textSecondary
                                     font.family: Theme.font
                                     font.pixelSize: 12

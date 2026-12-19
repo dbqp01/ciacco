@@ -63,7 +63,7 @@ Window {
     readonly property bool searchAvailable: !app.onboardingOpen && !app.studioOpen
                                             && !app.eqOpen && !app.queueOpen && !app.similarOpen
 
-    function focusSearch() {
+    function focusSearch(pluginId) {
         if (!searchAvailable) return;
         if (!app.searchOpen) {
             focusBeforeSearch = app.nowPlayingOpen || sidebar.searchFocused ? null : activeFocusItem;
@@ -72,8 +72,10 @@ Window {
         }
         // Search lives in the collection; never give focus to a field under the player.
         if (app.nowPlayingOpen) app.nowPlayingOpen = false;
-        if (!app.searchOpen) app.openSearch();
-        sidebar.focusSearch(true);
+        if (pluginId) {
+            if (!app.openPluginSource(pluginId, true)) return;
+        } else if (!app.searchOpen) app.openSearch();
+        sidebar.focusSearch(!pluginId);
     }
 
     function browseSourceCatalogue(pluginId, browse, keyboard) {

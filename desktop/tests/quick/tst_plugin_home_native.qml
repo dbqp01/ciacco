@@ -77,19 +77,27 @@ Item {
             home.windowWidth = 960;
             tryVerify(() => findChild(home, "homeSearchSources")?.visible === true);
             const lookup = findChild(home, "homeSearchSources");
+            compare(lookup.text, "Buscar en Fixture Home");
             const local = findChild(home, "homeAddLocalFolder");
             verify(lookup.primary && !local.primary && local.visible);
             waitForPolish(home);
             verify(lookup.x + lookup.width <= local.x);
             mouseClick(lookup);
             tryCompare(app, "searchOpen", true);
+            tryCompare(app, "pluginSearchPluginId", "fixture-home");
+            tryCompare(app, "searchExplicitSource", true);
             verify(app.searchSources.some(source => source.id === "fixture-home"));
             app.closeSearch();
             tryCompare(app, "searchOpen", false);
             capture("home-native-expanded");
+            verify(app.addFolder(musicFolder));
+            tryCompare(app, "trackCount", 1, 10000);
+            verify(findChild(home, "homeSearchSources").visible,
+                   "Adding local music must not hide the online entry point");
+            verify(!findChild(home, "homeAddLocalFolder").visible);
             verify(app.setPluginEnabled("fixture-home", false));
             tryVerify(() => app.pluginHomeFeed.shelves.length === 0);
-            verify(findChild(home, "homeEmpty").visible);
+            verify(!findChild(home, "homeSearchSources").visible);
         }
     }
 }

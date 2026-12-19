@@ -86,6 +86,7 @@ Item {
         property bool pluginHomeLoading: false
         property string pluginHomeError: ""
         property var capabilities: ["home", "stream", "search"]
+        readonly property bool canBrowseStreamableMusic: capabilities.includes("home") && capabilities.includes("stream")
         readonly property var homeSources: [{ id: "demo-music", name: "Demo Music", capabilities: capabilities }]
 
         function playPluginTrack(pluginId, item) {
@@ -196,6 +197,23 @@ Item {
             verify(findChild(view, "homeLead").visible);
             verify(findChild(view, "homeCollections").visible);
             compare(findChild(view, "homeEmpty"), null);
+        }
+
+        function test_home_only_provider_offers_browsing_not_search() {
+            fixture.capabilities = ["home", "stream"];
+            fixture.empty = false;
+            fixture.currentTrack = fixture.first;
+            const browse = findChild(view, "homeBrowseSources");
+            const scroller = findChild(view, "homeScroll");
+            const feed = findChild(view, "homePluginFeed");
+            tryCompare(browse, "visible", true);
+            verify(!findChild(view, "homeSearchSources").visible);
+            browse.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => scroller.contentY > 0);
+            tryCompare(feed, "activeFocus", true);
+            compare(fixture.action, "");
+            verify(findChild(view, "pluginHomeItem0-0").enabled);
         }
 
         function test_respects_permissions_and_forgets_inactive_source() {

@@ -113,6 +113,7 @@ Control {
         Text {
             anchors.verticalCenter: parent.verticalCenter
             text: root.text
+            textFormat: Text.PlainText
             color: root.contentInk
             font.family: Theme.font
             font.pixelSize: root.small ? 12 : 13

@@ -220,7 +220,7 @@ Item {
             fixture.empty = true;
             waitForPolish(view);
             waitForRendering(view, 500);
-            compare(target("DiscoverMusic").text, "Ver fuentes");
+            compare(target("DiscoverMusic").text, "Ver plugins");
             expect("DiscoverMusic", "sources");
 
             fixture.canFindStreamableMusic = true;
