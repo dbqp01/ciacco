@@ -97,6 +97,7 @@ pub struct SymphoniaDecoder {
     time_base: Option<TimeBase>,
     sample_buf: Option<SampleBuffer<f32>>,
     prefetched_samples: Vec<f32>,
+    normalization_gain: f32,
     eof: bool,
     #[cfg(test)]
     test_panic_on_seek: bool,
@@ -121,6 +122,12 @@ impl SymphoniaDecoder {
 
     /// Opens an HTTP/HTTPS audio stream using [`HttpRangeSource`] and initializes `symphonia`.
     pub fn open_url(url: &str, options: HttpStreamOptions) -> AudioResult<Self> {
+        let normalization_gain =
+            if options.normalization_gain.is_finite() && options.normalization_gain > 0.0 {
+                options.normalization_gain
+            } else {
+                1.0
+            };
         let source = HttpRangeSource::open(url, &options)?;
         let extension = infer_extension_hint(url, &options, source.content_type());
         let mut hint = Hint::new();
@@ -137,7 +144,9 @@ impl SymphoniaDecoder {
         } else {
             None
         };
-        Self::open_source_guarded(&label, source, hint, probe_permit)
+        let mut decoder = Self::open_source_guarded(&label, source, hint, probe_permit)?;
+        decoder.normalization_gain = normalization_gain;
+        Ok(decoder)
     }
 
     /// Opens any `symphonia::core::io::MediaSource` inside panic containment.
@@ -263,6 +272,7 @@ impl SymphoniaDecoder {
             time_base,
             sample_buf: None,
             prefetched_samples: Vec::new(),
+            normalization_gain: 1.0,
             eof: false,
             #[cfg(test)]
             test_panic_on_seek: false,
@@ -390,7 +400,13 @@ impl SymphoniaDecoder {
 
                     if let Some(buf) = self.sample_buf.as_mut() {
                         buf.copy_interleaved_ref(decoded);
+                        let appended_at = out.len();
                         out.extend_from_slice(buf.samples());
+                        if (self.normalization_gain - 1.0).abs() > f32::EPSILON {
+                            for sample in &mut out[appended_at..] {
+                                *sample *= self.normalization_gain;
+                            }
+                        }
                         return Ok(true);
                     }
                 }

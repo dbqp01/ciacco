@@ -214,14 +214,14 @@ Item {
                            && !providers.some(provider => provider.id === providerFilter))
         providerFilter = ""
 
-    readonly property color accent: Theme.light && Theme.accent === Theme.defaultAccent ? "#2563eb" : Theme.accent
-    readonly property color muted: Theme.dark ? "#949494" : Theme.muted
+    readonly property color accent: Theme.vividAccent(Theme.accent, Theme.dark)
+    readonly property color muted: Theme.muted
 
     // Header and delegates share the desktop grid, including the year
     // breakpoint at the window width (not the width left by the rail).
     QtObject {
         id: columns
-        readonly property color accentInk: (Theme.luminance(root.accent) > 0.2) === Theme.dark ? root.accent : Theme.text
+        readonly property color accentInk: Theme.accentInk
         readonly property bool showYear: (root.Window.window?.width || root.width) > 1000
         readonly property int numberWidth: showYear ? 36 : 32
         readonly property int durationMargin: 12 + 96 + 12
@@ -233,7 +233,7 @@ Item {
     }
 
     component LabelText: Text {
-        font.family: "Segoe UI"
+        font.family: Theme.font
         textFormat: Text.PlainText
         color: Theme.text
         elide: Text.ElideRight
@@ -255,19 +255,25 @@ Item {
     }
 
     component TrackButton: GestureButton {
+        id: btn
+        property bool pointerFocus: false
+        readonly property bool showKeyFocus: visualFocus && !pointerFocus
+        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+        PointHandler { onActiveChanged: if (active) btn.pointerFocus = true }
+        Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
         hoverEnabled: true
         padding: 0; horizontalPadding: 0
         focusPolicy: Qt.StrongFocus
         Accessible.name: text
         Keys.onShortcutOverride: function(event) {
-            if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier) event.accepted = true;
+            if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier && !btn.pointerFocus) event.accepted = true;
         }
         Keys.onReturnPressed: clicked()
         Keys.onEnterPressed: clicked()
         background: Rectangle {
             radius: 5
             color: parent.hovered ? Theme.hover : "transparent"
-            border.color: parent.visualFocus ? Theme.focusRing : "transparent"
+            border.color: parent.showKeyFocus ? Theme.focusRing : "transparent"
         }
     }
 
@@ -279,23 +285,38 @@ Item {
         objectName: visible ? "songOrder-" + mode : ""
         height: 28
         anchors.verticalCenter: parent.verticalCenter
-        width: sortCaption.implicitWidth
+        width: sortCaption.implicitWidth + (sort.chosen ? 14 : 0)
         Accessible.name: qsTr("Ordenar por %1").arg(text.toLowerCase())
         Accessible.description: chosen ? (root.ascending ? qsTr("Ascendente") : qsTr("Descendente")) : ""
         onClicked: root.order(mode)
         background: Rectangle {
             radius: 4
             color: "transparent"
-            border.color: sort.visualFocus ? Theme.focusRing : "transparent"
+            border.color: sort.showKeyFocus ? Theme.focusRing : "transparent"
         }
-        contentItem: LabelText {
-            id: sortCaption
-            font.pixelSize: 10
-            font.weight: Font.DemiBold
-            text: sort.text + (sort.chosen ? (root.ascending ? "  ↑" : "  ↓") : "")
-            horizontalAlignment: sort.alignEnd ? Text.AlignRight : Text.AlignLeft
-            color: sort.chosen || sort.hovered ? Theme.text : root.muted
-            Behavior on color { ColorAnimation { duration: Theme.durFast } }
+        contentItem: Row {
+            spacing: 4
+            layoutDirection: sort.alignEnd ? Qt.RightToLeft : Qt.LeftToRight
+            LabelText {
+                id: sortCaption
+                anchors.verticalCenter: parent.verticalCenter
+                font.pixelSize: 10
+                font.weight: Font.DemiBold
+                text: sort.text
+                color: sort.chosen || sort.hovered ? Theme.text : root.muted
+                Behavior on color { ColorAnimation { duration: Theme.durFast } }
+            }
+            AppIcon {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: sort.chosen
+                width: 10; height: 10
+                name: "chevron-down"
+                color: sort.chosen ? columns.accentInk : root.muted
+                rotation: root.ascending ? 180 : 0
+                Behavior on rotation {
+                    NumberAnimation { duration: Theme.motion ? 220 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.4 }
+                }
+            }
         }
     }
 
@@ -309,7 +330,7 @@ Item {
             gradient: Gradient {
                 GradientStop {
                     position: 0
-                    color: !Theme.hasAmbientColor ? (Theme.light ? Theme.bg : "#1a1a1a")
+                    color: !Theme.hasAmbientColor ? (Theme.light ? Theme.bg : Theme.hero)
                         : Qt.tint(Theme.bg, Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g,
                                                    Theme.ambientColor.b, Theme.light ? 0.07 : 0.16))
                 }
@@ -321,7 +342,7 @@ Item {
             objectName: "catalogueFrom-songs"
             visible: (root.store.streamingSources || []).length > 0 && !root.folder
             text: qsTr("Explorar")
-            Accessible.name: qsTr("Explorar canciones de tus fuentes")
+            Accessible.name: qsTr("Explorar canciones de tus plugins")
             icon: "search"
             small: true
             anchors.right: parent.right
@@ -342,7 +363,7 @@ Item {
             LabelText {
                 text: "03"; height: 17
                 color: columns.accentInk
-                font.family: "Palatino Linotype"; font.pixelSize: 12; font.italic: true
+                font.family: Theme.editorial; font.pixelSize: 12; font.italic: true
             }
         }
 
@@ -408,7 +429,7 @@ Item {
                 background: Rectangle {
                     radius: width / 2
                     color: play.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
-                    border.width: play.visualFocus ? 2 : 0
+                    border.width: play.showKeyFocus ? 2 : 0
                     border.color: Theme.readableInk(root.accent)
                     Behavior on color { ColorAnimation { duration: Theme.durFast } }
                 }
@@ -425,7 +446,7 @@ Item {
                 background: Rectangle {
                     radius: Theme.radiusSm
                     color: shuffle.hovered ? Theme.active : Theme.glassCard
-                    border.color: shuffle.visualFocus ? Theme.focusRing : shuffle.hovered ? Theme.borderStrong : Theme.border
+                    border.color: shuffle.showKeyFocus ? Theme.focusRing : shuffle.hovered ? Theme.borderStrong : Theme.border
                     Behavior on color { ColorAnimation { duration: Theme.durFast } }
                 }
                 contentItem: Item {
@@ -456,7 +477,8 @@ Item {
                 LabelText {
                     id: count
                     text: root.songs.length.toLocaleString(Qt.locale(), "f", 0)
-                    font.family: "Palatino Linotype"; font.italic: true; font.pixelSize: 24
+                    font.family: Theme.editorial; font.italic: true; font.pixelSize: 24
+                    font.features: ({ "tnum": 1 })
                 }
                 LabelText {
                     anchors.baseline: count.baseline
@@ -469,6 +491,7 @@ Item {
                     visible: play.visible
                     anchors.baseline: count.baseline
                     text: root.total.toUpperCase()
+                    font.family: Theme.mono; font.features: ({ "tnum": 1 })
                     font.pixelSize: 10; font.weight: Font.DemiBold; font.letterSpacing: 0.8
                     color: root.muted
                 }
@@ -487,7 +510,7 @@ Item {
                 Accessible.name: placeholderText
                 color: Theme.text; placeholderTextColor: root.muted
                 selectionColor: root.accent; selectedTextColor: Theme.readableInk(root.accent)
-                font.family: "Segoe UI"; font.pixelSize: 13
+                font.family: Theme.font; font.pixelSize: 13
                 background: Rectangle {
                     radius: Theme.radiusSm; color: Theme.searchBg
                     border.color: filter.activeFocus ? Theme.focusRing : Theme.border
@@ -527,7 +550,7 @@ Item {
                     required property var modelData
                     readonly property bool selected: root.providerFilter === modelData.id
                     objectName: "libraryProvider-" + (modelData.id || "all")
-                    text: (modelData.name || qsTr("Fuente"))
+                    text: (modelData.name || qsTr("Plugin"))
                         + (modelData.lossless ? "  Lossless" : "")
                     height: 28
                     horizontalPadding: 12
@@ -540,7 +563,7 @@ Item {
                         color: providerChip.selected ? Theme.accentSoft
                             : providerChip.hovered ? Theme.hover : Theme.glassCard
                         border.width: 1
-                        border.color: providerChip.visualFocus ? Theme.focusRing
+                        border.color: providerChip.showKeyFocus ? Theme.focusRing
                             : providerChip.selected ? Theme.accentGlow : Theme.glassBorder
                     }
                     contentItem: LabelText {
@@ -579,7 +602,7 @@ Item {
         LabelText {
             x: 12; width: columns.numberWidth; height: parent.height
             text: "#"; color: root.muted
-            font.family: "Palatino Linotype"; font.pixelSize: 14; font.italic: true
+            font.family: Theme.editorial; font.pixelSize: 14; font.italic: true
             horizontalAlignment: Text.AlignRight
         }
         SortButton { id: byTitle; x: columns.titleStart; mode: "title"; text: qsTr("Título") }
@@ -805,7 +828,7 @@ Item {
                 radius: Theme.radiusSm
                 color: discovery.visible ? (addFolder.hovered ? Theme.glassCardHover : Theme.glassCard)
                     : (addFolder.hovered ? Qt.lighter(root.accent, 1.08) : root.accent)
-                border.width: addFolder.visualFocus ? 2 : 0; border.color: addLabel.color
+                border.width: addFolder.showKeyFocus ? 2 : 0; border.color: addLabel.color
             }
             onClicked: {
                 if (root.query) root.closeFilter();

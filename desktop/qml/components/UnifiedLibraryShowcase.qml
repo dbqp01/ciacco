@@ -77,7 +77,7 @@ Column {
         Text {
             anchors.right: parent.right
             anchors.baseline: headingTitle.baseline
-            text: qsTr("Biblioteca y fuentes conectadas")
+            text: qsTr("Biblioteca y plugins conectados")
             color: Theme.textSecondary
             font.family: Theme.font
             font.pixelSize: 12

@@ -25,9 +25,13 @@ Item {
     Accessible.onDecreaseAction: root.commit(Math.max(minimum, value - step))
 
     property real stepSize: 0
+    property bool pointerFocus: false
+    readonly property bool showKeyFocus: activeFocus && !pointerFocus
     readonly property real step: stepSize > 0 ? stepSize : (maximum - minimum) / 20
     readonly property real normalized: maximum > minimum
                                         ? Math.max(0, Math.min(1, (value - minimum) / (maximum - minimum))) : 0
+
+    onActiveFocusChanged: if (!activeFocus) pointerFocus = false
 
     function commit(next) {
         // Snap edits, never the externally supplied value. Existing sliders
@@ -56,6 +60,7 @@ Item {
         color: Theme.muted
         font.family: Theme.mono
         font.pixelSize: 10
+        font.features: { "tnum": 1 }
     }
 
     Item {
@@ -80,23 +85,29 @@ Item {
             width: parent.width * root.normalized
             height: root.compact ? 4 : 3
             radius: root.compact ? 2 : 1
-            color: Theme.accent
+            color: Theme.vividAccent(Theme.accent, Theme.dark)
         }
 
         Rectangle {
+            id: sliderThumb
             width: root.compact ? (area.height >= 44 ? 18 : 13) : 10
             height: width
             radius: root.compact ? width / 2 : 2
-            color: root.compact ? Theme.text : Theme.accent
+            color: root.compact ? Theme.text : Theme.vividAccent(Theme.accent, Theme.dark)
             border.width: root.compact ? 0 : 1
             border.color: Theme.borderStrong
             x: root.compact ? area.width * root.normalized - width / 2
                             : Math.max(0, Math.min(area.width - width, area.width * root.normalized - width / 2))
             anchors.verticalCenter: parent.verticalCenter
-            visible: root.compact || pointer.containsMouse || pointer.pressed || root.activeFocus
-            scale: root.compact && (pointer.containsMouse || root.activeFocus) ? 1.2 : 1
-            Behavior on scale {
-                NumberAnimation { duration: Theme.motion ? 120 : 0; easing.type: Easing.OutQuart }
+            visible: root.compact || pointer.containsMouse || pointer.pressed || root.showKeyFocus
+            transform: Scale {
+                origin.x: sliderThumb.width / 2
+                origin.y: sliderThumb.height / 2
+                xScale: pointer.pressed ? 1.28 : (root.compact && (pointer.containsMouse || root.showKeyFocus) ? 1.18 : 1.0)
+                yScale: xScale
+                Behavior on xScale {
+                    NumberAnimation { duration: Theme.motion ? 170 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.3 }
+                }
             }
         }
 
@@ -107,7 +118,7 @@ Item {
             color: "transparent"
             border.width: 1
             border.color: Theme.accentRing
-            visible: root.activeFocus
+            visible: root.showKeyFocus
         }
 
         MouseArea {
@@ -123,7 +134,8 @@ Item {
             }
 
             onPressed: function (mouse) {
-                root.forceActiveFocus();
+                root.pointerFocus = true;
+                root.forceActiveFocus(Qt.MouseFocusReason);
                 root.dragStarted();
                 root.commit(valueAt(mouse.x));
             }
@@ -142,9 +154,11 @@ Item {
 
     Keys.onPressed: function (event) {
         if (event.key === Qt.Key_Right || event.key === Qt.Key_Up) {
+            root.pointerFocus = false;
             root.commit(Math.min(root.maximum, root.value + root.step));
             event.accepted = true;
         } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Down) {
+            root.pointerFocus = false;
             root.commit(Math.max(root.minimum, root.value - root.step));
             event.accepted = true;
         }

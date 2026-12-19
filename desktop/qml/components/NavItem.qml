@@ -16,11 +16,11 @@ GestureButton {
     property var railInk: null
     // A mouse press on the already focused button does not change Qt's
     // focusReason. Keep the key cue separate from the travelling selection.
-    property bool pointerOrigin: false
-    readonly property bool keyboardCue: visualFocus && !pointerOrigin
-    PointHandler { onActiveChanged: if (active) root.pointerOrigin = true }
-    onActiveFocusChanged: if (!activeFocus) pointerOrigin = false
-    Keys.onPressed: event => { pointerOrigin = false; event.accepted = false; }
+    property bool pointerFocus: false
+    readonly property bool keyboardCue: visualFocus && !pointerFocus
+    PointHandler { onActiveChanged: if (active) root.pointerFocus = true }
+    onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+    Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
 
     height: compact ? 44 : 38
     hoverEnabled: true
@@ -34,9 +34,9 @@ GestureButton {
     ToolTip.delay: 420
     textCue: !glyphVisible
 
-    // Space on a focused destination belongs to the button, not global playback.
+    // Space belongs to the button only on keyboard focus, never after a mouse click.
     Keys.onShortcutOverride: function(event) {
-        if (event.key === Qt.Key_Space) event.accepted = true;
+        if (event.key === Qt.Key_Space && !root.pointerFocus) event.accepted = true;
     }
     Keys.onReturnPressed: clicked()
     Keys.onEnterPressed: clicked()
@@ -83,7 +83,7 @@ GestureButton {
     }
 
     contentItem: Item {
-        scale: 1 - .03 * root.gesture.press
+        scale: 1 - 0.035 * root.gesture.pressImpulse + 0.015 * root.gesture.hoverImpulse
         opacity: root.railInk && !root.enabled ? .48 : 1
         AppIcon {
             objectName: "railNavGlyph"
@@ -98,15 +98,23 @@ GestureButton {
             strokeWidth: root.active ? 2.2 : 1.8
             color: root.railInk
                    ? (root.active ? root.railInk.activeGlyph : root.hovered ? root.railInk.hoveredGlyph : root.railInk.glyph)
-                   : (root.active ? Theme.ink : root.hovered ? Theme.text : Theme.textSecondary)
+                   : (root.active ? Theme.vividAccent(Theme.accent, Theme.dark) : root.hovered ? Theme.text : Theme.muted)
             scale: root.pose[3]
             rotation: root.pose[2]
-            transform: Translate {
-                x: root.pose[0]
-                y: root.pose[1]
-                Behavior on x { Gesture {} }
-                Behavior on y { Gesture {} }
-            }
+            transform: [
+                Scale {
+                    origin.x: 9
+                    origin.y: 9
+                    xScale: 1 + 0.07 * root.gesture.hoverImpulse - 0.08 * root.gesture.pressImpulse
+                    yScale: xScale
+                },
+                Translate {
+                    x: root.pose[0]
+                    y: root.pose[1]
+                    Behavior on x { Gesture {} }
+                    Behavior on y { Gesture {} }
+                }
+            ]
             Behavior on scale { Gesture {} }
             Behavior on rotation { Gesture {} }
             Behavior on color { enabled: !root.railInk; ColorAnimation { duration: Theme.durFast } }
@@ -131,6 +139,10 @@ GestureButton {
             font.pixelSize: root.compact ? 11 : 14
             font.weight: root.compact ? (root.active ? 600 : 400) : (root.active ? 700 : 600)
             elide: Text.ElideRight
+            transform: Translate {
+                x: Theme.motion && root.hovered ? 2 : 0
+                Behavior on x { NumberAnimation { duration: Theme.motion ? 220 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.5 } }
+            }
         }
 
         Row {
@@ -147,7 +159,7 @@ GestureButton {
                 height: 6
                 radius: 3
                 anchors.verticalCenter: parent.verticalCenter
-                color: root.railInk?.dot ?? (root.active ? Theme.accent : Theme.success)
+                color: root.railInk?.dot ?? (root.active ? Theme.vividAccent(Theme.accent, Theme.dark) : Theme.success)
             }
 
             Rectangle {
@@ -165,7 +177,7 @@ GestureButton {
                     anchors.centerIn: parent
                     text: root.badge
                     color: root.railInk ? (root.active ? root.railInk.badge : root.railInk.mutedBadge)
-                                        : (root.active ? Theme.accent : Theme.textSecondary)
+                                        : (root.active ? Theme.vividAccent(Theme.accent, Theme.dark) : Theme.muted)
                     font.family: Theme.font
                     font.pixelSize: 10
                     font.weight: 600

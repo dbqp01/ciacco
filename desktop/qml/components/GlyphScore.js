@@ -26,7 +26,7 @@ function turn(icon, score) {
     const ease = 1 - Math.pow(1 - score.phase, 3);
     switch (icon) {
     case "repeat":
-    case "repeat-one": return score.action === "press" ? 360 * ease : 0;
+    case "repeat-one": return score.action === "press" ? 360 * ease : -18 * h + 10 * r;
     case "sync":
     case "refresh": return score.action === "press" ? 360 * ease : -36 * h + 50 * r;
     case "sun": return 24 * h + 90 * p - 15 * r;

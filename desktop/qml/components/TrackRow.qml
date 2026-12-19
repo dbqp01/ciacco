@@ -69,8 +69,11 @@ Item {
     readonly property bool loved: !!track && !remoteTrack && track.love > 0
     readonly property int ratingStars: track ? Math.round(track.rating / 2) : 0
 
+    property bool pointerFocus: false
+    readonly property bool showKeyFocus: activeFocus && !pointerFocus
     height: songList ? 56 : folderDetail ? 46 : artistDetail ? 48 : albumDetail ? (artistLine.length ? 56 : 40) : 60
     activeFocusOnTab: true
+    onActiveFocusChanged: if (!activeFocus) pointerFocus = false
     Accessible.role: Accessible.ListItem
     Accessible.name: songList || folderDetail
         ? (track?.title || track?.fileName || "") + " — " + artistLine
@@ -97,7 +100,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: Theme.radiusSm
-        border.color: root.activeFocus ? Theme.focusRing : "transparent"
+        border.color: root.showKeyFocus ? Theme.focusRing : "transparent"
         color: (root.artistDetail || root.songList) && root.current ? root.currentBackground
             : root.songList && rowPointer.pressed ? Theme.active
             : root.songList && actionHover.hovered ? Theme.hover
@@ -120,7 +123,8 @@ Item {
         onClicked: function (mouse) {
             if (pressedRevision !== root.gestureRevision) return;
             if (root.songList && mouse.button === Qt.LeftButton && mouse.x >= root.width - 108) return;
-            root.forceActiveFocus();
+            root.pointerFocus = true;
+            root.forceActiveFocus(Qt.MouseFocusReason);
             if (mouse.button === Qt.RightButton) root.openRowMenu();
             else root.play();
         }
@@ -141,8 +145,9 @@ Item {
             horizontalAlignment: root.artistDetail || root.songList ? Text.AlignRight : Text.AlignHCenter
             text: root.number
             visible: (root.songList || !rowPointer.containsMouse) && !root.current
-            color: (root.artistDetail || root.songList) && Theme.dark ? "#949494" : Theme.muted
-            font.family: root.songList ? "Palatino Linotype" : root.detailRow ? "Segoe UI" : Theme.mono
+            color: Theme.muted
+            font.family: root.songList ? Theme.editorial : root.detailRow ? Theme.font : Theme.mono
+            font.features: ({ "tnum": 1 })
             font.pixelSize: root.songList ? 14 : root.detailRow ? 13 : 11
             font.italic: root.songList
         }
@@ -159,26 +164,42 @@ Item {
         }
 
         Row {
+            id: eqRow
             anchors.centerIn: parent
             spacing: 2
             visible: root.current
             anchors.horizontalCenterOffset: root.songList ? (marker.width - width) / 2 : 0
             height: 14
+            readonly property bool barLive: visible && root.visible && root.playing
+                                            && Theme.motion && !(root.store?.settings?.liteMode ?? false)
 
             Repeater {
                 model: root.artistDetail || root.songList ? 3 : 4
                 Rectangle {
-                    width: 2
-                    height: 3 + 10 * (root.playing && Theme.motion && root.visible && root.store
-                                      ? (index === 0 ? root.store.meters.low
-                                         : index === 1 ? root.store.meters.mid
-                                         : index === 2 ? root.store.meters.high
-                                         : root.store.meters.level)
-                                      : 0.2)
-                    radius: 1
+                    id: rowBar
+                    required property int index
+                    width: 3
+                    height: 13
+                    radius: 1.5
                     // Repeater detaches the meter before destroying a recycled row.
                     anchors.bottom: parent ? parent.bottom : undefined
-                    color: root.playing ? Theme.accent : Theme.faint
+                    color: root.playing ? Theme.vividAccent(Theme.accent, Theme.dark) : Theme.muted
+                    readonly property real band: {
+                        if (!eqRow.barLive) return 0.24;
+                        const m = root.store?.meters;
+                        if (!m) return 0.24;
+                        const raw = index === 0 ? m.low : index === 1 ? m.mid : index === 2 ? m.high : m.level;
+                        return Number.isFinite(raw) ? Math.max(0.22, Math.min(1.0, raw)) : 0.24;
+                    }
+                    transform: Scale {
+                        origin.x: rowBar.width / 2
+                        origin.y: rowBar.height
+                        yScale: rowBar.band
+                        Behavior on yScale {
+                            enabled: eqRow.barLive
+                            NumberAnimation { duration: Theme.durPress; easing.type: Easing.OutQuad }
+                        }
+                    }
                 }
             }
         }
@@ -206,7 +227,7 @@ Item {
         AppIcon {
             anchors.centerIn: parent
             width: 17; height: 17; name: "album"; strokeWidth: 1.35
-            color: Theme.dark ? "#949494" : Theme.muted
+            color: Theme.muted
         }
     }
 
@@ -242,7 +263,7 @@ Item {
                 : root.track ? (root.track.albumTitle || "") : ""
             textFormat: root.artistDetail || root.songList ? Text.PlainText : Text.AutoText
             color: root.artistDetail || root.songList ? Theme.textSecondary : Theme.muted
-            font.family: root.artistDetail || root.songList ? "Segoe UI" : Theme.font
+            font.family: Theme.font
             font.pixelSize: root.songList ? 14 : 13
             elide: Text.ElideRight
             verticalAlignment: Text.AlignVCenter
@@ -266,8 +287,8 @@ Item {
             anchors.topMargin: root.artistDetail || root.songList ? 0 : 2
             text: root.collectionRow ? root.track?.title || root.track?.fileName || "" : (root.track ? root.track.title : "")
             textFormat: root.collectionRow ? Text.PlainText : Text.AutoText
-            color: root.current ? (root.songList ? root.songColumns.accentInk : Theme.accent) : Theme.text
-            font.family: root.collectionRow ? "Segoe UI" : Theme.font
+            color: root.current ? (root.songList ? root.songColumns.accentInk : Theme.vividAccent(Theme.accent, Theme.dark)) : Theme.text
+            font.family: Theme.font
             font.pixelSize: root.songList ? 15 : 14
             font.weight: root.artistDetail ? Font.Bold : root.albumDetail || root.songList ? Font.DemiBold : 600
             elide: Text.ElideRight
@@ -281,7 +302,7 @@ Item {
             text: root.artistLine
             textFormat: root.collectionRow ? Text.PlainText : Text.AutoText
             color: Theme.textSecondary
-            font.family: root.collectionRow ? "Segoe UI" : Theme.font
+            font.family: Theme.font
             font.pixelSize: root.songList ? 14 : root.detailRow ? 13 : 12
             elide: Text.ElideRight
         }
@@ -295,8 +316,9 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         width: 52
         text: !visible ? "" : root.track?.year > 0 ? root.track.year : "—"
-        color: Theme.dark ? "#949494" : Theme.muted
-        font.family: "Segoe UI"
+        color: Theme.muted
+        font.family: Theme.mono
+        font.features: ({ "tnum": 1 })
         font.pixelSize: 13
         horizontalAlignment: Text.AlignRight
         elide: Text.ElideRight
@@ -314,9 +336,10 @@ Item {
             id: durationText
             anchors.fill: parent
             text: root.track ? root.store.formatTime(root.track.durationMs) : ""
-            color: (root.artistDetail || root.songList) && Theme.dark ? "#949494" : Theme.muted
-            font.family: root.collectionRow ? "Segoe UI" : Theme.mono
-            font.pixelSize: root.collectionRow ? 13 : 11
+            color: Theme.muted
+            font.family: Theme.mono
+            font.features: ({ "tnum": 1 })
+            font.pixelSize: root.collectionRow ? 12 : 11
             horizontalAlignment: Text.AlignRight
             verticalAlignment: Text.AlignVCenter
         }
@@ -391,12 +414,16 @@ Item {
             circular: root.songList
             icon: "heart"
             filledIcon: root.loved
-            baseColor: root.loved ? (root.songList && Theme.dark ? "#f43f5e" : Theme.love)
-                                 : root.songList ? Theme.textSecondary : Theme.faint
+            baseColor: root.loved ? Theme.love
+                                 : root.songList ? Theme.textSecondary : Theme.muted
             tooltip: root.loved ? qsTr("Quitar de favoritas") : qsTr("Marcar como favorita")
             buttonSize: root.songList ? 30 : 28
             iconSize: 15
             opacity: (root.revealActions || root.loved) ? 1 : 0
+            transform: Translate {
+                x: Theme.motion && (root.revealActions || root.loved) ? 0 : 6
+                Behavior on x { NumberAnimation { duration: Theme.motion ? 190 : 0; easing.type: Easing.OutCubic } }
+            }
             Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
             onClicked: if (root.store && root.track) {
                 root.store.toggleLove(root.track);
@@ -408,6 +435,7 @@ Item {
             active: root.songList && !root.remoteTrack && root.store.customPlaylists.length > 0
             visible: active
             sourceComponent: IconButton {
+                id: addBtn
                 objectName: "songAdd"
                 gestureRevision: root.gestureRevision
                 panelOpen: playlistPicker?.opened === true
@@ -416,7 +444,11 @@ Item {
                 tooltip: qsTr("Agregar a una lista")
                 buttonSize: 30
                 iconSize: 16
-                opacity: root.revealActions || gesture.returning ? 1 : 0
+                opacity: root.revealActions || addBtn.gesture.returning ? 1 : 0
+                transform: Translate {
+                    x: Theme.motion && (root.revealActions || addBtn.gesture.returning) ? 0 : 6
+                    Behavior on x { NumberAnimation { duration: Theme.motion ? 190 : 0; easing.type: Easing.OutCubic } }
+                }
                 Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
                 onClicked: root.openPlaylistPicker()
             }
@@ -432,7 +464,11 @@ Item {
             tooltip: qsTr("Acciones de la pista")
             buttonSize: root.songList ? 30 : 28
             iconSize: 16
-            opacity: root.revealActions || gesture.returning ? 1 : root.artistDetail || root.songList ? 0 : 0.35
+            opacity: root.revealActions || moreAction.gesture.returning ? 1 : root.artistDetail || root.songList ? 0 : 0.35
+            transform: Translate {
+                x: Theme.motion && (root.revealActions || moreAction.gesture.returning || !(root.artistDetail || root.songList)) ? 0 : 6
+                Behavior on x { NumberAnimation { duration: Theme.motion ? 190 : 0; easing.type: Easing.OutCubic } }
+            }
             Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
             onClicked: root.openRowMenu()
         }
@@ -452,16 +488,18 @@ Item {
         color: "transparent"
         border.width: 1
         border.color: Theme.accentRing
-        visible: root.activeFocus && !root.songList
+        visible: root.showKeyFocus && !root.songList
     }
 
     Keys.onShortcutOverride: function (event) {
         if ((root.detailRow || (root.songList && (root.activeFocus || loveAction.activeFocus
                 || addAction.activeFocus || moreAction.activeFocus)))
-                && event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier)
+                && event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier
+                && !root.pointerFocus)
             event.accepted = true;
     }
     Keys.onPressed: function (event) {
+        root.pointerFocus = false;
         if ((root.songList || root.playlistAction) && !root.activeFocus) return;
         if (root.songList && (event.key === Qt.Key_Menu ||
                 (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier))) {

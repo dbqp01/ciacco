@@ -91,6 +91,45 @@ fn default_field_type() -> String {
     "string".to_string()
 }
 
+/// Presentation-only account requirements reviewed with the catalogue entry.
+/// The host displays these strings but never interprets them as authorization.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginAccountRequirements {
+    #[serde(default)]
+    pub catalog: Option<String>,
+    #[serde(default)]
+    pub audio: Option<String>,
+    #[serde(default)]
+    pub lossless: Option<String>,
+    #[serde(default)]
+    pub import: Option<String>,
+}
+
+impl PluginAccountRequirements {
+    fn validate(&self) -> CoreResult<()> {
+        for (label, value) in [
+            ("catalog", self.catalog.as_deref()),
+            ("audio", self.audio.as_deref()),
+            ("lossless", self.lossless.as_deref()),
+            ("import", self.import.as_deref()),
+        ] {
+            if let Some(value) = value {
+                let trimmed = value.trim();
+                if trimmed.is_empty()
+                    || trimmed.chars().count() > 240
+                    || trimmed.chars().any(char::is_control)
+                {
+                    return Err(CoreError::InvalidArgument(format!(
+                        "Plugin accountRequirements.{label} must be 1..=240 printable characters"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginManifest {
@@ -131,6 +170,9 @@ pub struct PluginManifest {
     pub icon: Option<String>,
     #[serde(default)]
     pub accent_color: Option<String>,
+    /// Reviewed account and plan requirements shown before installation.
+    #[serde(default)]
+    pub account_requirements: Option<PluginAccountRequirements>,
     /// External executable downloaded separately from the descriptor package.
     #[serde(default)]
     pub service: Option<PluginServiceSpec>,
@@ -215,6 +257,9 @@ impl PluginManifest {
         }
         if let Some(service) = &self.service {
             validate_service_spec(service)?;
+        }
+        if let Some(requirements) = &self.account_requirements {
+            requirements.validate()?;
         }
         for domain in &self.allowed_domains {
             let trimmed = domain.trim();

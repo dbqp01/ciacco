@@ -722,6 +722,9 @@ pub struct AppSettings {
     pub plugin_catalogue_online: bool,
     #[serde(default)]
     pub plugin_registries: Vec<String>,
+    /// Last time Inicio suggested exploring Plugins (Unix epoch milliseconds).
+    #[serde(default)]
+    pub plugin_nudge_last_shown_ms: u64,
 }
 
 impl AppSettings {
@@ -800,6 +803,7 @@ impl Default for AppSettings {
             floating_player_enabled: false,
             plugin_catalogue_online: true,
             plugin_registries: Vec::new(),
+            plugin_nudge_last_shown_ms: 0,
         }
     }
 }

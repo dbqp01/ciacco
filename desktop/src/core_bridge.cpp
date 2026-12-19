@@ -18,6 +18,7 @@
 #include <QThread>
 #include <QUrl>
 
+#include <cstring>
 #include <optional>
 
 #include "desktop-ffi/src/lib.rs.h"
@@ -45,10 +46,39 @@ QVariantMap parseMap(const QString &raw)
     return doc.isObject() ? doc.object().toVariantMap() : QVariantMap();
 }
 
-QVariantList parseList(const QString &raw)
+QVariantMap parseMapBytes(const QByteArray &raw)
 {
-    const QJsonDocument doc = QJsonDocument::fromJson(raw.toUtf8());
+    const QJsonDocument doc = QJsonDocument::fromJson(raw);
+    return doc.isObject() ? doc.object().toVariantMap() : QVariantMap();
+}
+
+QVariantList parseListBytes(const QByteArray &raw)
+{
+    const QJsonDocument doc = QJsonDocument::fromJson(raw);
     return doc.isArray() ? doc.array().toVariantList() : QVariantList();
+}
+
+QVariantList parseListRust(const rust::String &raw)
+{
+    const QByteArray view = QByteArray::fromRawData(raw.data(), static_cast<qsizetype>(raw.size()));
+    const QJsonDocument doc = QJsonDocument::fromJson(view);
+    return doc.isArray() ? doc.array().toVariantList() : QVariantList();
+}
+
+bool isEmptyJsonArray(const rust::String &raw)
+{
+    return raw.size() == 0 || (raw.size() == 2 && raw.data()[0] == '[' && raw.data()[1] == ']');
+}
+
+bool matchesRaw(const rust::String &raw, const QByteArray &cached)
+{
+    return static_cast<size_t>(cached.size()) == raw.size()
+        && (raw.size() == 0 || std::memcmp(cached.constData(), raw.data(), raw.size()) == 0);
+}
+
+QByteArray copyRaw(const rust::String &raw)
+{
+    return QByteArray(raw.data(), static_cast<qsizetype>(raw.size()));
 }
 
 QJsonArray idsArray(const QVariantList &ids)
@@ -198,11 +228,16 @@ void CoreBridge::refreshAll()
 
 void CoreBridge::refreshPlayer()
 {
-    const QString raw = rustString(player_snapshot_json(**m_core->core));
-    const QVariantMap snapshot = parseMap(raw);
+    const rust::String raw = player_snapshot_json(**m_core->core);
+    if (matchesRaw(raw, m_lastPlayerJson)) {
+        return;
+    }
+    const QByteArray bytes = copyRaw(raw);
+    const QVariantMap snapshot = parseMapBytes(bytes);
     if (snapshot.isEmpty()) {
         return;
     }
+    m_lastPlayerJson = bytes;
     applyPlayerSnapshot(snapshot);
 }
 
@@ -259,8 +294,17 @@ QVariantMap CoreBridge::sampleVisualMeters(qint64 expectedTrackId) const
 
 void CoreBridge::refreshProgress()
 {
-    const QVariantMap next = parseMap(rustString(playback_progress_json(**m_core->core)));
-    if (next.isEmpty() || next == m_progress) {
+    const rust::String raw = playback_progress_json(**m_core->core);
+    if (matchesRaw(raw, m_lastProgressJson)) {
+        return;
+    }
+    const QByteArray bytes = copyRaw(raw);
+    const QVariantMap next = parseMapBytes(bytes);
+    if (next.isEmpty()) {
+        return;
+    }
+    m_lastProgressJson = bytes;
+    if (next == m_progress) {
         return;
     }
     m_progress = next;
@@ -269,7 +313,13 @@ void CoreBridge::refreshProgress()
 
 void CoreBridge::refreshQueue()
 {
-    const QVariantList next = parseList(rustString(player_queue_json(**m_core->core)));
+    const rust::String raw = player_queue_json(**m_core->core);
+    if (matchesRaw(raw, m_lastQueueJson)) {
+        return;
+    }
+    const QByteArray bytes = copyRaw(raw);
+    const QVariantList next = parseListBytes(bytes);
+    m_lastQueueJson = bytes;
     if (next == m_queue) {
         return;
     }
@@ -279,8 +329,17 @@ void CoreBridge::refreshQueue()
 
 void CoreBridge::refreshSettings()
 {
-    const QVariantMap next = parseMap(rustString(settings_json(**m_core->core)));
-    if (next.isEmpty() || next == m_settings) {
+    const rust::String raw = settings_json(**m_core->core);
+    if (matchesRaw(raw, m_lastSettingsJson)) {
+        return;
+    }
+    const QByteArray bytes = copyRaw(raw);
+    const QVariantMap next = parseMapBytes(bytes);
+    if (next.isEmpty()) {
+        return;
+    }
+    m_lastSettingsJson = bytes;
+    if (next == m_settings) {
         return;
     }
     m_settings = next;
@@ -289,8 +348,22 @@ void CoreBridge::refreshSettings()
 
 void CoreBridge::refreshLibrary()
 {
-    const QVariantMap next = parseMap(rustString(library_snapshot_json(**m_core->core)));
-    if (next.isEmpty() || next == m_library) {
+    const rust::String raw = library_snapshot_json(**m_core->core);
+    if (matchesRaw(raw, m_lastLibraryJson)) {
+        return;
+    }
+    const QByteArray bytes = copyRaw(raw);
+    if (qEnvironmentVariableIntValue("CIACCO_QA_STARTUP_TIMING") == 1) {
+        QFile log(QDir(m_appData).filePath(QStringLiteral(".qa-library.log")));
+        if (log.open(QIODevice::WriteOnly | QIODevice::Append))
+            log.write(QByteArray::number(bytes.size()) + " bytes\n");
+    }
+    const QVariantMap next = parseMapBytes(bytes);
+    if (next.isEmpty()) {
+        return;
+    }
+    m_lastLibraryJson = bytes;
+    if (next == m_library) {
         return;
     }
     m_library = next;
@@ -299,7 +372,13 @@ void CoreBridge::refreshLibrary()
 
 void CoreBridge::refreshJobs()
 {
-    const QVariantList next = parseList(rustString(jobs_json(**m_core->core)));
+    const rust::String raw = jobs_json(**m_core->core);
+    if (matchesRaw(raw, m_lastJobsJson)) {
+        return;
+    }
+    const QByteArray bytes = copyRaw(raw);
+    const QVariantList next = parseListBytes(bytes);
+    m_lastJobsJson = bytes;
     if (next == m_jobs) {
         return;
     }
@@ -313,13 +392,16 @@ void CoreBridge::pollFast()
         return;
     }
     bool playbackChanged = false;
-    const QVariantList events = parseList(rustString(poll_events_json(**m_core->core)));
-    for (const QVariant &value : events) {
-        const QVariantMap event = value.toMap();
-        if (event.value(QStringLiteral("event")).toString() == QStringLiteral("playback_changed")) {
-            playbackChanged = true;
-        } else {
-            handleEvent(event);
+    const rust::String eventsRaw = poll_events_json(**m_core->core);
+    if (!isEmptyJsonArray(eventsRaw)) {
+        const QVariantList events = parseListRust(eventsRaw);
+        for (const QVariant &value : events) {
+            const QVariantMap event = value.toMap();
+            if (event.value(QStringLiteral("event")).toString() == QStringLiteral("playback_changed")) {
+                playbackChanged = true;
+            } else {
+                handleEvent(event);
+            }
         }
     }
 
@@ -340,13 +422,16 @@ void CoreBridge::pollFast()
                       m_player.value(QStringLiteral("positionMs")).toLongLong());
     }
 
-    const QVariantList responses = parseList(rustString(poll_responses_json(**m_core->core)));
-    for (const QVariant &value : responses) {
-        const QVariantMap response = value.toMap();
-        handleResponse(response.value(QStringLiteral("id")).toLongLong(),
-                       response.value(QStringLiteral("kind")).toString(),
-                       QJsonValue::fromVariant(response.value(QStringLiteral("data"))),
-                       response.value(QStringLiteral("error")).toString());
+    const rust::String responsesRaw = poll_responses_json(**m_core->core);
+    if (!isEmptyJsonArray(responsesRaw)) {
+        const QVariantList responses = parseListRust(responsesRaw);
+        for (const QVariant &value : responses) {
+            const QVariantMap response = value.toMap();
+            handleResponse(response.value(QStringLiteral("id")).toLongLong(),
+                           response.value(QStringLiteral("kind")).toString(),
+                           QJsonValue::fromVariant(response.value(QStringLiteral("data"))),
+                           response.value(QStringLiteral("error")).toString());
+        }
     }
 
     ++m_tick;
@@ -1678,8 +1763,17 @@ void CoreBridge::refreshSyncStatus()
     if (!relevant) {
         return;
     }
-    const QVariantMap next = parseMap(rustString(sync_status_json(**m_core->core)));
-    if (next.isEmpty() || next == m_syncInfo) {
+    const rust::String raw = sync_status_json(**m_core->core);
+    if (matchesRaw(raw, m_lastSyncJson)) {
+        return;
+    }
+    const QByteArray bytes = copyRaw(raw);
+    const QVariantMap next = parseMapBytes(bytes);
+    if (next.isEmpty()) {
+        return;
+    }
+    m_lastSyncJson = bytes;
+    if (next == m_syncInfo) {
         return;
     }
     m_syncInfo = next;
@@ -1745,7 +1839,7 @@ void CoreBridge::initMediaControls(quint64 hwnd)
 QStringList CoreBridge::outputDevices()
 {
     QStringList names;
-    const QVariantList values = parseList(rustString(output_devices_json()));
+    const QVariantList values = parseListRust(output_devices_json());
     for (const QVariant &value : values) {
         names.append(value.toString());
     }
@@ -1781,12 +1875,17 @@ void CoreBridge::refreshPlugins()
     if (!m_ready) {
         return;
     }
-    const QString raw = rustString(plugins_list_json(**m_core->core));
-    QJsonValue data;
-    QString error;
-    if (!applyEnvelope(raw, &data, &error, false)) {
+    const rust::String raw = plugins_list_json(**m_core->core);
+    if (matchesRaw(raw, m_lastPluginsJson)) {
         return;
     }
+    const QByteArray bytes = copyRaw(raw);
+    QJsonValue data;
+    QString error;
+    if (!applyEnvelope(QString::fromUtf8(bytes), &data, &error, false)) {
+        return;
+    }
+    m_lastPluginsJson = bytes;
     const QVariantList next = data.toArray().toVariantList();
     if (next == m_plugins) {
         return;

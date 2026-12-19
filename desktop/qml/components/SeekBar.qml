@@ -26,9 +26,13 @@ Item {
     Accessible.onIncreaseAction: root.requestSeek(root.clamped + root.stepFraction)
     Accessible.onDecreaseAction: root.requestSeek(root.clamped - root.stepFraction)
 
+    property bool pointerFocus: false
+    readonly property bool showKeyFocus: activeFocus && !pointerFocus
+    readonly property bool hovering: pointer.containsMouse
+    readonly property real hoverFraction: pointer.containsMouse ? pointerFraction(pointer.mouseX) : displayFraction
     readonly property real clamped: clamp(value)
     readonly property real displayFraction: dragging ? previewFraction : clamped
-    readonly property bool highlighted: pointer.containsMouse || dragging || activeFocus
+    readonly property bool highlighted: pointer.containsMouse || dragging || showKeyFocus
     readonly property bool drawable: visible && Window.window !== null
                                          && Window.window.visible
                                          && Window.window.visibility !== Window.Minimized
@@ -71,6 +75,7 @@ Item {
         }
     }
 
+    onActiveFocusChanged: if (!activeFocus) pointerFocus = false
     onInteractionKeyChanged: dragging = false
     onEnabledChanged: if (!enabled) dragging = false
     onDrawableChanged: if (!drawable) dragging = false
@@ -93,7 +98,7 @@ Item {
 
     Timer {
         objectName: "seekWaveClock"
-        interval: 32
+        interval: 40
         repeat: true
         running: root.canWave && (root.waveActive || root.smoothAmp >= 0.08)
         onTriggered: {
@@ -105,7 +110,7 @@ Item {
                 root.smoothAmp = 0;
                 root.smoothLevel = 0;
             }
-            root.phase += 0.032 * (4.6 + root.smoothLevel * 2.4);
+            root.phase += 0.040 * (4.6 + root.smoothLevel * 2.4);
             root.redrawWave();
         }
     }
@@ -145,7 +150,7 @@ Item {
             const midY = height / 2;
             const wavelength = 24;
             const span = root.run * root.displayFraction;
-            const stride = Math.max(2.5, span / 220);
+            const stride = Math.max(4, span / 96);
             ctx.beginPath();
             ctx.lineWidth = root.lineWidth + 0.4;
             ctx.lineCap = "round";
@@ -171,6 +176,8 @@ Item {
         color: root.fillColor
         opacity: 0.24
         visible: root.enabled && root.highlighted
+        scale: root.dragging ? 1.15 : (root.highlighted ? 1.0 : 0.7)
+        Behavior on scale { NumberAnimation { duration: Theme.motion ? Theme.durFast : 0; easing.type: Easing.OutBack } }
     }
 
     Rectangle {
@@ -181,17 +188,21 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         color: root.fillColor
         visible: root.enabled && (root.highlighted || (root.alwaysShowThumb && root.displayFraction > 0))
+        scale: root.dragging ? 1.12 : (root.highlighted ? 1.05 : 1.0)
+        Behavior on scale { NumberAnimation { duration: Theme.motion ? Theme.durFast : 0; easing.type: Easing.OutBack } }
     }
 
     Rectangle {
-        anchors.fill: parent
-        anchors.topMargin: 3
-        anchors.bottomMargin: 3
+        width: 2 * root.thumbRadius + 8
+        height: width
+        radius: width / 2
+        x: Math.max(0, Math.min(root.width - width, root.thumbX - width / 2))
+        anchors.verticalCenter: parent.verticalCenter
         color: "transparent"
-        border.width: 1
-        border.color: Theme.focusRing
-        radius: height / 2
-        visible: root.activeFocus
+        border.width: 1.5
+        border.color: root.fillColor
+        opacity: 0.72
+        visible: root.enabled && root.showKeyFocus
     }
 
     MouseArea {
@@ -203,7 +214,8 @@ Item {
         preventStealing: true
 
         onPressed: function (mouse) {
-            root.forceActiveFocus();
+            root.pointerFocus = true;
+            root.forceActiveFocus(Qt.MouseFocusReason);
             root.lastContinuousFraction = -1;
             root.dragging = true;
             root.setPreview(mouse.x);
@@ -223,12 +235,16 @@ Item {
     Keys.onPressed: function (event) {
         if (!root.enabled) return;
         if (event.key === Qt.Key_Right || event.key === Qt.Key_Up) {
+            root.pointerFocus = false;
             root.requestSeek(root.clamped + root.stepFraction);
         } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Down) {
+            root.pointerFocus = false;
             root.requestSeek(root.clamped - root.stepFraction);
         } else if (event.key === Qt.Key_Home) {
+            root.pointerFocus = false;
             root.requestSeek(0);
         } else if (event.key === Qt.Key_End) {
+            root.pointerFocus = false;
             root.requestSeek(1);
         } else {
             return;

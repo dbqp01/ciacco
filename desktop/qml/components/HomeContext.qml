@@ -38,7 +38,6 @@ Item {
     readonly property var preview: timed
         ? lyrics.lines.slice(start, start + 5).map(line => line.text || "♪")
         : (lyrics?.text || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(0, 5)
-    readonly property color muted: Theme.dark ? Qt.rgba(1, 1, 1, 0.58) : Theme.textSecondary
     visible: artists.length > 0 || preview.length > 0 || upcoming.length > 0
     height: column.height + 8
 
@@ -58,8 +57,8 @@ Item {
         height: 17
         Text {
             text: group.heading.toUpperCase()
-            color: root.muted
-            font.family: "Segoe UI"
+            color: Theme.muted
+            font.family: Theme.font
             font.pixelSize: 11
             font.weight: 600
             font.letterSpacing: 1.25
@@ -68,6 +67,14 @@ Item {
         GestureButton {
             id: all
             objectName: group.key
+            property bool pointerFocus: false
+            readonly property bool keyboardCue: visualFocus && !pointerFocus
+            PointHandler { onActiveChanged: if (active) all.pointerFocus = true }
+            onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+            Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
+            Keys.onShortcutOverride: event => {
+                if (event.key === Qt.Key_Space && !all.pointerFocus) event.accepted = true;
+            }
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             height: 26
@@ -78,9 +85,9 @@ Item {
             background: Item {}
             contentItem: Text {
                 text: all.text
-                color: all.hovered || all.visualFocus ? Theme.text : root.muted
-                font.family: "Segoe UI"
-                font.underline: all.visualFocus
+                color: all.hovered || all.keyboardCue ? Theme.text : Theme.muted
+                font.family: Theme.font
+                font.underline: all.keyboardCue
                 font.pixelSize: 12
                 font.weight: 500
                 verticalAlignment: Text.AlignVCenter
@@ -106,11 +113,20 @@ Item {
         hoverEnabled: true
         padding: 0
         text: title
+        property bool pointerFocus: false
+        readonly property bool keyboardCue: visualFocus && !pointerFocus
+        PointHandler { onActiveChanged: if (active) entry.pointerFocus = true }
+        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+        Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
+        Keys.onShortcutOverride: event => {
+            if (event.key === Qt.Key_Space && !entry.pointerFocus) event.accepted = true;
+        }
         Keys.onReturnPressed: clicked()
         background: Rectangle {
-            radius: 8
+            radius: Theme.radiusSm
             color: entry.hovered ? Theme.hover : "transparent"
-            border.color: entry.visualFocus ? Theme.focusRing : "transparent"
+            border.width: entry.keyboardCue ? 2 : 0
+            border.color: entry.keyboardCue ? Theme.focusRing : "transparent"
         }
         contentItem: Item {
             Text {
@@ -119,10 +135,11 @@ Item {
                 visible: entry.artist
                 anchors.verticalCenter: parent.verticalCenter
                 text: String(entry.index + 1).padStart(2, "0")
-                font.family: "Palatino Linotype"
+                font.family: Theme.editorial
+                font.features: ({ "tnum": 1 })
                 font.italic: true
                 font.pixelSize: 13
-                color: root.muted
+                color: Theme.muted
             }
             Item {
                 id: portrait
@@ -137,8 +154,14 @@ Item {
                     title: entry.title
                     masked: true
                     radius: entry.artist ? 10 : 5
-                    scale: Theme.motion && entry.hovered ? 1.04 : 1
-                    Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutQuart } }
+                    scale: Theme.motion && entry.hovered ? 1.05 : 1
+                    Behavior on scale {
+                        NumberAnimation {
+                            duration: Theme.durMed
+                            easing.type: Easing.OutBack
+                            easing.overshoot: 1.35
+                        }
+                    }
                 }
                 Rectangle {
                     anchors.fill: parent
@@ -149,7 +172,7 @@ Item {
                         anchors.centerIn: parent
                         text: entry.title.slice(0, 1).toUpperCase()
                         color: Theme.text
-                        font.family: "Segoe UI"
+                        font.family: Theme.font
                         font.pixelSize: 13
                         font.weight: 700
                     }
@@ -167,7 +190,7 @@ Item {
                     text: entry.title
                     font.pixelSize: 13
                     font.weight: 600
-                    font.family: "Segoe UI"
+                    font.family: Theme.font
                     color: Theme.text
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
@@ -177,15 +200,16 @@ Item {
                     text: entry.artist ? entry.modelData.trackCount + (entry.modelData.trackCount === 1 ? qsTr(" canción") : qsTr(" canciones"))
                                        : entry.modelData.artist || root.artistLabel(entry.modelData, true)
                     font.pixelSize: 11
-                    font.family: "Segoe UI"
-                    color: root.muted
+                    font.family: Theme.font
+                    font.features: entry.artist ? ({ "tnum": 1 }) : ({})
+                    color: Theme.muted
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
                 }
             }
             AppIcon {
                 anchors.right: parent.right
-                anchors.rightMargin: entry.hovered ? 6 : 8
+                anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
                 visible: entry.artist
                 name: "chevron-right"
@@ -193,7 +217,11 @@ Item {
                 width: 14
                 height: 14
                 opacity: entry.hovered ? 1 : 0.6
-                color: root.muted
+                color: Theme.muted
+                transform: Translate {
+                    x: Theme.motion && entry.hovered ? 2 : 0
+                    Behavior on x { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
+                }
             }
         }
     }
@@ -231,6 +259,14 @@ Item {
             id: card
             textCue: false
             objectName: "homeLyrics"
+            property bool pointerFocus: false
+            readonly property bool keyboardCue: visualFocus && !pointerFocus
+            PointHandler { onActiveChanged: if (active) card.pointerFocus = true }
+            onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+            Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
+            Keys.onShortcutOverride: event => {
+                if (event.key === Qt.Key_Space && !card.pointerFocus) event.accepted = true;
+            }
             width: parent.width
             height: details.implicitHeight + 30
             visible: root.preview.length > 0
@@ -240,12 +276,13 @@ Item {
             Keys.onReturnPressed: clicked()
             onClicked: root.store.openNowPlaying()
             transform: Translate {
-                y: Theme.motion && card.hovered ? -2 : 0
-                Behavior on y { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutQuart } }
+                y: Theme.motion && (card.hovered || card.keyboardCue) ? -2.5 : 0
+                Behavior on y { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutBack; easing.overshoot: 1.35 } }
             }
             background: Rectangle {
-                radius: 12
-                border.color: card.visualFocus ? Theme.focusRing : Theme.accentGlow
+                radius: Theme.radiusMd
+                border.width: card.keyboardCue ? 2 : 1
+                border.color: card.keyboardCue ? Theme.focusRing : Theme.accentGlow
                 gradient: Gradient {
                     GradientStop { position: 0; color: Qt.tint(Theme.elevated, Theme.accentGlow) }
                     GradientStop { position: 1; color: Theme.dark ? Theme.ambient2Color : Theme.elevated }
@@ -275,7 +312,7 @@ Item {
                             width: parent.width
                             text: root.compactTitle(root.current)
                             color: Theme.text
-                            font.family: "Segoe UI"
+                            font.family: Theme.font
                             font.pixelSize: 13
                             font.weight: 700
                             textFormat: Text.PlainText
@@ -284,8 +321,8 @@ Item {
                         Text {
                             width: parent.width
                             text: root.artistLabel(root.current, true)
-                            color: Theme.dark ? "#b8b8b8" : Theme.textSecondary
-                            font.family: "Segoe UI"
+                            color: Theme.textSecondary
+                            font.family: Theme.font
                             font.pixelSize: 11
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
@@ -312,7 +349,7 @@ Item {
                             width: parent.width
                             text: modelData
                             textFormat: Text.PlainText
-                            font.family: "Segoe UI"
+                            font.family: Theme.font
                             font.pixelSize: 13
                             font.weight: 600
                             color: Theme.text

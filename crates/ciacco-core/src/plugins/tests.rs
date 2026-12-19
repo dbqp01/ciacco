@@ -69,6 +69,43 @@ fn auth_status_sanitizes_public_device_flow_material() {
 }
 
 #[test]
+fn account_requirements_are_validated_as_reviewed_presentation_text() {
+    let valid: PluginManifest = serde_json::from_value(json!({
+        "id": "requirements-test",
+        "name": "Requirements Test",
+        "version": "1.0.0",
+        "apiVersion": 1,
+        "runtime": "http",
+        "accountRequirements": {
+            "catalog": "Sin cuenta",
+            "audio": "Cuenta Free para MP3 128",
+            "lossless": "Plan de pago",
+            "import": "Cuenta Free o superior"
+        }
+    }))
+    .unwrap();
+    valid.validate().unwrap();
+    assert_eq!(
+        valid
+            .account_requirements
+            .as_ref()
+            .and_then(|requirements| requirements.audio.as_deref()),
+        Some("Cuenta Free para MP3 128")
+    );
+
+    let invalid: PluginManifest = serde_json::from_value(json!({
+        "id": "requirements-test",
+        "name": "Requirements Test",
+        "version": "1.0.0",
+        "apiVersion": 1,
+        "runtime": "http",
+        "accountRequirements": { "audio": "bad\ntext" }
+    }))
+    .unwrap();
+    assert!(invalid.validate().is_err());
+}
+
+#[test]
 fn loopback_plugin_timeout_covers_remote_proxy_resolution() {
     assert_eq!(super::plugin_http_timeout(true), Duration::from_secs(30));
     assert_eq!(super::plugin_http_timeout(false), Duration::from_secs(15));
@@ -247,6 +284,7 @@ fn sample_js_manifest(
         homepage: None,
         icon: None,
         accent_color: None,
+        account_requirements: None,
         service: None,
         default_enabled: true,
     }
@@ -777,7 +815,9 @@ fn js_plugin_end_to_end_audio_stream_decodes_real_wav() {
                     url: base + "/stream/" + remoteId,
                     headers: { "X-Plugin-Auth": tok },
                     mime: "audio/wav",
-                    bitrate: 1411
+                    bitrate: 1411,
+                    loudnessDb: 9,
+                    durationMs: 123000
                 };
             }
         };
@@ -801,6 +841,8 @@ fn js_plugin_end_to_end_audio_stream_decodes_real_wav() {
     };
     let uri = format!("plugin://mock-stream/{}", track.remote_id);
     let stream = env.plugins.resolve_uri(&uri, None).unwrap();
+    assert_eq!(stream.loudness_db, Some(9.0));
+    assert_eq!(stream.duration_ms, Some(123_000));
 
     let mut dec = SymphoniaDecoder::open_url(
         &stream.url,
@@ -809,6 +851,7 @@ fn js_plugin_end_to_end_audio_stream_decodes_real_wav() {
             mime_hint: stream.mime,
             extension_hint: None,
             internet: None,
+            normalization_gain: 1.0,
         },
     )
     .expect("decode resolved plugin stream");
@@ -976,6 +1019,7 @@ fn http_plugin_adapter_against_mock_json_server() {
         homepage: None,
         icon: None,
         accent_color: None,
+        account_requirements: None,
         service: None,
         default_enabled: true,
     };
@@ -2048,7 +2092,8 @@ fn player_prefers_local_download_for_plugin_uri_and_resolves_remote() {
                     url: "http://127.0.0.1:9/stream.wav",
                     headers: { "X-Test": "1" },
                     mime: "audio/wav",
-                    bitrate: 128
+                    bitrate: 128,
+                    source: "YouTube Music (coincidencia)"
                 };
             }
         };
@@ -2087,6 +2132,10 @@ fn player_prefers_local_download_for_plugin_uri_and_resolves_remote() {
     assert!(snap.playing);
     assert_eq!(snap.stream_bitrate, Some(128));
     assert_eq!(snap.stream_mime.as_deref(), Some("audio/wav"));
+    assert_eq!(
+        snap.stream_source.as_deref(),
+        Some("YouTube Music (coincidencia)")
+    );
 
     // Unknown URI rejects cleanly via PluginProvider error instead of passing raw plugin:// to Symphonia.
     let bad_track = Track {
@@ -3228,6 +3277,7 @@ fn http_plugin_adapter_serves_catalog_navigation_and_lyrics() {
         homepage: None,
         icon: None,
         accent_color: None,
+        account_requirements: None,
         service: None,
         default_enabled: true,
     };
@@ -3411,6 +3461,7 @@ fn catalogue_install_replaces_a_verified_older_version_and_keeps_reviewed_scope(
         homepage: None,
         icon: None,
         accent_color: None,
+        account_requirements: None,
         service: None,
     };
 

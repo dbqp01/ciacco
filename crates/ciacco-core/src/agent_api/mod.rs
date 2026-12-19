@@ -820,6 +820,9 @@ async fn dispatch(
         ("GET" | "HEAD", ["v1", "plugins"]) => plugins_list(ctx),
         ("GET" | "HEAD", ["v1", "plugins", "marketplace"]) => plugins_marketplace(ctx),
         ("POST", ["v1", "plugins", "install"]) => plugins_install(&body, ctx),
+        ("POST", ["v1", "plugins", "install-catalogue"]) => plugins_install_catalogue(&body, ctx),
+        ("POST", ["v1", "plugins", id, "connect"]) => plugins_connect(id, ctx),
+        ("POST", ["v1", "plugins", id, "disconnect"]) => plugins_disconnect(id, ctx),
         ("POST", ["v1", "plugins", id, "config"]) => plugins_config(id, &body, ctx),
         ("POST", ["v1", "plugins", id, "uninstall"]) => plugins_uninstall(id, ctx),
         ("GET" | "HEAD", ["v1", "plugins", id, "search"]) => plugins_search(id, query, ctx),
@@ -1657,6 +1660,12 @@ struct PluginInstallBody {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct PluginCatalogueInstallBody {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PluginConfigBody {
     config: Option<Value>,
     enabled: Option<bool>,
@@ -1677,9 +1686,9 @@ fn plugins_list(ctx: &AgentApiContext) -> Result<Value, ApiError> {
 fn plugins_marketplace(ctx: &AgentApiContext) -> Result<Value, ApiError> {
     let items = ctx
         .plugins
-        .fetch_marketplace()
+        .discover_plugin_catalogue(crate::plugins::RegistryRefresh::All)
         .map_err(ApiError::from_core)?;
-    to_value(&items)
+    to_value(&items.entries)
 }
 
 fn plugins_install(body: &[u8], ctx: &AgentApiContext) -> Result<Value, ApiError> {
@@ -1695,6 +1704,46 @@ fn plugins_install(body: &[u8], ctx: &AgentApiContext) -> Result<Value, ApiError
     } else {
         return Err(ApiError::bad("Provide either 'url' or 'dir'"));
     };
+    to_value(&info)
+}
+
+fn plugins_install_catalogue(body: &[u8], ctx: &AgentApiContext) -> Result<Value, ApiError> {
+    let req: PluginCatalogueInstallBody = parse_json(body)?;
+    let id = req.id.trim();
+    if id.is_empty() {
+        return Err(ApiError::bad("Provide the catalogue plugin 'id'"));
+    }
+    let entry = ctx
+        .plugins
+        .discover_plugin_catalogue(crate::plugins::RegistryRefresh::All)
+        .map_err(ApiError::from_core)?
+        .entries
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .ok_or_else(|| ApiError::not_found(format!("No catalogue plugin '{id}'")))?;
+    let info = match ctx.plugins.get_plugin(id) {
+        Ok(current) if current.manifest.version == entry.version => current,
+        _ => ctx
+            .plugins
+            .install_catalogue_entry(&entry)
+            .map_err(ApiError::from_core)?,
+    };
+    to_value(&info)
+}
+
+fn plugins_connect(id: &str, ctx: &AgentApiContext) -> Result<Value, ApiError> {
+    let info = ctx
+        .plugins
+        .connect_plugin(id)
+        .map_err(ApiError::from_core)?;
+    to_value(&info)
+}
+
+fn plugins_disconnect(id: &str, ctx: &AgentApiContext) -> Result<Value, ApiError> {
+    let info = ctx
+        .plugins
+        .disconnect_plugin(id)
+        .map_err(ApiError::from_core)?;
     to_value(&info)
 }
 

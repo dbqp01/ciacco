@@ -19,6 +19,7 @@ Rectangle {
     readonly property var authBusy: store.pluginAuthBusy || ({})
     readonly property bool busy: authBusy[pluginId] === true
     readonly property bool signedIn: auth.authenticated === true
+    readonly property bool guestOnly: auth.method === "guest"
     readonly property bool libraryImportAvailable: signedIn
         && (typeof store.pluginLibraryImportAvailable === "function"
             ? store.pluginLibraryImportAvailable(pluginId)
@@ -28,10 +29,11 @@ Rectangle {
     readonly property string verifyUrl: auth.verificationUrl || ""
     readonly property bool canOpenUrl: verifyUrl.indexOf("https://") === 0
     readonly property string providerName: manifest?.name || pluginId
-    readonly property string signInLabel: pending ? qsTr("Esperando autorización")
+    readonly property string signInLabel: guestOnly ? qsTr("Modo invitado")
+        : pending ? qsTr("Esperando autorización")
         : busy ? qsTr("Comprobando…")
         : signedIn ? qsTr("Cuenta conectada")
-        : qsTr("Modo invitado")
+        : qsTr("Sin cuenta")
 
     visible: supportsAuth && connected
     width: parent ? parent.width : 0
@@ -109,10 +111,8 @@ Rectangle {
             width: parent.width
             visible: root.signedIn
             text: root.libraryImportAvailable
-                ? (root.auth.method === "cookies"
-                    ? qsTr("Sesión iniciada con las cookies locales del puente. Ya puedes importar Me gustos, suscripciones y playlists.")
-                    : qsTr("Sesión iniciada con Google (OAuth). Tu cuenta está conectada y la biblioteca se puede importar."))
-                : qsTr("Cuenta conectada por OAuth. Para importar Me gustos, suscripciones y playlists, exporta cookies.txt y ejecuta «ciacco-ytm-bridge.exe set-cookies cookies.txt».")
+                ? qsTr("Sesión iniciada. Ciacco puede usar tu cuenta y las funciones de importación disponibles en este plugin.")
+                : qsTr("Cuenta conectada. La sesión queda guardada en el servicio local y se usará para las funciones que requieran cuenta.")
             textFormat: Text.PlainText
             color: Theme.textSecondary
             font.family: Theme.font
@@ -139,7 +139,20 @@ Rectangle {
 
             Text {
                 width: parent.width
-                text: qsTr("Abre la página de verificación de Google e introduce este código. Ciacco seguirá comprobando la sesión automáticamente.")
+                visible: root.code.length > 0
+                text: qsTr("Abre la página de verificación de %1 e introduce este código. Ciacco comprobará la sesión automáticamente.").arg(root.providerName)
+                textFormat: Text.PlainText
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 11
+                lineHeight: 1.2
+                wrapMode: Text.WordWrap
+            }
+
+            Text {
+                width: parent.width
+                visible: root.code.length === 0
+                text: qsTr("Completa el inicio de sesión de %1 en la ventana de tu navegador. Ciacco comprobará la sesión automáticamente.").arg(root.providerName)
                 textFormat: Text.PlainText
                 color: Theme.textSecondary
                 font.family: Theme.font
@@ -149,6 +162,7 @@ Rectangle {
             }
 
             Rectangle {
+                visible: root.code.length > 0
                 width: parent.width
                 height: 44
                 radius: Theme.radiusSm
@@ -175,8 +189,8 @@ Rectangle {
 
                 ActionButton {
                     objectName: "pluginAuthOpen-" + root.pluginId
-                    visible: root.canOpenUrl
-                    text: qsTr("Abrir página de Google")
+                    visible: root.canOpenUrl && root.code.length > 0
+                    text: qsTr("Abrir página de verificación")
                     icon: "external"
                     primary: true
                     small: true
@@ -209,7 +223,7 @@ Rectangle {
 
             ActionButton {
                 objectName: "pluginAuthStart-" + root.pluginId
-                visible: !root.signedIn
+                visible: !root.signedIn && !root.guestOnly
                 text: root.busy ? qsTr("Iniciando sesión…") : qsTr("Conectar cuenta")
                 icon: "external"
                 primary: true

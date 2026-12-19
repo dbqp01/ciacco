@@ -441,7 +441,7 @@ ListView {
             Text {
                 width: parent.width
                 visible: browser.detail?.incomplete === true
-                text: qsTr("La fuente solo devolvió una parte de la lista.")
+                text: qsTr("El plugin solo devolvió una parte de la lista.")
                 color: Theme.warning
                 font.family: Theme.font
                 font.pixelSize: 13
@@ -536,9 +536,9 @@ ListView {
                 if (browser.loading) return browser.detail ? qsTr("Abriendo…") : qsTr("Cargando…");
                 if (browser.problem) return browser.problem;
                 if (browser.detail) return qsTr("No hay contenido disponible en esta ficha.");
-                if (browser.discovery) return qsTr("Esta fuente aún no ha publicado selecciones.");
+                if (browser.discovery) return qsTr("Este plugin aún no ha publicado selecciones.");
                 if (!browser.store.trimmedQuery) return qsTr("Escribe un título o un artista para buscar aquí.");
-                return browser.typing ? qsTr("Pulsa Intro para consultar la fuente.") : qsTr("No hay coincidencias en esta fuente.");
+                return browser.typing ? qsTr("Pulsa Intro para consultar el plugin.") : qsTr("No hay coincidencias en este plugin.");
             }
             action: browser.loading || browser.discovery ? "" : browser.problem ? qsTr("Reintentar")
                 : browser.discovery ? qsTr("Actualizar") : ""

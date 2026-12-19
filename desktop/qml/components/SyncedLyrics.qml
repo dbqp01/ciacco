@@ -73,7 +73,7 @@ Item {
         const source = lyrics.createdLyrics ? qsTr("Letra generada")
                        : lyrics.source === "embedded" ? qsTr("Letra incrustada")
                        : lyrics.source === "lrclib" ? "LRCLIB"
-                       : lyrics.source === "plugin" ? qsTr("Letra de la fuente") : qsTr("Letra local");
+                       : lyrics.source === "plugin" ? qsTr("Letra del plugin") : qsTr("Letra local");
         if (!synced) return source + qsTr(" · sin sincronizar");
         if (lineOnly) return source + qsTr(" · lectura por línea");
         if (lyrics.hasWordTiming) return source + qsTr(" · por palabra");
@@ -411,7 +411,7 @@ Item {
         id: metrics
         // WebView's medium variable face resolves differently in Qt/Windows.
         // Match its measured advance and line height, not just its CSS weight.
-        font.family: "Segoe UI"
+        font.family: Theme.font
         font.pixelSize: root.listeningLayout ? Math.max(24, Math.min(38, Math.round(list.width / 19))) : 24
         font.weight: root.listeningLayout ? 650 : 700
         font.letterSpacing: root.listeningLayout ? -0.55 : -1
@@ -468,7 +468,7 @@ Item {
             }
             GradientStop {
                 position: root.featherTimedStage ? 1 - root.inkGuard / stageMask.h : 0.86
-                color: root.featherTimedStage ? "transparent" : "#e6000000"
+                color: root.featherTimedStage ? "transparent" : Qt.rgba(0, 0, 0, 0.9)
             }
             GradientStop { position: 1; color: "transparent" }
         }
@@ -896,7 +896,7 @@ Item {
             color: root.manualScrollPaused ? Theme.text : Theme.textSecondary
             font.pixelSize: root.manualScrollPaused ? 12 : 11
             font.weight: root.manualScrollPaused ? 600 : 500
-            font.family: "Segoe UI"
+            font.family: Theme.font
             elide: Text.ElideRight
         }
         HoverHandler { id: sourceHover }

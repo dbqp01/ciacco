@@ -11,7 +11,8 @@ Item {
     property bool searchOpen: false
     property bool advancedOpen: false
 
-    readonly property color muted: Theme.dark ? "#949494" : Theme.muted
+    readonly property color muted: Theme.muted
+    readonly property color vividAccent: Theme.vividAccent(Theme.accent, Theme.dark)
 
     implicitWidth: 640
     implicitHeight: Math.ceil(controls.implicitHeight + (sheet ? 35 : 39))
@@ -24,7 +25,17 @@ Item {
         bottomLeftRadius: root.sheet ? 0 : radius
         bottomRightRadius: root.sheet ? 0 : radius
         color: Theme.bg
-        border.color: Theme.border
+        border.color: Theme.glassBorder
+
+        Rectangle {
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: parent.radius
+            anchors.rightMargin: parent.radius
+            height: 1
+            color: Theme.glassHighlightSoft
+        }
 
         // Empty space belongs to the dialog, not to the dismissing backdrop.
         MouseArea {
@@ -143,7 +154,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 text: control.text
                 color: Theme.textSecondary
-                font.family: "Segoe UI"; font.pixelSize: 12; font.weight: Font.DemiBold
+                font.family: Theme.font; font.pixelSize: 12; font.weight: Font.DemiBold
             }
             Rectangle {
                 id: track
@@ -151,20 +162,38 @@ Item {
                 width: root.sheet ? 44 : 36
                 height: root.sheet ? 26 : 20
                 radius: height / 2
-                color: control.isOn ? Theme.accent : Theme.searchBg
-                border.color: control.isOn ? Theme.accent : Theme.borderStrong
+                color: control.isOn ? root.vividAccent : Theme.searchBg
+                border.color: control.isOn ? root.vividAccent : Theme.borderStrong
                 opacity: control.enabled ? 1 : 0.4
                 Behavior on color {
                     ColorAnimation { duration: Theme.motion ? 180 : 0; easing.type: Easing.OutQuart }
                 }
                 Rectangle {
-                    height: parent.height - 6; width: height + 4 * lever.approach + 6 * lever.press; radius: height / 2
+                    id: switchThumb
+                    height: parent.height - 6
+                    width: height
+                    radius: height / 2
+                    x: 3
                     y: 3
-                    x: control.isOn ? parent.width - width - 3 : 3
-                    color: control.isOn ? Theme.accentText : Theme.textSecondary
-                    Behavior on x {
-                        NumberAnimation { duration: Theme.motion ? 180 : 0; easing.type: Easing.OutQuart }
-                    }
+                    color: control.isOn ? Theme.readableInk(root.vividAccent) : Theme.textSecondary
+                    transform: [
+                        Scale {
+                            origin.x: switchThumb.width / 2
+                            origin.y: switchThumb.height / 2
+                            xScale: 1 + 0.14 * lever.approach + 0.22 * lever.press
+                            yScale: 1 - 0.06 * lever.press
+                        },
+                        Translate {
+                            x: control.isOn ? (track.width - switchThumb.width - 6) : 0
+                            Behavior on x {
+                                NumberAnimation {
+                                    duration: Theme.motion ? 240 : 0
+                                    easing.type: Easing.OutBack
+                                    easing.overshoot: 1.35
+                                }
+                            }
+                        }
+                    ]
                 }
             }
         }
@@ -185,7 +214,7 @@ Item {
         Text {
             id: label
             text: tone.title
-            font.family: "Segoe UI"; font.pixelSize: 12; font.weight: Font.DemiBold
+            font.family: Theme.font; font.pixelSize: 12; font.weight: Font.DemiBold
             color: Theme.textSecondary
         }
         Text {
@@ -197,7 +226,7 @@ Item {
             horizontalAlignment: root.sheet ? Text.AlignRight : Text.AlignLeft
             wrapMode: Text.WordWrap
             text: tone.detail
-            font.family: "Segoe UI"; font.pixelSize: 11
+            font.family: Theme.font; font.pixelSize: 11; font.features: { "tnum": 1 }
             color: root.muted
         }
         Item {
@@ -412,6 +441,7 @@ Item {
         selectedTextColor: Theme.accentText
         font.family: Theme.mono
         font.pixelSize: height < 28 ? 10 : 11
+        font.features: { "tnum": 1 }
         background: Rectangle {
             radius: Theme.radiusSm
             color: Theme.searchBg
@@ -515,7 +545,7 @@ Item {
                     text: qsTr("Ecualizador")
                     elide: Text.ElideRight
                     color: Theme.text
-                    font.family: "Segoe UI"
+                    font.family: Theme.font
                     font.pixelSize: 17
                     font.weight: Font.DemiBold
                     font.letterSpacing: -0.17
@@ -563,7 +593,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         text: "AUTOEQ"
                         color: root.muted
-                        font.family: "Segoe UI"; font.pixelSize: 12; font.weight: Font.DemiBold
+                        font.family: Theme.font; font.pixelSize: 12; font.weight: Font.DemiBold
                         font.letterSpacing: 0.75
                     }
                     Text {
@@ -575,7 +605,7 @@ Item {
                         width: Math.max(0, Math.min(implicitWidth, parent.width - x - (preamp.visible ? preamp.width + 8 : 0)))
                         text: autoSection.profile?.name ?? qsTr("Sin perfil")
                         color: autoSection.profile ? Theme.text : Theme.textSecondary
-                        font.family: "Segoe UI"; font.pixelSize: 13
+                        font.family: Theme.font; font.pixelSize: 13
                         font.weight: autoSection.profile ? Font.DemiBold : Font.Normal
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
@@ -589,14 +619,14 @@ Item {
                             contentItem: Text {
                                 text: profileName.text + " · " + profileName.Accessible.description
                                 textFormat: Text.PlainText
-                                font.family: "Segoe UI"; font.pixelSize: 12
+                                font.family: Theme.font; font.pixelSize: 12
                                 color: Theme.text
                                 elide: Text.ElideRight
                                 maximumLineCount: 1
                             }
                             width: Math.min(root.width - 24, contentItem.implicitWidth + 20)
                             background: Rectangle {
-                                radius: 6; color: Theme.elevated; border.color: Theme.border
+                                radius: 6; color: Theme.elevated; border.color: Theme.glassBorderStrong
                             }
                         }
                     }
@@ -608,7 +638,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         text: qsTr("%1 preamp").arg(root.formatDb(autoSection.profile?.preampDb ?? 0))
                         color: root.muted
-                        font.family: "Segoe UI"; font.pixelSize: 11
+                        font.family: Theme.mono; font.pixelSize: 11; font.features: { "tnum": 1 }
                     }
                 }
 
@@ -693,7 +723,7 @@ Item {
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                             maximumLineCount: 1
-                            font.family: "Segoe UI"; font.pixelSize: 13; font.weight: Font.DemiBold
+                            font.family: Theme.font; font.pixelSize: 13; font.weight: Font.DemiBold
                             color: Theme.text
                         }
                         Text {
@@ -709,7 +739,7 @@ Item {
                             }
                             textFormat: Text.PlainText
                             wrapMode: Text.WordWrap
-                            font.family: "Segoe UI"; font.pixelSize: 11
+                            font.family: Theme.font; font.pixelSize: 11; font.features: { "tnum": 1 }
                             color: Theme.textSecondary
                         }
                         Text {
@@ -719,7 +749,7 @@ Item {
                             text: root.fileError
                             textFormat: Text.PlainText
                             wrapMode: Text.WordWrap
-                            font.family: "Segoe UI"; font.pixelSize: 12
+                            font.family: Theme.font; font.pixelSize: 12
                             color: Theme.danger
                         }
                     }
@@ -768,7 +798,7 @@ Item {
                             placeholderTextColor: Theme.muted
                             selectionColor: Theme.accent
                             selectedTextColor: Theme.accentText
-                            font.family: "Segoe UI"
+                            font.family: Theme.font
                             font.pixelSize: 12
                             background: Rectangle {
                                 radius: Theme.radiusSm
@@ -801,7 +831,7 @@ Item {
                                 text: modelRow.text
                                 textFormat: Text.PlainText
                                 color: Theme.text
-                                font.family: "Segoe UI"; font.pixelSize: 12
+                                font.family: Theme.font; font.pixelSize: 12
                                 elide: Text.ElideRight
                                 verticalAlignment: Text.AlignVCenter
                             }
@@ -825,7 +855,7 @@ Item {
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                             color: Theme.textSecondary
-                            font.family: "Segoe UI"; font.pixelSize: 11
+                            font.family: Theme.font; font.pixelSize: 11
                         }
                         ActionButton {
                             id: applyProfile
@@ -837,7 +867,7 @@ Item {
                 }
 
                 Rectangle {
-                    width: parent.width; height: 1; color: Theme.border
+                    width: parent.width; height: 1; color: Theme.glassBorder
                     anchors.bottom: parent.bottom
                 }
             }
@@ -852,7 +882,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     text: qsTr("Ajuste")
                     color: Theme.textSecondary
-                    font.family: "Segoe UI"
+                    font.family: Theme.font
                     font.pixelSize: 12
                 }
 
@@ -870,7 +900,22 @@ Item {
                     displayText: root.presetLabel
                     Accessible.name: qsTr("Ajuste del ecualizador")
                     wheelEnabled: false
-                    onActivated: index => root.applyPreset(index)
+                    onActivated: index => {
+                        root.applyPreset(index);
+                        if (Theme.motion) presetSelectPop.restart();
+                    }
+                    property real selectScale: 1.0
+                    transform: Scale {
+                        origin.x: preset.width / 2
+                        origin.y: preset.height / 2
+                        xScale: preset.selectScale
+                        yScale: preset.selectScale
+                    }
+                    SequentialAnimation {
+                        id: presetSelectPop
+                        NumberAnimation { target: preset; property: "selectScale"; to: 0.96; duration: 70; easing.type: Easing.OutCubic }
+                        NumberAnimation { target: preset; property: "selectScale"; to: 1.0; duration: 200; easing.type: Easing.OutBack; easing.overshoot: 1.4 }
+                    }
                     Keys.onShortcutOverride: event => {
                         if (event.key === Qt.Key_Escape && popup.visible) event.accepted = true;
                     }
@@ -883,10 +928,11 @@ Item {
                         id: presetCaption
                         text: preset.displayText
                         textFormat: Text.PlainText
-                        color: Theme.text
+                        color: root.presetIndex >= 0 ? Theme.accentInk : Theme.text
                         elide: Text.ElideRight
                         verticalAlignment: Text.AlignVCenter
-                        font.family: "Segoe UI"; font.pixelSize: 12
+                        font.family: Theme.font; font.pixelSize: 12
+                        font.weight: root.presetIndex >= 0 ? Font.DemiBold : Font.Normal
                     }
                     indicator: AppIcon {
                     gesture: ButtonGesture { hovered: preset.hovered; held: preset.pressed; panelOpen: preset.popup.opened }
@@ -896,9 +942,9 @@ Item {
                         width: 13; height: 13; color: Theme.textSecondary
                     }
                     background: Rectangle {
-                        radius: 4
+                        radius: 6
                         color: preset.hovered ? Theme.active : Theme.hover
-                        border.color: preset.visualFocus ? Theme.focusRing : "transparent"
+                        border.color: preset.visualFocus ? Theme.focusRing : Theme.glassBorder
                     }
                     delegate: ItemDelegate {
                         id: choice
@@ -921,21 +967,37 @@ Item {
                         Accessible.selected: root.presetIndex === index
                         contentItem: Text {
                             text: choice.text
-                            color: Theme.text
-                            font.family: "Segoe UI"; font.pixelSize: 12
+                            color: choice.Accessible.selected ? Theme.accentInk : Theme.text
+                            font.family: Theme.font; font.pixelSize: 12
                             font.weight: choice.Accessible.selected ? Font.DemiBold : Font.Normal
                             verticalAlignment: Text.AlignVCenter
+                            transform: Translate {
+                                x: choice.highlighted || choice.hovered ? 2 : 0
+                                Behavior on x {
+                                    NumberAnimation { duration: Theme.motion ? 130 : 0; easing.type: Easing.OutCubic }
+                                }
+                            }
                         }
                         AppIcon {
+                            id: presetCheck
                             name: "check"
                             gesture: presetScore
                             anchors.right: parent.right; anchors.rightMargin: 10
                             anchors.verticalCenter: parent.verticalCenter
-                            width: 13; height: 13; color: Theme.text
+                            width: 13; height: 13; color: Theme.accentInk
                             visible: choice.Accessible.selected
+                            transform: Scale {
+                                origin.x: presetCheck.width / 2
+                                origin.y: presetCheck.height / 2
+                                xScale: choice.Accessible.selected ? 1.0 : 0.6
+                                yScale: xScale
+                                Behavior on xScale {
+                                    NumberAnimation { duration: Theme.motion ? 190 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.4 }
+                                }
+                            }
                         }
                         background: Rectangle {
-                            radius: 4
+                            radius: 5
                             color: choice.highlighted || choice.hovered ? Theme.accentSoft : "transparent"
                         }
                     }
@@ -953,10 +1015,21 @@ Item {
                             clip: true
                             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                         }
-                        background: Rectangle {
-                            radius: 8
-                            color: Theme.elevated
-                            border.color: Theme.border
+                        background: Item {
+                            SoftShadow {
+                                anchors.fill: parent
+                                radius: 8
+                                fillColor: Theme.elevated
+                                blur: 0.55
+                                verticalOffset: 6
+                                blurMax: 16
+                            }
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 8
+                                color: Theme.glassPanel
+                                border.color: Theme.glassBorderStrong
+                            }
                         }
                     }
                 }
@@ -983,7 +1056,7 @@ Item {
                             id: resetLabel
                             anchors.verticalCenter: parent.verticalCenter
                             text: reset.text
-                            font.family: "Segoe UI"; font.pixelSize: 13
+                            font.family: Theme.font; font.pixelSize: 13
                             color: reset.hovered ? Theme.text : Theme.textSecondary
                         }
                     }
@@ -1012,7 +1085,7 @@ Item {
                     NumberAnimation { duration: Theme.motion ? 180 : 0; easing.type: Easing.OutQuart }
                 }
 
-                Rectangle { width: parent.width; height: 1; color: Theme.border }
+                Rectangle { width: parent.width; height: 1; color: Theme.glassBorder }
                 Repeater {
                     model: root.sheet ? [] : ["+12 dB", "0 dB", "-12 dB"]
                     Text {
@@ -1023,7 +1096,7 @@ Item {
                         text: modelData
                         horizontalAlignment: Text.AlignRight
                         color: root.muted
-                        font.family: "Segoe UI"; font.pixelSize: 11
+                        font.family: Theme.mono; font.pixelSize: 10; font.features: { "tnum": 1 }
                     }
                 }
                 Row {
@@ -1051,7 +1124,7 @@ Item {
                 width: parent.width
                 height: toneControls.implicitHeight + 5
 
-                Rectangle { width: parent.width; height: 1; color: Theme.border }
+                Rectangle { width: parent.width; height: 1; color: Theme.glassBorder }
                 Column {
                     id: toneControls
                     width: parent.width
@@ -1135,7 +1208,7 @@ Item {
                                 text: expand.text
                                 color: expand.hovered ? Theme.text : Theme.textSecondary
                                 verticalAlignment: Text.AlignVCenter
-                                font.family: "Segoe UI"; font.pixelSize: 12
+                                font.family: Theme.font; font.pixelSize: 12
                             }
                             AppIcon {
                                 anchors.verticalCenter: parent.verticalCenter
@@ -1382,6 +1455,7 @@ Item {
                         color: Theme.muted
                         font.family: Theme.mono
                         font.pixelSize: 10
+                        font.features: { "tnum": 1 }
                     }
 
                     Item { width: 8; height: 1 }

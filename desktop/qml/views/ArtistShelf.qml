@@ -16,7 +16,7 @@ Item {
     readonly property int inset: width <= 560 ? 20 : 32
     readonly property int cell: width <= 560 ? 118 : 148
     readonly property int limit: 40
-    readonly property color muted: Theme.dark ? "#949494" : Theme.muted
+    readonly property color muted: Theme.muted
     objectName: featured ? "artistGuestShelf" : "artistAlbumShelf"
     visible: albums.length > 0
     height: cell + 119
@@ -28,7 +28,7 @@ Item {
         height: 29
         verticalAlignment: Text.AlignVCenter
         text: root.featured ? qsTr("Aparece en") : qsTr("Álbumes")
-        font.family: "Segoe UI"; font.pixelSize: 20
+        font.family: Theme.font; font.pixelSize: 20
         font.bold: true; font.letterSpacing: -0.4
         color: Theme.text
     }
@@ -39,6 +39,7 @@ Item {
         text: root.albums.length
         color: root.muted
         font.family: Theme.editorial; font.italic: true; font.pixelSize: 14
+        font.features: { "tnum": 1 }
     }
     Text {
         visible: root.featured
@@ -47,9 +48,9 @@ Item {
         width: parent.width - x - root.inset
         text: qsTr("Álbumes de otros artistas")
         color: root.muted
-        font.family: "Segoe UI"; font.pixelSize: 14; elide: Text.ElideRight
+        font.family: Theme.font; font.pixelSize: 14; elide: Text.ElideRight
     }
-    Rectangle { x: root.inset; y: 60; width: parent.width - 2 * x; height: 1; color: Theme.border }
+    Rectangle { x: root.inset; y: 60; width: parent.width - 2 * x; height: 1; color: Theme.glassBorder }
 
     Flickable {
         id: rail
@@ -82,6 +83,13 @@ Item {
                     radius: 8
                     color: selected ? root.selection : "transparent"
                     border.color: selected ? Theme.accentRing : "transparent"
+                    HoverHandler { id: tileHover }
+                    transform: Translate {
+                        y: tileHover.hovered && Theme.motion ? -3 : 0
+                        Behavior on y {
+                            NumberAnimation { duration: Theme.motion ? 180 : 0; easing.type: Easing.OutCubic }
+                        }
+                    }
                     Behavior on color { ColorAnimation { duration: Theme.durFast } }
                     Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
                     MouseArea {
@@ -145,7 +153,7 @@ Item {
                     }
                     Text {
                         width: parent.width; text: more.text
-                        font.family: "Segoe UI"; font.pixelSize: 14; font.weight: Font.DemiBold
+                        font.family: Theme.font; font.pixelSize: 14; font.weight: Font.DemiBold
                         color: Theme.text; wrapMode: Text.WordWrap
                         horizontalAlignment: Text.AlignHCenter
                     }

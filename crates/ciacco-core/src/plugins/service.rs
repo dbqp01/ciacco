@@ -26,8 +26,8 @@ use super::registry::sha256_hex;
 use super::runtime_http::HttpPluginAdapter;
 use super::{run_plugin_async, PluginHealth, PluginHealthStatus, PluginProvider};
 
-const MAX_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_TOTAL_ARTIFACT_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_ARTIFACT_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_TOTAL_ARTIFACT_BYTES: u64 = 256 * 1024 * 1024;
 const RECEIPT_FILE: &str = ".ciacco-installed.json";
 const MAX_RECEIPT_BYTES: u64 = 64 * 1024;
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(150);
@@ -231,7 +231,7 @@ impl ManagedServices {
                 total = total.saturating_add(bytes.len() as u64);
                 if total > MAX_TOTAL_ARTIFACT_BYTES {
                     return Err(CoreError::InvalidArgument(
-                        "El servicio externo supera el límite total de 128 MiB".into(),
+                        "El servicio externo supera el límite total de 256 MiB".into(),
                     ));
                 }
                 let actual = sha256_hex(&bytes);
@@ -752,7 +752,7 @@ fn download_artifact(
         crate::http_util::body_limited(response, max_bytes as usize)
             .await
             .ok_or_else(|| {
-                CoreError::InvalidArgument("Un artefacto del servicio supera 64 MiB".into())
+                CoreError::InvalidArgument("Un artefacto del servicio supera 128 MiB".into())
             })
     }))
 }

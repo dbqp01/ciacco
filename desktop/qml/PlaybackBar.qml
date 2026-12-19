@@ -14,11 +14,12 @@ Item {
     readonly property bool compactDock: width <= 1080
     readonly property int zoneGap: compactDock ? 14 : 20
     readonly property real currentVolume: root.store.player.volume !== undefined ? root.store.player.volume : 0.75
-    readonly property real playEnergy: {
-        if (!root.store.playing) return 0;
-        const lv = root.store.meters.level || 0;
-        return Math.max(0, Math.min(1, lv * 2.6));
-    }
+    readonly property bool audioLive: root.store.playing && root.visible && Theme.motion && !root.store.settings.liteMode
+    readonly property real bassEnergy: audioLive ? Math.max(0, Math.min(1, (root.store.meters?.low ?? root.store.meters?.level ?? 0) * 2.4)) : 0
+    readonly property real midEnergy: audioLive ? Math.max(0, Math.min(1, (root.store.meters?.mid ?? root.store.meters?.level ?? 0) * 2.4)) : 0
+    readonly property real highEnergy: audioLive ? Math.max(0, Math.min(1, (root.store.meters?.high ?? root.store.meters?.level ?? 0) * 2.4)) : 0
+    readonly property real playEnergy: audioLive ? Math.max(0, Math.min(1, (root.store.meters?.level ?? 0) * 2.6)) : 0
+    readonly property color dockAccent: Theme.vividAccent(Theme.accent, Theme.dark)
 
     property bool volumeBadgeVisible: false
     Timer {
@@ -112,6 +113,7 @@ Item {
     // Metadata links are keyboard targets; Space must not also toggle transport.
     component DockLink: MouseArea {
     id: linkPointer
+    property bool pointerFocus: false
     ButtonGesture {
         id: linkScore
         anchors.fill: parent
@@ -128,18 +130,21 @@ Item {
         Accessible.role: Accessible.Button
         Accessible.name: label
         Accessible.onPressAction: { linkScore.activate(); follow(); }
+        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+        onPressed: pointerFocus = true
         onClicked: follow()
         Keys.onShortcutOverride: function(event) {
             if (event.key === Qt.Key_Space) event.accepted = true;
         }
         Keys.onPressed: function(event) {
+            pointerFocus = false;
             if (event.key !== Qt.Key_Space && event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return;
             event.accepted = true;
             if (!event.isAutoRepeat) { linkScore.activate(); follow(); }
         }
 
         Rectangle {
-            visible: parent.activeFocus
+            visible: parent.activeFocus && !parent.pointerFocus
             anchors.fill: parent
             anchors.margins: -1
             color: "transparent"
@@ -198,7 +203,7 @@ Item {
                     width: parent.width
                     text: qsTr("Nada en reproducción")
                     color: Theme.textSecondary
-                    font.family: "Segoe UI"
+                    font.family: Theme.font
                     font.pixelSize: 15
                     wrapMode: Text.WordWrap
                     maximumLineCount: 2
@@ -209,7 +214,7 @@ Item {
                     width: parent.width
                     text: qsTr("Elige una canción")
                     color: Theme.textSecondary
-                    font.family: "Segoe UI"
+                    font.family: Theme.font
                     font.pixelSize: 13
                     elide: Text.ElideRight
                 }
@@ -223,15 +228,55 @@ Item {
             height: 60
             radius: 5
             masked: true
+            animateReveal: true
             anchors.verticalCenter: parent.verticalCenter
             title: root.store.currentTrack ? (root.store.currentTrack.albumTitle || root.store.currentTrack.title || "") : ""
             source: typeof root.store.coverUrlForTrack === "function"
                 ? root.store.coverUrlForTrack(root.store.currentTrack)
                 : (root.store.currentTrack?.artworkId ? root.store.fileUrl(root.store.currentTrack.artworkId) : "")
-            scale: !Theme.motion ? 1 : (coverPointer.pressed ? 0.95 : (coverPointer.containsMouse ? 1.045 : 1))
+            scale: !Theme.motion ? 1 : (coverPointer.pressed ? 0.94 : (coverPointer.containsMouse ? 1.09 : 1))
+            transform: Translate {
+                y: Theme.motion && coverPointer.containsMouse && !coverPointer.pressed ? -2.5 : 0
+                Behavior on y { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutBack } }
+            }
 
             Behavior on scale {
-                NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic }
+                NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutBack }
+            }
+
+            property real sheenT: 0
+            NumberAnimation {
+                id: coverSheenAnim
+                target: cover
+                property: "sheenT"
+                from: 0
+                to: 1
+                duration: 420
+                easing.type: Easing.OutCubic
+            }
+
+            Item {
+                anchors.fill: parent
+                clip: true
+                visible: coverSheenLoader.active
+                Loader {
+                    id: coverSheenLoader
+                    anchors.fill: parent
+                    active: Theme.motion && coverSheenAnim.running
+                    sourceComponent: Rectangle {
+                        width: 24
+                        height: cover.height * 1.8
+                        y: -cover.height * 0.4
+                        x: -width + (cover.width + width * 2) * cover.sheenT
+                        rotation: 24
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, 0) }
+                            GradientStop { position: 0.5; color: Qt.rgba(1, 1, 1, 0.34) }
+                            GradientStop { position: 1.0; color: Qt.rgba(1, 1, 1, 0) }
+                        }
+                    }
+                }
             }
 
             BlankCover {
@@ -244,6 +289,7 @@ Item {
                 id: coverPointer
                 objectName: "dockCover"
                 label: qsTr("Abrir reproducción")
+                onEntered: if (Theme.motion) coverSheenAnim.restart()
                 onFollow: root.store.openNowPlaying()
             }
 
@@ -282,7 +328,7 @@ Item {
                 text: root.store.currentTrack?.title || root.store.currentTrack?.fileName || ""
                 textFormat: Text.PlainText
                 color: Theme.text
-                font.family: "Segoe UI"
+                font.family: Theme.font
                 font.pixelSize: 15
                 font.weight: 600
                 font.underline: titlePointer.containsMouse
@@ -316,7 +362,7 @@ Item {
                     width: parent.width
                     text: qsTr("Artista desconocido")
                     color: Theme.textSecondary
-                    font.family: "Segoe UI"
+                    font.family: Theme.font
                     font.pixelSize: 13
                     elide: Text.ElideRight
                 }
@@ -426,6 +472,8 @@ Item {
                 visible: root.store.hasControl("shuffle")
                 tooltip: root.store.shuffle ? qsTr("Aleatorio activado") : qsTr("Aleatorio")
                 active: root.store.shuffle
+                activeColor: root.dockAccent
+                audioPulse: root.audioLive && root.store.shuffle ? root.highEnergy : 0
                 activeStyle: "underline"
                 anchors.verticalCenter: parent.verticalCenter
                 buttonSize: 36
@@ -458,6 +506,7 @@ Item {
                 width: 40
                 height: 40
                 anchors.verticalCenter: parent.verticalCenter
+                readonly property real haloEnergy: root.bassEnergy * 0.65 + root.playEnergy * 0.35
 
                 // Live GPU-composited audio-reactive halo
                 Rectangle {
@@ -468,8 +517,8 @@ Item {
                     radius: width / 2
                     color: Theme.accent
                     opacity: root.store.currentTrack === null ? 0
-                             : (Theme.dark ? (0.24 + root.playEnergy * 0.28) : (0.14 + root.playEnergy * 0.18))
-                    scale: 0.88 + root.playEnergy * 0.28
+                             : (Theme.dark ? (0.24 + playSlot.haloEnergy * 0.32) : (0.14 + playSlot.haloEnergy * 0.20))
+                    scale: 0.88 + playSlot.haloEnergy * 0.30
                     Behavior on opacity { NumberAnimation { duration: 120 } }
                     Behavior on scale { NumberAnimation { duration: 120 } }
                     layer.enabled: Theme.glassBlur
@@ -525,11 +574,17 @@ Item {
 
                 Rectangle {
                     id: playButton
+                    property bool pointerFocus: false
+                    readonly property bool showKeyFocus: activeFocus && !pointerFocus
                     anchors.fill: parent
                     radius: width / 2
                     enabled: root.store.currentTrack !== null
                     opacity: enabled ? 1 : 0.45
+                    scale: !Theme.motion ? 1 : (playPointer.pressed ? 0.93 : (playPointer.containsMouse ? 1.06 : 1))
+                    Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutBack } }
                     activeFocusOnTab: true
+                    onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+                    Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
                     Accessible.role: Accessible.Button
                     Accessible.name: root.store.playing ? qsTr("Pausar") : qsTr("Reproducir")
                     function activate() {
@@ -541,8 +596,8 @@ Item {
                     Keys.onReturnPressed: event => { if (!event.isAutoRepeat) activate(); }
                     Keys.onEnterPressed: event => { if (!event.isAutoRepeat) activate(); }
                     Keys.onSpacePressed: event => { if (!event.isAutoRepeat) activate(); }
-                    border.width: activeFocus ? 2 : 1
-                    border.color: activeFocus ? Theme.text : Qt.rgba(1, 1, 1, 0.20)
+                    border.width: showKeyFocus ? 2 : 1
+                    border.color: showKeyFocus ? Theme.text : Qt.rgba(1, 1, 1, 0.20)
                     gradient: Gradient {
                         GradientStop { position: 0.0; color: playPointer.containsMouse ? Qt.lighter(Theme.accent, 1.10) : Qt.lighter(Theme.accent, 1.04) }
                         GradientStop { position: 1.0; color: playPointer.containsMouse ? Theme.accent : Qt.darker(Theme.accent, 1.06) }
@@ -564,7 +619,11 @@ Item {
                         enabled: playButton.enabled
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: playButton.activate()
+                        onClicked: {
+                            playButton.pointerFocus = true;
+                            playButton.forceActiveFocus(Qt.MouseFocusReason);
+                            playButton.activate();
+                        }
                     }
 
                     ToolTip.visible: playPointer.containsMouse
@@ -602,6 +661,8 @@ Item {
                                                        : (root.store.loopMode === "all" ? qsTr("Repetir: todo")
                                                                                         : qsTr("Repetir: una"))
                 active: root.store.loopMode !== "off"
+                activeColor: root.dockAccent
+                audioPulse: root.audioLive && root.store.loopMode !== "off" ? root.midEnergy : 0
                 activeStyle: "underline"
                 anchors.verticalCenter: parent.verticalCenter
                 buttonSize: 36
@@ -613,6 +674,7 @@ Item {
         }
 
         Row {
+            id: seekRow
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: transport.bottom
@@ -621,14 +683,19 @@ Item {
             spacing: 10
 
             Text {
+                readonly property bool previewing: (seek.hovering || seek.dragging) && root.store.currentTrack !== null && root.store.durationMs > 0
+                readonly property real previewMs: (seek.dragging ? seek.displayFraction : seek.hoverFraction) * root.store.durationMs
                 width: 40
                 height: parent.height
-                text: root.store.formatTime(root.store.positionMs)
-                color: Theme.textSecondary
-                font.family: "Segoe UI"
+                text: root.store.formatTime(previewing ? previewMs : root.store.positionMs)
+                color: previewing ? root.dockAccent : Theme.textSecondary
+                font.family: Theme.font
                 font.pixelSize: 12
+                font.weight: previewing ? 600 : 400
+                font.features: {"tnum": 1}
                 horizontalAlignment: Text.AlignRight
                 verticalAlignment: Text.AlignVCenter
+                Behavior on color { ColorAnimation { duration: Theme.motion ? Theme.durFast : 0 } }
             }
 
             SeekBar {
@@ -645,7 +712,7 @@ Item {
                 playing: root.store.playing
                 level: root.store.meters.level
                 trackColor: Theme.active
-                fillColor: Theme.accent
+                fillColor: root.dockAccent
                 Accessible.name: qsTr("Posición de reproducción")
                 onSeeked: function (fraction) { root.store.seekFraction(fraction) }
             }
@@ -655,11 +722,13 @@ Item {
                 height: parent.height
                 text: root.store.formatTime(root.store.durationMs)
                 color: Theme.muted
-                font.family: "Segoe UI"
+                font.family: Theme.font
                 font.pixelSize: 12
+                font.features: {"tnum": 1}
                 verticalAlignment: Text.AlignVCenter
             }
         }
+
     }
 
     // ----- Right zone: Sleep Timer / EQ / Queue / Ambient Mode / Volume -----
@@ -691,6 +760,8 @@ Item {
                     : sleepKind === "end_of_track" ? qsTr("Parar al terminar la pista")
                                                    : qsTr("Temporizador de sueño")
             active: sleepKind !== "off"
+            activeColor: root.dockAccent
+            audioPulse: root.audioLive && sleepKind !== "off" ? root.playEnergy : 0
             timerMenuOpen: sleepMenu.opened
             buttonSize: 36
             width: right.buttonWidth
@@ -743,6 +814,8 @@ Item {
             tooltip: qsTr("Ecualizador (E)")
             panelOpen: root.store.eqOpen
             active: root.store.eqOpen || root.store.settings.eqEnabled === true
+            activeColor: root.dockAccent
+            audioPulse: root.audioLive && (root.store.eqOpen || root.store.settings.eqEnabled === true) ? root.midEnergy : 0
             buttonSize: 36
             width: right.buttonWidth
             iconSize: 17
@@ -764,6 +837,7 @@ Item {
             tooltip: qsTr("A continuación")
             panelOpen: root.store.queueOpen
             active: root.store.queueOpen
+            activeColor: root.dockAccent
             buttonSize: 36
             width: right.buttonWidth
             iconSize: 17
@@ -783,6 +857,8 @@ Item {
             tooltip: root.store.settings.ambientMode === true
                      ? qsTr("Desactivar modo ambiente") : qsTr("Modo ambiente")
             active: root.store.settings.ambientMode === true
+            activeColor: root.dockAccent
+            audioPulse: root.audioLive && root.store.settings.ambientMode === true ? root.playEnergy : 0
             buttonSize: 36
             width: right.buttonWidth
             iconSize: 17
@@ -856,7 +932,7 @@ Item {
                     alwaysShowThumb: false
                     trackThickness: 4.0
                     trackColor: Theme.active
-                    fillColor: Theme.accent
+                    fillColor: root.dockAccent
                     Accessible.name: qsTr("Volumen")
                     onSeeked: function (fraction) {
                         root.store.setVolume(Math.round(fraction * 100) / 100);
@@ -866,7 +942,8 @@ Item {
 
             // Floating volume percentage badge when nudged by mouse wheel
             Rectangle {
-                visible: root.volumeBadgeVisible
+                opacity: root.volumeBadgeVisible ? 1 : 0
+                visible: opacity > 0.01
                 anchors.bottom: parent.top
                 anchors.bottomMargin: 10
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -876,6 +953,11 @@ Item {
                 color: Theme.elevated
                 border.width: 1
                 border.color: Theme.glassBorderStrong
+                transform: Translate {
+                    y: root.volumeBadgeVisible ? 0 : 6
+                    Behavior on y { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
+                }
+                Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
 
                 Text {
                     id: volBadgeText

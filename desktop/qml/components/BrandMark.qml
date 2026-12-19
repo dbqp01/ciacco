@@ -35,10 +35,16 @@ Item {
         const h = (base.hsvHue >= 0 ? base.hsvHue : 0.02);
         return Qt.hsla((h + 0.96) % 1.0, 0.72, Theme.dark ? 0.72 : 0.48, 1.0);
     }
-    readonly property color dotColor: sceneInk ? sceneInk.dot : Theme.accent
+    readonly property color dotColor: sceneInk ? sceneInk.dot : Theme.vividAccent(Theme.accent, Theme.dark)
 
     property real rotorAngle: 0
     property bool settling: false
+    property real clickPulse: 0
+
+    function pulse() {
+        if (!canAnimate) return;
+        clickPulseAnim.restart();
+    }
 
     onLiveChanged: syncMotion()
     onCanAnimateChanged: syncMotion()
@@ -100,6 +106,25 @@ Item {
         }
     }
 
+    SequentialAnimation {
+        id: clickPulseAnim
+        NumberAnimation {
+            target: root
+            property: "clickPulse"
+            to: 1
+            duration: 95
+            easing.type: Easing.OutQuad
+        }
+        NumberAnimation {
+            target: root
+            property: "clickPulse"
+            to: 0
+            duration: 280
+            easing.type: Easing.OutBack
+            easing.overshoot: 1.8
+        }
+    }
+
     onOuterColorChanged: markCanvas.requestPaint()
     onInnerColorChanged: markCanvas.requestPaint()
     onSettlingChanged: markCanvas.requestPaint()
@@ -108,6 +133,12 @@ Item {
         anchors.fill: parent
         rotation: root.rotorAngle
         transformOrigin: Item.Center
+        transform: Scale {
+            origin.x: root.width / 2
+            origin.y: root.height / 2
+            xScale: 1 + root.clickPulse * 0.16
+            yScale: xScale
+        }
 
         Canvas {
             id: markCanvas
@@ -157,7 +188,7 @@ Item {
         height: width
         radius: width / 2
         color: root.dotColor
-        scale: 1 + root.energy * 0.38
+        scale: 1 + root.energy * 0.38 + root.clickPulse * 0.24
 
         Behavior on scale {
             NumberAnimation { duration: root.canAnimate ? Theme.durPress : 0; easing.type: Easing.OutQuad }

@@ -14,7 +14,10 @@ use zip::ZipArchive;
 
 use crate::contracts::{CoreError, CoreResult};
 
-use super::manifest::{PluginCapability, PluginManifest, PluginRuntimeKind, PluginServiceSpec};
+use super::manifest::{
+    PluginAccountRequirements, PluginCapability, PluginManifest, PluginRuntimeKind,
+    PluginServiceSpec,
+};
 use super::{load_manifest, run_plugin_async};
 
 const MAX_PACKAGE_BYTES: usize = 20 * 1024 * 1024;
@@ -68,6 +71,8 @@ pub struct RegistryEntry {
     pub icon: Option<String>,
     #[serde(default)]
     pub accent_color: Option<String>,
+    #[serde(default)]
+    pub account_requirements: Option<PluginAccountRequirements>,
     #[serde(default)]
     pub service: Option<PluginServiceSpec>,
 }
