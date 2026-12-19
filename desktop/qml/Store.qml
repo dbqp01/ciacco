@@ -32,7 +32,7 @@ Item {
     property int settingsTab: 3
     property string selectedAlbumKey: ""
     property string selectedArtist: ""
-    property string selectedGenre: ""
+    property var selectedGenre: "" // null is untagged; empty string is all genres.
     property string selectedPlaylistPath: ""
     property string selectedPlaylistName: ""
     property var playlistTracks: []
@@ -926,7 +926,6 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     readonly property var selectedAlbumTracks: selectedAlbumKey.length > 0 ? albumTracks(selectedAlbumKey) : []
     readonly property var selectedArtistTracks: selectedArtist.length > 0 ? artistTracks(selectedArtist) : []
     readonly property var selectedArtistAlbums: selectedArtist.length > 0 ? albumsForArtist(selectedArtist) : []
-    readonly property var selectedGenreTracks: selectedGenre.length > 0 ? genreTracks(selectedGenre) : []
 
     // ----- Search -----
     readonly property string trimmedQuery: searchQuery.trim()

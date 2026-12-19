@@ -18,19 +18,49 @@ Item {
         filter.clear();
     }
     readonly property string query: fold(filter.text.trim())
-    readonly property var genres: query ? store.genres.filter(g => fold(g.name).includes(query)) : store.genres
-    readonly property string genre: store.selectedGenre && genres.some(g => g.name === store.selectedGenre)
-                                    ? store.selectedGenre : ""
-    readonly property string tag: genre.toLowerCase()
+    readonly property string untaggedLabel: qsTr("Sin género")
+    readonly property var untagged: {
+        const albums = new Set();
+        let trackCount = 0;
+        for (const track of (startedModels ? store.tracks : [])) {
+            if (!hasGenre(track)) {
+                ++trackCount;
+                if (track.albumKey) albums.add(track.albumKey);
+            }
+        }
+        return { albums, trackCount };
+    }
+    readonly property var genres: {
+        const rows = store.genres.filter(g => g.name?.trim() && (!query || fold(g.name).includes(query)));
+        if (untagged.trackCount && (!query || matchesUntaggedLabel(query)))
+            rows.push({ name: null, trackCount: untagged.trackCount });
+        return rows;
+    }
+    readonly property var genre: genres.some(g => g.name === store.selectedGenre) ? store.selectedGenre : ""
+    readonly property string tag: genre === null ? "" : genre.toLowerCase()
     readonly property var albums: store.albums.filter(a => {
-        if (tag && !matches(a)) return false;
-        return !query || [a.title, ...(a.albumArtists || []), ...(a.artists || []), ...(a.genres || [])]
-            .some(text => fold(text).includes(query));
+        const hasUntaggedTracks = untagged.albums.has(a.albumKey);
+        if (genre === null ? !hasUntaggedTracks : tag && !matchesTag(a)) return false;
+        return !query || (matchesUntaggedLabel(query) && hasUntaggedTracks)
+            || [a.title, ...(a.albumArtists || []), ...(a.artists || []), ...(a.genres || [])]
+               .some(text => fold(text).includes(query));
     })
     onAlbumsChanged: if (albumKey && !albums.some(a => a.albumKey === albumKey)) albumKey = ""
 
-    function matches(item) {
-        return !!item.genres?.some(g => g.toLowerCase() === tag);
+    function matchesUntaggedLabel(q) {
+        return !!q && fold(untaggedLabel).includes(q);
+    }
+
+    function hasGenre(item) {
+        return !!item.genres?.some(g => g?.trim());
+    }
+
+    function matchesTag(item) {
+        return !!item.genres?.some(g => g?.toLowerCase() === tag);
+    }
+
+    function matchesSelection(item) {
+        return genre === null ? !hasGenre(item) : !tag || matchesTag(item);
     }
 
     function fold(text) {
@@ -65,14 +95,15 @@ Item {
     readonly property var ordered: startedModels ? inRecordOrder(store.tracks, false) : []
     Component.onCompleted: Qt.callLater(() => { root.startedModels = true; })
     readonly property var songs: {
-        if (!albumKey && !tag && !query) return ordered;
+        if (!albumKey && genre === "" && !query) return ordered;
         // A stray album-title tag must not split one record's disc sequence.
         if (albumKey && !query)
-            return inRecordOrder(store.tracks.filter(t => t.albumKey === albumKey && (!tag || matches(t))), true);
+            return inRecordOrder(store.tracks.filter(t => t.albumKey === albumKey && matchesSelection(t)), true);
         return ordered.filter(t => {
-            if ((albumKey && t.albumKey !== albumKey) || (tag && !matches(t))) return false;
-            return !query || fold([t.title, t.albumTitle, t.fileName, t.artists?.join(" "),
-                                   t.genres?.join(" ")].join(" ")).includes(query);
+            if ((albumKey && t.albumKey !== albumKey) || !matchesSelection(t)) return false;
+            return !query || (matchesUntaggedLabel(query) && !hasGenre(t))
+                || fold([t.title, t.albumTitle, t.fileName, t.artists?.join(" "),
+                         t.genres?.join(" ")].join(" ")).includes(query);
         });
     }
 
@@ -267,12 +298,21 @@ Item {
             Keys.onEscapePressed: root.closeFilter()
         }
         Rule { y: 68 }
+        LabelText {
+            id: metadataNote
+            objectName: "genreTagExplanation"
+            x: 16; y: 75; width: parent.width - 32
+            text: qsTr("Según las etiquetas de tus archivos, no por análisis.")
+            wrapMode: Text.WordWrap
+            color: root.muted
+            font.pixelSize: 12
+        }
 
         ListView {
             id: indexList
             WheelFlow { view: indexList }
             objectName: "genreList"
-            x: 8; y: 69
+            x: 8; y: metadataNote.y + metadataNote.implicitHeight + 6
             width: parent.width - 16; height: parent.height - y
             clip: true
             boundsBehavior: Flickable.StopAtBounds
@@ -283,11 +323,12 @@ Item {
                 id: entry
                 required property int index
                 readonly property var record: index > 0 ? root.genres[index - 1] : null
-                readonly property string name: record?.name || ""
+                readonly property var name: record ? record.name : ""
                 readonly property bool chosen: root.genre === name
                 objectName: "genreItem-" + index
                 width: indexList.width; height: 30.8
-                text: name || qsTr("Todos los géneros")
+                text: name === null ? root.untaggedLabel : !name ? qsTr("Todos los géneros")
+                      : root.fold(name) === root.fold(root.untaggedLabel) ? qsTr("%1 (etiqueta)").arg(name) : name
                 Accessible.selected: chosen
                 Accessible.name: text + ", " + countLabel.text
                 background: Rectangle {
@@ -319,9 +360,10 @@ Item {
                 }
                 onActiveFocusChanged: if (activeFocus) indexList.positionViewAtIndex(index, ListView.Contain)
                 onClicked: root.selectGenre(name)
-                onDoubleClicked: if (name) {
+                onDoubleClicked: if (record) {
                     root.selectGenre(name);
-                    root.store.playGenre(name);
+                    if (name === null) root.store.playTracksList(root.songs, 0);
+                    else root.store.playGenre(name);
                 }
             }
         }
@@ -329,7 +371,7 @@ Item {
             id: emptyGenres
             readonly property bool hasSongs: root.store.tracks.length > 0
             visible: indexList.count === 0
-            y: 118; width: parent.width; spacing: 10
+            y: indexList.y + 26; width: parent.width; spacing: 10
             AppIcon {
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: 30; height: 30; name: "genres"
@@ -351,7 +393,7 @@ Item {
                 text: root.query ? qsTr("Prueba con otro género.")
                     : root.store.folderFeedback || (emptyGenres.hasSongs
                         ? qsTr("Tus canciones no tienen una etiqueta de género. Puedes escucharlas en Canciones.")
-                        : qsTr("Agrega una carpeta de música y Ciacco agrupará tus canciones por género."))
+                        : qsTr("Agrega una carpeta para ver los géneros de las etiquetas de tus canciones."))
                 ToolTip.visible: truncated && help.hovered
                 ToolTip.text: text
                 HoverHandler { id: help }

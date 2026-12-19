@@ -35,7 +35,7 @@ FolderCase {
                 property bool scanning: false
                 property string folderFeedback: ""
                 property var currentTrack: null
-                property string selectedGenre: ""
+                property var selectedGenre: ""
                 property var genres: [
                     {name:"Acústica", trackCount:3},
                     {name:"Rock", trackCount:2}
@@ -182,6 +182,49 @@ FolderCase {
         compare(page.songs.map(t => t.id).join(","), "3,9,7")
     }
 
+    function test_untagged_group_is_derived_without_changing_tracks() {
+        const page = pageAt(960)
+        const store = page.store
+        store.tracks = store.tracks.concat([
+            {id:6, title:"Bruma", artists:[], albumKey:"B", albumTitle:"Río 10", genres:["  "]},
+            {id:7, title:"Tag literal", artists:[], albumKey:"B", albumTitle:"Río 10", genres:["Sin género"]}
+        ])
+        store.genres = store.genres.concat([{name:"Sin género", trackCount:1}])
+        const untagged = child(page, "genreItem-4")
+        compare(child(page, "genreTagExplanation").text, "Según las etiquetas de tus archivos, no por análisis.")
+        compare(child(page, "genreItem-3").text, "Sin género (etiqueta)")
+        compare(untagged.text, "Sin género")
+        compare(untagged.record.trackCount, 2)
+        untagged.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        compare(store.selectedGenre, null)
+        compare(page.albums.map(a => a.albumKey), ["B", "C"])
+        compare(page.songs.map(t => t.id), [5, 6])
+
+        mouseClick(child(page, "genreTile-0"), 18, 18)
+        compare(page.songs.map(t => t.id), [6])
+        mouseClick(child(page, "genrePlay"))
+        compare(store.played, [6])
+        compare(store.tracks.find(t => t.id === 6).genres, ["  "])
+
+        mouseClick(child(page, "genreFilterButton"))
+        const field = child(page, "genreFilter")
+        compare(page.albumKey, "B")
+        field.text = "sin genero"
+        compare(page.genres.map(g => g.name), ["Sin género", null])
+        compare(page.songs.map(t => t.id), [6])
+        keyClick(Qt.Key_Escape)
+        compare(page.genre, null)
+        page.visible = false
+        page.visible = true
+        compare(page.albumKey, "")
+        compare(page.genre, null)
+        compare(page.songs.map(t => t.id), [5, 6])
+        mouseClick(child(page, "genreItem-0"))
+        compare(store.selectedGenre, "")
+        compare(page.songs.length, 7)
+    }
+
     function test_virtual_list() {
         const page = pageAt(1400)
         const list = child(page, "genreTracks")
@@ -280,5 +323,23 @@ FolderCase {
         compare(queue(), store.tracks.map(t => t.id).join(","))
         mouseClick(itemNamed("genreItem-0"))
         compare(store.selectedGenre, "")
+
+        verify(store.addFolder(musicFolder))
+        tryCompare(store, "trackCount", 3, 10000)
+        tryVerify(() => store.scanJob?.state === "done", 10000)
+        tryVerify(() => itemNamed("genreItem-4")?.text === "Sin género")
+        const untagged = store.tracks.find(t => t.fileName === "Primer acorde.wav")
+        verify(untagged)
+        compare(untagged.genres, [])
+        verify(!store.genres.some(g => g.name === "Sin género"))
+        mouseDoubleClickSequence(itemNamed("genreItem-4"))
+        tryCompare(store, "selectedGenre", null)
+        tryCompare(store, "currentId", untagged.id)
+        compare(queue(), String(untagged.id))
+        mouseClick(itemNamed("rail-songs"))
+        tryCompare(store, "libraryTab", "songs")
+        mouseClick(itemNamed("rail-genres"))
+        tryVerify(() => itemNamed("genresView")?.genre === null)
+        compare(itemNamed("genresView").songs.map(t => t.id), [untagged.id])
     }
 }
