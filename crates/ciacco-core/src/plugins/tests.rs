@@ -904,6 +904,228 @@ fn legacy_manifest_without_capabilities_remains_configurable_but_cannot_call_a_p
     ));
 }
 
+const USER_LIBRARY_FIXTURE: &str = "account-library-test";
+
+fn install_user_library_fixture(
+    env: &TestEnv,
+    endpoint: &str,
+    capabilities: &[PluginCapability],
+    session_only: bool,
+) {
+    let manifest: PluginManifest = serde_json::from_value(json!({
+        "id": USER_LIBRARY_FIXTURE, "name": "Read-only account fixture",
+        "version": "1.0.0", "apiVersion": 1, "runtime": "http",
+        "endpoint": endpoint, "allowLocalhost": true,
+        "capabilities": capabilities, "sessionOnly": session_only,
+    }))
+    .unwrap();
+    let src = env.root.join("account_fixture");
+    write_test_plugin(&src, &manifest, "");
+    env.plugins.install_from_dir(&src).unwrap();
+    env.plugins.set_enabled(USER_LIBRARY_FIXTURE, true).unwrap();
+}
+
+#[test]
+fn user_library_rejects_scope_internet_and_session_only_before_http() {
+    use super::PluginUserLibraryKind::{Likes, Playlists};
+
+    let requests = Arc::new(AtomicU64::new(0));
+    let count = Arc::clone(&requests);
+    let server = spawn_test_server(move |_, _, _| {
+        count.fetch_add(1, Ordering::Relaxed);
+        (500, vec![], vec![])
+    });
+    let env = TestEnv::new("user_library_gates");
+    install_user_library_fixture(
+        &env,
+        &server.base_url,
+        &[PluginCapability::Auth, PluginCapability::ImportLikes],
+        false,
+    );
+    let issue = env
+        .plugins
+        .get_user_library_page(USER_LIBRARY_FIXTURE, Playlists, 0)
+        .unwrap_err()
+        .to_string();
+    assert!(issue.contains("'import_playlists'"), "{issue}");
+    env.settings
+        .patch(SettingsPatch {
+            internet_enabled: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    let issue = env
+        .plugins
+        .get_user_library_page(USER_LIBRARY_FIXTURE, Likes, 0)
+        .unwrap_err()
+        .to_string();
+    assert!(issue.contains("Internet desactivado"), "{issue}");
+
+    let session = TestEnv::new("user_library_session_only");
+    install_user_library_fixture(
+        &session,
+        &server.base_url,
+        &[PluginCapability::Auth, PluginCapability::ImportLikes],
+        true,
+    );
+    let issue = session
+        .plugins
+        .get_user_library_page(USER_LIBRARY_FIXTURE, Likes, 0)
+        .unwrap_err()
+        .to_string();
+    assert!(issue.contains("durante la sesión"), "{issue}");
+    assert_eq!(requests.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn user_library_requires_explicit_auth_and_grant() {
+    use super::PluginUserLibraryKind::Likes;
+
+    let scenario = Arc::new(AtomicU64::new(0));
+    let variant = Arc::clone(&scenario);
+    let library_requests = Arc::new(AtomicU64::new(0));
+    let count = Arc::clone(&library_requests);
+    let server = spawn_test_server(move |path, _, _| {
+        if path != "/v1/auth/status" {
+            count.fetch_add(1, Ordering::Relaxed);
+            return (500, vec![], vec![]);
+        }
+        let status = match variant.load(Ordering::Relaxed) {
+            0 => json!({"authenticated":false,"state":"connected","libraryImportAvailable":true}),
+            1 => json!({"authenticated":true}),
+            2 => json!({"authenticated":true,"libraryImportAvailable":false}),
+            _ => return (404, vec![], vec![]),
+        };
+        (200, vec![], serde_json::to_vec(&status).unwrap())
+    });
+    let env = TestEnv::new("user_library_auth");
+    install_user_library_fixture(
+        &env,
+        &server.base_url,
+        &[PluginCapability::Auth, PluginCapability::ImportLikes],
+        false,
+    );
+    let status = env.plugins.get_auth_status(USER_LIBRARY_FIXTURE).unwrap();
+    assert!(
+        status.authenticated,
+        "keep the legacy connected presentation"
+    );
+    assert_eq!(status.library_import_available, Some(false));
+    for (index, expected) in [
+        "Conecta una cuenta",
+        "no ofrece acceso",
+        "no ofrece acceso",
+        "No se pudo verificar la cuenta",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        scenario.store(index as u64, Ordering::Relaxed);
+        let issue = env
+            .plugins
+            .get_user_library_page(USER_LIBRARY_FIXTURE, Likes, 0)
+            .unwrap_err()
+            .to_string();
+        assert!(issue.contains(expected), "{issue}");
+    }
+    assert_eq!(library_requests.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn user_library_reads_provider_pages_without_persisting_rows() {
+    use super::PluginUserLibraryKind::{Likes, Playlists};
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let paths = Arc::clone(&requests);
+    let server = spawn_test_server(move |path, _, body| {
+        assert!(body.is_empty());
+        paths.lock().unwrap().push(path.clone());
+        let result = match path.as_str() {
+            "/v1/auth/status" => json!({"authenticated":true,"libraryImportAvailable":true}),
+            "/v1/user/playlists?page=0" => json!({
+                "playlists":[{"remoteId":"list/first","title":"Mismo nombre","trackCount":2,
+                              "artworkUrl":"https://outside.invalid/private-cover"}],
+                "nextPage":2
+            }),
+            "/v1/user/playlists?page=2" => json!({
+                "playlists":[{"remoteId":"list/second","title":"Mismo nombre"}],
+                "nextPage":2
+            }),
+            "/v1/user/likes?page=7" => json!({
+                "tracks":[{"remoteId":"track:7","title":"Liked","artists":["A"],
+                           "durationMs":1234,"artworkUrl":"https://outside.invalid/song"}],
+                "nextPage":null
+            }),
+            _ => return (404, vec![], vec![]),
+        };
+        (200, vec![], serde_json::to_vec(&result).unwrap())
+    });
+    let env = TestEnv::new("user_library_read_only");
+    install_user_library_fixture(
+        &env,
+        &server.base_url,
+        &[
+            PluginCapability::Auth,
+            PluginCapability::ImportPlaylists,
+            PluginCapability::ImportLikes,
+        ],
+        false,
+    );
+    let read = |kind, page| {
+        let value = env
+            .plugins
+            .get_user_library_page(USER_LIBRARY_FIXTURE, kind, page)
+            .unwrap();
+        serde_json::to_value(value).unwrap()
+    };
+    let first = read(Playlists, 0);
+    assert_eq!(first["playlists"][0]["remoteId"], "list/first");
+    assert_eq!(first["playlists"][0]["trackCount"], 2);
+    assert!(first["playlists"][0]["artworkUrl"].is_null());
+    assert!(first.get("tracks").is_none());
+    assert_eq!(first["nextPage"], 2);
+    let second = read(Playlists, first["nextPage"].as_u64().unwrap() as u32);
+    assert_eq!(second["playlists"][0]["remoteId"], "list/second");
+    assert_eq!(
+        first["playlists"][0]["title"],
+        second["playlists"][0]["title"]
+    );
+    assert!(second["nextPage"].is_null());
+    let likes = read(Likes, 7);
+    assert_eq!(likes["tracks"][0]["remoteId"], "track:7");
+    assert_eq!(likes["tracks"][0]["durationMs"], 1234);
+    assert!(likes["tracks"][0]["artworkUrl"].is_null());
+    assert!(likes.get("playlists").is_none());
+    assert!(likes["nextPage"].is_null());
+    let unsupported = env
+        .plugins
+        .get_user_library_page(USER_LIBRARY_FIXTURE, Likes, 8)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        unsupported.contains("La fuente no pudo entregar"),
+        "{unsupported}"
+    );
+    assert_eq!(
+        *requests.lock().unwrap(),
+        [
+            "/v1/auth/status",
+            "/v1/user/playlists?page=0",
+            "/v1/auth/status",
+            "/v1/user/playlists?page=2",
+            "/v1/auth/status",
+            "/v1/user/likes?page=7",
+            "/v1/auth/status",
+            "/v1/user/likes?page=8",
+        ]
+    );
+    assert!(env.db.get_tracks(None).unwrap().is_empty());
+    assert!(env.db.get_loved_tracks().unwrap().is_empty());
+    assert!(env.db.get_custom_playlists().unwrap().is_empty());
+    let downloads = env.paths.downloads_dir();
+    assert!(!downloads.exists() || fs::read_dir(downloads).unwrap().next().is_none());
+}
+
 #[test]
 fn http_plugin_adapter_against_mock_json_server() {
     let count = Arc::new(AtomicU64::new(0));

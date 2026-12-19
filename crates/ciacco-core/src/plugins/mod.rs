@@ -316,6 +316,28 @@ pub struct PluginTracksPage {
     pub next_page: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum PluginUserLibraryKind {
+    Playlists,
+    Likes,
+}
+
+impl PluginUserLibraryKind {
+    fn capability(self) -> PluginCapability {
+        match self {
+            Self::Playlists => PluginCapability::ImportPlaylists,
+            Self::Likes => PluginCapability::ImportLikes,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum PluginUserLibraryPage {
+    Playlists(PluginPlaylistsPage),
+    Likes(PluginTracksPage),
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginSubscriptionsPage {
@@ -1340,6 +1362,63 @@ impl PluginManager {
         Ok(sanitize_auth_status(provider.get_auth_status()?))
     }
 
+    /// Read one page from an authenticated account, without importing it.
+    pub fn get_user_library_page(
+        &self,
+        plugin_id: &str,
+        kind: PluginUserLibraryKind,
+        page: u32,
+    ) -> CoreResult<PluginUserLibraryPage> {
+        self.check_capability(plugin_id, PluginCapability::Auth)?;
+        let operation = self.prepare_operation(plugin_id, kind.capability())?;
+        if !operation
+            .manifest
+            .capabilities
+            .contains(&PluginCapability::Auth)
+        {
+            return Err(CoreError::Conflict(
+                "Esta fuente no permite consultar una biblioteca de cuenta.".into(),
+            ));
+        }
+        let provider = operation.into_provider()?;
+        let status = provider.get_auth_status().map_err(|_| {
+            CoreError::Conflict("No se pudo verificar la cuenta de esta fuente.".into())
+        })?;
+        // Require an explicit provider grant; a legacy state label alone is not proof.
+        if !status.authenticated {
+            return Err(CoreError::Conflict(
+                "Conecta una cuenta en esta fuente para consultar su biblioteca.".into(),
+            ));
+        }
+        if status.library_import_available != Some(true) {
+            return Err(CoreError::Conflict(
+                "Esta cuenta no ofrece acceso a su biblioteca en la fuente.".into(),
+            ));
+        }
+
+        let manifest = provider.manifest();
+        let base_url = provider.public_base_url();
+        let unavailable = |_| {
+            CoreError::Conflict("La fuente no pudo entregar esta página de la biblioteca.".into())
+        };
+        match kind {
+            PluginUserLibraryKind::Playlists => {
+                let mut result = provider.list_user_playlists(page).map_err(unavailable)?;
+                for playlist in &mut result.playlists {
+                    catalog_artwork_for(manifest, base_url, &mut playlist.artwork_url);
+                }
+                result.next_page = result.next_page.filter(|next| *next > page);
+                Ok(PluginUserLibraryPage::Playlists(result))
+            }
+            PluginUserLibraryKind::Likes => {
+                let mut result = provider.get_likes(page).map_err(unavailable)?;
+                catalog_track_artwork(manifest, base_url, &mut result.tracks);
+                result.next_page = result.next_page.filter(|next| *next > page);
+                Ok(PluginUserLibraryPage::Likes(result))
+            }
+        }
+    }
+
     pub fn begin_auth(&self, plugin_id: &str) -> CoreResult<PluginAuthStatus> {
         let provider = self
             .prepare_operation(plugin_id, PluginCapability::Auth)?
@@ -1471,6 +1550,10 @@ impl PluginManager {
 }
 
 fn sanitize_auth_status(mut status: PluginAuthStatus) -> PluginAuthStatus {
+    // Keep the legacy connected label for presentation, not for a private read grant.
+    if !status.authenticated && status.library_import_available == Some(true) {
+        status.library_import_available = Some(false);
+    }
     status.authenticated = status.authenticated || status.state.trim() == "connected";
     status.state = if status.authenticated {
         "connected".to_string()
