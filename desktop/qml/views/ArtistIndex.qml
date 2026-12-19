@@ -115,10 +115,10 @@ Rectangle {
 
     function entryMeta(entry) {
         if (!entry) return root.total;
-        const counts = entry.albumCount + (entry.albumCount === 1 ? qsTr(" álbum") : qsTr(" álbumes"))
-            + "   " + entry.trackCount + (entry.trackCount === 1 ? qsTr(" canción") : qsTr(" canciones"));
-        return entry.local === false && entry._metaLabel
-            ? entry._metaLabel + " · " + counts : counts;
+        if (entry.local === false) return entry._metaLabel || "";
+        // These tracks include guests; do not present the aggregate album count as a discography.
+        return entry.trackCount === 1 ? qsTr("1 pista en la biblioteca")
+            : qsTr("%1 pistas en la biblioteca").arg(entry.trackCount || 0);
     }
 
     Rectangle {

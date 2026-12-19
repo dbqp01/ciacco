@@ -1892,7 +1892,6 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         section = "artists";
         nowPlayingOpen = false;
         searchOpen = false;
-        loadArtistInfo(name, false);
     }
 
     function openGenre(name) {

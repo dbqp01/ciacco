@@ -30,7 +30,7 @@ Item {
         if (!visible) return covers;
         for (const album of store.albums) {
             if (typeof album.artworkId !== "string" || !album.artworkId) continue;
-            const names = album.albumArtists?.length ? album.albumArtists : (album.artists || []);
+            const names = primaryAlbumCredits(album);
             for (const name of names) {
                 const key = name.toLowerCase();
                 if (!covers.has(key)) covers.set(key, album.artworkId);
@@ -47,9 +47,9 @@ Item {
         if (artist) {
             const key = artist.toLowerCase();
             for (const album of store.albums) {
-                const owns = credited(album.albumArtists, key);
+                const owns = credited(primaryAlbumCredits(album), key);
                 const appears = credited(album.artists, key);
-                if (owns || (!album.albumArtists?.length && appears)) main.push(album);
+                if (owns) main.push(album);
                 else if (appears) guest.push(album);
             }
         }
@@ -65,6 +65,12 @@ Item {
 
     function credited(names, key) {
         return !!names?.some(name => name.toLowerCase() === key);
+    }
+
+    function primaryAlbumCredits(album) {
+        // A combined track-artist list is not a statement of album ownership.
+        if (album.albumArtists?.length) return album.albumArtists;
+        return album.artists?.length === 1 ? album.artists : [];
     }
 
     // Same numeric, accent-insensitive collation as the album browser. QV4's
@@ -111,8 +117,15 @@ Item {
     readonly property int tracks: artist ? songs.main.length
         : (typeof store.unifiedLibraryTracks === "function"
             ? store.unifiedLibraryTracks("").length : store.tracks.length)
-    readonly property string summary: albumCount(albums) + "  ·  " + songCount(tracks)
-        + (songs.guest.length ? "  ·  " + qsTr("Colabora en %1").arg(songs.guest.length) : "")
+    readonly property string summary: {
+        if (!artist) return albumCount(albums) + "  ·  " + songCount(tracks);
+        const parts = [];
+        if (albums) parts.push(albumCount(albums));
+        if (tracks) parts.push(songCount(tracks));
+        if (songs.guest.length) parts.push(songs.guest.length === 1 ? qsTr("1 participación")
+            : qsTr("%1 participaciones").arg(songs.guest.length));
+        return parts.join("  ·  ");
+    }
     function albumCount(n) { return n + (n === 1 ? qsTr(" álbum") : qsTr(" álbumes")); }
     function songCount(n) { return n + (n === 1 ? qsTr(" canción") : qsTr(" canciones")); }
 
@@ -132,47 +145,6 @@ Item {
     onArtistChanged: {
         albumKey = "";
         if (details) details.positionViewAtBeginning();
-        if (prefetchTimer) prefetchTimer.restart();
-    }
-
-    // Debounced so fast scrolling does not start lookups for rows already left.
-    Timer {
-        id: prefetchTimer
-        interval: 250
-        onTriggered: root.prefetchVisibleArtists()
-    }
-    function prefetchVisibleArtists() {
-        if (!root.visible) return;
-        const names = directory.visibleArtistNames();
-        if (!root.artist) {
-            let row = -1;
-            for (let y = details.contentY + 1; y <= details.contentY + details.height; y += 32) {
-                const index = details.indexAt(1, y);
-                if (index < 0 || index === row) continue;
-                row = index;
-                const start = index * details.columns;
-                const end = Math.min(start + details.columns, root.artistEntries.length);
-                for (let i = start; i < end; ++i) {
-                    const entry = root.artistEntries[i];
-                    if (entry && entry.local !== false) names.push(entry.name);
-                }
-            }
-        }
-        root.store.prefetchArtistPhotos(names);
-    }
-    Component.onCompleted: {
-        root.store.clearArtistPrefetchFailures();
-        prefetchTimer.restart();
-    }
-    onVisibleChanged: if (visible) prefetchTimer.restart()
-    Connections {
-        target: directory
-        function onViewportChanged() { prefetchTimer.restart(); }
-    }
-    Connections {
-        target: root.store
-        function onArtistsChanged() { prefetchTimer.restart(); }
-        function onSettingsChanged() { prefetchTimer.restart(); }
     }
 
     function toggleAlbum(key) {
@@ -322,11 +294,7 @@ Item {
         onContentYChanged: {
             if (headerItem && headerItem.height === headerItem.lastHeight)
                 showingHero = atYBeginning;
-            prefetchTimer.restart();
         }
-        onMovementEnded: prefetchTimer.restart()
-        onWidthChanged: prefetchTimer.restart()
-        onHeightChanged: prefetchTimer.restart()
         boundsBehavior: Flickable.StopAtBounds
         clip: true
         bottomMargin: 24
@@ -717,8 +685,7 @@ Item {
                             LabelText {
                                 y: photo.height + 29
                                 width: parent.width; height: 17
-                                text: tile.entry ? root.albumCount(tile.entry.albumCount) + ", "
-                                    + root.songCount(tile.entry.trackCount) : ""
+                                text: tile.entry ? directory.entryMeta(tile.entry) : ""
                                 horizontalAlignment: Text.AlignHCenter
                                 font.pixelSize: 12; color: directory.muted
                             }

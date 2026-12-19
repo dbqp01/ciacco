@@ -31,7 +31,7 @@ Item {
     }
     readonly property string photo: {
         const data = localPhoto && artist && store ? store.artistInfoFor(artist) : null;
-        if (data?.name && data.name.toLowerCase() !== artist.toLowerCase()) return "";
+        if (!data?.name || data.name.toLowerCase() !== artist.toLowerCase()) return "";
         return fileSource(data?.imagePath);
     }
     readonly property bool hasPhoto: picture.item?.ready === true
@@ -40,7 +40,7 @@ Item {
     implicitHeight: width
 
     Shape {
-        visible: !record.item && !portrait.hasPhoto
+        visible: !portrait.hasSleeve && !portrait.hasPhoto
         id: disk
         anchors.fill: parent
         preferredRendererType: Shape.CurveRenderer
@@ -64,8 +64,9 @@ Item {
         }
     }
     Text {
+        objectName: "artistPortraitInitial"
         anchors.centerIn: parent
-        visible: portrait.artist.length > 0 && !portrait.hasPhoto && !record.item
+        visible: portrait.artist.length > 0 && !portrait.hasPhoto && !portrait.hasSleeve
         text: portrait.initial
         textFormat: Text.PlainText
         font.family: "Segoe UI"
@@ -88,8 +89,9 @@ Item {
         // The artist name and fallback are already interactive; incubate only
         // this decorative sleeve instead of blocking the entire route for it.
         asynchronous: !portrait.hero
-        active: portrait.visible && !!portrait.artist && !portrait.hasPhoto
-                && (portrait.hero || !!portrait.libraryArtwork || !!portrait.libraryArtworkUrl)
+        active: portrait.visible && portrait.localPhoto && !!portrait.artist && !portrait.hasPhoto
+                && (!!portrait.libraryArtwork || !!portrait.libraryArtworkUrl)
+        visible: portrait.hasSleeve
         sourceComponent: Item {
             id: art
             readonly property bool loaded: jacket.status === Image.Ready

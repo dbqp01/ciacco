@@ -116,9 +116,11 @@ FolderCase {
         app.openArtist("Sol")
         compare(api.requests.length, 2)
         app.openArtist("Niebla")
+        compare(api.requests.length, 2)
+        app.loadArtistInfo("Niebla", true)
         compare(api.requests.length, 3)
         compare(api.requests[2].name, "Niebla")
-        compare(api.requests[2].days, -1)
+        compare(api.requests[2].days, 0)
     }
 
     function test_artist_photo_prefetch() {
@@ -198,19 +200,38 @@ FolderCase {
         return page
     }
 
-    function test_artist_view_prefetches_visible_photos() {
-        const page = pageWith(["Sol", "Luna", "Mar"])
-        const api = page.store.core
-        compare(api.requests.length, 0)
+    function test_guest_credit_and_immediate_portrait_do_not_fetch() {
+        const page = pageWith(["Sol", "Invitada"])
+        const app = page.store
+        const api = app.core
         api.settings = Object.assign({}, api.settings, {downloadArtistInformation: true})
-        tryVerify(() => api.requests.length >= 2, 1500)
-        compare(api.requests.map(r => r.name).join(","), "Luna,Mar")
-        compare(api.requests[0].days, -1)
-        // Two lookups run at once; the third visible artist waits its turn.
-        api.artistInfoReady("Luna", {name: "Luna", imagePath: "C:/luna.jpg"})
-        tryVerify(() => api.requests.length >= 3, 1500)
-        compare(api.requests[2].name, "Sol")
-        compare(api.requests[2].days, -1)
+        api.library = {
+            artists: [{name: "Sol", albumCount: 1, trackCount: 2},
+                      {name: "Invitada", albumCount: 1, trackCount: 1}],
+            albums: [{albumKey: "a", title: "Disco de Sol", artworkId: "C:/cover.jpg",
+                      artists: ["Sol", "Invitada"], albumArtists: ["Sol"]}],
+            tracks: [{id: 1, albumKey: "a", title: "Pulso de prueba",
+                      artists: ["Sol", "Invitada"], albumArtists: ["Sol"]},
+                     {id: 2, albumKey: "a", title: "Otra canción",
+                      artists: ["Sol"], albumArtists: ["Sol"]}]
+        }
+        app.openArtist("Invitada")
+        compare(page.artist, "Invitada")
+        compare(page.albumGroups.main.length, 0)
+        compare(page.summary, "1 participación")
+        compare(page.songs.guest.map(row => row.title).join(","), "Pulso de prueba")
+        compare(page.songs.main.length, 0)
+        const face = part(page, "artistHeroPortrait")
+        compare(face.photo, "")
+        compare(face.libraryArtwork, "")
+        compare(face.initial, "I")
+        verify(visibleItem(i => i.objectName === "artistPortraitInitial", face))
+        wait(320) // Past the old viewport prefetch timer.
+        compare(api.requests.length, 0)
+        app.openArtist("Sol")
+        compare(part(page, "artistHeroPortrait").libraryArtwork, "C:/cover.jpg")
+        compare(page.albumGroups.main.length, 1)
+        compare(api.requests.length, 0)
     }
 
     function part(page, name) {
@@ -685,7 +706,7 @@ FolderCase {
         compare(page.albumGroups.guest[0].albumKey, "b")
         compare(page.songs.main.map(t => t.id).join(","), "2,10,5")
         compare(page.songs.guest.map(t => t.id).join(","), "7")
-        compare(page.summary, "2 álbumes  ·  3 canciones  ·  Colabora en 1")
+        compare(page.summary, "2 álbumes  ·  3 canciones  ·  1 participación")
         compare(part(page, "artistAlbumShelf-0").credit, "2022")
         compare(part(page, "artistGuestShelf-0").credit, "Luna")
         mouseClick(part(page, "artistPlay"))
