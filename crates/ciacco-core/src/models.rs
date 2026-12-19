@@ -698,6 +698,7 @@ pub struct AppSettings {
     /// Desktop opt-in: compute Mood and similarity after a library scan.
     #[serde(default)]
     pub auto_analyze_library: bool,
+    pub library_auto_watch: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     /// Master permission for Ciacco's external network access; independent of LAN.
@@ -792,6 +793,7 @@ impl Default for AppSettings {
             bloom_style: default_bloom_style(),
             lite_mode: false,
             auto_analyze_library: false,
+            library_auto_watch: false,
             auto_check_updates: true,
             internet_enabled: true,
             output_device: None,

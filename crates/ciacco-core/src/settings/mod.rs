@@ -60,6 +60,8 @@ impl SettingsStore {
         sanitize_app_settings(&mut next);
         {
             let mut guard = self.lock_settings();
+            // Only the explicit desktop control may grant or revoke background watching.
+            next.library_auto_watch = guard.library_auto_watch;
             write_settings_atomic(&self.paths.settings_path(), &next)?;
             self.internet.set_enabled(next.internet_enabled);
             *guard = next.clone();
@@ -100,6 +102,23 @@ impl SettingsStore {
         };
         self.sink.emit(CoreEvent::SettingsChanged);
         Ok(updated)
+    }
+
+    /// Used only by the Windows desktop preference after its runtime preflight.
+    #[cfg(any(windows, test))]
+    pub fn set_library_auto_watch(&self, enabled: bool) -> CoreResult<()> {
+        {
+            let mut guard = self.lock_settings();
+            if guard.library_auto_watch == enabled {
+                return Ok(());
+            }
+            let mut next = guard.clone();
+            next.library_auto_watch = enabled;
+            write_settings_atomic(&self.paths.settings_path(), &next)?;
+            *guard = next;
+        }
+        self.sink.emit(CoreEvent::SettingsChanged);
+        Ok(())
     }
 
     pub fn set_device_eq(&self, device: &str, eq: EqSettings) -> CoreResult<AppSettings> {
@@ -603,6 +622,38 @@ mod tests {
         assert_eq!(store.get_device_eq(Some("Headphones")), headphones);
         assert_eq!(store.get_device_eq(Some("Unknown DAC")), default_eq);
         assert_eq!(store.get_device_eq(None), default_eq);
+    }
+
+    #[test]
+    fn library_auto_watch_can_only_change_via_its_explicit_preference() {
+        let dir = TempDir::new("watch-preference");
+        let paths = dir.paths();
+        fs::create_dir_all(paths.settings_path().parent().unwrap()).unwrap();
+        // Simulates a pre-existing profile without the new key.
+        fs::write(paths.settings_path(), r#"{"autoAnalyzeLibrary":true}"#).unwrap();
+        let sink = Arc::new(RecordingSink::new());
+        let store = SettingsStore::load_or_default(&paths, sink.clone());
+        assert!(!store.get().library_auto_watch);
+
+        // Agent API patch and imported full settings cannot grant consent.
+        let patch = serde_json::from_str(r#"{"libraryAutoWatch":true}"#).unwrap();
+        assert!(!store.patch(patch).unwrap().library_auto_watch);
+        let mut imported = store.get();
+        imported.library_auto_watch = true;
+        assert!(!store.replace(imported).unwrap().library_auto_watch);
+
+        store.set_library_auto_watch(true).unwrap();
+        let reloaded = SettingsStore::load_or_default(&paths, sink.clone());
+        assert!(reloaded.get().library_auto_watch);
+        assert!(
+            store
+                .replace(AppSettings::default())
+                .unwrap()
+                .library_auto_watch
+        );
+        store.set_library_auto_watch(false).unwrap();
+        let reloaded = SettingsStore::load_or_default(&paths, sink);
+        assert!(!reloaded.get().library_auto_watch);
     }
 
     #[test]
