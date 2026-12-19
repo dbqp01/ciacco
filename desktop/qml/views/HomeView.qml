@@ -320,6 +320,7 @@ Item {
     }
 
     readonly property bool empty: store.trackCount === 0
+    readonly property bool canSearchMusic: store.internetEnabled !== false && store.canFindStreamableMusic === true
     readonly property var libraryProviders: typeof store.unifiedLibraryProviders === "function"
         ? store.unifiedLibraryProviders() : []
     readonly property bool unifiedLibrary: (store.streamingSources || []).length > 0
@@ -331,7 +332,7 @@ Item {
     readonly property string pluginHomeSourceId: (root.store && root.store.pluginHomeSourceId) || ""
     readonly property var homePluginIds: typeof store.pluginHomeFor === "function"
         ? (store.homeSources || []).map(source => source.id) : pluginHomeSourceId ? [""] : []
-    readonly property bool showPluginHome: homePluginIds.length > 0
+    readonly property bool showPluginHome: store.internetEnabled !== false && homePluginIds.length > 0
     readonly property bool showRemoteHome: showPluginHome && root.libraryFilter !== "local"
     readonly property var installedPlugins: store.plugins || []
     readonly property bool hasActivePlugin: installedPlugins.some(plugin => plugin && plugin.enabled === true)
@@ -455,7 +456,7 @@ Item {
                                     - (metrics.visible ? metrics.width + 32 : 0))
                     spacing: 6
                     Text {
-                        text: qsTr("Ciacco · biblioteca").toUpperCase()
+                        text: qsTr("Ciacco · Inicio").toUpperCase()
                         font.family: Theme.font
                         font.pixelSize: 11
                         font.weight: 600
@@ -497,7 +498,8 @@ Item {
                 Item {
                     id: compactActions
                     visible: root.windowWidth <= 1000
-                    width: 94
+                    readonly property bool hasSearch: !(root.empty && root.canSearchMusic)
+                    width: hasSearch ? 94 : 44
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: 19
@@ -505,7 +507,7 @@ Item {
                     Row {
                         spacing: 6
                         Repeater {
-                            model: 2
+                            model: compactActions.hasSearch ? 2 : 1
                             Rectangle {
                                 width: 44
                                 height: 44
@@ -519,6 +521,7 @@ Item {
                         spacing: 6
                         IconButton {
                             objectName: "homeSearch"
+                            visible: compactActions.hasSearch
                             circular: true
                             buttonSize: 44
                             iconSize: 20
@@ -547,11 +550,23 @@ Item {
                     anchors.rightMargin: masthead.utilityWidth
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: 19
+                    spacing: root.empty ? 8 : 0
+                    ActionButton {
+                        objectName: "homeSearchSources"
+                        visible: root.empty && root.showPluginHome && root.canSearchMusic
+                        text: qsTr("Buscar música")
+                        icon: "search"
+                        primary: true
+                        small: true
+                        anchors.verticalCenter: parent.verticalCenter
+                        onClicked: root.openSearch(root.Window.window)
+                    }
                     ActionButton {
                         objectName: "homeAddLocalFolder"
                         visible: root.empty && root.showPluginHome
-                        text: qsTr("Añadir carpeta")
+                        text: root.store.scanning ? qsTr("Escaneando…") : qsTr("Añadir carpeta")
                         icon: "folder"
+                        enabled: !root.store.scanning
                         small: true
                         anchors.verticalCenter: parent.verticalCenter
                         onClicked: root.store.requestMusicFolder()
@@ -593,111 +608,119 @@ Item {
                 }
             }
 
-            // The empty library shares the masthead and scroll surface, but no metrics.
+            // With no catalog shelves yet, discovery comes before local imports.
             Loader {
                 active: root.empty && !root.showPluginHome
                 visible: active
                 width: parent.width
-                sourceComponent: Item {
+                sourceComponent: Column {
                     id: emptyHome
                     objectName: "homeEmpty"
-                    readonly property bool canSearch: root.store.canFindStreamableMusic === true
                     readonly property bool online: root.store.internetEnabled !== false
-                    readonly property real innerWidth: Math.max(0, width - 48)
-                    readonly property bool beside: copy.width + notes.width + 56 <= innerWidth
-                    readonly property real blockHeight: beside ? Math.max(copy.height, notes.height)
-                                                               : copy.height + 56 + notes.height
-                    height: Math.max(blockHeight + 48, scroller.height - pageColumn.y
-                                     - masthead.height - pageColumn.spacing - 40)
+                    topPadding: 8
+                    spacing: 18
 
                     Column {
-                        id: copy
                         objectName: "homeEmptyCopy"
-                        width: Math.min(430, emptyHome.innerWidth)
-                        x: (parent.width - width - (emptyHome.beside ? notes.width + 56 : 0)) / 2
-                        y: emptyHome.beside ? (parent.height - height) / 2 : 24
-                        spacing: 14
-
-                        AppIcon {
-                            width: 30
-                            height: 30
-                            name: "album"
-                            strokeWidth: 1.3
-                        }
+                        width: Math.min(560, emptyHome.width)
+                        spacing: 12
 
                         Text {
                             width: parent.width
-                            text: qsTr("Empieza a escuchar")
+                            text: emptyHome.online ? qsTr("Encuentra algo para escuchar")
+                                                   : qsTr("Escucha tu música sin conexión")
                             color: Theme.text
                             font.family: Theme.font
                             font.pixelSize: 32
                             font.weight: 700
                             font.letterSpacing: -0.8
-                            lineHeightMode: Text.FixedHeight
-                            lineHeight: 35.84
-                            height: lineCount * lineHeight
-                            verticalAlignment: Text.AlignVCenter
                             wrapMode: Text.WordWrap
                         }
 
                         Text {
                             width: parent.width
-                            text: emptyHome.canSearch ? qsTr("Busca en tus fuentes sin tener que importar archivos.")
-                                : emptyHome.online ? qsTr("Conecta una fuente para escuchar o añade música de tu equipo.")
-                                : qsTr("Internet está desactivado. Puedes escuchar la música de tu equipo.")
+                            text: root.canSearchMusic ? qsTr("Busca en tus fuentes conectadas, sin importar archivos.")
+                                : emptyHome.online ? qsTr("Explora tus fuentes o conecta un plugin para escuchar.")
+                                : qsTr("Internet está desactivado. Puedes añadir música de tu equipo.")
                             color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 15
-                            lineHeightMode: Text.FixedHeight
-                            lineHeight: 23.25
-                            height: lineCount * lineHeight
-                            verticalAlignment: Text.AlignVCenter
                             wrapMode: Text.WordWrap
                         }
 
                         Flow {
                             width: parent.width
                             spacing: 10
+                            visible: emptyHome.online
                             ActionButton {
                                 objectName: "homeDiscoverMusic"
-                                visible: emptyHome.online
                                 primary: true
                                 height: 44
-                                icon: emptyHome.canSearch ? "search" : "radio"
-                                text: emptyHome.canSearch ? qsTr("Buscar música") : qsTr("Ver fuentes")
+                                icon: root.canSearchMusic ? "search" : "radio"
+                                text: root.canSearchMusic ? qsTr("Buscar música") : qsTr("Ver fuentes")
                                 onClicked: {
-                                    if (emptyHome.canSearch) root.openSearch(root.Window.window);
-                                    else root.store.go("sources");
+                                    if (root.canSearchMusic) root.openSearch(root.Window.window);
+                                    else root.openPlugins();
                                 }
                             }
                             ActionButton {
+                                objectName: "homeEmptyPlugins"
+                                visible: root.canSearchMusic
+                                text: qsTr("Ver fuentes")
+                                icon: "sparkle"
+                                height: 44
+                                onClicked: root.openPlugins()
+                            }
+                        }
+                    }
+
+                    Column {
+                        objectName: "homeLocalMusic"
+                        width: Math.min(560, emptyHome.width)
+                        spacing: 8
+
+                        Rectangle {
+                            visible: emptyHome.online
+                            width: parent.width
+                            height: 1
+                            color: root.hairline
+                        }
+                        Text {
+                            width: parent.width
+                            visible: emptyHome.online
+                            text: qsTr("Música de tu equipo")
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.WordWrap
+                        }
+
+                        Flow {
+                            width: parent.width
+                            spacing: 8
+                            ActionButton {
                                 objectName: "homeAddFolder"
                                 primary: !emptyHome.online
+                                small: emptyHome.online
                                 icon: "folder"
                                 text: root.store.scanning ? qsTr("Escaneando…") : qsTr("Agregar carpeta de música")
                                 enabled: !root.store.scanning
-                                height: 44
+                                height: emptyHome.online ? 32 : 44
                                 onClicked: root.store.requestMusicFolder()
                             }
                             ActionButton {
                                 objectName: "homeRetry"
                                 visible: root.store.canRetryScan
                                 enabled: !root.store.scanning
-                                height: 44
+                                small: emptyHome.online
+                                height: emptyHome.online ? 32 : 44
                                 icon: "refresh"
                                 text: qsTr("Volver a escanear")
                                 Keys.onShortcutOverride: function(event) {
                                     if (event.key === Qt.Key_Space) event.accepted = true;
                                 }
                                 onClicked: root.store.scanLibrary(false)
-                            }
-                            ActionButton {
-                                objectName: "homeEmptyPlugins"
-                                visible: emptyHome.online && emptyHome.canSearch
-                                text: qsTr("Ver fuentes")
-                                icon: "sparkle"
-                                height: 44
-                                onClicked: root.openPlugins()
                             }
                         }
 
@@ -713,61 +736,7 @@ Item {
                             wrapMode: Text.Wrap
                         }
                     }
-
-                    Rectangle {
-                        id: notes
-                        objectName: "homeEmptyNotes"
-                        width: Math.min(360, emptyHome.innerWidth)
-                        height: rows.height + 12
-                        x: emptyHome.beside ? copy.x + copy.width + 56 : (parent.width - width) / 2
-                        y: emptyHome.beside ? (parent.height - height) / 2 : copy.y + copy.height + 56
-                        radius: 12
-                        color: Qt.rgba(Theme.elevated.r, Theme.elevated.g, Theme.elevated.b, 0.6)
-                        Column {
-                            id: rows
-                            x: 6
-                            y: 6
-                            width: parent.width - 12
-                            spacing: 2
-                            Repeater {
-                                model: [
-                                    {icon: "clock", label: qsTr("Escuchado recientemente y lo más escuchado, según lo que escuchas")},
-                                    {icon: "album", label: qsTr("Portadas leídas de los archivos, no una imagen genérica")},
-                                    {icon: "eq", label: qsTr("Letra a tiempo y ecualizador de 10 bandas")}
-                                ]
-                                Item {
-                                    required property var modelData
-                                    width: rows.width
-                                    height: note.height + 24
-                                    AppIcon {
-                                        x: 14
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        width: 16
-                                        height: 16
-                                        name: parent.modelData.icon
-                                        color: Theme.text
-                                    }
-                                    Text {
-                                        id: note
-                                        x: 42
-                                        y: 12
-                                        width: parent.width - x - 14
-                                        text: parent.modelData.label
-                                        color: Theme.textSecondary
-                                        font.family: Theme.font
-                                        font.pixelSize: 14
-                                        lineHeightMode: Text.FixedHeight
-                                        lineHeight: 18.9
-                                        height: lineCount * lineHeight
-                                        verticalAlignment: Text.AlignVCenter
-                                        wrapMode: Text.WordWrap
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
-
             }
             // A compact window keeps the context rail below the collection.
             Item {

@@ -44,6 +44,7 @@ Item {
             compare(items[3].title, "Fixture Track");
             tryVerify(() => !!findChild(home, "pluginHomeItem0-0"));
             verify(!findChild(home, "pluginHomeItem0-3").enabled);
+            verify(!findChild(home, "homeSearchSources").visible);
             capture("home-native-shelves");
             mouseClick(findChild(home, "pluginHomeItem0-0"));
             tryCompare(app, "searchOpen", true);
@@ -71,6 +72,20 @@ Item {
             verify(app.setPluginEnabled("fixture-home", true));
             tryVerify(() => !!findChild(home, "pluginHomeItem0-3"), 10000);
             verify(findChild(home, "pluginHomeItem0-3").enabled);
+            root.width = 960;
+            root.height = 620;
+            home.windowWidth = 960;
+            tryVerify(() => findChild(home, "homeSearchSources")?.visible === true);
+            const lookup = findChild(home, "homeSearchSources");
+            const local = findChild(home, "homeAddLocalFolder");
+            verify(lookup.primary && !local.primary && local.visible);
+            waitForPolish(home);
+            verify(lookup.x + lookup.width <= local.x);
+            mouseClick(lookup);
+            tryCompare(app, "searchOpen", true);
+            verify(app.searchSources.some(source => source.id === "fixture-home"));
+            app.closeSearch();
+            tryCompare(app, "searchOpen", false);
             capture("home-native-expanded");
             verify(app.setPluginEnabled("fixture-home", false));
             tryVerify(() => app.pluginHomeFeed.shelves.length === 0);

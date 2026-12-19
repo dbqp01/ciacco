@@ -229,8 +229,8 @@ Item {
             expect("DiscoverMusic", "search", Qt.Key_Return);
 
             fixture.internetEnabled = false;
-            fixture.canFindStreamableMusic = false;
             verify(!findChild(view, "homeDiscoverMusic").visible);
+            verify(!findChild(view, "homeEmptyPlugins").visible);
             verify(target("AddFolder").primary);
             waitForRendering(view, 500);
             expect("AddFolder", "folders");
@@ -238,9 +238,9 @@ Item {
 
         function test_empty_layout_data() {
             return [
-                { tag: "wide", page: 1184, window: 1400, h: 804, beside: true },
-                { tag: "short", page: 785, window: 1001, h: 498, beside: false },
-                { tag: "compact", page: 896, window: 960, h: 498, beside: false }
+                { tag: "wide", page: 1184, window: 1400, h: 804 },
+                { tag: "short", page: 785, window: 1001, h: 498 },
+                { tag: "compact", page: 896, window: 960, h: 498 }
             ];
         }
 
@@ -251,22 +251,18 @@ Item {
             view.height = data.h;
             view.windowWidth = data.window;
             waitForPolish(view);
-            const copy = target("EmptyCopy");
-            const notes = target("EmptyNotes");
+            const discover = target("DiscoverMusic");
+            const local = target("LocalMusic");
             const add = target("AddFolder");
             verify(target("Masthead").visible && !findChild(view, "homeSongs").visible);
             verify(!findChild(view, "homeAlbums").visible && !findChild(view, "homeArtists").visible);
             compare(findChild(view, "homeSearch").visible, data.window <= 1000);
             compare(add.text, "Agregar carpeta de música");
-            compare(add.height, 44);
+            verify(discover.primary && !add.primary);
+            verify(discover.height > add.height);
+            verify(discover.mapToItem(view, 0, discover.height).y < local.mapToItem(view, 0, 0).y);
+            verify(add.mapToItem(view, add.width, add.height).x < view.width);
             verify(add.mapToItem(view, 0, add.height).y <= view.height);
-            if (data.beside) {
-                fuzzyCompare(notes.x - copy.x - copy.width, 56, 0.5);
-                fuzzyCompare(notes.y + notes.height / 2, copy.y + copy.height / 2, 0.5);
-            } else {
-                fuzzyCompare(notes.y - copy.y - copy.height, 56, 0.5);
-                verify(target("Scroll").contentHeight > view.height);
-            }
             expect("AddFolder", "folders", Qt.Key_Return);
         }
 
