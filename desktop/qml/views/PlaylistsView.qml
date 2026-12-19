@@ -361,7 +361,7 @@ Item {
             id: input
             objectName: "playlistCreateName"
             x: 14; y: 79 + root.providerBarSpace; width: createButton.x - x - 6; height: 32
-            placeholderText: qsTr("Nombre de la nueva lista…")
+            placeholderText: qsTr("Nombre de la lista…")
             Accessible.name: qsTr("Nombre de la nueva lista")
             onAccepted: root.create()
         }
@@ -570,7 +570,7 @@ Item {
                     id: toggle
                     panelOpen: root.picking
                     objectName: "playlistPickerToggle"
-                    visible: !!root.custom
+                    visible: !!root.custom && (root.picking || root.store.tracks.length > 0)
                     text: root.picking ? qsTr("Listo") : qsTr("Agregar canciones")
                     onClicked: root.togglePicker()
                 }
@@ -728,15 +728,40 @@ Item {
                 onActiveFocusChanged: if (activeFocus) tracks.positionViewAtIndex(index, ListView.Contain)
             }
         }
-        LabelText {
+        EmptyState {
             objectName: "playlistEmpty"
-            visible: !tracks.count
-            anchors.fill: tracks; anchors.margins: 24
-            horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
-            color: root.muted
-            text: !root.current ? qsTr("Crea una lista a la izquierda para organizar tus canciones favoritas.")
-                : root.external ? qsTr("Esta lista no tiene canciones que existan en tu biblioteca.")
-                : qsTr("Esta lista está vacía. Toca \"Agregar canciones\" arriba o usa el ícono + en Canciones.")
+            visible: !tracks.count && !root.picking
+            anchors.centerIn: tracks
+            width: Math.max(0, tracks.width - 40)
+            icon: "list"
+
+            readonly property bool missingSongs: !!root.external
+                || (root.custom?.trackPaths || []).length > 0
+            title: !root.current ? (root.entries.length ? qsTr("Elige una lista") : qsTr("No hay listas aquí"))
+                : missingSongs ? qsTr("No se encontraron las canciones") : qsTr("Esta lista está vacía")
+            body: !root.current ? (root.entries.length ? qsTr("Selecciona una lista para abrirla.")
+                : root.providerFilter && root.providerFilter !== "local"
+                    ? qsTr("Esta fuente no muestra listas. Puedes volver a ver todas.")
+                    : qsTr("Ponle nombre a tu lista y añade canciones de tu equipo."))
+                : missingSongs ? qsTr("Añade la carpeta donde guardas las canciones de esta lista.")
+                : root.store.tracks.length === 0 ? qsTr("Añade una carpeta con música para llenar esta lista.")
+                : qsTr("Elige las canciones que quieras agregar.")
+            actionObjectName: "playlistEmptyAction"
+            actionText: !root.current ? (root.entries.length ? ""
+                : root.providerFilter && root.providerFilter !== "local" ? qsTr("Ver todas las listas")
+                : qsTr("Crear lista"))
+                : missingSongs || root.store.tracks.length === 0 ? qsTr("Añadir carpeta de música")
+                : qsTr("Agregar canciones")
+            onAction: {
+                if (!root.current) {
+                    if (root.providerFilter && root.providerFilter !== "local") root.providerFilter = "";
+                    else input.forceActiveFocus(Qt.TabFocusReason);
+                } else if (missingSongs || root.store.tracks.length === 0) {
+                    root.store.requestMusicFolder();
+                } else {
+                    root.togglePicker();
+                }
+            }
         }
     }
 

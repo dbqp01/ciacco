@@ -29,7 +29,7 @@ FocusScope {
     readonly property string trackKey: !track || (!remoteTrack && track.id <= 0) ? ""
         : (remoteTrack ? "p:" + String(track.path || "") : "i:" + track.id)
     readonly property bool loaded: !!trackKey && (remoteTrack
-        ? store.lyricsTrackId === 0 && store.pluginLyricPath === track.path && !!store.lyricsData?.text
+        ? store.lyricsTrackId === 0 && store.pluginLyricPath === track.path
         : track.id === store.lyricsTrackId)
     readonly property bool busy: store.lyricsLoading || store.lyricsAligning
     readonly property bool editable: loaded && trackKey === draftKey && !busy && !stale
@@ -48,6 +48,9 @@ FocusScope {
 
     readonly property bool needsModel: store.localAlignSupported === true && !store.localAlignReady
     readonly property bool downloading: store.localAlignPreparing === true || store.localAlignBusy === true
+    readonly property bool alignmentEligible: store.localAlignSupported === true && editable && !!line
+    readonly property bool alignmentOffline: needsModel && store.internetEnabled === false
+    readonly property string trackTitle: track ? track.title || track.fileName || "" : qsTr("Sin pista")
     property bool advanced: false
     property bool estimatedDraft: false
     property bool editingEnd: false
@@ -401,6 +404,16 @@ FocusScope {
         else store.studioOpen = false;
     }
 
+    function revealPrecision() {
+        if (!advanced || !line || !store.studioOpen) return;
+        editor.cancelFlick();
+        precision.forceLayout();
+        stack.forceLayout();
+        const lower = precision.mapToItem(editor.contentItem, 0, precision.height).y;
+        editor.contentY = Math.min(Math.max(0, editor.contentHeight - editor.height),
+            Math.max(editor.contentY, lower + 8 - editor.height));
+    }
+
     function showStudio() {
         if (!store.studioOpen) return;
         // Studio can open directly from Settings, without visiting Now Playing.
@@ -481,7 +494,7 @@ FocusScope {
         ToolTip.delay: 450
         background: Rectangle {
             radius: control.rounding
-            color: control.primary ? root.accent : control.hovered ? Theme.hover
+            color: control.primary ? root.accent : (control.checked || control.hovered) ? Theme.hover
                  : control.subtle ? "transparent" : Theme.bg
             border.width: control.visualFocus ? 2 : 1
             border.color: control.visualFocus ? Theme.focusRing : control.primary ? "transparent" : Theme.border
@@ -579,33 +592,65 @@ FocusScope {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
-            height: 78
-            Caption {
+            height: Math.max(78, heading.height + 28)
+            Column {
                 id: heading
                 x: 19
-                y: 18
-                text: qsTr("Corregir letra")
-                color: Theme.text
-                font.pixelSize: 17
-                font.weight: 700
-                font.letterSpacing: -0.2
+                width: Math.max(1, actions.x - x - 16)
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 3
+                Caption {
+                    text: qsTr("Corregir letra")
+                    color: Theme.text
+                    font.pixelSize: 17
+                    font.weight: 700
+                    font.letterSpacing: -0.2
+                }
+                Caption {
+                    objectName: "studioTrackTitle"
+                    width: parent.width
+                    text: root.trackTitle
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 3
+                    HoverHandler { id: titleHover }
+                    ToolTip.visible: titleHover.hovered && truncated
+                    ToolTip.text: text
+                }
             }
-            Caption {
-                x: heading.x
-                y: 44
-                width: actions.x - x - 16
-                text: (root.track ? root.track.title || root.track.fileName || "" : qsTr("Sin pista"))
-                      + qsTr(" · %1 líneas").arg(root.draft.length)
-            }
-            Row {
+            Item {
                 id: actions
                 anchors.right: parent.right
                 anchors.rightMargin: 19
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 8
+                readonly property int spacing: 8
+                width: more.width + saveAction.width + closeAction.width + 2 * spacing
+                     + (precisionAction.visible ? precisionAction.width + spacing : 0)
+                height: Math.max(precisionAction.height, more.height, saveAction.height, closeAction.height)
+                // The draft arrives after creation. A Row can cull the initially
+                // hidden button until its next polish even after visible turns true.
+                // Anchors keep this hit target ready with its visibility binding.
+                Tool {
+                    id: precisionAction
+                    objectName: "studioAdvanced"
+                    anchors.right: more.left
+                    anchors.rightMargin: actions.spacing
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: !!root.line
+                    text: qsTr("Precisión")
+                    tip: qsTr("Ajustar tiempos por milisegundos")
+                    checkable: true
+                    checked: root.advanced
+                    onClicked: {
+                        root.advanced = checked;
+                        if (root.advanced) root.revealPrecision();
+                    }
+                }
                 IconButton {
                     id: more
                     objectName: "studioMore"
+                    anchors.right: saveAction.left
+                    anchors.rightMargin: actions.spacing
+                    anchors.verticalCenter: parent.verticalCenter
                     panelOpen: options.opened
                     icon: "more"
                     tooltip: qsTr("Opciones de edición")
@@ -614,14 +659,21 @@ FocusScope {
                     onClicked: options.open()
                 }
                 Tool {
+                    id: saveAction
                     objectName: "studioSave"
+                    anchors.right: closeAction.left
+                    anchors.rightMargin: actions.spacing
+                    anchors.verticalCenter: parent.verticalCenter
                     text: qsTr("Aplicar cambios")
                     primary: true
                     enabled: root.dirty && root.editable
                     onClicked: root.save()
                 }
                 IconButton {
+                    id: closeAction
                     objectName: "studioClose"
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
                     panelOpen: confirmDiscard.opened
                     icon: "close"
                     tooltip: qsTr("Cerrar")
@@ -719,6 +771,7 @@ FocusScope {
 
         Flickable {
             id: editor
+            objectName: "studioEditorViewport"
             anchors.top: header.bottom
             anchors.left: divider.right
             anchors.leftMargin: 22
@@ -749,40 +802,48 @@ FocusScope {
                     wrapMode: Text.Wrap
                 }
                 Caption {
+                    objectName: "studioEmptyMessage"
                     width: parent.width
                     visible: !root.line
-                    text: root.store.lyricsLoading ? qsTr("Cargando letra…")
-                          : qsTr("Esta canción no tiene una letra sincronizada que corregir.")
+                    text: !root.track ? qsTr("Reproduce una canción para corregir su letra.")
+                          : root.store.lyricsLoading ? qsTr("Cargando letra…")
+                          : root.store.lyricsAligning ? qsTr("Preparando los tiempos de la letra…")
+                          : qsTr("Aquí solo se editan letras que ya tienen tiempos. Si quieres leer o buscar la letra, vuelve a En reproducción → Letra.")
                     wrapMode: Text.Wrap
                     font.pixelSize: 14
                     color: root.secondary
                 }
                 Tool {
                     objectName: "studioAlign"
-                    visible: root.needsModel || !root.store.lyricsData.hasWordTiming || root.store.lyricsAligning
-                    enabled: root.needsModel || (root.editable && !root.dirty)
+                    visible: root.downloading || (root.alignmentEligible && !root.alignmentOffline
+                        && (root.needsModel || !root.store.lyricsData?.hasWordTiming))
+                    enabled: root.downloading || (root.alignmentEligible && !root.alignmentOffline
+                        && (root.needsModel || !root.dirty))
                     text: root.downloading ? qsTr("Cancelar descarga")
-                        : root.needsModel ? (root.store.internetEnabled === false ? qsTr("Abrir ajustes de Internet")
-                            : qsTr("Descargar motor (%1)").arg(root.store.localAlignDownloadSize || ""))
-                        : root.store.lyricsAligning ? qsTr("Alineando…") : qsTr("Alinear a la palabra")
+                        : root.needsModel ? qsTr("Descargar motor (%1)").arg(root.store.localAlignDownloadSize || "")
+                        : qsTr("Alinear por palabra")
                     symbol: "sparkle"
                     subtle: true
                     onClicked: {
                         if (root.downloading) root.store.cancelLocalAlignDownload();
                         else if (!root.needsModel) root.store.alignForStudio(true, false);
-                        else if (root.store.internetEnabled === false) root.store.openInternetSettings();
                         else root.store.prepareLocalAlignModel();
                     }
                 }
                 Caption {
-                    visible: root.needsModel
+                    objectName: "studioEngineHint"
+                    visible: !!root.line && (root.needsModel || root.store.localAlignSupported === false)
                     width: parent.width
                     wrapMode: Text.Wrap
-                    text: root.store.localAlignActionError || (root.downloading
+                    text: root.store.localAlignSupported === false
+                        ? qsTr("El motor automático solo está disponible en Windows. Puedes corregir los tiempos manualmente.")
+                        : root.store.localAlignActionError || (root.downloading
                         ? (root.store.localAlignState === "extracting" ? qsTr("Instalando el motor…")
                         : root.store.localAlignStatus?.totalBytes > 0 ? qsTr("Descargando: %1 %").arg(Math.floor(root.store.localAlignProgress * 100))
                         : qsTr("Preparando descarga…"))
-                        : qsTr("Opcional. Se guarda en los datos de Ciacco. Puedes editar sin instalarlo."))
+                        : root.alignmentOffline
+                            ? qsTr("Para descargar el motor, activa Internet en Ajustes → Conexiones y Sistema → Integraciones. Puedes seguir editando sin instalarlo.")
+                            : qsTr("El motor es opcional. Puedes editar sin instalarlo."))
                 }
 
                 Caption {
@@ -804,7 +865,6 @@ FocusScope {
                     Accessible.name: text
                 }
                 Flow {
-                    id: guidedActions
                     width: parent.width
                     spacing: 6
                     visible: !!root.line
@@ -828,21 +888,6 @@ FocusScope {
                         onClicked: {
                             exportCopy.expectedTrack = root.trackKey;
                             exportCopy.open();
-                        }
-                    }
-                    Tool {
-                        objectName: "studioAdvanced"
-                        text: root.advanced ? qsTr("Ocultar precisión") : qsTr("Ajustes de precisión")
-                        onClicked: {
-                            root.advanced = !root.advanced;
-                            if (root.advanced) Qt.callLater(() => {
-                                if (!root.advanced) return;
-                                guidedActions.forceLayout();
-                                stack.forceLayout();
-                                const lower = precision.mapToItem(editor.contentItem, 0, precision.height).y;
-                                editor.contentY = Math.min(Math.max(0, editor.contentHeight - editor.height),
-                                    Math.max(editor.contentY, lower + 8 - editor.height));
-                            });
                         }
                     }
                 }

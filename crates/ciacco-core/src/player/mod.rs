@@ -683,10 +683,10 @@ impl Player {
     /// Per-track override wins; otherwise the profile of the device the engine
     /// actually opened is used, falling back to the default profile.
     fn equalizer_for_current_track(&self) -> EqSettings {
-        let track_id = self
-            .lock_state()
-            .current_item()
-            .map_or(0, |item| item.track_id);
+        // Queue IDs can be recycled by reindexing while the selected
+        // occurrence still refers to its original path.
+        let item = self.lock_state().current_item().cloned();
+        let track_id = item.map_or(0, |item| self.resolve_track(&item).id);
         self.equalizer_for_track_id(track_id)
     }
 
@@ -951,11 +951,11 @@ impl Player {
     }
 
     fn remote_next_index(state: &PlayerState) -> Option<usize> {
-        let (index, current) = state.queue_index.zip(state.current_item())?;
+        let index = state.queue_index?;
+        state.current_item()?;
         match plan_next(
             true,
             state.sleep_timer_mode,
-            current.track_id,
             index,
             state.queue.len(),
             state.loop_mode,
@@ -1795,7 +1795,6 @@ impl Player {
             let plan = plan_next(
                 manual,
                 state.sleep_timer_mode,
-                current.track_id,
                 idx,
                 state.queue.len(),
                 state.loop_mode,
@@ -2586,9 +2585,16 @@ impl Player {
     }
 
     fn resolve_track(&self, item: &QueueItem) -> Track {
+        let mut fallback_id = item.track_id;
         if item.track_id > 0 {
             if let Ok(Some(track)) = self.inner.db.get_track_by_id(item.track_id) {
-                return track;
+                if item.path.is_empty() || queue_path_key(&track.path) == queue_path_key(&item.path)
+                {
+                    return track;
+                }
+                // The library can recycle deleted IDs. Keep the queued path
+                // authoritative and don't apply another track's settings.
+                fallback_id = 0;
             }
         }
         if item.path.starts_with("plugin://") {
@@ -2602,7 +2608,7 @@ impl Player {
             }
         }
         Track {
-            id: item.track_id,
+            id: fallback_id,
             path: item.path.clone(),
             file_name: Path::new(&item.path)
                 .file_name()
@@ -3550,7 +3556,7 @@ mod tests {
     }
 
     #[test]
-    fn skipping_a_removed_queue_row_does_not_count_against_its_recycled_id() {
+    fn removed_queue_row_cannot_resolve_or_count_against_its_recycled_id() {
         let env = setup_env("stats-reused-id");
         let old = insert_db_tracks(&env, 1).remove(0);
         env.player.play_queue(vec![old.clone()], 0).unwrap();
@@ -3563,6 +3569,24 @@ mod tests {
         let replacement = env.db.get_tracks(None).unwrap().remove(0);
         assert_eq!(replacement.id, old.id);
         assert_ne!(replacement.path, old.path);
+
+        let row = env.player.queue().remove(0);
+        let missing = env.player.resolve_track(&row);
+        assert_eq!(missing.path, old.path);
+        assert_eq!(missing.id, 0);
+
+        write_test_wav(
+            Path::new(&folder.path),
+            Path::new(&old.path).file_name().unwrap().to_str().unwrap(),
+            0.2,
+        );
+        crate::db::Indexer::new().index_all_sync(&env.db).unwrap();
+        let reindexed = env.db.get_track_by_path(&old.path).unwrap().unwrap();
+        assert_ne!(reindexed.id, replacement.id);
+        let resolved = env.player.resolve_track(&row);
+        assert_eq!(resolved.path, reindexed.path);
+        assert_eq!(resolved.id, reindexed.id);
+
         env.player.dispatch(PlayerCommand::Next).unwrap();
 
         let current = env.db.get_track_by_id(replacement.id).unwrap().unwrap();
@@ -3688,6 +3712,35 @@ mod tests {
         assert_eq!(stopped.queue_index, 1);
         assert!(!stopped.playing);
         assert!(!stopped.paused);
+        assert_eq!(stopped.sleep_timer_mode, SleepTimerMode::Off);
+    }
+
+    #[test]
+    fn sleep_timer_end_of_track_stops_after_a_plugin_row_without_a_library_id() {
+        let env = setup_env("sleep-eot-plugin");
+        let local = insert_db_tracks(&env, 1);
+        let remote = Track {
+            path: "plugin://fixture/one".into(),
+            title: "Remote fixture".into(),
+            duration_ms: 120_000,
+            ..Track::default()
+        };
+        {
+            let mut state = env.player.lock_state();
+            state.queue = vec![queue_item(&remote), queue_item(&local[0])];
+            state.queue_index = Some(0);
+            state.playing = true;
+            state.duration_ms = remote.duration_ms;
+        }
+        env.player
+            .dispatch(PlayerCommand::SetSleepTimer {
+                mode: SleepTimerMode::EndOfTrack,
+            })
+            .unwrap();
+
+        let stopped = env.player.handle_eof().unwrap();
+        assert_eq!(stopped.queue_index, 0);
+        assert!(!stopped.playing);
         assert_eq!(stopped.sleep_timer_mode, SleepTimerMode::Off);
     }
 
@@ -3982,6 +4035,45 @@ mod tests {
             "the fallback device profile must win over the missing device curve"
         );
         assert_ne!(env.audio.get_equalizer(), missing_eq);
+    }
+
+    #[test]
+    fn recycled_queue_id_cannot_apply_another_recording_equalizer() {
+        let env = setup_env("eq-recycled-id");
+        let old = insert_db_tracks(&env, 1).remove(0);
+        env.player.play_queue(vec![old.clone()], 0).unwrap();
+        env.player.dispatch(PlayerCommand::Pause).unwrap();
+        let expected = env.audio.get_equalizer();
+        let folder = env.db.get_folders().unwrap().remove(0);
+        env.db.remove_folder(folder.id).unwrap();
+        fs::remove_file(&old.path).unwrap();
+        write_test_wav(Path::new(&folder.path), "Replacement.wav", 0.2);
+        env.db.add_folder(&folder.path).unwrap();
+        crate::db::Indexer::new().index_all_sync(&env.db).unwrap();
+        let replacement = env.db.get_tracks(None).unwrap().remove(0);
+        assert_eq!(replacement.id, old.id);
+        assert_ne!(replacement.path, old.path);
+        // Different recordings must have distinct EQ identities, regardless of
+        // the synthetic WAV helper's otherwise identical PCM content.
+        env.db
+            .set_audio_hash(replacement.id, "replacement-recording")
+            .unwrap();
+        let unrelated_eq = EqSettings {
+            enabled: true,
+            preset: "UnrelatedReplacementOverride".to_string(),
+            bands: [5.0; 10],
+            ..EqSettings::default()
+        };
+        env.db
+            .save_track_eq_override("replacement-recording", &unrelated_eq)
+            .unwrap();
+        assert_eq!(env.player.resolve_track(&env.player.queue()[0]).id, 0);
+        env.player.sync_settings();
+        assert_eq!(
+            env.audio.get_equalizer(),
+            expected,
+            "sync must not apply the replacement recording's EQ to the stale queue item"
+        );
     }
 
     #[test]

@@ -74,6 +74,7 @@ set(CIACCO_QML_FILES
         qml/components/SettingRow.qml
         qml/components/SectionLabel.qml
         qml/components/EmptyState.qml
+        qml/components/CollectionDiscoveryButton.qml
         qml/components/Toast.qml
         qml/components/CoverArt.qml
         qml/components/ArtistPortrait.qml
@@ -174,6 +175,10 @@ else()
 endif()
 set(CIACCO_RUST_PROFILE "${_ciacco_default_rust_profile}" CACHE STRING "Rust target profile directory (debug or release)")
 set(CIACCO_RUST_TARGET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../target/${CIACCO_RUST_PROFILE}")
+set(CIACCO_DESKTOP_BRIDGE_INCLUDE "${CIACCO_RUST_TARGET_DIR}/ciacco-ffi/include")
+if(DEFINED ENV{CIACCO_DESKTOP_BRIDGE_INCLUDE} AND NOT "$ENV{CIACCO_DESKTOP_BRIDGE_INCLUDE}" STREQUAL "")
+    set(CIACCO_DESKTOP_BRIDGE_INCLUDE "$ENV{CIACCO_DESKTOP_BRIDGE_INCLUDE}")
+endif()
 
 if(MSVC)
     set(CIACCO_DESKTOP_FFI_LIB "${CIACCO_RUST_TARGET_DIR}/ciacco_desktop_ffi.lib")
@@ -183,7 +188,7 @@ endif()
 
 function(ciacco_link_native target)
     target_include_directories(${target} PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/../target/cxxbridge"
+        "${CIACCO_DESKTOP_BRIDGE_INCLUDE}"
     )
 
     target_link_libraries(${target} PRIVATE
@@ -255,7 +260,8 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -I
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/run_native_ui.py"
                 "$<TARGET_FILE:ciacco_ui_tests>"
-                -o "${CMAKE_CURRENT_BINARY_DIR}/desktop-ui-results.txt,txt")
+                -o "${CMAKE_CURRENT_BINARY_DIR}/desktop-ui-results.txt,txt"
+                -o -,txt)
         # Allow the full suite on loaded CI hosts without changing per-case deadlines.
         set_tests_properties(desktop_ui PROPERTIES
             ENVIRONMENT "${CIACCO_TEST_ENV}"

@@ -25,7 +25,6 @@ pub enum NextPlan {
 pub fn plan_next(
     manual: bool,
     sleep_timer_mode: SleepTimerMode,
-    track_id: i64,
     queue_index: usize,
     queue_length: usize,
     loop_mode: LoopMode,
@@ -33,8 +32,8 @@ pub fn plan_next(
     if queue_length == 0 {
         return NextPlan::Stop;
     }
-    // Sleep timer only stops at a natural finish of a real track, never on a manual skip.
-    if !manual && track_id > 0 && sleep_timer_mode == SleepTimerMode::EndOfTrack {
+    // Provider rows can finish naturally without a local library ID.
+    if !manual && sleep_timer_mode == SleepTimerMode::EndOfTrack {
         return NextPlan::SleepStop;
     }
     if loop_mode == LoopMode::One {
@@ -386,32 +385,32 @@ mod tests {
     #[test]
     fn plan_next_covers_normal_loop_and_sleep_cases() {
         assert_eq!(
-            plan_next(false, SleepTimerMode::Off, 7, 0, 3, LoopMode::Off),
+            plan_next(false, SleepTimerMode::Off, 0, 3, LoopMode::Off),
             NextPlan::Play { index: 1 }
         );
         assert_eq!(
-            plan_next(false, SleepTimerMode::Off, 7, 2, 3, LoopMode::Off),
+            plan_next(false, SleepTimerMode::Off, 2, 3, LoopMode::Off),
             NextPlan::Stop
         );
         assert_eq!(
-            plan_next(false, SleepTimerMode::Off, 7, 2, 3, LoopMode::All),
+            plan_next(false, SleepTimerMode::Off, 2, 3, LoopMode::All),
             NextPlan::Play { index: 0 }
         );
         assert_eq!(
-            plan_next(false, SleepTimerMode::Off, 7, 2, 3, LoopMode::One),
+            plan_next(false, SleepTimerMode::Off, 2, 3, LoopMode::One),
             NextPlan::Play { index: 2 }
         );
         assert_eq!(
-            plan_next(false, SleepTimerMode::EndOfTrack, 7, 0, 3, LoopMode::Off),
+            plan_next(false, SleepTimerMode::EndOfTrack, 0, 3, LoopMode::Off),
             NextPlan::SleepStop
         );
         assert_eq!(
-            plan_next(true, SleepTimerMode::EndOfTrack, 7, 0, 3, LoopMode::Off),
+            plan_next(true, SleepTimerMode::EndOfTrack, 0, 3, LoopMode::Off),
             NextPlan::Play { index: 1 }
         );
         assert_eq!(
-            plan_next(false, SleepTimerMode::EndOfTrack, 0, 0, 3, LoopMode::Off),
-            NextPlan::Play { index: 1 }
+            plan_next(false, SleepTimerMode::EndOfTrack, 0, 0, LoopMode::Off),
+            NextPlan::Stop
         );
     }
 

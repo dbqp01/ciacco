@@ -38,6 +38,8 @@ Item {
         readonly property string greeting: "Buenas noches"
         readonly property string todayLabel: "SÁBADO, 12 DE DICIEMBRE"
         readonly property real totalHours: 0.1
+        property bool internetEnabled: true
+        property bool canFindStreamableMusic: false
         property bool scanning: false
         property bool canRetryScan: false
         property string folderFeedback: ""
@@ -103,6 +105,8 @@ Item {
             fixture.lyricsTrackId = -1;
             fixture.lyricsCache = ({});
             fixture.lyricsData = ({});
+            fixture.internetEnabled = true;
+            fixture.canFindStreamableMusic = false;
             fixture.scanning = false;
             fixture.canRetryScan = false;
             fixture.folderFeedback = "";
@@ -195,6 +199,27 @@ Item {
             wait(40);
             compare(findChild(view, "homeLead"), null);
             compare(findChild(view, "homeCollections"), null);
+            expect("AddFolder", "folders");
+        }
+
+        function test_empty_discovers_connected_music_without_an_import() {
+            fixture.currentTrack = null;
+            fixture.empty = true;
+            waitForPolish(view);
+            waitForRendering(view, 500);
+            compare(target("DiscoverMusic").text, "Ver fuentes");
+            expect("DiscoverMusic", "sources");
+
+            fixture.canFindStreamableMusic = true;
+            compare(target("DiscoverMusic").text, "Buscar música");
+            verify(target("DiscoverMusic").primary && !target("AddFolder").primary);
+            expect("DiscoverMusic", "search", Qt.Key_Return);
+
+            fixture.internetEnabled = false;
+            fixture.canFindStreamableMusic = false;
+            verify(!findChild(view, "homeDiscoverMusic").visible);
+            verify(target("AddFolder").primary);
+            waitForRendering(view, 500);
             expect("AddFolder", "folders");
         }
 

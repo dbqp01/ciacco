@@ -28,6 +28,8 @@ Item {
     property bool libraryOnly: false
     readonly property string explicitId: store.pluginSearchPluginId || ""
     readonly property var services: store.searchSources || []
+    readonly property bool online: store.internetEnabled !== false
+    readonly property var selectedProvider: services.find(s => s.id === providerFilter)
     readonly property bool localFilter: /^(artist|album|genre):/i.test(store.trimmedQuery || "")
     readonly property bool remote: !!sources.source && !store.commandQuery && !localFilter
     readonly property string serviceName: sources.source?.name || sourceId
@@ -94,6 +96,57 @@ Item {
                 && !store.pluginDetail) detailFromCombined = false;
     }
 
+    property real pendingResultY: -1
+
+    function restoreResultLocation(state) {
+        choose(state.provider, state.libraryOnly);
+        kindFilter = state.kind;
+        store.searchQuery = state.query;
+        pendingResultY = state.y;
+        restoreResultTimer.restart();
+        Qt.callLater(restoreResultScroll);
+    }
+
+    // Local results lay out in more than one polish pass on compact windows.
+    // Wait until the previous scroll coordinate actually fits; if results
+    // were removed meanwhile, clamp after giving the view time to build.
+    function restoreResultScroll(clampToEnd) {
+        if (pendingResultY < 0 || !scroller.visible) return;
+        const bottom = Math.max(0, scroller.contentHeight - scroller.height);
+        if (!clampToEnd && pendingResultY > bottom) return;
+        const y = Math.min(pendingResultY, bottom);
+        cancelResultScroll();
+        scroller.contentY = y;
+    }
+
+    function cancelResultScroll() {
+        pendingResultY = -1;
+        restoreResultTimer.stop();
+    }
+
+    Timer {
+        id: restoreResultTimer
+        interval: 500
+        onTriggered: root.restoreResultScroll(true)
+    }
+
+    Connections {
+        target: root.store
+        ignoreUnknownSignals: true
+        function onSearchQueryChanged() { root.cancelResultScroll(); }
+    }
+
+    function openLocalDetail(kind, key) {
+        const host = root.Window.window;
+        if (host && typeof host.openLocalSearchResult === "function") {
+            host.openLocalSearchResult(kind, key, {
+                query: store.searchQuery, provider: providerFilter, libraryOnly: libraryOnly,
+                kind: kindFilter, y: scroller.contentY
+            });
+        } else if (kind === "album") store.openAlbum(key);
+        else store.openArtist(key);
+    }
+
     function fromUnified(row, item, kind, origin) {
         if (!row) return;
         if (kind === "track" && row.localMatch && row.preferLocalMatch !== false) {
@@ -111,9 +164,9 @@ Item {
                 const index = list.findIndex(track => track.id === localTrack.id);
                 store.playTracksList(index >= 0 ? list : [localTrack], Math.max(0, index));
             } else if (kind === "album") {
-                store.openAlbum(row.media.albumKey);
+                openLocalDetail("album", row.media.albumKey);
             } else if (kind === "artist") {
-                store.openArtist(row.media.name);
+                openLocalDetail("artist", row.media.name);
             }
             return;
         }
@@ -138,9 +191,19 @@ Item {
         libraryOnly = false;
     }
     onServicesChanged: {
-        if (selectedId && !services.some(s => s.id === selectedId)) selectedId = "";
-        if (providerFilter && !services.some(s => s.id === providerFilter)) providerFilter = "";
+        if (selectedId && !services.some(s => s.id === selectedId)) {
+            store.searchQuery = "";
+            selectedId = "";
+        }
+        if (providerFilter && !services.some(s => s.id === providerFilter)) {
+            store.searchQuery = "";
+            providerFilter = "";
+        }
     }
+    onSelectedIdChanged: if (store.searchExplicitSource !== undefined)
+        store.searchExplicitSource = !!selectedId
+    onProviderFilterChanged: if (store.searchCatalogSourceId !== undefined)
+        store.searchCatalogSourceId = providerFilter
     onLibraryOnlyChanged: if (store.searchLocalOnly !== undefined && store.searchLocalOnly !== libraryOnly)
         store.searchLocalOnly = libraryOnly
     Component.onCompleted: {
@@ -149,6 +212,9 @@ Item {
     }
 
     function choose(target, local) {
+        // A query typed for the library must not be replayed to a provider
+        // just because the listener changes the scope.
+        if (libraryOnly && !local) store.searchQuery = "";
         if (remote) {
             selectedId = target;
             providerFilter = "";
@@ -163,6 +229,7 @@ Item {
             return;
         }
         selectedId = "";
+        if (local) libraryOnly = true;
         providerFilter = target || "";
         libraryOnly = local === true;
     }
@@ -591,15 +658,18 @@ Item {
         Text {
             width: parent.width
             visible: !root.remote
+            objectName: "searchScopeCaption"
             text: root.store.commandQuery ? qsTr("Elige un comando para ejecutarlo")
-                : root.combined && (root.services.length > 0 || root.store.trackCount > 0)
-                    ? qsTr("Tu biblioteca y tus fuentes activas en una sola lista, con preferencia por lossless.")
-                : qsTr("Filtra con artist:, album: o genre:   /   Escribe > para ver los comandos")
+                : root.libraryOnly || root.localFilter || !root.online || !root.services.length
+                    ? qsTr("Solo se busca en tu biblioteca.")
+                : root.selectedProvider
+                    ? qsTr("Buscar en %1.").arg(root.selectedProvider.name || root.selectedProvider.id)
+                    : qsTr("Buscar en tu biblioteca y tus fuentes.")
             color: Theme.textSecondary
             font.family: Theme.font
             font.pixelSize: 13
             textFormat: Text.PlainText
-            elide: Text.ElideRight
+            wrapMode: Text.Wrap
         }
 
         Column {
@@ -620,8 +690,15 @@ Item {
                 Choice {
                     objectName: root.remote ? "pluginLocalLibrary" : "catalogAllSources"
                     text: qsTr("Todo")
+                    enabled: root.online
                     selected: root.combined && !root.providerFilter
                     onClicked: root.choose("", false)
+                }
+                Choice {
+                    objectName: "searchLibraryScope"
+                    text: qsTr("Biblioteca")
+                    selected: root.libraryOnly
+                    onClicked: root.choose("", true)
                 }
                 Repeater {
                     model: root.services
@@ -633,7 +710,7 @@ Item {
                             : (root.combined && root.providerFilter === modelData.id)
                         text: root.remote && root.store.trimmedQuery && (!selected || browser.typing)
                             ? qsTr("Buscar en %1").arg(label) : label
-                        enabled: !(root.remote && root.store.pluginSearching && selected)
+                        enabled: root.online && !(root.remote && root.store.pluginSearching && selected)
                         onClicked: root.choose(modelData.id)
                     }
                 }
@@ -775,7 +852,10 @@ Item {
 
     Flickable {
         id: scroller
+        objectName: "searchResultsScroll"
         visible: !root.remote
+        onContentHeightChanged: if (root.pendingResultY >= 0) Qt.callLater(root.restoreResultScroll)
+        onMovementStarted: root.cancelResultScroll()
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: header.bottom

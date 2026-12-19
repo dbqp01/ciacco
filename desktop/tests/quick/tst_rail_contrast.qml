@@ -135,7 +135,7 @@ FolderCase {
         verify(mark && glyph && title && badge && label && dot)
         clicked.showDot=true
         verify(dot.visible && glyph.visible)
-        compare(title.visible,!row.compact)
+        verify(title.visible)
         compare(badge.visible,!row.compact)
         const pinned=findChild(rail,"rail-settings")
         const pinnedGlyph=findChild(pinned,"railNavGlyph")

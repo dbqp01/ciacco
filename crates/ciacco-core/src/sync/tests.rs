@@ -679,15 +679,19 @@ async fn localhost_e2e_sync_range_resume_cancellation_and_incremental_prune() {
     let mobile_lrc = mobile_mirror.join("Artist").join("01 First.lrc");
     assert_eq!(fs::read(&mobile_lrc).unwrap(), lrc_bytes);
 
+    // The mirror is stored under its canonical root. On Windows the temp
+    // directory can be spelled with an 8.3 alias even though it is the same file.
+    let indexed_track1 = canonicalize_clean(&mobile_track1).unwrap();
+    let indexed_track1 = indexed_track1.to_string_lossy();
     let mobile_playlists = mobile_db.get_custom_playlists().unwrap();
     assert_eq!(mobile_playlists.len(), 1);
     assert_eq!(
         mobile_playlists[0].track_paths,
-        vec![mobile_track1.to_string_lossy().into_owned()]
+        vec![indexed_track1.to_string()]
     );
 
     let mobile_t1 = mobile_db
-        .get_track_by_path(&mobile_track1.to_string_lossy())
+        .get_track_by_path(&indexed_track1)
         .unwrap()
         .unwrap();
     assert_eq!(mobile_t1.rating, 10);

@@ -732,6 +732,7 @@ pub(crate) fn sidecar_blocks_generated_lrc(track: &Track) -> bool {
 
 /// Persist locally generated word-synced lyrics beside the track, or in the
 /// app-private store when the sidecar directory is not writable.
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn save_generated_lrc(
     track: &Track,
     lrc: &str,

@@ -12,13 +12,16 @@ Item {
     readonly property var settings: store.settings || ({})
     readonly property string activePlan: settings.localSyncPlan || "lite"
     readonly property var status: store.localAlignStatus || ({})
+    readonly property bool availabilityKnown: typeof status.supported === "boolean"
     readonly property bool supported: status.supported === true
+    property bool showModelRequirements: false
     readonly property bool ready: status.ready === true
     readonly property bool removeBusy: store.localAlignRemoving === true
     readonly property bool busy: store.localAlignBusy === true || store.localAlignPreparing === true
     readonly property string state: status.state || "idle"
     readonly property bool mediumReady: status.mediumSupported === true
     readonly property var models: status.whisperModels || []
+    readonly property var effectiveModel: Array.from(models).find(model => model.selected) || null
     readonly property string backend: status.whisperBackend || ""
     readonly property var modelChoices: {
         const all = Array.from(models || []);
@@ -74,6 +77,7 @@ Item {
 
     readonly property bool internetBlocked: store.internetEnabled === false && !ready && !busy
     readonly property string stateLabel: {
+        if (!availabilityKnown) return qsTr("Comprobando el motor…");
         if (!supported) return qsTr("Solo disponible en Windows");
         if (busy && state === "extracting") return qsTr("Instalando motor");
         if (busy) return qsTr("Descargando motor");
@@ -183,6 +187,7 @@ Item {
     }
 
     Flickable {
+        objectName: "lyricsHubViewport"
         anchors.fill: parent
         contentWidth: width
         contentHeight: body.height + 48
@@ -200,9 +205,10 @@ Item {
             // ----- Editorial Masthead -----
             Item {
                 width: parent.width
-                height: 82
+                height: Math.max(82, masthead.height + 14)
 
                 Column {
+                    id: masthead
                     anchors.left: parent.left
                     anchors.right: statusCol.left
                     anchors.rightMargin: 16
@@ -228,12 +234,13 @@ Item {
                     }
 
                     Text {
+                        objectName: "lyricsHubIntro"
                         width: parent.width
-                        text: qsTr("Alinea una letra existente o créala desde el audio, gestiona los modelos locales y analiza el ánimo de tu biblioteca.")
+                        text: qsTr("Lee la letra de la canción que suena o usa las herramientas de sincronización y edición.")
                         color: Theme.textSecondary
                         font.family: Theme.font
                         font.pixelSize: 13
-                        elide: Text.ElideRight
+                        wrapMode: Text.Wrap
                     }
                 }
 
@@ -258,6 +265,7 @@ Item {
                         text: {
                             if (root.store.lyricsAligning) return qsTr("Alineando…");
                             if (root.busy) return qsTr("Instalando…");
+                            if (!root.availabilityKnown) return qsTr("Comprobando…");
                             if (!root.supported) return qsTr("No disponible");
                             if (root.ready) return qsTr("%1 · Listo").arg(root.planDisplayName(root.activePlan));
                             return qsTr("Sin instalar");
@@ -272,10 +280,45 @@ Item {
                 }
             }
 
+            Column {
+                width: parent.width
+                spacing: 8
+                ActionButton {
+                    objectName: "lyricsHubRead"
+                    visible: !!root.store.currentTrack
+                    text: qsTr("Ver letra de la canción actual")
+                    icon: "lyrics"
+                    primary: true
+                    onClicked: root.store.openNowPlayingLyrics()
+                }
+                Text {
+                    objectName: "lyricsHubNoTrack"
+                    width: parent.width
+                    visible: !root.store.currentTrack
+                    text: qsTr("Reproduce una canción para leer su letra aquí, si está disponible.")
+                    color: Theme.textSecondary
+                    font.family: Theme.font
+                    font.pixelSize: 13
+                    wrapMode: Text.Wrap
+                }
+                CollectionDiscoveryButton {
+                    id: discovery
+                    store: root.store
+                    allowed: !root.store.currentTrack
+                }
+                ActionButton {
+                    objectName: "lyricsHubSources"
+                    visible: !root.store.currentTrack && !discovery.available
+                    text: qsTr("Ver fuentes")
+                    icon: "cloud"
+                    onClicked: root.store.go("sources")
+                }
+            }
+
             // ----- Unsupported notice -----
             Rectangle {
                 width: parent.width
-                visible: !root.supported
+                visible: root.availabilityKnown && !root.supported
                 height: unsupportedCol.implicitHeight + 28
                 radius: Theme.radiusMd
                 color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.10)
@@ -301,22 +344,49 @@ Item {
 
                     Column {
                         width: parent.width - 28
-                        spacing: 2
+                        spacing: 8
                         Text {
-                            text: qsTr("El motor de letras solo está disponible en Windows por ahora.")
+                            width: parent.width
+                            text: qsTr("La generación automática solo está disponible en Windows.")
+                            wrapMode: Text.Wrap
                             color: Theme.text
                             font.family: Theme.font
                             font.pixelSize: 13
                             font.weight: 600
-                            wrapMode: Text.WordWrap
                         }
                         Text {
                             width: parent.width
-                            text: qsTr("En otros sistemas puedes seguir usando el pipeline externo del proyecto.")
+                            text: qsTr("Puedes leer letras y corregir sus tiempos manualmente sin instalar el motor.")
                             color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 12
                             wrapMode: Text.WordWrap
+                        }
+                        ActionButton {
+                            objectName: "lyricsHubModelRequirements"
+                            text: root.showModelRequirements ? qsTr("Ocultar modelos de Windows") : qsTr("Ver modelos de Windows")
+                            icon: "info"
+                            small: true
+                            onClicked: root.showModelRequirements = !root.showModelRequirements
+                        }
+                        Column {
+                            objectName: "lyricsHubModelProfiles"
+                            width: parent.width
+                            spacing: 4
+                            visible: root.showModelRequirements
+                            Repeater {
+                                model: root.engines
+                                Text {
+                                    required property var modelData
+                                    width: parent.width
+                                    text: modelData.name + " · " + modelData.profile
+                                    color: Theme.textSecondary
+                                    font.family: Theme.font
+                                    font.pixelSize: 12
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.Wrap
+                                }
+                            }
                         }
                     }
                 }
@@ -324,6 +394,8 @@ Item {
 
             // ----- 2x2 Engine Selector Grid -----
             Column {
+                objectName: "lyricsHubEngineChoices"
+                visible: root.supported
                 width: parent.width
                 spacing: 12
 
@@ -527,6 +599,7 @@ Item {
 
             // ----- Engine & installation card -----
             Rectangle {
+                visible: root.supported
                 width: parent.width
                 implicitHeight: installCol.implicitHeight + 36
                 radius: Theme.radiusLg
@@ -702,17 +775,18 @@ Item {
                         wrapMode: Text.WordWrap
                     }
 
-                    // Whisper model selector: Lite keeps compact models only.
+                    // Unfold the machine-specific selector only in the tools view.
                     Column {
                         width: parent.width
                         spacing: 8
                         visible: root.supported
 
-                        Row {
+                        Column {
                             width: parent.width
-                            spacing: 8
+                            spacing: 4
 
                             Text {
+                                width: parent.width
                                 text: qsTr("Modelo de transcripción")
                                 color: Theme.text
                                 font.family: Theme.font
@@ -720,7 +794,8 @@ Item {
                                 font.weight: 600
                             }
                             Text {
-                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width
+                                wrapMode: Text.Wrap
                                 text: root.activePlan === "medium"
                                       ? qsTr("Studio usa siempre Large v3")
                                       : root.activePlan === "lite"
@@ -732,6 +807,17 @@ Item {
                             }
                         }
 
+                        Text {
+                            objectName: "lyricsHubSelectedModel"
+                            width: parent.width
+                            visible: !!root.effectiveModel
+                            text: qsTr("Seleccionado: %1").arg(root.effectiveModel?.label || root.effectiveModel?.id || "")
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                        }
                         Text {
                             width: parent.width
                             visible: root.activePlan === "medium"
@@ -752,6 +838,7 @@ Item {
 
                                 Rectangle {
                                     id: modelRow
+                                    objectName: "lyricsModel-" + modelData.id
                                     activeFocusOnTab: interactive
                                     Accessible.role: Accessible.RadioButton
                                     Accessible.checkable: true
@@ -779,13 +866,12 @@ Item {
                                     readonly property bool interactive: !blocked && !active && !root.busy && root.supported
 
                                     width: parent.width
-                                    height: 46
+                                    height: Math.max(46, modelLabels.height + 16)
                                     radius: Theme.radiusSm
                                     color: active ? Theme.accentSoft
                                                   : (modelMouse.containsMouse && interactive ? Theme.glassCardHover : Theme.glassInput)
                                     border.width: 1
                                     border.color: activeFocus ? Theme.focusRing : active ? Theme.accent : Theme.glassBorder
-                                    opacity: blocked ? 0.55 : 1
 
                                     Rectangle {
                                         anchors.left: parent.left
@@ -809,6 +895,7 @@ Item {
                                     }
 
                                     Column {
+                                        id: modelLabels
                                         anchors.left: parent.left
                                         anchors.leftMargin: 40
                                         anchors.right: modelMeta.left
@@ -817,18 +904,24 @@ Item {
                                         spacing: 1
 
                                         Text {
+                                            objectName: "lyricsModelName"
                                             width: parent.width
                                             text: modelRow.modelData.label || modelRow.modelData.id
-                                            color: Theme.text
+                                            color: modelRow.blocked ? Theme.textSecondary : Theme.text
                                             font.family: Theme.font
                                             font.pixelSize: 13
                                             font.weight: 600
-                                            elide: Text.ElideRight
+                                            wrapMode: Text.Wrap
+                                            textFormat: Text.PlainText
                                         }
                                         Text {
+                                            objectName: "lyricsModelStatus"
                                             width: parent.width
+                                            wrapMode: Text.Wrap
+                                            textFormat: Text.PlainText
                                             text: {
-                                                if (!modelRow.modelData.allowed) return qsTr("No viable");
+                                                if (!modelRow.modelData.allowed)
+                                                    return modelRow.modelData.reason || qsTr("No compatible con este equipo");
                                                 if (!modelRow.modelData.downloaded) return qsTr("Por descargar");
                                                 if (modelRow.modelData.selected) return qsTr("En uso");
                                                 return qsTr("Disponible");
@@ -848,7 +941,6 @@ Item {
                                         width: Math.min(implicitWidth, parent.width * 0.45)
                                         horizontalAlignment: Text.AlignRight
                                         text: root.formatBytes(modelRow.modelData.sizeBytes || 0)
-                                              + (modelRow.modelData.reason ? " · " + modelRow.modelData.reason : "")
                                         color: Theme.muted
                                         font.family: Theme.mono
                                         font.pixelSize: 11
@@ -1044,7 +1136,7 @@ Item {
                                 text: root.store.lyricsAligning ? qsTr("Alineando pista…") : qsTr("Alinear pista actual")
                                 icon: "sparkle"
                                 primary: true
-                                enabled: root.store.currentTrack !== null && !root.store.lyricsAligning
+                                enabled: root.ready && root.store.currentTrack !== null && !root.store.lyricsAligning
                                 onClicked: root.store.requestAlignment()
                             }
 

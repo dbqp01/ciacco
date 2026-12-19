@@ -361,7 +361,11 @@ fn convert_channels(
             }
         } else if dst_ch == 1 {
             // N channels -> Mono: average all channels.
-            let sum: f32 = frame.iter().copied().sum();
+            let sum: f32 = frame
+                .iter()
+                .copied()
+                .filter(|sample| sample.is_finite())
+                .sum();
             out.push(sum / src_ch as f32);
         } else if dst_ch == 2 && src_ch > 2 {
             let mut left = 0.0;
@@ -391,6 +395,31 @@ fn convert_channels(
 mod tests {
     use super::*;
     use std::f32::consts::PI;
+
+    #[test]
+    fn mono_fold_ignores_nonfinite_channels() {
+        for dst_rate in [44_100, 48_000] {
+            let run = |frames: &[f32]| {
+                let mut converter = Resampler::new(48_000, 2, dst_rate, 1);
+                let mut out = Vec::new();
+                converter.process(frames, &mut out);
+                converter.finish(&mut out);
+                out
+            };
+            let good = [0.6, 0., 0., 0.8, -0.4, 0., 0.2, 0.4];
+            let bad = [
+                0.6,
+                f32::NAN,
+                f32::INFINITY,
+                0.8,
+                -0.4,
+                f32::NEG_INFINITY,
+                0.2,
+                0.4,
+            ];
+            assert_eq!(run(&bad), run(&good), "rate {dst_rate}");
+        }
+    }
 
     #[test]
     fn format_change_drains_old_tail_before_new_audio() {

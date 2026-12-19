@@ -157,6 +157,82 @@ FolderCase {
         app.marketplaceError = ""
     }
 
+    function test_updates_link_stays_visible_when_previous_row_finishes_layout() {
+        openSettings(6)
+        const content = itemNamed("settingsContent")
+        const earlier = itemNamed("settingsPanel-6")
+        app.openSettings(7)
+        tryVerify(() => !!itemNamed("settingsPanel-7"))
+        const updates = itemNamed("settingsPanel-7")
+        const destinationVisible = () => {
+            const y = updates.mapToItem(content, 0, 0).y
+            return y >= 0 && y + 28 <= content.height
+        }
+        tryVerify(destinationVisible, 1800, "Updates must start in the viewport")
+        const start = updates.mapToItem(content.contentItem, 0, 0).y
+        // Emulate an earlier section growing after Updates was placed.
+        const block = Qt.createQmlObject('import QtQuick; Item { width: 1 }', earlier, "lateSettingsBlock")
+        verify(block)
+        try {
+            block.height = content.height + 180
+            tryVerify(() => updates.mapToItem(content.contentItem, 0, 0).y > start + content.height)
+            tryVerify(destinationVisible, 1800, "Actualizaciones must stay visible after late layout")
+
+            const aligned = content.contentY
+            mouseWheel(content, 2, content.height / 2, 0, 120, Qt.NoButton, Qt.NoModifier, 0)
+            tryVerify(() => content.contentY < aligned)
+            tryCompare(content, "moving", false)
+            const manual = content.contentY
+            const afterFirstLayout = updates.mapToItem(content.contentItem, 0, 0).y
+            block.height += 180
+            tryVerify(() => updates.mapToItem(content.contentItem, 0, 0).y > afterFirstLayout + 150)
+            // Flush the queued reveal without waiting for a now-clipped item to render.
+            let settled = false
+            Qt.callLater(() => { settled = true })
+            tryVerify(() => settled)
+            compare(content.contentY, manual, "A later reflow must not undo deliberate scrolling")
+        } finally {
+            block.destroy()
+        }
+    }
+
+    function test_lyrics_lookup_explains_blocked_internet_without_changing_consent() {
+        const originalInternet = app.settings.internetEnabled !== false
+        const originalLookup = app.settings.downloadLyricsOnline === true
+        verify(app.setSetting("downloadLyricsOnline", false))
+        verify(app.setSetting("internetEnabled", false))
+        tryCompare(win, "active", true)
+        openSettings(4)
+        tryVerify(() => !!itemNamed("settingsLyricsInternet"))
+        const lookup = itemNamed("settingsLyricsLookup")
+        verify(lookup && !lookup.checked && !lookup.enabled)
+        const link = itemNamed("settingsLyricsInternet")
+        const region = itemNamed("settingsContent")
+        // A static offscreen view need not repaint. Wait for settled hit
+        // geometry, then let the real click prove this link can be used.
+        waitForPolish(region)
+        tryVerify(() => {
+            const point = link.mapToItem(region, 0, 0)
+            return link.visible && link.enabled && !region.moving && link.width > 0 && link.height > 0
+                && point.x >= 0 && point.x + link.width <= region.width
+                && point.y >= 0 && point.y + link.height <= region.height
+        }, 2000, "Internet link should be fully clickable at 960×620")
+        mouseClick(link)
+        tryCompare(app, "settingsTab", 6)
+        tryVerify(() => !!itemNamed("settingsInternetEnabled"))
+        verify(!itemNamed("settingsInternetEnabled").checked)
+        verify(!app.settings.downloadLyricsOnline)
+        verify(!app.internetEnabled)
+
+        verify(app.setSetting("internetEnabled", true))
+        openSettings(4)
+        tryVerify(() => !!itemNamed("settingsLyricsLookup")?.enabled)
+        verify(!itemNamed("settingsLyricsLookup").checked)
+        verify(!itemNamed("settingsLyricsInternet"))
+        verify(app.setSetting("downloadLyricsOnline", originalLookup))
+        verify(app.setSetting("internetEnabled", originalInternet))
+    }
+
     function test_examples_follow_settings_without_starting_services() {
         openSettings(2)
         const levels = itemNamed("settingsLevelPair")

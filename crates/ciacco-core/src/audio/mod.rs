@@ -2200,31 +2200,35 @@ impl WorkerContext {
         }
         self.shared.is_playing.store(false, Ordering::Release);
 
-        if self.pending_gapless_track.is_some() {
-            let displayed = self
-                .state
+        // A is still audible, but B already owns the decoder. Stage the seek
+        // on a fresh A decoder; a failed seek must leave B and its DSP intact.
+        let displayed = self.pending_gapless_track.as_ref().and_then(|_| {
+            self.state
                 .lock()
                 .ok()
-                .and_then(|guard| guard.current_track.clone());
-            if let Some(track) = displayed {
-                match SymphoniaDecoder::open(&track.path) {
-                    Ok(dec) => {
-                        self.resampler
-                            .reconfigure(dec.sample_rate(), dec.channels());
-                        self.decoder = Some(dec);
-                        self.replay_gain = ReplayGainValues::from_track(&track);
-                        self.current_track_duration_ms = track.duration_ms;
-                    }
-                    Err(err) => {
-                        self.fade_output_in();
-                        self.shared.is_playing.store(was_playing, Ordering::Release);
-                        return Err(err);
-                    }
+                .and_then(|guard| guard.current_track.clone())
+        });
+        let actual_ms = if let Some(track) = displayed {
+            match SymphoniaDecoder::open(&track.path).and_then(|mut dec| {
+                let reached = dec.seek(target_ms)?;
+                Ok((dec, reached))
+            }) {
+                Ok((dec, reached)) => {
+                    self.resampler
+                        .reconfigure(dec.sample_rate(), dec.channels());
+                    self.decoder = Some(dec);
+                    self.replay_gain = ReplayGainValues::from_track(&track);
+                    self.current_track_duration_ms = track.duration_ms;
+                    self.decoder_eof = false;
+                    reached
+                }
+                Err(err) => {
+                    self.fade_output_in();
+                    self.shared.is_playing.store(was_playing, Ordering::Release);
+                    return Err(err);
                 }
             }
-        }
-
-        let actual_ms = if let Some(dec) = self.decoder.as_mut() {
+        } else if let Some(dec) = self.decoder.as_mut() {
             let seeked = match dec.seek(target_ms) {
                 Ok(ms) => ms,
                 Err(err) => {
@@ -3308,6 +3312,38 @@ mod tests {
     }
 
     #[test]
+    fn failed_seek_before_audible_gapless_swap_preserves_next_decoder() {
+        let mut ctx = test_worker_context();
+        let a = write_test_wav("failed_seek_gapless_old", 32_000, 1, 0.05, 300.0);
+        let b = write_test_wav("failed_seek_gapless_next", 48_000, 2, 0.2, 500.0);
+        let mut old = preload_track(&a);
+        old.duration_ms = 10_000; // cached duration exceeds the real file's end
+        let mut next = preload_track(&b);
+        next.duration_ms = 200;
+        {
+            let mut s = ctx.state.lock().unwrap();
+            s.duration_ms = old.duration_ms;
+            s.current_track = Some(old);
+        }
+        ctx.pending_gapless_track = Some(next.clone());
+        ctx.decoder = Some(SymphoniaDecoder::open(&next.path).unwrap());
+        ctx.current_track_duration_ms = next.duration_ms;
+        let err = ctx.handle_seek(9_000).unwrap_err();
+        assert!(err.to_string().contains("Seek failed"), "{err}");
+        let live_rate = ctx.decoder.as_ref().map(|d| d.sample_rate());
+        let live_duration = ctx.current_track_duration_ms;
+        drop(ctx);
+        fs::remove_file(a).unwrap();
+        fs::remove_file(b).unwrap();
+        assert_eq!(
+            live_rate,
+            Some(48_000),
+            "failed seek must preserve the staged incoming track"
+        );
+        assert_eq!(live_duration, 200);
+    }
+
+    #[test]
     fn volume_clamping_bounds() {
         let engine = AudioEngine::new();
 
@@ -3521,15 +3557,47 @@ mod tests {
         let wav_c = write_test_wav("vol_cf_a", 48_000, 2, 0.16, 520.0);
         let wav_d = write_test_wav("vol_cf_b", 48_000, 2, 0.4, 780.0);
 
-        let engine = AudioEngine::new();
+        let sink = RecordingSink::new();
+        let engine = AudioEngine::new_with_options(sink.clone(), true);
         let target_vol = 0.32_f32;
         let st = engine.set_volume(target_vol).expect("set volume");
         assert!((st.volume - target_vol).abs() < 1e-6);
 
+        // Without an output device, the worker can decode a short track all the
+        // way to EOF between polls. Observe the exact playing transition and
+        // its volume in the event stream, not just the latest state.
+        let wait_for_transition = |track_id, transition| {
+            for _ in 0..75 {
+                let cur = engine.get_state().expect("get state");
+                assert!(
+                    (cur.volume - target_vol).abs() < 1e-6,
+                    "Volume drifted during {transition}: {}",
+                    cur.volume
+                );
+                if let Some(snapshot) = sink.events().into_iter().find_map(|event| match event {
+                    CoreEvent::PlaybackChanged(snapshot)
+                        if snapshot.track_id == Some(track_id) && snapshot.playing =>
+                    {
+                        Some(snapshot)
+                    }
+                    _ => None,
+                }) {
+                    assert!(
+                        (snapshot.volume - target_vol).abs() < 1e-6,
+                        "Wrong volume at {transition} transition: {}",
+                        snapshot.volume
+                    );
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            panic!("Expected {transition} transition to track {track_id}");
+        };
+
         engine.set_crossfade(0);
-        engine
-            .preload_next(Some(preload_track(&wav_b)))
-            .expect("preload B");
+        let mut track_b = preload_track(&wav_b);
+        track_b.id = 32;
+        engine.preload_next(Some(track_b)).expect("preload B");
         let play_st = engine
             .play(Track {
                 id: 30,
@@ -3541,26 +3609,7 @@ mod tests {
             .expect("play A");
         assert!((play_st.volume - target_vol).abs() < 1e-6);
 
-        let mut gapless_ok = false;
-        for _ in 0..75 {
-            let cur = engine.get_state().expect("get state");
-            assert!(
-                (cur.volume - target_vol).abs() < 1e-6,
-                "Volume drifted during gapless playback: {}",
-                cur.volume
-            );
-            if cur
-                .current_track
-                .as_ref()
-                .is_some_and(|t| t.path == wav_b.to_string_lossy())
-                && cur.is_playing
-            {
-                gapless_ok = true;
-                break;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        assert!(gapless_ok, "Expected gapless transition to Track B");
+        wait_for_transition(32, "gapless");
 
         let paused = engine.pause().expect("pause");
         assert!((paused.volume - target_vol).abs() < 1e-6);
@@ -3572,9 +3621,9 @@ mod tests {
         assert!((stopped.volume - target_vol).abs() < 1e-6);
 
         engine.set_crossfade(1);
-        engine
-            .preload_next(Some(preload_track(&wav_d)))
-            .expect("preload D");
+        let mut track_d = preload_track(&wav_d);
+        track_d.id = 33;
+        engine.preload_next(Some(track_d)).expect("preload D");
         let cf_play = engine
             .play(Track {
                 id: 31,
@@ -3586,26 +3635,7 @@ mod tests {
             .expect("play C");
         assert!((cf_play.volume - target_vol).abs() < 1e-6);
 
-        let mut cf_ok = false;
-        for _ in 0..75 {
-            let cur = engine.get_state().expect("get state");
-            assert!(
-                (cur.volume - target_vol).abs() < 1e-6,
-                "Volume drifted during crossfade: {}",
-                cur.volume
-            );
-            if cur
-                .current_track
-                .as_ref()
-                .is_some_and(|t| t.path == wav_d.to_string_lossy())
-                && cur.is_playing
-            {
-                cf_ok = true;
-                break;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        assert!(cf_ok, "Expected crossfade transition to Track D");
+        wait_for_transition(33, "crossfade");
 
         let _ = engine.stop();
         let _ = fs::remove_file(wav_a);
@@ -4768,6 +4798,18 @@ mod tests {
                 .is_ok(),
             "the same device with whitespace must not reopen the stream"
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn wasapi_device_enumeration_survives_owner_thread_exit() {
+        // Enumerating needs no physical device. The first thread's COM
+        // apartment is gone before the next thread asks WASAPI for devices.
+        for _ in 0..2 {
+            thread::spawn(list_output_devices)
+                .join()
+                .expect("device enumeration thread");
+        }
     }
 
     #[test]

@@ -64,6 +64,7 @@ Item {
             settings = next;
             return true;
         }
+        function completeOnboarding() { action = "listen"; }
         function applyTheme() {}
         function fileUrl(id) { return "file:///" + id; }
         function saveEqualizer() {}
@@ -162,6 +163,39 @@ Item {
     TestCase {
         name: "OnboardingPlugins"
         when: windowShown
+
+        function test_welcome_offers_listening_before_configuration_data() {
+            return [{tag: "compact", w: 960, h: 620}, {tag: "standard", w: 1280, h: 800}];
+        }
+
+        function test_welcome_offers_listening_before_configuration(data) {
+            tour.width = data.w;
+            tour.height = data.h;
+            try {
+                tryCompare(tour, "step", 0);
+                const listen = findChild(tour, "onboardingListen");
+                const guide = findChild(tour, "onboardingExplore");
+                verify(listen && listen.visible && guide && guide.visible);
+                compare(listen.text, "Empezar a escuchar");
+                compare(guide.text, "Ver la guía");
+                verify(listen.primary && !guide.primary);
+                verify(!findChild(tour, "onboardingSkip").visible);
+                waitForPolish(tour);
+                waitForRendering(listen, 500);
+                const page = findChild(tour, "onboardingPage");
+                for (const action of [listen, guide]) {
+                    const p = action.mapToItem(page, 0, 0);
+                    verify(p.x >= 0 && p.x + action.width <= page.width);
+                    verify(p.y >= 0 && p.y + action.height <= page.height);
+                }
+                mouseClick(listen);
+                compare(fixture.action, "listen");
+                compare(tour.step, 0);
+            } finally {
+                tour.width = Qt.binding(() => tour.parent.width);
+                tour.height = Qt.binding(() => tour.parent.height);
+            }
+        }
 
         function openPlugins() {
             tour.goStep(6);

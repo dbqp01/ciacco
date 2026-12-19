@@ -1347,7 +1347,7 @@ Item {
                     listeningLayout: true
                     showSourceBadge: false
                     retainViewport: root.sceneOpen
-                    visible: !!root.track && (!root.store.lyricsAligning || hasText)
+                    visible: !!root.track && (!root.store.lyricsAligning || hasText || lyricsAssistant.generationRequested)
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
@@ -1362,14 +1362,55 @@ Item {
                     lineOnly: root.lyricLineOnly
                     playing: root.store.playing && !root.store.studioOpen
                     heuristic: root.store.settings.karaokeHeuristic !== false
-                    refreshAvailable: true
-                    emptyText: root.store.lyricsError || ""
+                    refreshAvailable: !root.store.lyricsAligning && lyricsAssistant.searchLabel.length > 0
+                    emptyActions: Component {
+                        Column {
+                            visible: !!lyricsAssistant.generationState
+                            spacing: 8
+                            Text {
+                                objectName: "nowGenerationHint"
+                                width: parent.width
+                                text: lyricsAssistant.generationHint
+                                visible: !!text
+                                color: lyricsAssistant.generationState.endsWith("-error") ? Theme.warning : Theme.textSecondary
+                                font.family: Theme.font
+                                font.pixelSize: 13
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                horizontalAlignment: Text.AlignHCenter
+                            }
+                            ActionButton {
+                                objectName: "nowGenerationAction"
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: lyricsAssistant.generationAction
+                                visible: !!text
+                                icon: lyricsAssistant.generationState === "ready" ? "sparkle" : ""
+                                primary: !["running", "installing"].includes(lyricsAssistant.generationState)
+                                small: true
+                                onClicked: lyricsAssistant.runGenerationAction()
+                            }
+                            MetadataLink {
+                                objectName: "nowGenerationModels"
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                visible: !["", "no-audio", "checking", "running", "discarded", "installing"].includes(lyricsAssistant.generationState)
+                                text: qsTr("Modelos y ajustes")
+                                color: Theme.textSecondary
+                                font.pixelSize: 12
+                                height: 26
+                                verticalAlignment: Text.AlignVCenter
+                                onActivated: root.store.go("lyrics")
+                            }
+                        }
+                    }
+                    refreshLabel: lyricsAssistant.searchLabel
+                    emptyText: root.store.lyricsAligning && lyricsAssistant.generationRequested
+                        ? qsTr("Generación de letra") : (lyricsAssistant.fetchError || lyricsAssistant.missingHint)
                     onSeekRequested: function(ms) {
                         const target = Math.max(0, ms - root.lyricPreviewOffsetMs);
                         const duration = root.store.durationMs;
                         root.store.seekTo(duration > 0 ? Math.min(duration, target) : target);
                     }
-                    onRefreshRequested: root.store.openLyricsSearch()
+                    onRefreshRequested: lyricsAssistant.runAction("search")
                 }
             }
 

@@ -147,12 +147,18 @@ FolderCase {
         compare(win.store.saveQueueAsPlaylist("Empty"), "")
         compare(win.store.customPlaylists.length, count)
         press("queueClose")
+        win.store.setLibraryTab("favorites")
         press("dockQueue")
         verify(itemNamed("queueEmpty") !== null)
         capture("queue-empty")
+        compare(itemNamed("queueLibrary").text, "Ver canciones")
+        compare(itemNamed("queueAddFolder"), null)
         press("queueLibrary")
-        tryCompare(win.store, "section", "library")
+        tryCompare(win.store, "libraryTab", "songs")
         verify(!win.store.queueOpen)
+        press("libraryTrack-0")
+        tryCompare(win.store, "playing", true)
+        verify(win.store.queue.length > 0)
     }
 
     function test_drawer_and_dock_data() {

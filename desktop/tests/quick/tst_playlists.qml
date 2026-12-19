@@ -245,7 +245,15 @@ FolderCase {
         compare(store.played.join(","), "4,2,4,3")
         store.playlistTracks = []
         compare(visibleItem(i => i.objectName === "playlistImport", page), null)
-        verify(child(page,"playlistEmpty").text.includes("biblioteca"))
+        const empty = child(page, "playlistEmpty")
+        tryCompare(empty, "visible", true)
+        compare(empty.title, "No se encontraron las canciones")
+        compare(empty.body, "Añade la carpeta donde guardas las canciones de esta lista.")
+        const recover = visibleItem(i => i.objectName === "playlistEmptyAction", page)
+        verify(recover && recover.enabled)
+        compare(recover.text, "Añadir carpeta de música")
+        for (const name of ["playlistPickerToggle", "playlistRename", "playlistRemove-0"])
+            compare(visibleItem(i => i.objectName === name, page), null)
     }
 
     function test_index_follows_external_navigation() {
@@ -361,7 +369,11 @@ FolderCase {
         const listId = page.currentKey
         verify(listId.length > 0)
         compare(page.songs.length, 0)
-        mouseClick(itemNamed("playlistPickerToggle"))
+        const toggle = itemNamed("playlistPickerToggle")
+        verify(!!toggle && toggle.enabled)
+        waitForRendering(toggle, 500)
+        mouseClick(toggle)
+        tryVerify(() => !!itemNamed("playlistSearch"), 1500)
         const filter = itemNamed("playlistSearch")
         const expected = []
         for (const title of ["Sur","Luz"]) {

@@ -64,17 +64,17 @@ FolderCase {
         const highlights = itemNamed("rail-highlights")
         const album = itemNamed("rail-albums")
         const lyrics = itemNamed("rail-lyrics")
-        compare(home.width, compact ? 44 : 191)
+        compare(home.width, compact ? 60 : 191)
         compare(home.height, compact ? 44 : 38)
         fuzzyCompare(point(home).y, compact ? 112 : 143.4, 1)
-        fuzzyCompare(point(highlights).y, point(home).y + home.height + 2, 0.5)
+        fuzzyCompare(point(highlights).y, point(home).y + home.height + (compact ? 1 : 2), 0.5)
         verify(point(album).y > point(highlights).y + highlights.height)
         const settings = itemNamed("rail-settings")
         const pinnedY = point(settings).y
         verify(settings.glyphVisible)
         verify(pinnedY >= point(viewport).y + viewport.height && pinnedY + settings.height <= rail.height)
         compare(itemNamed("railScrollbar").policy, ScrollBar.AlwaysOn)
-        rail.reveal(itemNamed("rail-sources"))
+        rail.reveal(itemNamed("rail-favorites"))
         verify(viewport.contentY > 0 && lyrics.glyphVisible)
         fuzzyCompare(point(settings).y, pinnedY, 0.1)
         viewport.contentY = 0
@@ -122,13 +122,13 @@ FolderCase {
         waitForPolish(win)
         const rail = itemNamed("collectionRail")
         const button = itemNamed("rail-settings")
-        const sources = itemNamed("rail-sources")
+        const previousRoute = itemNamed("rail-favorites")
         const cue = findChild(button, "railSettingsKeyCue")
         const previous = rail.preferHighContrast
         try {
             for (const highContrast of [false, true]) {
                 rail.preferHighContrast = highContrast
-                sources.forceActiveFocus(Qt.TabFocusReason)
+                previousRoute.forceActiveFocus(Qt.TabFocusReason)
                 keyClick(Qt.Key_Tab)
                 tryCompare(button, "activeFocus", true)
                 verify(button.keyboardCue)
@@ -139,8 +139,8 @@ FolderCase {
                 compare(button.background.border.width, 0)
                 // Tab must still work after a pointer action on the same item.
                 keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
-                tryCompare(sources, "activeFocus", true)
-                verify(sources.keyboardCue && sources.background.border.width >= 2)
+                tryCompare(previousRoute, "activeFocus", true)
+                verify(previousRoute.keyboardCue && previousRoute.background.border.width >= 2)
             }
         } finally {
             rail.preferHighContrast = previous
@@ -154,7 +154,7 @@ FolderCase {
         const home = itemNamed("rail-home")
         home.forceActiveFocus(Qt.TabFocusReason)
         tryCompare(home, "activeFocus", true)
-        for (const route of ["highlights", "albums", "artists", "songs", "genres", "folders", "playlists", "lyrics", "favorites", "sources", "settings"]) {
+        for (const route of ["highlights", "sources", "albums", "artists", "songs", "genres", "folders", "playlists", "lyrics", "favorites", "settings"]) {
             keyClick(Qt.Key_Tab)
             const button = itemNamed("rail-" + route)
             tryCompare(button, "activeFocus", true)
@@ -164,8 +164,6 @@ FolderCase {
         }
         keyClick(Qt.Key_Return)
         compare(win.store.section, "settings")
-        keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
-        tryCompare(itemNamed("rail-sources"), "activeFocus", true)
         keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
         tryCompare(itemNamed("rail-favorites"), "activeFocus", true)
         keyClick(Qt.Key_Backtab, Qt.ShiftModifier)

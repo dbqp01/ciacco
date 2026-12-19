@@ -39,25 +39,36 @@ FolderCase {
         win.requestActivate()
         tryCompare(win, "active", true)
 
-        // Lite offers generation from audio without downloading a model on click.
-        const panel = openAlignmentAction("generate")
-        verify(!store.localAlignPreparing)
-        if (store.lyricsAlignmentState === "idle") {
-            tryVerify(() => !!findChild(panel.contentItem,
-                                        "lyricsAssistantAction-download-model"))
+        // Generation is a proposal from audio, never an automatic model
+        // installation. On unsupported hosts there must be an explanation
+        // instead of a dead activation target.
+        const supportsGeneration = Qt.platform.os === "windows"
+        tryVerify(() => store.localAlignStatus.supported === supportsGeneration)
+        if (supportsGeneration) {
+            verify(!store.localAlignReady, "The temporary profile must not depend on installed lyric models")
+            tryVerify(() => itemNamed("nowGenerationAction")?.text === "Descargar motor")
+            const panel = openAlignmentAction("generate")
+            verify(!store.localAlignPreparing)
+            compare(store.lyricsAlignmentState, "idle")
+            tryVerify(() => !!findChild(panel.contentItem, "lyricsAssistantAction-download-model"))
             keyClick(Qt.Key_Escape)
             tryCompare(panel, "opened", false)
         } else {
-            tryCompare(store, "lyricsAlignmentState", "failed")
-            verify(store.lyricsAlignmentError.includes("Prepara el motor")
-                   || store.lyricsAlignmentError.includes("Prepara el modelo"))
+            tryVerify(() => itemNamed("nowGenerationHint")?.text.includes("solo en Windows"))
+            verify(!itemNamed("nowGenerationAction"))
+            verify(!store.localAlignPreparing)
+            compare(store.lyricsAlignmentState, "idle")
         }
 
-        // Without the explicitly prepared model the backend still rejects cleanly.
-        store.requestAlignment(false, false, false)
+        // The native backend also rejects a direct request without an engine.
+        store.requestAlignment(false, true, false)
         tryCompare(store, "lyricsAlignmentState", "failed")
-        verify(store.lyricsAlignmentError.includes("Prepara el motor")
-               || store.lyricsAlignmentError.includes("Prepara el modelo"))
+        if (supportsGeneration) {
+            verify(store.lyricsAlignmentError.includes("Prepara el motor")
+                   || store.lyricsAlignmentError.includes("Prepara el modelo"), store.lyricsAlignmentError)
+        } else {
+            verify(store.lyricsAlignmentError.includes("Windows"), store.lyricsAlignmentError)
+        }
         capture("lyrics-needs-reference")
         mouseClick(itemNamed("lyricsAssistantTrigger"))
         tryVerify(() => withText(store.lyricsAlignmentStatus) !== null, 1500)

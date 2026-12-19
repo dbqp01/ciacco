@@ -953,8 +953,8 @@ Rectangle {
         Route {
             id: chapterJump
             objectName: "onboardingChapters"
-            anchors.right: skipRoute.left
-            anchors.rightMargin: 8
+            anchors.right: skipRoute.visible ? skipRoute.left : parent.right
+            anchors.rightMargin: skipRoute.visible ? 8 : 0
             anchors.verticalCenter: parent.verticalCenter
             visible: !root.reviewing && !root.browsing && (!root.exploring || root.guided)
             compact: true
@@ -985,9 +985,9 @@ Rectangle {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             objectName: "onboardingSkip"
-            visible: root.guided || !root.summary && !root.reviewing
+            visible: root.guided || !root.home && !root.summary && !root.reviewing
             compact: true
-            text: root.guided ? qsTr("Saltar guía") : root.home ? qsTr("Entrar sin configurar") : qsTr("Salir de la guía")
+            text: root.guided ? qsTr("Saltar guía") : qsTr("Salir de la guía")
             glyph: "close"
             onClicked: root.store.finishOnboarding()
         }
@@ -1143,12 +1143,23 @@ Rectangle {
                 font.pixelSize: root.compact ? 16 : 18
                 lineHeight: 1.32
             }
-            Route {
-                objectName: "onboardingExplore"
-                primary: true
-                glyph: "chevron-right"
-                text: qsTr("Comenzar")
-                onClicked: root.openMarker(map.route[0])
+            Flow {
+                width: parent.width
+                spacing: root.compact ? 8 : 10
+                Route {
+                    objectName: "onboardingListen"
+                    primary: true
+                    glyph: "play"
+                    text: qsTr("Empezar a escuchar")
+                    onClicked: root.store.completeOnboarding()
+                }
+                Route {
+                    objectName: "onboardingExplore"
+                    outlined: true
+                    glyph: "chevron-right"
+                    text: qsTr("Ver la guía")
+                    onClicked: root.openMarker(map.route[0])
+                }
             }
         }
     }

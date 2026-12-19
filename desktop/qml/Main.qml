@@ -23,6 +23,38 @@ Window {
     property bool smokeDone: false
     property Item focusBeforeSearch: null
     property var collectionBeforeSearch: null
+    property var localSearchReturn: null
+    readonly property bool canReturnToSearchResults: !!localSearchReturn && !app.searchOpen
+        && (localSearchReturn.kind === "album"
+            ? app.section === "library" && app.libraryTab === "albums" && app.selectedAlbumKey === localSearchReturn.key
+            : app.section === "artists" && app.selectedArtist === localSearchReturn.key)
+
+    onCanReturnToSearchResultsChanged: if (!canReturnToSearchResults && localSearchReturn?.entered)
+        localSearchReturn = null
+
+    function openLocalSearchResult(kind, key, state) {
+        localSearchReturn = null;
+        const origin = {
+            kind: kind, key: key, state: state, section: app.previousSection,
+            location: collectionBeforeSearch, focus: focusBeforeSearch
+        };
+        if (kind === "album") app.openAlbum(key);
+        else app.openArtist(key);
+        localSearchReturn = Object.assign(origin, { entered: true });
+    }
+
+    function returnToSearchResults() {
+        if (!canReturnToSearchResults) return;
+        const origin = localSearchReturn;
+        localSearchReturn = null;
+        app.searchQuery = "";
+        app.openSearch();
+        app.previousSection = origin.section;
+        collectionBeforeSearch = origin.location;
+        focusBeforeSearch = origin.focus ?? null;
+        viewLoader.item?.restoreResultLocation(origin.state);
+        sidebar.focusSearch(false);
+    }
 
     readonly property bool searchAvailable: !app.onboardingOpen && !app.studioOpen
                                             && !app.eqOpen && !app.queueOpen && !app.similarOpen
@@ -40,6 +72,14 @@ Window {
         sidebar.focusSearch(true);
     }
 
+    function browseSourceCatalogue(pluginId, browse, keyboard) {
+        const location = viewLoader.item?.rememberBrowsing(pluginId, keyboard);
+        if (!app.openPluginSource(pluginId, !browse) || !app.searchOpen) return;
+        collectionBeforeSearch = location;
+        focusBeforeSearch = null;
+        if (!browse) sidebar.focusSearch(false);
+    }
+
     function closeSearchAndRestoreFocus() {
         if (!app.searchOpen || !searchAvailable || app.nowPlayingOpen) return;
         const previous = focusBeforeSearch;
@@ -50,8 +90,8 @@ Window {
         Qt.callLater(function () {
             if (app.searchOpen || !win.searchAvailable || app.nowPlayingOpen) return;
             const page = viewLoader.item;
-            if (location && typeof page?.resumeBrowsing === "function")
-                page.resumeBrowsing(location);
+            if (location && typeof page?.resumeBrowsing === "function" && page.resumeBrowsing(location))
+                return;
             if (previous && previous.visible && previous.enabled) {
                 previous.forceActiveFocus(Qt.TabFocusReason);
             } else if (sidebar.activeEntry && sidebar.activeEntry.active) {
@@ -578,15 +618,18 @@ Window {
             objectName: "windowCornerBack"
             anchors.left: parent.left
             anchors.top: parent.top
-            text: qsTr("Atrás")
+            text: win.canReturnToSearchResults ? qsTr("Volver a resultados") : qsTr("Atrás")
+            ToolTip.visible: hovered && win.canReturnToSearchResults
+            ToolTip.text: text
             glyph: "arrow-left"
             visible: !app.onboardingOpen && !app.studioOpen && !app.eqOpen
                      && !app.queueOpen && !app.similarOpen
-                     && (app.nowPlayingOpen || app.searchOpen || app.section === "settings")
+                     && (app.nowPlayingOpen || app.searchOpen || app.section === "settings" || win.canReturnToSearchResults)
             onClicked: {
                 if (app.nowPlayingOpen) win.leavePlayer();
                 else if (app.searchOpen && app.pluginDetail) app.closePluginDetail();
                 else if (app.searchOpen) win.closeSearchAndRestoreFocus();
+                else if (win.canReturnToSearchResults) win.returnToSearchResults();
                 else if (app.section === "settings") app.toggleSettings();
             }
         }
@@ -656,7 +699,15 @@ Window {
     Component { id: artistsViewComponent; ArtistsView { store: app } }
     Component { id: genresViewComponent; GenresView { store: app } }
     Component { id: lyricsAiViewComponent; LyricsAiView { store: app } }
-    Component { id: sourcesViewComponent; SourcesView { chromeClearance: Math.max(0, titleBar.height - viewLoader.y); store: app; appDataDir: shell.appDataDir } }
+    Component {
+        id: sourcesViewComponent
+        SourcesView {
+            chromeClearance: Math.max(0, titleBar.height - viewLoader.y)
+            store: app
+            appDataDir: shell.appDataDir
+            onCatalogueRequested: (pluginId, browse, keyboard) => win.browseSourceCatalogue(pluginId, browse, keyboard)
+        }
+    }
     Component { id: settingsViewComponent; SettingsView { topInset: Math.max(25, titleBar.height + 4 - viewLoader.y); store: app } }
 
     Item {
@@ -725,8 +776,8 @@ Window {
                 pageMotion.finish();
                 return;
             }
-            const order = ["home", "highlights", "albums", "artists", "songs", "genres",
-                           "folders", "playlists", "lyrics", "favorites", "sources"];
+            const order = ["home", "highlights", "sources", "albums", "artists", "songs", "genres",
+                           "folders", "playlists", "lyrics", "favorites"];
             const direction = order.indexOf(route) >= order.indexOf(previous) ? 1 : -1;
             const search = route === "search" || previous === "search";
             const settings = route === "settings" || previous === "settings";
@@ -816,6 +867,14 @@ Window {
         sourceComponent: QueuePanel {
             objectName: "queueDrawerBody"
             store: app
+            onSearchRequested: {
+                // Do not send a previous library-only query to a provider.
+                app.searchQuery = "";
+                if (app.searchOpen && viewLoader.item)
+                    viewLoader.item.choose("", false);
+                app.clearSourceResults();
+                win.focusSearch();
+            }
         }
         property bool openedByPointer: false
         property Item previousFocus: null
@@ -876,6 +935,9 @@ Window {
         function onEqOpenChanged() { win.focusLayer(equalizerLoader, app.eqOpen); }
         function onQueueOpenChanged() { win.focusLayer(queuePanel, app.queueOpen, queuePanel.entryFocus); }
         function onNowPlayingOpenChanged() { win.focusLayer(nowPlayingLoader, app.nowPlayingOpen); }
+        function onLyricsTabRequested() {
+            if (nowPlayingLoader.item) nowPlayingLoader.item.tab = 0;
+        }
     }
 
     // EqualizerModal in 4.6.2 covers the collection and the player, with
@@ -1354,6 +1416,7 @@ Window {
             else if (app.searchOpen && app.pluginDetail && !win.editorFocused)
                 app.closePluginDetail();
             else if (app.searchOpen) win.closeSearchAndRestoreFocus();
+            else if (win.canReturnToSearchResults) win.returnToSearchResults();
             else if (app.section === "settings") app.toggleSettings();
         }
     }
@@ -1389,10 +1452,7 @@ Window {
         sequences: ["L", "Shift+L"]
         autoRepeat: false
         enabled: win.playbackKeys
-        onActivated: {
-            if (!app.nowPlayingOpen) app.openNowPlaying();
-            if (app.nowPlayingOpen && nowPlayingLoader.item) nowPlayingLoader.item.tab = 0;
-        }
+        onActivated: app.openNowPlayingLyrics()
     }
     Shortcut {
         sequence: "Shift+Right"

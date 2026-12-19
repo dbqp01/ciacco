@@ -59,4 +59,76 @@ FolderCase {
         compare(panel.words[0].timeMs, 1000)
         fake.studioOpen = false
     }
+
+    function test_precision_receives_first_click_after_draft_arrives() {
+        win.requestActivate()
+        tryCompare(win, "active", true)
+        const previousLyrics = fake.lyricsData
+        const previousMotion = Theme.motion
+        Theme.motion = false
+        fake.lyricsData = { hasWordTiming: false, lines: [] }
+        try {
+            const panel = createTemporaryObject(editor, win.contentItem, {z: 500})
+            verify(panel)
+            fake.studioOpen = true
+            const precision = findChild(panel, "studioAdvanced")
+            verify(precision && !precision.visible)
+            compare(panel.line, null)
+            // Settle the empty editor, then deliver the first click in the
+            // same turn as the loaded draft, without another layout pass.
+            waitForPolish(precision.parent)
+            if (typeof precision.parent.forceLayout === "function") precision.parent.forceLayout()
+            fake.lyricsData = previousLyrics
+            panel.loadDraft()
+            verify(precision.visible && precision.enabled)
+            mouseClick(precision)
+            compare(panel.advanced, true, "A newly visible Precision must accept its first click")
+        } finally {
+            fake.studioOpen = false
+            fake.lyricsData = previousLyrics
+            Theme.motion = previousMotion
+        }
+    }
+
+    function test_precision_nudge_is_ready_when_opened() {
+        win.requestActivate()
+        tryCompare(win, "active", true)
+        const previousLyrics = fake.lyricsData
+        const previousMotion = Theme.motion
+        Theme.motion = false
+        fake.lyricsData = { hasWordTiming: false, lines: [] }
+        try {
+            const panel = createTemporaryObject(editor, win.contentItem, {z: 500})
+            verify(panel)
+            fake.studioOpen = true
+            const precision = findChild(panel, "studioAdvanced")
+            const viewport = findChild(panel, "studioEditorViewport")
+            verify(precision && viewport)
+            // Start with no draft, then open Precision before a frame lays out
+            // the newly visible editor. The line leaves room for both nudges.
+            fake.lyricsData = { hasWordTiming: false, lines: [
+                { text: "Primer acorde", timeMs: 1000, words: [] },
+                { text: "Cierre", timeMs: 2500, words: [] }
+            ] }
+            panel.loadDraft()
+            const selected = panel.selectedTime
+            mouseClick(precision)
+            compare(panel.advanced, true)
+            const plus = findChild(panel, "studioNudge10")
+            const minus = findChild(panel, "studioNudge-10")
+            verify(plus && minus && plus.enabled && minus.enabled)
+            const top = plus.mapToItem(viewport, 0, 0).y
+            verify(top >= 0 && top + plus.height <= viewport.height)
+            // The geometry and mouse delivery must agree as soon as it opens.
+            mouseClick(plus)
+            compare(panel.selectedTime, selected + 10)
+            mouseClick(minus)
+            compare(panel.selectedTime, selected)
+            verify(!panel.dirty)
+        } finally {
+            fake.studioOpen = false
+            fake.lyricsData = previousLyrics
+            Theme.motion = previousMotion
+        }
+    }
 }

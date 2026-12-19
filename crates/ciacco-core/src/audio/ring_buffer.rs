@@ -80,8 +80,13 @@ impl PcmRingBuffer {
         let mut read = self.read_pos.0.load(Ordering::Relaxed);
 
         if self.flush_pending.swap(false, Ordering::AcqRel) {
-            read = self.flush_target.load(Ordering::Acquire);
-            self.read_pos.0.store(read, Ordering::Release);
+            let target = self.flush_target.load(Ordering::Acquire);
+            // The flag can refer to a target the previous callback already
+            // used. A real forward flush cannot skip more than one ring.
+            if target.wrapping_sub(read) <= self.capacity {
+                read = target;
+                self.read_pos.0.store(read, Ordering::Release);
+            }
         }
 
         let write = self.write_pos.0.load(Ordering::Acquire);
@@ -163,6 +168,30 @@ mod tests {
         let expected: Vec<f32> = (0..10).map(|i| 1000.0 + i as f32).collect();
         assert_eq!(&out[..popped], expected.as_slice());
         assert_eq!(ring.available_read(), 0);
+    }
+
+    #[test]
+    fn duplicate_flush_notification_never_replays_consumed_samples() {
+        for cursor in [0, usize::MAX - 1] {
+            let ring = PcmRingBuffer::new(1024);
+            ring.read_pos.0.store(cursor, Ordering::Relaxed);
+            ring.write_pos.0.store(cursor, Ordering::Relaxed);
+
+            assert_eq!(ring.push_slice(&[1.0, 2.0], 1), 2);
+            ring.request_flush(true);
+            assert_eq!(ring.push_slice(&[3.0, 4.0], 1), 2);
+            let mut first = [0.0];
+            assert_eq!(ring.pop_slice(&mut first, 1), 1);
+            assert_eq!(first, [3.0]);
+
+            // A newer flush can publish its target while the consumer is
+            // handling the earlier flag. The next callback may then see the
+            // newer flag for a target it already applied.
+            ring.flush_pending.store(true, Ordering::Release);
+            let mut remaining = [0.0; 2];
+            let count = ring.pop_slice(&mut remaining, 1);
+            assert_eq!(&remaining[..count], &[4.0]);
+        }
     }
 
     #[test]

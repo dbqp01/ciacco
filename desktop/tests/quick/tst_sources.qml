@@ -42,6 +42,55 @@ FolderCase {
         verify(itemNamed("sourcesDiscoverPane") === null)
         compare(app.marketplacePlugins.length, 0)
         compare(app.marketplaceLoading, false)
+        verify(itemNamed("sourcesEmptyInstalled"))
+        const discover = itemNamed("sourcesEmptyDiscover")
+        verify(!!discover && discover.text === "Descubrir fuentes")
+        capture("fuentes-vacias")
+    }
+
+    function test_offline_keeps_the_source_but_disables_online_actions() {
+        const path = fixture.createHomePluginFixture(true)
+        verify(path && app.installPluginPath(path))
+        tryCompare(app, "pluginInstalling", false, 10000)
+        const id = "fixture-home"
+        app.go("sources")
+        tryVerify(() => !!itemNamed("sourceStatus-" + id))
+        compare(itemNamed("sourceStatus-" + id).text, "Desactivada")
+        verify(!itemNamed("pluginExplore-" + id).enabled)
+        verify(app.setPluginEnabled(id, true))
+        tryVerify(() => !!app.pluginHomeFor(id).feed.shelves.length)
+        tryVerify(() => itemNamed("sourceStatus-" + id)?.text === "Activa")
+        verify(itemNamed("pluginExplore-" + id).enabled)
+        verify(itemNamed("sourcePermissionsHeading-" + id).text === "Permisos de conexión")
+        const permission = itemNamed("sourcePermissions-" + id).text
+        verify(permission.startsWith("No se conecta a ningún servidor externo."))
+        verify(permission.includes("no se conserva al cerrar Ciacco."))
+        verify(app.setSetting("internetEnabled", false))
+        tryVerify(() => itemNamed("sourceStatus-" + id)?.text === "Sin Internet")
+        verify(!!itemNamed("sourcesOfflineHint"))
+        verify(!itemNamed("pluginExplore-" + id).enabled)
+        verify(itemNamed("sourceEnable-" + id).checked && itemNamed("sourceEnable-" + id).enabled)
+        verify(!itemNamed("sourcesEmptyInstalled"))
+        try {
+            for (const size of [{w: 960, h: 620}, {w: 1400, h: 850}]) {
+                win.width = size.w
+                win.height = size.h
+                waitForPolish(win)
+                waitForRendering(itemNamed("sourcesIntroduction"), 500)
+                const intro = itemNamed("sourcesIntroduction")
+                verify(intro.width > 0 && !intro.truncated)
+                const action = itemNamed("sourcesInternetSettings")
+                const p = action.mapToItem(win.contentItem, 0, 0)
+                verify(p.x >= 0 && p.y >= 0 && p.x + action.width <= win.width
+                       && p.y + action.height <= win.height - Theme.footerHeight)
+                capture("fuentes-offline-" + size.w)
+            }
+            mouseClick(itemNamed("sourcesInternetSettings"))
+            tryCompare(app, "settingsTab", 6)
+            tryVerify(() => !!itemNamed("settingsInternetEnabled"))
+        } finally {
+            verify(app.setSetting("internetEnabled", true))
+        }
     }
 
     function test_download_destination_uses_active_profile() {
