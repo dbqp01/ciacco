@@ -7,6 +7,7 @@ FolderCase {
     id: qa
     name: "PageScroll"
     readonly property var app: win.store
+    property var previousBundledPlugins: []
 
     function initTestCase() {
         verify(app.isReady, app.bootError)
@@ -18,10 +19,12 @@ FolderCase {
         tryCompare(win, "active", true)
     }
     function init() {
+        previousBundledPlugins = app.bundledPlugins
         app.go("home")
         Theme.motion = false
         waitForPolish(win)
     }
+    function cleanup() { app.bundledPlugins = previousBundledPlugins }
     function test_reading_page_detent_data() {
         return ["home", "sources", "settings"].map(tab => ({tag:tab, tab}))
     }
@@ -34,6 +37,15 @@ FolderCase {
             const folder = fixture.createHighlightsFixture()
             verify(folder && app.addFolder(folder), "Add the synthetic Home album")
             tryCompare(app, "trackCount", 2, 10000)
+        }
+        if (d.tab === "sources") {
+            // Compact cards can fit on one screen. Provide a truly scrollable
+            // plugin list without fetching a catalog or installing a plugin.
+            app.bundledPlugins = Array.from({length: 5}, (_, i) => ({
+                id: "wheel-fixture-" + i, name: "Plugin de prueba " + i,
+                description: "Descripción sintética de un plugin.", sessionOnly: true,
+                capabilities: ["search"]
+            }))
         }
         const rail = itemNamed("collectionRail")
         const button = itemNamed("rail-" + d.tab)

@@ -483,8 +483,7 @@ Item {
 
             Destination {
                 route: "sources"
-                text: root.compact ? qsTr("Fuentes") : qsTr("Fuentes y plugins")
-                Accessible.name: qsTr("Fuentes y plugins")
+                text: qsTr("Plugins")
                 glyph: "radio"
                 onClicked: root.store.go("sources")
             }

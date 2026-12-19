@@ -295,15 +295,19 @@ Item {
             && typeof root.store.hasPinnedCataloguePackage === "function"
             && root.store.hasPinnedCataloguePackage(updateEntry)
         readonly property bool updateConsentRequired: catalogueUpdate && managedService
+        readonly property bool requiresConsent: (!installed && (manifest.sessionOnly === true || managedService))
+                                                || updateConsentRequired
+        readonly property bool showPermissions: detailsOpen || requiresConsent
 
         objectName: "sourceCard-" + manifest.id
         property bool consent: false
         property bool armedUninstall: false
         property bool editingConfig: false
+        property bool detailsOpen: false
         property var drafts: ({})
 
         width: root.cardWidth
-        height: cardCol.implicitHeight + 36
+        height: cardCol.implicitHeight + 28
         radius: Theme.radiusLg
         color: cardHover.hovered ? Theme.glassCardHover : Theme.glassCard
         border.width: 1
@@ -388,8 +392,8 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.margins: 18
-            spacing: 10
+            anchors.margins: 14
+            spacing: 8
 
             Item {
                 width: parent.width
@@ -438,7 +442,6 @@ Item {
                             text: {
                                 const parts = ["v" + (card.manifest.version || "0.1.0")];
                                 if (card.manifest.author) parts.push(card.manifest.author);
-                                if (card.manifest.license) parts.push(card.manifest.license);
                                 if (card.catalogueUpdate)
                                     parts.push(qsTr("Catálogo v%1").arg(card.updateVersion));
                                 return parts.join(" · ");
@@ -468,213 +471,10 @@ Item {
                 }
             }
 
-            Rectangle {
-                objectName: "pluginUpdateNotice-" + card.manifest.id
-                visible: card.catalogueUpdate
-                width: parent.width
-                height: updateNoticeText.implicitHeight + 16
-                radius: Theme.radiusSm
-                color: Theme.accentSoft
-                border.width: 1
-                border.color: Theme.accentRing
-
-                Text {
-                    id: updateNoticeText
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    text: card.managedService
-                          ? qsTr("Nueva versión v%1 disponible. Se verificará su SHA-256 y se reiniciará el servicio conservando tu configuración y sesión.").arg(card.updateVersion)
-                          : qsTr("Nueva versión v%1 disponible en el catálogo.").arg(card.updateVersion)
-                    color: Theme.text
-                    font.family: Theme.font
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-            }
-
-            Text {
-                width: parent.width
-                visible: (card.manifest.description || "").length > 0
-                text: card.manifest.description || ""
-                color: Theme.textSecondary
-                font.family: Theme.font
-                font.pixelSize: 12
-                lineHeight: 1.25
-                wrapMode: Text.WordWrap
-            }
-
-            AccountRequirements {
-                value: card.manifest.accountRequirements || null
-            }
-
-            Flow {
-                width: parent.width
-                spacing: 6
-                Repeater {
-                    model: root.capabilityList(card.capabilities)
-                    Badge { required property var modelData; label: modelData }
-                }
-                Badge {
-                    visible: card.manifest.sessionOnly === true
-                    label: qsTr("Solo esta sesión")
-                }
-            }
-
-            Rectangle {
-                width: parent.width
-                height: permCol.implicitHeight + 20
-                radius: Theme.radiusSm
-                color: Theme.glassInput
-                border.width: 1
-                border.color: Theme.border
-
-                Column {
-                    id: permCol
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    spacing: 4
-
-                    Text {
-                        objectName: "sourcePermissionsHeading-" + card.manifest.id
-                        width: parent.width
-                        text: qsTr("Permisos de conexión")
-                        font.family: Theme.font
-                        font.pixelSize: 11
-                        font.weight: 600
-                        color: Theme.text
-                        wrapMode: Text.WordWrap
-                    }
-
-                    Row {
-                        width: parent.width
-                        spacing: 6
-
-                        AppIcon {
-                            width: 12
-                            height: 12
-                            anchors.verticalCenter: parent.verticalCenter
-                            name: card.manifest.sessionOnly === true ? "info" : "wifi"
-                            color: Theme.muted
-                        }
-                        Text {
-                            objectName: "sourcePermissions-" + card.manifest.id
-                            width: parent.width - 18
-                            text: {
-                                let lines = root.domainSummary(card.manifest);
-                                if (card.manifest.sessionOnly === true) {
-                                    lines += " " + qsTr("Lo reproducido con esta fuente no se conserva al cerrar Ciacco.");
-                                }
-                                return lines;
-                            }
-                            color: Theme.textSecondary
-                            font.family: Theme.font
-                            font.pixelSize: 11
-                            wrapMode: Text.WordWrap
-                        }
-                    }
-
-                    Flow {
-                        width: parent.width
-                        spacing: 6
-                        visible: card.domains.indexOf("api.audius.co") >= 0
-
-                        ActionButton {
-                            small: true
-                            text: qsTr("Términos de la API")
-                            onClicked: shell.openExternal("https://audius.co/documents/ApiTerms.pdf")
-                        }
-                        ActionButton {
-                            small: true
-                            text: qsTr("Privacidad")
-                            onClicked: shell.openExternal("https://audius.co/documents/PrivacyPolicy.pdf")
-                        }
-                        ActionButton {
-                            small: true
-                            text: qsTr("Licencia OML")
-                            onClicked: shell.openExternal("https://openaudiofoundation.org/open-music-license.pdf")
-                        }
-                    }
-                }
-            }
-
-            // Managed sidecars are downloaded only after explicit consent and
-            // run under the host's process supervisor with a verifiable hash.
-            Rectangle {
-                visible: card.managedService
-                width: parent.width
-                height: serviceCol.implicitHeight + 20
-                radius: Theme.radiusSm
-                color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.10)
-                border.width: 1
-                border.color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.32)
-
-                Column {
-                    id: serviceCol
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    spacing: 4
-
-                    Text {
-                        width: parent.width
-                        text: qsTr("Servicio externo gestionado") + (card.manifest.license
-                              ? " · " + card.manifest.license : "")
-                        color: Theme.text
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                        font.weight: 600
-                        wrapMode: Text.WordWrap
-                    }
-                    Text {
-                        width: parent.width
-                        text: qsTr("El host descarga los artefactos declarados, verifica su SHA-256, los instala aparte del núcleo MIT y supervisa el proceso local.")
-                        color: Theme.textSecondary
-                        font.family: Theme.font
-                        font.pixelSize: 11
-                        wrapMode: Text.WordWrap
-                    }
-                    Text {
-                        visible: !!card.serviceStatus
-                        width: parent.width
-                        text: card.serviceStatus
-                              ? (qsTr("Estado: ") + root.store.pluginStateLabel(card.info)
-                                 + (card.serviceStatus.health ? " · " + card.serviceStatus.health : "")
-                                 + (card.serviceStatus.artifactCount ? " · "
-                                    + qsTr("%1 artefactos").arg(card.serviceStatus.artifactCount) : ""))
-                              : ""
-                        color: Theme.textSecondary
-                        font.family: Theme.font
-                        font.pixelSize: 11
-                        wrapMode: Text.WordWrap
-                    }
-                    Text {
-                        objectName: "sourceServiceError-" + card.manifest.id
-                        visible: !!card.serviceStatus?.error
-                        width: parent.width
-                        text: card.serviceStatus?.error || ""
-                        textFormat: Text.PlainText
-                        color: Theme.warning
-                        font.family: Theme.font
-                        font.pixelSize: 11
-                        wrapMode: Text.WordWrap
-                    }
-                }
-            }
-
             // Consent for session-only external catalogs and managed services.
             Rectangle {
                 width: parent.width
-                visible: (!card.installed
-                          && (card.manifest.sessionOnly === true || card.managedService))
-                    || card.updateConsentRequired
+                visible: card.requiresConsent
                 height: consentItem.height + 20
                 radius: Theme.radiusSm
                 color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.10)
@@ -716,6 +516,8 @@ Item {
                         spacing: 2
 
                         Text {
+                            width: parent.width
+                            wrapMode: Text.WordWrap
                             text: (card.updateConsentRequired ? qsTr("Antes de actualizar ")
                                                               : qsTr("Antes de activar "))
                                   + (card.manifest.name || card.manifest.id)
@@ -731,10 +533,20 @@ Item {
                                 : card.managedService
                                     ? qsTr("Se descargarán los artefactos declarados por el proveedor, se verificará su SHA-256 y se ejecutará un proceso local supervisado. Solo continúa si aceptas su licencia y origen.")
                                     : qsTr("Es un catálogo público externo. Se busca en línea y solo se reproduce durante esta sesión: no se descarga, importa ni guarda nada al cerrar Ciacco.")
+                            textFormat: Text.PlainText
                             color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 11
                             wrapMode: Text.WordWrap
+                        }
+                        Text {
+                            width: parent.width
+                            text: root.domainSummary(card.manifest)
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WordWrap
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 11
                         }
                     }
                 }
@@ -767,39 +579,6 @@ Item {
                     font.family: Theme.font
                     font.pixelSize: 12
                 }
-            }
-
-            Row {
-                width: parent.width
-                spacing: 8
-                visible: !!card.feedState?.error
-                Text {
-                    objectName: "sourceProblem-" + card.manifest.id
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: Math.max(1, parent.width - sourceRetry.width - parent.spacing)
-                    text: card.feedState?.error || ""
-                    textFormat: Text.PlainText
-                    wrapMode: Text.WordWrap
-                    color: Theme.textSecondary
-                    font.family: Theme.font
-                    font.pixelSize: 12
-                }
-                ActionButton {
-                    id: sourceRetry
-                    anchors.verticalCenter: parent.verticalCenter
-                    objectName: "sourceRetry-" + card.manifest.id
-                    text: qsTr("Reintentar")
-                    small: true
-                    enabled: root.internetEnabled && !card.feedState?.loading
-                    onClicked: root.store.refreshPluginHome(true, false, card.manifest.id)
-                }
-            }
-
-            PluginAccountPanel {
-                width: parent.width
-                store: root.store
-                pluginId: card.manifest.id
-                compact: true
             }
 
             Flow {
@@ -923,6 +702,267 @@ Item {
                     destructive: true
                     small: true
                     onClicked: card.requestUninstall()
+                }
+                ActionButton {
+                    objectName: "sourceDetails-" + card.manifest.id
+                    text: card.detailsOpen ? qsTr("Ocultar detalles") : qsTr("Detalles y permisos")
+                    icon: card.detailsOpen ? "chevron-up" : "chevron-down"
+                    small: true
+                    panelOpen: card.detailsOpen
+                    onClicked: card.detailsOpen = !card.detailsOpen
+                }
+            }
+
+            Row {
+                width: parent.width
+                spacing: 8
+                visible: !!card.feedState?.error
+                Text {
+                    objectName: "sourceProblem-" + card.manifest.id
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.max(1, parent.width - sourceRetry.width - parent.spacing)
+                    text: card.feedState?.error || ""
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                    color: Theme.textSecondary
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                }
+                ActionButton {
+                    id: sourceRetry
+                    anchors.verticalCenter: parent.verticalCenter
+                    objectName: "sourceRetry-" + card.manifest.id
+                    text: qsTr("Reintentar")
+                    small: true
+                    enabled: root.internetEnabled && !card.feedState?.loading
+                    onClicked: root.store.refreshPluginHome(true, false, card.manifest.id)
+                }
+            }
+
+            PluginAccountPanel {
+                width: parent.width
+                store: root.store
+                pluginId: card.manifest.id
+                compact: true
+            }
+
+            Rectangle {
+                objectName: "pluginUpdateNotice-" + card.manifest.id
+                visible: card.catalogueUpdate
+                width: parent.width
+                height: updateNoticeText.implicitHeight + 16
+                radius: Theme.radiusSm
+                color: Theme.accentSoft
+                border.width: 1
+                border.color: Theme.accentRing
+
+                Text {
+                    id: updateNoticeText
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    text: card.managedService
+                          ? qsTr("Nueva versión v%1 disponible. Se verificará su SHA-256 y se reiniciará el servicio conservando tu configuración y sesión.").arg(card.updateVersion)
+                          : qsTr("Nueva versión v%1 disponible en el catálogo.").arg(card.updateVersion)
+                    color: Theme.text
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
+            }
+
+            Text {
+                objectName: "sourceDescription-" + card.manifest.id
+                width: parent.width
+                visible: (card.manifest.description || "").length > 0
+                text: card.manifest.description || ""
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 12
+                textFormat: Text.PlainText
+                maximumLineCount: card.detailsOpen ? 2147483647 : 2
+                elide: Text.ElideRight
+                lineHeight: 1.15
+                wrapMode: Text.WordWrap
+            }
+
+            Text {
+                objectName: "sourceLicense-" + card.manifest.id
+                width: parent.width
+                visible: card.showPermissions && !!card.manifest.license
+                text: qsTr("Licencia: %1").arg(card.manifest.license || "")
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 11
+            }
+
+            AccountRequirements {
+                value: card.showPermissions ? card.manifest.accountRequirements || null : null
+            }
+
+            Flow {
+                width: parent.width
+                spacing: 6
+                Repeater {
+                    model: card.showPermissions ? root.capabilityList(card.capabilities) : []
+                    Badge { required property var modelData; label: modelData }
+                }
+                Badge {
+                    visible: card.manifest.sessionOnly === true
+                    label: qsTr("Solo esta sesión")
+                }
+            }
+
+            Rectangle {
+                visible: card.showPermissions
+                width: parent.width
+                height: permCol.implicitHeight + 20
+                radius: Theme.radiusSm
+                color: Theme.glassInput
+                border.width: 1
+                border.color: Theme.border
+
+                Column {
+                    id: permCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    spacing: 4
+
+                    Text {
+                        objectName: "sourcePermissionsHeading-" + card.manifest.id
+                        width: parent.width
+                        text: qsTr("Permisos de conexión")
+                        font.family: Theme.font
+                        font.pixelSize: 11
+                        font.weight: 600
+                        color: Theme.text
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Row {
+                        width: parent.width
+                        spacing: 6
+
+                        AppIcon {
+                            width: 12
+                            height: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: card.manifest.sessionOnly === true ? "info" : "wifi"
+                            color: Theme.muted
+                        }
+                        Text {
+                            objectName: "sourcePermissions-" + card.manifest.id
+                            width: parent.width - 18
+                            text: {
+                                let lines = root.domainSummary(card.manifest);
+                                if (card.manifest.sessionOnly === true) {
+                                    lines += " " + qsTr("Lo reproducido con esta fuente no se conserva al cerrar Ciacco.");
+                                }
+                                return lines;
+                            }
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+
+                    Flow {
+                        width: parent.width
+                        spacing: 6
+                        visible: card.domains.indexOf("api.audius.co") >= 0
+
+                        ActionButton {
+                            small: true
+                            text: qsTr("Términos de la API")
+                            onClicked: shell.openExternal("https://audius.co/documents/ApiTerms.pdf")
+                        }
+                        ActionButton {
+                            small: true
+                            text: qsTr("Privacidad")
+                            onClicked: shell.openExternal("https://audius.co/documents/PrivacyPolicy.pdf")
+                        }
+                        ActionButton {
+                            small: true
+                            text: qsTr("Licencia OML")
+                            onClicked: shell.openExternal("https://openaudiofoundation.org/open-music-license.pdf")
+                        }
+                    }
+                }
+            }
+
+            // Managed sidecars are downloaded only after explicit consent and
+            // run under the host's process supervisor with a verifiable hash.
+            Rectangle {
+                visible: card.managedService && (card.showPermissions || !!card.serviceStatus?.error)
+                width: parent.width
+                height: serviceCol.implicitHeight + 20
+                radius: Theme.radiusSm
+                color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.10)
+                border.width: 1
+                border.color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.32)
+
+                Column {
+                    id: serviceCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    spacing: 4
+
+                    Text {
+                        width: parent.width
+                        visible: card.showPermissions
+                        text: qsTr("Servicio externo gestionado") + (card.manifest.license
+                              ? " · " + card.manifest.license : "")
+                        color: Theme.text
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                        font.weight: 600
+                        wrapMode: Text.WordWrap
+                    }
+                    Text {
+                        width: parent.width
+                        visible: card.showPermissions
+                        text: qsTr("El host descarga los artefactos declarados, verifica su SHA-256, los instala aparte del núcleo MIT y supervisa el proceso local.")
+                        color: Theme.textSecondary
+                        font.family: Theme.font
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                    }
+                    Text {
+                        visible: card.showPermissions && !!card.serviceStatus
+                        width: parent.width
+                        text: card.serviceStatus
+                              ? (qsTr("Estado: ") + root.store.pluginStateLabel(card.info)
+                                 + (card.serviceStatus.health ? " · " + card.serviceStatus.health : "")
+                                 + (card.serviceStatus.artifactCount ? " · "
+                                    + qsTr("%1 artefactos").arg(card.serviceStatus.artifactCount) : ""))
+                              : ""
+                        color: Theme.textSecondary
+                        font.family: Theme.font
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                    }
+                    Text {
+                        objectName: "sourceServiceError-" + card.manifest.id
+                        visible: !!card.serviceStatus?.error
+                        width: parent.width
+                        text: card.serviceStatus?.error || ""
+                        textFormat: Text.PlainText
+                        color: Theme.warning
+                        font.family: Theme.font
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                    }
                 }
             }
 
@@ -1280,7 +1320,7 @@ Item {
             // ----- Masthead -----
             Item {
                 width: parent.width
-                height: Math.max(82, sourceHeading.implicitHeight, summaryCol.implicitHeight)
+                height: Math.max(54, sourceHeading.implicitHeight, summaryCol.implicitHeight)
 
                 Column {
                     id: sourceHeading
@@ -1291,20 +1331,11 @@ Item {
                     spacing: 4
 
                     Text {
-                        text: qsTr("MÚSICA EN LÍNEA")
-                        color: Theme.accentInk
-                        font.family: Theme.font
-                        font.pixelSize: 11
-                        font.weight: 700
-                        font.letterSpacing: 1.4
-                    }
-
-                    Text {
                         objectName: "sourcesTitle"
-                        text: qsTr("Fuentes y plugins")
+                        text: qsTr("Plugins")
                         color: Theme.text
                         font.family: Theme.display
-                        font.pixelSize: 34
+                        font.pixelSize: 27
                         font.weight: 800
                         font.letterSpacing: -0.9
                     }
@@ -1312,7 +1343,7 @@ Item {
                     Text {
                         width: parent.width
                         objectName: "sourcesIntroduction"
-                        text: qsTr("Busca, escucha o importa música, según lo que permita cada fuente.")
+                        text: qsTr("Conecta y gestiona tus fuentes de música.")
                         color: Theme.textSecondary
                         font.family: Theme.font
                         font.pixelSize: 13
@@ -1355,7 +1386,7 @@ Item {
                 ActionButton {
                     id: installedTab
                     objectName: "sourcesInstalledTab"
-                    text: qsTr("Instaladas")
+                    text: qsTr("Instalados")
                     icon: "library"
                     small: true
                     primary: root.pane === "installed"

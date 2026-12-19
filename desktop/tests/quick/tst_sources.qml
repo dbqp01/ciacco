@@ -60,11 +60,23 @@ FolderCase {
         verify(app.setPluginEnabled(id, true))
         tryVerify(() => !!app.pluginHomeFor(id).feed.shelves.length)
         tryVerify(() => itemNamed("sourceStatus-" + id)?.text === "Activa")
-        verify(itemNamed("pluginExplore-" + id).enabled)
-        verify(itemNamed("sourcePermissionsHeading-" + id).text === "Permisos de conexión")
+        const explore = itemNamed("pluginExplore-" + id)
+        verify(explore.enabled)
+        verify(itemNamed("sourcePermissionsHeading-" + id) === null)
+        const details = itemNamed("sourceDetails-" + id)
+        verify(details && details.enabled)
+        details.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => itemNamed("sourcePermissionsHeading-" + id)?.text === "Permisos de conexión")
+        const permissions = itemNamed("sourcePermissionsHeading-" + id)
+        verify(waitForRendering(permissions))
+        verify(explore.mapToItem(win.contentItem, 0, 0).y < permissions.mapToItem(win.contentItem, 0, 0).y)
+        verify(details.activeFocus)
         const permission = itemNamed("sourcePermissions-" + id).text
         verify(permission.startsWith("No se conecta a ningún servidor externo."))
         verify(permission.includes("no se conserva al cerrar Ciacco."))
+        keyClick(Qt.Key_Return)
+        tryVerify(() => itemNamed("sourcePermissions-" + id) === null)
         verify(app.setSetting("internetEnabled", false))
         tryVerify(() => itemNamed("sourceStatus-" + id)?.text === "Sin Internet")
         verify(!!itemNamed("sourcesOfflineHint"))
@@ -90,6 +102,44 @@ FolderCase {
             tryVerify(() => !!itemNamed("settingsInternetEnabled"))
         } finally {
             verify(app.setSetting("internetEnabled", true))
+        }
+    }
+
+    function test_permissions_and_consent_are_available_before_install() {
+        win.width = 960
+        win.height = 620
+        const id = "session-preview"
+        const original = app.bundledPlugins
+        app.bundledPlugins = [{ id, name: "Fuente temporal", sessionOnly: true,
+            capabilities: ["search"], allowedDomains: ["fixture.invalid"], license: "Fixture",
+            description: ("Descripción completa del catálogo de prueba. ").repeat(10) }].concat(original)
+        try {
+            app.go("sources")
+            tryVerify(() => itemNamed("pluginConsent-" + id) !== null)
+            const consent = itemNamed("pluginConsent-" + id)
+            const install = itemNamed("pluginInstall-" + id)
+            const details = itemNamed("sourceDetails-" + id)
+            verify(!consent.checked && !install.enabled && !details.panelOpen)
+            verify(itemNamed("sourcePermissions-" + id).text.includes("fixture.invalid"))
+            compare(itemNamed("sourceLicense-" + id).text, "Licencia: Fixture")
+            const description = itemNamed("sourceDescription-" + id)
+            verify(waitForRendering(description))
+            verify(description.truncated)
+            details.forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+            tryCompare(description, "truncated", false)
+            compare(description.text, app.bundledPlugins[0].description)
+            keyClick(Qt.Key_Return)
+            tryCompare(description, "truncated", true)
+            verify(!details.panelOpen && !install.enabled)
+            consent.forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Space)
+            tryCompare(install, "enabled", true)
+            keyClick(Qt.Key_Space)
+            tryCompare(install, "enabled", false)
+            verify(!app.pluginById(id))
+        } finally {
+            app.bundledPlugins = original
         }
     }
 

@@ -117,7 +117,7 @@ Window {
         case "artists": return qsTr("Artistas");
         case "genres": return qsTr("Géneros");
         case "lyrics": return qsTr("Letras");
-        case "sources": return qsTr("Fuentes");
+        case "sources": return qsTr("Plugins");
         case "settings": return qsTr("Ajustes");
         default: return qsTr("Inicio");
         }

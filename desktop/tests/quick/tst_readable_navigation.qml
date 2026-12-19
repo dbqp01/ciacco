@@ -33,11 +33,11 @@ FolderCase {
         waitForPolish(win)
         const y = src.mapToItem(v, 0, 0).y
         verify(y >= 0 && y + src.height <= v.height, "Fuentes must be on screen before a wheel or hover")
-        compare(src.text, data.w <= 1000 ? "Fuentes" : "Fuentes y plugins")
-        compare(src.Accessible.name, "Fuentes y plugins")
+        compare(src.text, "Plugins")
+        compare(src.Accessible.name, "Plugins")
         mouseClick(src)
         tryCompare(win.store, "section", "sources")
-        tryVerify(() => itemNamed("sourcesTitle")?.text === "Fuentes y plugins")
+        tryVerify(() => itemNamed("sourcesTitle")?.text === "Plugins")
         compare(v.contentY, 0)
     }
 
