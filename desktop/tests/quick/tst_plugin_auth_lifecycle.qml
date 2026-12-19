@@ -108,6 +108,29 @@ FolderCase {
         compare(app.pluginAuthFor(sourceId).error, "")
     }
 
+    function test_import_feedback_is_provider_neutral_and_matches_session() {
+        installSource()
+        ready()
+        app.setPluginAuthRecord(sourceId, {authenticated:false, state:"idle"})
+        compare(app.pluginLibraryImportMessage(sourceId),
+                "Conecta tu cuenta en Plugins para importar tu biblioteca.")
+        verify(!app.importPluginLikes(sourceId))
+
+        app.setPluginAuthRecord(sourceId, {
+            authenticated:true, state:"connected", method:"oauth", libraryImportAvailable:false
+        })
+        compare(app.pluginLibraryImportMessage(sourceId),
+                "Esta sesión no permite importar tu biblioteca. Revisa la cuenta conectada en Plugins.")
+        verify(!app.importPluginLikes(sourceId))
+
+        // The protocol name does not determine which features a session offers.
+        app.setPluginAuthRecord(sourceId, {
+            authenticated:true, state:"connected", method:"oauth", libraryImportAvailable:true
+        })
+        verify(app.pluginLibraryImportAvailable(sourceId))
+        // Do not import: checking availability must not read a private library.
+    }
+
     function test_prune_also_clears_checked_and_pending_without_a_record() {
         // A status request need not have produced a record before uninstall.
         app.pluginAuthChecked = Object.assign({}, app.pluginAuthChecked, {[sourceId]:true})

@@ -2850,9 +2850,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     function pluginLibraryImportMessage(pluginId) {
         const auth = pluginAuthFor(pluginId);
         if (auth.authenticated !== true)
-            return qsTr("Conecta tu cuenta en Fuentes para importar tu biblioteca.");
-        if (auth.libraryImportAvailable === false || auth.method === "oauth")
-            return qsTr("Esta sesión no habilita la importación. Para YouTube Music, exporta cookies.txt y ejecuta «ciacco-ytm-bridge.exe set-cookies cookies.txt».");
+            return qsTr("Conecta tu cuenta en Plugins para importar tu biblioteca.");
+        if (auth.libraryImportAvailable === false)
+            return qsTr("Esta sesión no permite importar tu biblioteca. Revisa la cuenta conectada en Plugins.");
         return qsTr("La integración no permite importar esta biblioteca.");
     }
 
