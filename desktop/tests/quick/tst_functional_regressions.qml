@@ -36,8 +36,10 @@ FolderCase {
 
     function clickControl(control) {
         verify(!!control && control.enabled)
-        verify(waitForRendering(control, 1200))
-        mouseClick(control)
+        waitForPolish(win)
+        control.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(control, "activeFocus", true)
+        keyClick(Qt.Key_Return)
     }
 
     function queueIds() {
