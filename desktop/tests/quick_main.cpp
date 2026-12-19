@@ -49,19 +49,20 @@ public:
         QJsonArray targetPath;
         for (auto *ancestor = item; ancestor && targetPath.size() < 20; ancestor = ancestor->parentItem()) {
             const QPointF local = ancestor->mapFromScene(center);
-            targetPath.append(QJsonObject{{"item", label(ancestor)}, {"local", point(local)},
-                                          {"origin", point(ancestor->mapToScene({0, 0}))},
-                                          {"size", QJsonArray{ancestor->width(), ancestor->height()}},
-                                          {"bounds", ancestor->boundingRect().contains(local)},
-                                          {"contains", ancestor->contains(local)}, {"clip", ancestor->clip()},
-                                          {"visible", ancestor->isVisible()}, {"enabled", ancestor->isEnabled()},
-                                          {"z", ancestor->z()}, {"opacity", ancestor->opacity()}});
+            // Put the compact path before noisier routing detail: QTest caps a failure message.
+            const auto origin = ancestor->mapToScene({0, 0});
+            const int state = (ancestor->boundingRect().contains(local) ? 1 : 0)
+                            | (ancestor->contains(local) ? 2 : 0) | (ancestor->clip() ? 4 : 0)
+                            | (ancestor->isVisible() ? 8 : 0) | (ancestor->isEnabled() ? 16 : 0);
+            targetPath.append(QJsonArray{label(ancestor), rounded(local.x()), rounded(local.y()),
+                                        rounded(origin.x()), rounded(origin.y()), rounded(ancestor->width()),
+                                        rounded(ancestor->height()), state, ancestor->z()});
             m_pathAddresses.append(QString::number(reinterpret_cast<quintptr>(ancestor), 16));
         }
         findMouseTargets(m_window->contentItem(), center, candidates);
         m_trace = {{"platform", platformName()}, {"dpr", m_window->devicePixelRatio()},
                    {"center", point(center)}, {"targetLocal", point(item->mapFromScene(center))},
-                   {"modal", label(modalWindow())}, {"mouseTargetsByZ", candidates}, {"targetPath", targetPath}};
+                   {"modal", label(modalWindow())}, {"mouseTargetsByZ", candidates}, {"ancestors", targetPath}, {"ancestorFields", "item,lx,ly,x,y,w,h,bounds1+contains2+clip4+visible8+enabled16,z"}};
         if (qEnvironmentVariableIntValue("CIACCO_QA_PRECISION_QT_TRACE") == 1) {
             s_activeTrace = this;
             s_previousHandler.store(qInstallMessageHandler(recordQtMessage));
@@ -113,22 +114,22 @@ private:
         if (trace && type == QtDebugMsg && (category == "qt.quick.pointer.localization"
                     || category == "qt.quick.effectiveclip" || category == "qt.quick.mouse.target")) {
             static const QRegularExpression addresses(QStringLiteral("\\b0x([0-9a-fA-F]+)\\b"));
-            auto matches = addresses.globalMatch(message);
-            while (matches.hasNext()) {
-                if (trace->m_pathAddresses.contains(matches.next().captured(1), Qt::CaseInsensitive)) {
-                    if (trace->m_qtMessages.size() < 24) {
-                        auto clean = message;
-                        clean.replace(addresses, QStringLiteral("<item>"));
-                        trace->m_qtMessages.append(clean.left(240));
-                    }
-                    break;
-                }
+            // Qt prints the tested item first, followed by its parent. Matching a
+            // parent address would flood this trace with siblings of the target.
+            const auto item = addresses.match(message);
+            if (item.hasMatch() && trace->m_pathAddresses.contains(item.captured(1), Qt::CaseInsensitive)
+                && trace->m_qtMessages.size() < 6) {
+                auto clean = message;
+                clean.replace(addresses, QStringLiteral("<item>"));
+                trace->m_qtMessages.append(clean.left(160));
             }
             return;
         }
         if (auto handler = s_previousHandler.load()) handler(type, context, message);
         else std::fprintf(stderr, "%s\n", qPrintable(qFormatLogMessage(type, context, message)));
     }
+
+    static qreal rounded(qreal value) { return qRound64(value * 10.0) / 10.0; }
 
     static QJsonArray point(const QPointF &p) { return {p.x(), p.y()}; }
 
