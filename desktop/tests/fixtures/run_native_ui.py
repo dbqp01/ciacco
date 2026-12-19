@@ -67,6 +67,8 @@ def main() -> int:
         start("CIACCO_TEST_REGISTRY_PORT", "registry", "native_registry_catalogue.py")
         start("CIACCO_TEST_NATIVE_SOURCE_PORT", "source", provider, "--delay-last-ms", "550")
         start("CIACCO_TEST_NATIVE_BROWSER_PORT", "browser", provider, "--delay-last-ms", "550")
+        start("CIACCO_TEST_TRANSPORT_REGRESSION_PORT", "step", provider, "--delay-last-ms", "800")
+        start("CIACCO_TEST_DOWNLOAD_REGRESSION_PORT", "save", provider, "--unified", "--delay-last-ms", "800")
         start("CIACCO_TEST_UNIFIED_PRIMARY_PORT", "primary", provider, "--unified")
         start("CIACCO_TEST_UNIFIED_PEER_PORT", "peer", provider, "--unified", "--delay-catalog-ms", "650",
               "--fail-home-second", "--refused-port-file", str(refused))

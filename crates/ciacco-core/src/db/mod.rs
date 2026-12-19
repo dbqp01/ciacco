@@ -1288,6 +1288,17 @@ impl Database {
         Ok(())
     }
 
+    /// Exact provider identities for copies still indexed in this library.
+    pub fn saved_plugin_track_ids(&self) -> DbResult<BTreeMap<String, i64>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT m.PluginUri, t.TrackID FROM PluginTrackMap m
+             JOIN Track t ON t.TrackID = m.LocalTrackID",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((col_string(row, 0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn get_plugin_track_map_remote(&self) -> DbResult<Vec<RemoteLibraryTrack>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(

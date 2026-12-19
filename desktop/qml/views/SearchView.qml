@@ -397,11 +397,13 @@ Item {
         number: 0
         tile: kind !== "track"
         width: tile ? Math.min(236, results.width) : results.width
+        sourceId: row.source?.id || ""
         providerLabel: row.providerLabel || row.source?.name || row.source?.id || ""
         badge: row.badge || row.qualityLabel || ""
         objectName: row.source
             ? "catalogResult-" + row.source.id + "-" + kind + "-" + row.media.remoteId : ""
         onActivated: (item, mediaKind, origin) => root.fromUnified(row, item, mediaKind, origin)
+        onDownload: item => root.store.downloadPluginTrack(sourceId, item)
     }
 
     component SearchTrackResult: Item {

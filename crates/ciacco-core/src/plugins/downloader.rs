@@ -92,6 +92,38 @@ struct DownloadedArtwork {
     mime: String,
 }
 
+// The manager owns a profile. Reserve one exact provider URI before checking
+// the mapping, and release the reservation on every exit, including errors.
+struct TrackDownload<'a> {
+    plugins: &'a PluginManager,
+    uri: &'a str,
+}
+
+impl<'a> TrackDownload<'a> {
+    fn start(plugins: &'a PluginManager, uri: &'a str) -> CoreResult<Self> {
+        let mut active = plugins
+            .active_track_downloads
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !active.insert(uri.to_owned()) {
+            return Err(CoreError::Conflict(
+                "Ya se está descargando esta pista".into(),
+            ));
+        }
+        Ok(Self { plugins, uri })
+    }
+}
+
+impl Drop for TrackDownload<'_> {
+    fn drop(&mut self) {
+        self.plugins
+            .active_track_downloads
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(self.uri);
+    }
+}
+
 /// Downloads a remote plugin track to `<downloads_dir>/<plugin_id>/<artist>/<album>/<title>.<ext>`,
 /// writes basic tags via `lofty`, indexes into `Track`, and links `PluginTrackMap`.
 #[allow(clippy::too_many_arguments)]
@@ -114,13 +146,14 @@ pub fn download_plugin_track(
     }
 
     let plugin_uri = format_plugin_uri(plugin_id, remote_id);
+    let _download = TrackDownload::start(plugins, &plugin_uri)?;
     if let Ok(Some(mapped)) = db.get_plugin_track_map(&plugin_uri) {
         if let Some(track_id) = mapped.local_track_id {
             if let Ok(Some(local)) = db.get_track_by_id(track_id) {
                 if Path::new(&local.path).is_file() {
                     let bytes_written = fs::metadata(&local.path).map(|m| m.len()).unwrap_or(0);
                     return Ok(DownloadResult {
-                        plugin_uri,
+                        plugin_uri: plugin_uri.clone(),
                         local_path: local.path,
                         local_track_id: Some(local.id),
                         bytes_written,
@@ -290,7 +323,7 @@ pub fn download_plugin_track(
     jobs.complete(&job_id);
 
     Ok(DownloadResult {
-        plugin_uri,
+        plugin_uri: plugin_uri.clone(),
         local_path: final_path,
         local_track_id,
         bytes_written,

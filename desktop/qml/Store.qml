@@ -127,6 +127,7 @@ Item {
     property bool localAlignRemoving: false
     property string localAlignActionError: ""
     property var albumDownloads: ({})
+    property var trackDownloads: ({})
     readonly property var alignLibraryJob: latestJob("align-library")
     readonly property bool aligningLibrary: isActive(alignLibraryJob)
     readonly property string bootError: core.bootError
@@ -1680,6 +1681,16 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             store.failedPluginPlayback = { pluginId: pluginId, entryId: entryId,
                                              remoteId: ref.remoteId, title: title, message: message };
             store.showToast(message);
+        }
+    }
+
+    Connections {
+        target: typeof core.downloadPluginTrack === "function" ? core : null
+        ignoreUnknownSignals: true
+        function onPluginTrackDownloadSettled(requestId, pluginId, remoteId, ok) {
+            const key = store.pluginTrackDownloadKey(pluginId, remoteId);
+            if (store.trackDownloads[key]?.requestId === requestId)
+                store.setTrackDownloadState(key, ok ? "" : "failed");
         }
     }
 
@@ -3558,19 +3569,49 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             openPluginPlaylist(pluginId, item.remoteId, item.title || "");
     }
 
+    function pluginTrackDownloadKey(pluginId, remoteId) {
+        return "plugin://" + pluginId + "/" + String(remoteId || "").trim();
+    }
+
+    function downloadedPluginTrack(pluginId, remoteId) {
+        return trackById[library.savedPluginTracks?.[pluginTrackDownloadKey(pluginId, remoteId)]] || null;
+    }
+
+    function setTrackDownloadState(key, state, requestId = -1) {
+        const next = Object.assign({}, trackDownloads);
+        if (state) next[key] = {state: state, requestId: requestId};
+        else delete next[key];
+        trackDownloads = next;
+    }
+
+    function pluginTrackDownloadState(pluginId, remoteId) {
+        const state = trackDownloads[pluginTrackDownloadKey(pluginId, remoteId)]?.state;
+        if (state === "pending") return state;
+        return downloadedPluginTrack(pluginId, remoteId) ? "saved" : state || "";
+    }
+
     function downloadPluginTrack(pluginId, item) {
-        if (!item) {
+        if (!pluginId || !String(item?.remoteId || "").trim()) return;
+        const key = pluginTrackDownloadKey(pluginId, item.remoteId);
+        const local = downloadedPluginTrack(pluginId, item.remoteId);
+        if (local) {
+            revealPath(local.path);
             return;
         }
-        if (core.downloadPluginTrack(
+        if (trackDownloads[key]?.state === "pending") return;
+        const request = core.downloadPluginTrack(
                 pluginId,
                 item.remoteId || "",
                 item.title || "",
                 (item.artists || []).join(", "),
                 item.album || "",
                 item.durationMs || 0,
-                item.artworkUrl || "") >= 0) {
-            showToast("Descarga iniciada en segundo plano.");
+                item.artworkUrl || "");
+        if (request >= 0) {
+            setTrackDownloadState(key, "pending", request);
+            showToast(qsTr("Descarga iniciada en segundo plano."));
+        } else {
+            setTrackDownloadState(key, "failed");
         }
     }
 

@@ -676,6 +676,8 @@ void CoreBridge::handleResponse(qint64 requestId,
             }
         }
     } else if (kind == QStringLiteral("plugin_download")) {
+        if (pending.kind != kind)
+            return;
         if (!error.isEmpty()) {
             emit pluginDownloadFailed(error);
         } else {
@@ -683,6 +685,9 @@ void CoreBridge::handleResponse(qint64 requestId,
             refreshJobs();
             emit pluginDownloadFinished(data.toObject().toVariantMap());
         }
+        const qsizetype separator = pending.subject.indexOf(QChar('/'));
+        emit pluginTrackDownloadSettled(int(requestId), pending.subject.left(separator),
+                                        pending.subject.mid(separator + 1), error.isEmpty());
     } else if (kind == QStringLiteral("plugin_album_download")) {
         const QStringList parts = pending.subject.split(QChar(0x1f), Qt::KeepEmptyParts);
         const QString pluginId = parts.value(0);
@@ -2431,7 +2436,7 @@ int CoreBridge::downloadPluginTrack(const QString &pluginId,
         rustStr(albumUtf8),
         qint64(qMax<qint64>(0, durationMs)),
         rustStr(artworkUtf8)));
-    return trackAsyncRequest(raw, QStringLiteral("plugin_download"), remoteId);
+    return trackAsyncRequest(raw, QStringLiteral("plugin_download"), pluginId + QChar('/') + remoteId.trimmed());
 }
 
 int CoreBridge::downloadPluginAlbum(const QString &pluginId, const QString &remoteId)

@@ -233,11 +233,11 @@ public:
 
     // Test-only manifest for the synthetic HTTP fixture. The port is chosen
     // by a loopback server controlled by the test harness, never by QML.
-    Q_INVOKABLE QString createNativeHttpPluginFixture(bool browser = false) const
+    Q_INVOKABLE QString createNativeHttpPluginFixture(bool browser = false, bool regression = false) const
     {
         bool ok = false;
-        const int port = qEnvironmentVariableIntValue(browser ? "CIACCO_TEST_NATIVE_BROWSER_PORT"
-                                                              : "CIACCO_TEST_NATIVE_SOURCE_PORT", &ok);
+        const int port = qEnvironmentVariableIntValue(regression ? "CIACCO_TEST_TRANSPORT_REGRESSION_PORT"
+            : browser ? "CIACCO_TEST_NATIVE_BROWSER_PORT" : "CIACCO_TEST_NATIVE_SOURCE_PORT", &ok);
         if (!m_profiles.isValid() || m_run < 1 || !ok || port < 1 || port > 65535)
             return {};
         const QDir dir(m_profiles.filePath(QString::number(m_run) + QStringLiteral("/native-http-fixture")));
@@ -300,11 +300,11 @@ public:
     }
 
     // Two distinct manifests, both confined to ephemeral loopback test servers.
-    Q_INVOKABLE QString createUnifiedLibraryFixture(bool peer) const
+    Q_INVOKABLE QString createUnifiedLibraryFixture(bool peer, bool regression = false) const
     {
         bool ok = false;
-        const int port = qEnvironmentVariableIntValue(peer ? "CIACCO_TEST_UNIFIED_PEER_PORT"
-                                                         : "CIACCO_TEST_UNIFIED_PRIMARY_PORT", &ok);
+        const int port = qEnvironmentVariableIntValue(regression ? "CIACCO_TEST_DOWNLOAD_REGRESSION_PORT"
+            : peer ? "CIACCO_TEST_UNIFIED_PEER_PORT" : "CIACCO_TEST_UNIFIED_PRIMARY_PORT", &ok);
         if (!m_profiles.isValid() || m_run < 1 || !ok || port < 1 || port > 65535)
             return {};
         const QDir dir(m_profiles.filePath(QString::number(m_run)

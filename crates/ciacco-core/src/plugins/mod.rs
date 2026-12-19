@@ -509,6 +509,7 @@ pub struct PluginManager {
     session_only: Mutex<HashSet<String>>,
     installation: Mutex<()>,
     catalogue_refresh: Mutex<()>,
+    active_track_downloads: Mutex<HashSet<String>>,
 }
 
 impl PluginManager {
@@ -533,6 +534,7 @@ impl PluginManager {
             session_only: Mutex::new(HashSet::from(["audius".to_owned()])),
             installation: Mutex::new(()),
             catalogue_refresh: Mutex::new(()),
+            active_track_downloads: Mutex::new(HashSet::new()),
         };
         manager.remember_installed_session_only();
         manager

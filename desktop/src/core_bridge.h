@@ -271,6 +271,7 @@ signals:
     void pluginDetailFailed(const QString &pluginId, const QString &kind, const QString &remoteId, const QString &error);
     void pluginDownloadFinished(const QVariantMap &result);
     void pluginDownloadFailed(const QString &error);
+    void pluginTrackDownloadSettled(int requestId, const QString &pluginId, const QString &remoteId, bool ok);
     void pluginDownloadAlbumFinished(const QString &pluginId, const QString &remoteId,
                                      const QVariantMap &result);
     void pluginDownloadAlbumFailed(const QString &pluginId, const QString &remoteId,

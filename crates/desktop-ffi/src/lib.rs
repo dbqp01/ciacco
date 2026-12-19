@@ -641,6 +641,14 @@ pub fn settings_json(core: &DesktopCore) -> String {
     serde_json::to_string(&settings).unwrap_or_else(|_| "{}".to_string())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopLibrarySnapshot<'a> {
+    #[serde(flatten)]
+    snapshot: &'a ciacco_core::models::LibrarySnapshot,
+    saved_plugin_tracks: BTreeMap<String, i64>,
+}
+
 pub fn library_snapshot_json(core: &DesktopCore) -> String {
     match core.inner.db.get_library_snapshot() {
         Ok(mut snapshot) => {
@@ -665,7 +673,11 @@ pub fn library_snapshot_json(core: &DesktopCore) -> String {
                 );
                 !track.title.trim().is_empty() || !track.remote_id.trim().is_empty()
             });
-            serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string())
+            serde_json::to_string(&DesktopLibrarySnapshot {
+                snapshot: &snapshot,
+                saved_plugin_tracks: core.inner.db.saved_plugin_track_ids().unwrap_or_default(),
+            })
+            .unwrap_or_else(|_| "{}".to_string())
         }
         Err(err) => {
             log::warn!("[DesktopFFI] Failed to load library snapshot: {err}");

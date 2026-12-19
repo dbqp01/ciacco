@@ -17,6 +17,9 @@ Item {
     property bool current: false
     property bool albumTrack: false
     property string providerLabel: ""
+    property string sourceId: ""
+    readonly property string downloadState: track && sourceId && typeof store.pluginTrackDownloadState === "function"
+        ? store.pluginTrackDownloadState(sourceId, media.remoteId) : ""
     property string badge: ""
     readonly property alias action: primary
     signal activated(var item, string mediaKind, Item origin)
@@ -186,15 +189,28 @@ Item {
             font.family: Theme.mono
             font.pixelSize: 12
         }
+        Text {
+            visible: save.visible && entry.width >= 465 && !!text
+            anchors.verticalCenter: parent.verticalCenter
+            color: Theme.textSecondary
+            font.family: Theme.font
+            font.pixelSize: 11
+            text: entry.downloadState === "pending" ? qsTr("Descargando…")
+                : entry.downloadState === "saved" ? qsTr("Guardada") : ""
+        }
         IconButton {
             id: save
+            enabled: entry.downloadState !== "pending"
             visible: !entry.tile && entry.track && !!entry.media.remoteId && entry.capabilities.includes("download")
             objectName: entry.objectName + "-download"
-            icon: "download"
+            icon: entry.downloadState === "saved" ? "check" : entry.downloadState === "pending" ? "clock" : "download"
             buttonSize: 30
             iconSize: 16
             anchors.verticalCenter: parent.verticalCenter
-            tooltip: qsTr("Descargar %1").arg(entry.title)
+            tooltip: entry.downloadState === "saved" ? qsTr("Guardada · Mostrar %1 en carpeta").arg(entry.title)
+                : entry.downloadState === "failed" ? qsTr("Reintentar descarga de %1").arg(entry.title)
+                : entry.downloadState === "pending" ? qsTr("Descargando %1").arg(entry.title)
+                : qsTr("Descargar %1").arg(entry.title)
             onShowGlyphKeyFocusChanged: if (showGlyphKeyFocus) entry.receivedFocus()
             onClicked: entry.download(entry.media)
         }

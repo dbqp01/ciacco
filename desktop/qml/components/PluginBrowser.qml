@@ -502,6 +502,7 @@ ListView {
                     required property int index
                     required property var modelData
                     store: browser.store
+                    sourceId: browser.sourceId
                     objectName: "pluginEntry-" + line.index + "-" + index
                     width: tile ? Math.floor((line.width - 12 * (browser.columns - 1)) / browser.columns) : line.width
                     media: modelData
