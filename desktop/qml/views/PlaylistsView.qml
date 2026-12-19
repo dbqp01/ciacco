@@ -12,23 +12,11 @@ Item {
     // and remain read-only, including when we import a copy.
     readonly property var own: store.customPlaylists
     readonly property var disk: store.playlists
-    property string providerFilter: ""
-    readonly property var providers: typeof store.unifiedLibraryProviders === "function"
-        ? store.unifiedLibraryProviders() : []
-    readonly property bool unified: providers.length > 1
-        || (store.streamingSources || []).length > 0
-    readonly property var providerChoices: unified
-        ? [{ id: "", name: qsTr("Todo"), lossless: false }].concat(providers) : []
-    readonly property bool showLocalLists: !providerFilter || providerFilter === "local"
-    readonly property bool showRemoteLists: providerFilter !== "local"
-    readonly property var unifiedPlaylists: typeof store.unifiedLibraryCollections === "function"
-        ? store.unifiedLibraryCollections("playlist", providerFilter) : []
-    readonly property var remotePlaylists: unifiedPlaylists.filter(item => item && item.local === false)
+    readonly property bool hasCatalogue: store.internetEnabled !== false
+        && ((store.searchSources || []).length > 0 || (store.homeSources || []).length > 0)
     readonly property string chosenId: store.selectedPlaylistPath
-    readonly property var external: showLocalLists
-        ? (disk.find(p => p.path === chosenId) || null) : null
-    readonly property var custom: !showLocalLists ? null
-        : (!chosenId ? own[0] || null : own.find(p => p.id === chosenId) || null)
+    readonly property var external: disk.find(p => p.path === chosenId) || null
+    readonly property var custom: !chosenId ? own[0] || null : own.find(p => p.id === chosenId) || null
     readonly property var current: external || custom
     readonly property string currentKey: external?.path || custom?.id || ""
     property bool picking: false
@@ -57,22 +45,14 @@ Item {
     readonly property var songs: external ? store.playlistTracks : resolve(custom)
     readonly property var entries: {
         const rows = [];
-        if (showLocalLists) {
-            for (const list of own)
-                rows.push({list, key:list.id,
-                    count:(list.trackPaths || []).filter(p => byPath.has(pathKey(p))).length});
-            for (const list of disk)
-                rows.push({list, key:list.path, count:list.trackCount, external:true});
-        }
-        if (showRemoteLists) for (const list of remotePlaylists) {
-            rows.push({
-                list, key: "plugin:" + (list.source?.id || "") + ":" + (list.remoteId || ""),
-                count: list.trackCount || 0, remote: true
-            });
-        }
+        for (const list of own)
+            rows.push({list, key:list.id,
+                count:(list.trackPaths || []).filter(p => byPath.has(pathKey(p))).length});
+        for (const list of disk)
+            rows.push({list, key:list.path, count:list.trackCount, external:true});
         return rows;
     }
-    readonly property real providerBarSpace: unified && providerChoices.length > 1 ? 38 : 0
+    readonly property real sourceActionsSpace: sourceActions.visible ? sourceActions.height + 8 : 0
     function countText(n) {
         return n === 1 ? qsTr("1 canción") : qsTr("%1 canciones").arg(n);
     }
@@ -81,8 +61,7 @@ Item {
     }
     function entryMeta(row) {
         if (!row?.list) return "";
-        const counts = root.countLabel(row.count, row.list.folderName);
-        return row.remote && row.list._metaLabel ? row.list._metaLabel + " · " + counts : counts;
+        return root.countLabel(row.count, row.list.folderName);
     }
     function artist(t) {
         return t.artists?.join(", ") || t.albumArtists?.join(", ") || qsTr("Artista desconocido");
@@ -115,10 +94,6 @@ Item {
     }
     function choose(list) {
         picking = false;
-        if (list?.remote && list.source?.id) {
-            store.openPluginHomeDetail(list.source.id, list);
-            return;
-        }
         store.openPlaylist(list);
     }
     function create() {
@@ -177,7 +152,7 @@ Item {
     readonly property string playingPathKey: root.store.currentTrack?.path
         ? pathKey(root.store.currentTrack.path) : ""
     function isPlayingList(row) {
-        if (!playingPathKey || !row?.list || row.remote) return false;
+        if (!playingPathKey || !row?.list) return false;
         const paths = row.list.trackPaths;
         if (!paths?.length) return false;
         return paths.some(p => pathKey(p) === playingPathKey);
@@ -273,42 +248,6 @@ Item {
                 : pill.hovered ? root.ink : Theme.border
         }
     }
-    component Chip: Action {
-        id: chip
-        textCue: false
-        property bool selected: false
-        property string providerId: ""
-        height: 28
-        width: caption.implicitWidth + 20
-        Accessible.role: Accessible.Button
-        Accessible.name: text
-        Accessible.selected: selected
-        onClicked: root.providerFilter = chip.providerId
-        transform: Scale {
-            origin.x: chip.width / 2
-            origin.y: chip.height / 2
-            xScale: chip.selected ? 1.03 : 1.0
-            yScale: xScale
-            Behavior on xScale {
-                NumberAnimation { duration: Theme.motion ? 190 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.4 }
-            }
-        }
-        contentItem: LabelText {
-            id: caption
-            text: chip.text
-            horizontalAlignment: Text.AlignHCenter
-            font.pixelSize: 12; font.weight: chip.selected ? Font.DemiBold : Font.Medium
-            color: chip.selected ? root.ink : Theme.textSecondary
-        }
-        background: Rectangle {
-            radius: 14
-            color: chip.selected ? root.selected
-                : chip.hovered ? Theme.hover : "transparent"
-            border.width: (!chip.pointerFocus && chip.visualFocus) ? 1 : 0
-            border.color: Theme.focusRing
-        }
-    }
-
     component Rise: Translate {
         id: rise
         required property int delay
@@ -340,52 +279,32 @@ Item {
         Row {
             x: 16; y: 30; spacing: 8
             LabelText {
-                text: qsTr("Listas"); height: 26
+                objectName: "localPlaylistsTitle"
+                text: qsTr("Listas locales"); height: 26
                 font.pixelSize: 21; font.weight: Font.Bold; font.letterSpacing: -0.59
             }
             Count { text: root.entries.length; height: 26 }
         }
-        ActionButton {
-            objectName: "catalogueFrom-playlists"
-            visible: (root.store.streamingSources || []).length > 0
-            text: qsTr("Buscar listas")
-            Accessible.name: qsTr("Buscar listas en tus fuentes")
-            icon: "search"
-            small: true
-            anchors.right: parent.right
-            anchors.rightMargin: 16
-            y: 27
-            onClicked: root.store.browseCatalogue("playlist")
-        }
-        Flickable {
-            id: providerScroll
-            objectName: "playlistProviders"
-            visible: root.unified && root.providerChoices.length > 1
-            x: 14; y: 68; width: pane.width - 28; height: 28
-            contentWidth: providerRow.width; contentHeight: height
-            clip: true; boundsBehavior: Flickable.StopAtBounds
-            flickableDirection: Flickable.HorizontalFlick
-            Row {
-                id: providerRow
-                spacing: 6
-                Repeater {
-                    model: root.providerChoices
-                    Chip {
-                        required property var modelData
-                        selected: root.providerFilter === modelData.id
-                        providerId: modelData.id
-                        objectName: "playlistProvider-" + (modelData.id || "all")
-                        text: (modelData.name || qsTr("Plugin"))
-                            + (modelData.lossless ? "  Lossless" : "")
-                    }
-                }
+        Flow {
+            id: sourceActions
+            x: 14; y: 65
+            width: pane.width - 28
+            spacing: 6
+            visible: root.hasCatalogue
+            ActionButton {
+                objectName: "catalogueFrom-playlists"
+                visible: root.hasCatalogue
+                text: qsTr("Listas del catálogo")
+                icon: "search"
+                small: true
+                onClicked: root.store.browseCatalogue("playlist")
             }
         }
-        Rectangle { x: 10; y: 68 + root.providerBarSpace; width: pane.width - 20; height: 1; color: Theme.border }
+        Rectangle { x: 10; y: 68 + root.sourceActionsSpace; width: pane.width - 20; height: 1; color: Theme.border }
         Field {
             id: input
             objectName: "playlistCreateName"
-            x: 14; y: 79 + root.providerBarSpace; width: createButton.x - x - 6; height: 32
+            x: 14; y: 79 + root.sourceActionsSpace; width: createButton.x - x - 6; height: 32
             placeholderText: qsTr("Nombre de la lista…")
             Accessible.name: qsTr("Nombre de la nueva lista")
             onAccepted: root.create()
@@ -418,7 +337,7 @@ Item {
         ListView {
             id: lists
             objectName: "playlistIndex"
-            x: 10; y: 121 + root.providerBarSpace
+            x: 10; y: 121 + root.sourceActionsSpace
             width: pane.width - 20; height: Math.max(0, pane.height - y - 14)
             boundsBehavior: Flickable.StopAtBounds
             clip: true; spacing: 2
@@ -506,7 +425,7 @@ Item {
                     }
                     onClicked: if (entry.dataRow?.list) root.choose(entry.dataRow.list)
                     onDoubleClicked: {
-                        if (!entry.dataRow?.list || entry.dataRow.external || entry.dataRow.remote) return;
+                        if (!entry.dataRow?.list || entry.dataRow.external) return;
                         const tracks = root.resolve(entry.dataRow.list);
                         if (tracks.length) root.store.playTracksList(tracks, 0);
                     }
@@ -525,7 +444,6 @@ Item {
                     onClicked: {
                         const row = entry.dataRow;
                         if (row.external) root.store.playPlaylistPath(row.key);
-                        else if (row.remote) root.choose(row.list);
                         else root.store.playTracksList(root.resolve(row.list), 0);
                     }
                 }
@@ -535,7 +453,7 @@ Item {
                     objectName: "playlistDelete-" + entry.index
                     anchors.right: parent.right; anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: !!entry.dataRow?.list && !entry.dataRow.external && !entry.dataRow.remote
+                    visible: !!entry.dataRow?.list && !entry.dataRow.external
                     opacity: over.hovered || choice.activeFocus || activeFocus ? 1 : 0
                     icon: "trash"; buttonSize: 24; baseColor: Theme.danger
                     tooltip: qsTr("Eliminar %1").arg(choice.text)
@@ -806,22 +724,17 @@ Item {
             title: !root.current ? (root.entries.length ? qsTr("Elige una lista") : qsTr("No hay listas aquí"))
                 : missingSongs ? qsTr("No se encontraron las canciones") : qsTr("Esta lista está vacía")
             body: !root.current ? (root.entries.length ? qsTr("Selecciona una lista para abrirla.")
-                : root.providerFilter && root.providerFilter !== "local"
-                    ? qsTr("Esta fuente no muestra listas. Puedes volver a ver todas.")
-                    : qsTr("Ponle nombre a tu lista y añade canciones de tu equipo."))
+                : qsTr("Ponle nombre a tu lista y añade canciones de tu equipo."))
                 : missingSongs ? qsTr("Añade la carpeta donde guardas las canciones de esta lista.")
                 : root.store.tracks.length === 0 ? qsTr("Añade una carpeta con música para llenar esta lista.")
                 : qsTr("Elige las canciones que quieras agregar.")
             actionObjectName: "playlistEmptyAction"
-            actionText: !root.current ? (root.entries.length ? ""
-                : root.providerFilter && root.providerFilter !== "local" ? qsTr("Ver todas las listas")
-                : qsTr("Crear lista"))
+            actionText: !root.current ? (root.entries.length ? "" : qsTr("Crear lista"))
                 : missingSongs || root.store.tracks.length === 0 ? qsTr("Añadir carpeta de música")
                 : qsTr("Agregar canciones")
             onAction: {
                 if (!root.current) {
-                    if (root.providerFilter && root.providerFilter !== "local") root.providerFilter = "";
-                    else input.forceActiveFocus(Qt.TabFocusReason);
+                    input.forceActiveFocus(Qt.TabFocusReason);
                 } else if (missingSongs || root.store.tracks.length === 0) {
                     root.store.requestMusicFolder();
                 } else {

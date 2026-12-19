@@ -138,6 +138,39 @@ FolderCase {
         tryVerify(() => !app.searchOpen && app.section === "home")
     }
 
+    function test_playlist_catalogue_does_not_leak_into_local_lists() {
+        win.width = 960
+        win.height = 620
+        app.setLibraryTab("playlists")
+        tryVerify(() => !!itemNamed("playlistBrowser"))
+        compare(itemNamed("localPlaylistsTitle").text, "Listas locales")
+        verify(!itemNamed("catalogueFrom-playlists"))
+
+        enableSource()
+        const cached = {shelves: [
+            {id: "saved", title: "Guardadas", library: true,
+             items: [{kind: "playlist", remoteId: "mine", title: "Privada", trackCount: 2}]},
+            {id: "catalogue", title: "Descubrir", library: false,
+             items: [{kind: "playlist", remoteId: "public", title: "Del catálogo", trackCount: 1}]}
+        ]}
+        app.setPluginHomeRecord(sourceId, {feed: cached})
+        compare(app.unifiedLibraryCollections("playlist", sourceId).length, 1, "The old mixed feed contained a saved list")
+        const route = itemNamed("catalogueFrom-playlists")
+        verify(!!route)
+        compare(route.text, "Listas del catálogo")
+        verify(!itemNamed("playlistEntry-0"))
+        verify(!itemNamed("playlistQuickPlay-0"))
+        route.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        tryCompare(app, "searchOpen", true)
+        compare(app.catalogBrowseKind, "playlist")
+        compare(app.customPlaylists.length, 0)
+        compare(app.favoriteTracks.length, 0)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.searchOpen && app.section === "library")
+        verify(!itemNamed("playlistEntry-0"))
+    }
+
     function test_search_requires_submission_and_local_switch() {
         enableSource()
         openBrowse()
