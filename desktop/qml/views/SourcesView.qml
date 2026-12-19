@@ -32,13 +32,6 @@ Item {
         // Keep active and installed services together; catalogues cannot replace local entries.
         return result.filter(row => !!row.info).concat(result.filter(row => !row.info));
     }
-    readonly property var activeSources: localInventory.filter(entry => {
-        if (!internetEnabled || entry.info?.enabled !== true) return false;
-        if (entry.manifest.service && entry.info.service?.state !== "running") return false;
-        const feed = (entry.manifest.capabilities || []).includes("home") && typeof store.pluginHomeFor === "function"
-            ? store.pluginHomeFor(entry.manifest.id) : null;
-        return !feed?.loading && !feed?.error;
-    })
     readonly property var detailEntry: detailId ? (inventory.find(entry => entry.manifest.id === detailId) || null) : null
     readonly property int page: Math.max(0, Math.min(requestedPage, inventoryPane.pageCount - 1))
     signal pageRequested(int page)
@@ -202,6 +195,9 @@ Item {
         property bool primary: false
         property bool selected: false
         property bool actionStyle: false
+        property bool filled: false
+        readonly property color fillColor: quiet.down ? Qt.darker(Theme.accent, 1.08)
+            : quiet.hovered ? Qt.lighter(Theme.accent, 1.08) : Theme.accent
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
         HoverHandler {
@@ -218,18 +214,27 @@ Item {
             font.family: Theme.font
             font.pixelSize: 14
             font.weight: quiet.primary || quiet.selected ? 650 : 500
-            color: !quiet.enabled ? Theme.muted : quiet.primary || quiet.selected || quiet.hovered
-                ? Theme.text : Theme.textSecondary
+            color: quiet.filled ? Theme.readableInk(quiet.fillColor)
+                : !quiet.enabled ? Theme.muted
+                : quiet.primary || quiet.selected || quiet.hovered ? Theme.text : Theme.textSecondary
             opacity: quiet.enabled ? 1 : 0.65
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
         }
         background: Rectangle {
             radius: 5
-            color: quiet.down || quiet.hovered ? Theme.hover
-                : quiet.actionStyle && quiet.primary ? Theme.accentSoft : "transparent"
-            border.width: quiet.visualFocus || quiet.actionStyle ? 1 : 0
-            border.color: quiet.visualFocus ? Theme.focusRing : quiet.primary ? Theme.accentRing : Theme.glassBorderStrong
+            color: quiet.filled ? quiet.fillColor : quiet.down || quiet.hovered ? Theme.hover : "transparent"
+            border.width: quiet.actionStyle ? 1 : 0
+            border.color: Theme.glassBorderStrong
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: -2
+                visible: quiet.visualFocus
+                color: "transparent"
+                border.width: 2
+                border.color: Theme.focusRing
+                radius: 7
+            }
             Rectangle {
                 anchors.bottom: parent.bottom
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -395,8 +400,12 @@ Item {
         return parsed ? parsed[1] : "";
     }
 
-    function serviceSummary(capabilities) {
-        const caps = capabilities || [];
+    function serviceSummary(manifest) {
+        const caps = manifest.capabilities || [];
+        if (manifest.id === "internet-radio") return qsTr("Busca emisoras y escucha radio en directo.");
+        if (caps.includes("home") && caps.includes("search") && !caps.includes("stream"))
+            return qsTr("Explora el catálogo y busca música.");
+
         const verbs = [];
         if (caps.includes("search")) verbs.push(qsTr("buscar"));
         if (caps.includes("stream")) verbs.push(qsTr("escuchar"));
@@ -422,6 +431,96 @@ Item {
         lineHeight: 1.2
         wrapMode: Text.WrapAtWordBoundaryOrAnywhere
         textFormat: Text.PlainText
+    }
+
+    // Like an album heading, the mark and name set the rhythm in both kinds
+    // of detail. The static grooves don't participate in audio or animation.
+    component PluginLead: Item {
+        id: lead
+        required property var manifest
+        objectName: "sourceDetailLead-" + manifest.id
+        property string status: ""
+        property color statusColor: Theme.textSecondary
+        property string description: ""
+        property alias actions: actionFlow.data
+        readonly property bool wide: width >= 590 && root.height >= 680
+        readonly property int inset: wide ? 15 : 8
+        readonly property int recordSize: wide ? 128 : 50
+
+        width: parent.width
+        height: Math.max(leadCopy.implicitHeight, recordSize) + inset * 2
+
+        Column {
+            id: leadCopy
+            anchors.left: record.right
+            anchors.leftMargin: lead.wide ? 30 : 12
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: lead.wide ? 10 : 6
+
+            Text {
+                width: parent.width
+                text: lead.manifest.name || lead.manifest.id || ""
+                font.family: Theme.display
+                font.pixelSize: lead.wide ? 38 : 25
+                font.weight: 750
+                font.letterSpacing: -0.7
+                lineHeight: 1.05
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                color: Theme.text
+            }
+            Text {
+                objectName: "sourceDetailStatus-" + lead.manifest.id
+                visible: text.length > 0
+                width: parent.width
+                text: lead.status
+                font.family: Theme.font
+                font.pixelSize: 13
+                font.weight: 600
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                color: lead.statusColor
+            }
+            DetailCopy {
+                text: lead.description
+                font.pixelSize: lead.wide ? 15 : 14
+            }
+            Flow {
+                id: actionFlow
+                width: parent.width
+                spacing: 8
+            }
+        }
+
+        Item {
+            id: record
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            width: lead.recordSize
+            height: width
+
+            Repeater {
+                model: lead.wide ? 5 : 0
+                Rectangle {
+                    required property int index
+                    anchors.centerIn: parent
+                    width: record.width - index * 13
+                    height: width
+                    radius: width / 2
+                    color: index === 0 ? Theme.hero : "transparent"
+                    border.width: 1
+                    border.color: Theme.accentRing
+                    opacity: index % 2 === 0 ? 0.83 : 0.52
+                }
+            }
+            PluginMark {
+                anchors.centerIn: parent
+                manifest: lead.manifest
+                width: lead.wide ? 56 : record.width
+                height: width
+            }
+        }
     }
 
     component AccountRequirements: Column {
@@ -525,11 +624,24 @@ Item {
         }
         objectName: "sourceTile-" + manifest.id
         height: inventoryPane.tileHeight
-        color: rowHover.hovered ? Theme.glassCardHover : Theme.glassCard
-        border.width: serviceConnected ? 1 : 0
-        border.color: serviceConnected ? Theme.accentRing : Theme.glassBorder
+        readonly property bool ready: root.internetEnabled && serviceConnected && !busy
+            && !feedState?.loading && !feedState?.error
+        color: rowHover.hovered ? Theme.glassCardHover : ready ? Theme.accentSoft
+            : installed ? Theme.glassCard : "transparent"
+        border.width: ready ? 1 : 0
+        border.color: Theme.glassBorderStrong
         radius: Theme.radiusSm + 2
         HoverHandler { id: rowHover }
+
+        // Uninstalled titles are a catalogue list, not another set of panels.
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: 1
+            color: Theme.glassBorder
+            visible: !tile.installed
+        }
 
         AbstractButton {
             id: labelAction
@@ -609,7 +721,7 @@ Item {
 
         QuietButton {
             id: tileAction
-            actionStyle: tile.offersBrowse
+            filled: tile.offersBrowse
             objectName: tile.offersBrowse ? "pluginExplore-" + tile.manifest.id
                 : tile.canRetry ? "sourceRetry-" + tile.manifest.id : "sourceDetails-" + tile.manifest.id
             anchors.right: parent.right
@@ -807,71 +919,37 @@ Item {
             anchors.margins: 0
             spacing: 20
 
-            Item {
-                width: parent.width
-                height: Math.max(headRow.height, stateText.implicitHeight)
-
-                Row {
-                    id: headRow
-                    anchors.left: parent.left
-                    anchors.right: stateText.left
-                    anchors.rightMargin: 12
-                    spacing: 16
-
-                    PluginMark {
-                        manifest: card.manifest
-                        width: 64
-                        height: 64
+            PluginLead {
+                manifest: card.manifest
+                status: card.connectionLabel
+                statusColor: card.statusInk
+                description: root.serviceSummary(card.manifest)
+                actions: [
+                    ActionButton {
+                        objectName: "sourceServiceConnect-" + card.manifest.id
+                        visible: card.installed && card.managedService && !card.serviceConnected
+                        text: card.busy ? qsTr("Conectando…")
+                            : card.serviceStatus?.state === "failed" ? qsTr("Reintentar") : qsTr("Conectar")
+                        icon: card.serviceStatus?.state === "failed" ? "refresh" : "play"
+                        primary: true
+                        small: false
+                        enabled: root.internetEnabled && !card.busy
+                        onClicked: root.store.connectPlugin(card.manifest.id)
+                    },
+                    ActionButton {
+                        id: browseAction
+                        objectName: "pluginExplore-" + card.manifest.id
+                        readonly property bool hasHome: card.capabilities.includes("home")
+                        visible: card.installed && (hasHome || card.capabilities.includes("search"))
+                        text: hasHome ? qsTr("Explorar") : qsTr("Buscar")
+                        icon: "search"
+                        small: false
+                        enabled: card.browseAllowed
+                        primary: enabled && !card.editingConfig
+                        onClicked: root.catalogueRequested(card.manifest.id, hasHome, visualFocus)
                     }
-
-                    Column {
-                        width: parent.width - 80
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 1
-
-                        Text {
-                            width: parent.width
-                            text: card.manifest.name || card.manifest.id
-                            color: Theme.text
-                            font.family: Theme.display
-                            font.pixelSize: root.detailWidth < 600 ? 24 : 30
-                            font.weight: 700
-                            textFormat: Text.PlainText
-                            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                        }
-
-                        Text {
-                            width: parent.width
-                            text: {
-                                const parts = ["v" + (card.manifest.version || "0.1.0")];
-                                if (card.manifest.author) parts.push(card.manifest.author);
-                                if (card.catalogueUpdate)
-                                    parts.push(qsTr("Catálogo v%1").arg(card.updateVersion));
-                                return parts.join(" · ");
-                            }
-                            color: Theme.muted
-                            font.family: Theme.font
-                            font.pixelSize: 13
-                            elide: Text.ElideRight
-                        }
-                    }
-                }
-
-                Text {
-                    id: stateText
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    objectName: "sourceDetailStatus-" + card.manifest.id
-                    text: card.connectionLabel
-                    color: card.statusInk
-                    Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                    font.family: Theme.font
-                    font.pixelSize: 13
-                    font.weight: 600
-                }
+                ]
             }
-
-            DetailCopy { text: root.serviceSummary(card.capabilities) }
             Text {
                 objectName: "sourceCommunity-" + card.manifest.id
                 visible: card.manifest.id === "ytm-bridge"
@@ -1013,18 +1091,6 @@ Item {
                 }
 
                 ActionButton {
-                    objectName: "sourceServiceConnect-" + card.manifest.id
-                    visible: card.installed && card.managedService && !card.serviceConnected
-                    text: card.busy ? qsTr("Conectando…")
-                        : card.serviceStatus?.state === "failed" ? qsTr("Reintentar") : qsTr("Conectar")
-                    icon: card.serviceStatus?.state === "failed" ? "refresh" : "play"
-                    primary: true
-                    small: false
-                    enabled: root.internetEnabled && !card.busy
-                    onClicked: root.store.connectPlugin(card.manifest.id)
-                }
-
-                ActionButton {
                     objectName: "pluginInstall-" + card.manifest.id
                     visible: !card.installed
                     text: card.installingThis ? qsTr("Instalando…") : qsTr("Instalar")
@@ -1047,20 +1113,6 @@ Item {
                         }
                     }
                 }
-
-                ActionButton {
-                    id: browseAction
-                    objectName: "pluginExplore-" + card.manifest.id
-                    readonly property bool hasHome: card.capabilities.includes("home")
-                    visible: card.installed && (hasHome || card.capabilities.includes("search"))
-                    text: hasHome ? qsTr("Explorar") : qsTr("Buscar")
-                    icon: "search"
-                    small: false
-                    enabled: card.browseAllowed
-                    primary: enabled && !card.editingConfig
-                    onClicked: root.catalogueRequested(card.manifest.id, hasHome, visualFocus)
-                }
-
             }
 
             Row {
@@ -1094,6 +1146,7 @@ Item {
                 store: root.store
                 pluginId: card.manifest.id
                 compact: false
+                primarySessionAction: !card.browseAllowed
                 heading: qsTr("Tu cuenta")
                 collectionActions: [
                     ActionButton {
@@ -1122,8 +1175,8 @@ Item {
 
             Item {
                 visible: card.installed && !card.managedService
-                width: parent.width
-                height: 42
+                width: Math.min(parent.width, 300)
+                height: 36
 
                 ToggleSwitch {
                     objectName: "sourceEnable-" + card.manifest.id
@@ -1144,10 +1197,12 @@ Item {
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - 50
                     text: qsTr("Usar este plugin")
                     color: Theme.textSecondary
                     font.family: Theme.font
                     font.pixelSize: 14
+                    elide: Text.ElideRight
                 }
             }
 
@@ -1241,6 +1296,18 @@ Item {
                     small: true
                     onClicked: card.requestUninstall()
                 }
+            }
+
+            Text {
+                width: parent.width
+                visible: card.technicalOpen
+                text: qsTr("Versión %1").arg(card.manifest.version || "0.1.0")
+                    + (card.manifest.author ? " · " + card.manifest.author : "")
+                font.family: Theme.font
+                font.pixelSize: 13
+                color: Theme.textSecondary
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
             }
 
             Text {
@@ -1451,28 +1518,11 @@ Item {
             anchors.margins: 0
             spacing: 20
 
-            Row {
-                width: parent.width
-                spacing: 16
-                PluginMark {
-                    manifest: listing.entry
-                    width: 64
-                    height: 64
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-                Text {
-                    width: parent.width - 80
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: listing.entry.name || listing.entry.id
-                    textFormat: Text.PlainText
-                    color: Theme.text
-                    font.family: Theme.display
-                    font.pixelSize: root.detailWidth < 600 ? 24 : 30
-                    font.weight: 700
-                    elide: Text.ElideRight
-                }
+            PluginLead {
+                manifest: listing.entry
+                status: qsTr("Disponible")
+                description: root.serviceSummary(listing.entry)
             }
-            DetailCopy { text: root.serviceSummary(listing.entry.capabilities) }
             DetailCopy {
                 readonly property string host: root.packageHost(listing.entry.downloadUrl)
                 text: host ? qsTr("Paquete de %1").arg(host) : ""
@@ -1689,53 +1739,48 @@ Item {
         }
     }
 
-    Column {
+    Item {
         id: header
-        // Keep inventory geometry stable behind the detail; its target page
-        // must not change just because the shorter detail header is showing.
+        // Keep inventory geometry stable behind the detail so it returns to the same page.
         visible: !root.detailEntry
         anchors.top: parent.top
         anchors.topMargin: Math.max(22, root.chromeClearance + 5)
         anchors.horizontalCenter: parent.horizontalCenter
         width: root.readingWidth
-        spacing: 10
+        readonly property bool wide: width >= 800 && root.height >= 690
+        height: wide ? heading.height : heading.height + tabs.height + 7
 
-        Text {
-            objectName: "sourcesTitle"
-            text: qsTr("Plugins")
-            color: Theme.text
-            font.family: Theme.display
-            font.pixelSize: 32
-            font.weight: 750
-            font.letterSpacing: -0.6
-        }
+        Column {
+            id: heading
+            width: header.wide ? parent.width - tabs.width - 20 : parent.width
+            spacing: 4
 
-        Text {
-            id: introduction
-            objectName: "sourcesIntroduction"
-            width: parent.width
-            text: {
-                if (root.pane !== "installed" || root.detailEntry || root.activeSources.length === 0)
-                    return root.pane === "installed" && !root.detailEntry
-                        ? qsTr("Plugins instalados y disponibles.")
-                        : qsTr("Gestiona tus fuentes de música.");
-                if (root.activeSources.length > 1)
-                    return qsTr("%1 fuentes activas").arg(root.activeSources.length);
-                const manifest = root.activeSources[0].manifest;
-                return qsTr("Fuente activa: %1").arg(manifest.name || manifest.id);
+            Text {
+                objectName: "sourcesTitle"
+                text: qsTr("Plugins")
+                color: Theme.text
+                font.family: Theme.display
+                font.pixelSize: header.wide ? 44 : 30
+                font.weight: 750
+                font.letterSpacing: -0.7
             }
-            textFormat: Text.PlainText
-            color: Theme.textSecondary
-            font.family: Theme.font
-            font.pixelSize: 13
-            elide: Text.ElideRight
-            ToolTip.text: text
-            ToolTip.visible: help.hovered && introduction.truncated
-            HoverHandler { id: help }
+            Text {
+                objectName: "sourcesIntroduction"
+                width: parent.width
+                text: qsTr("Escucha música de otros servicios sin salir de Ciacco.")
+                textFormat: Text.PlainText
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: header.wide ? 15 : 13
+                wrapMode: Text.WordWrap
+            }
         }
 
         Row {
-            width: parent.width
+            id: tabs
+            anchors.left: header.wide ? undefined : parent.left
+            anchors.right: header.wide ? parent.right : undefined
+            anchors.bottom: parent.bottom
             spacing: 12
             Accessible.role: Accessible.PageTabList
 
@@ -1757,10 +1802,9 @@ Item {
                 onClicked: root.selectPane("advanced")
             }
         }
-
     }
 
-    ActionButton {
+    QuietButton {
         id: detailBack
         anchors.left: parent.left
         anchors.leftMargin: (root.width - root.detailWidth) / 2
@@ -1769,8 +1813,8 @@ Item {
         objectName: "sourceDetailBack"
         visible: !!root.detailEntry
         text: qsTr("Volver a Plugins")
-        icon: "chevron-left"
-        small: true
+        primary: true
+        leftPadding: 0
         onClicked: root.closeDetails()
     }
 
@@ -1869,7 +1913,7 @@ Item {
                     text: root.store.marketplaceError || root.store.marketplaceNotice || (root.updateCount > 0
                         ? qsTr("Actualizaciones disponibles: %1").arg(root.updateCount)
                         : !root.catalogueOnline ? qsTr("Catálogo en línea desactivado")
-                        : root.marketplace.length > 0 ? qsTr("Tus plugins están al día.") : "")
+                        : "")
                     textFormat: Text.PlainText
                     color: root.store.marketplaceError ? Theme.warning : Theme.textSecondary
                     font.family: Theme.font

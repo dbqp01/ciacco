@@ -53,11 +53,10 @@ FolderCase {
         verify(!itemNamed("sourcesDiscoverTab"))
         verify(itemNamed("sourcesDiscoverPane") === null)
         compare(itemNamed("sourcesInstalledTab").text, "Servicios")
-        verify(itemNamed("sourcesIntroduction").text.includes("disponibles"))
         compare(itemNamed("sourceStatus-internet-radio").text, "No instalado")
         compare(app.marketplacePlugins.length, 0)
         compare(app.marketplaceLoading, false)
-        verify(itemNamed("sourcesEmptyInstalled"))
+        verify(itemNamed("sourcesEmptyInstalled")?.text.includes("antes de instalarlo"))
         compare(itemNamed("sourcesCheckUpdates").text, "Ver más plugins")
         capture("fuentes-vacias")
     }
@@ -247,11 +246,15 @@ FolderCase {
                 compare(inventory.pageCount, 1, "All twelve services fit without scrolling")
             }
             compare(itemNamed("sourceStatus-fixture-home").text, "Solo esta sesión")
-            compare(itemNamed("sourcesIntroduction").text, "Fuente activa: Fixture Home")
+            verify(itemNamed("sourceTile-fixture-home").ready)
+            verify(itemNamed("pluginExplore-fixture-home").filled,
+                   "Listening should have stronger hierarchy than the review controls")
             compare(itemNamed("sourceStatus-ytm-bridge").text, "No instalado")
             verify(!!itemNamed("sourceTile-internet-radio"))
             const radioTile = itemNamed("sourceTile-internet-radio")
             const bridgeTile = itemNamed("sourceTile-ytm-bridge")
+            verify(!radioTile.ready)
+            verify(!bridgeTile.primaryAction.filled)
             const radioMark = findChild(radioTile, "sourceMarkImage-internet-radio")
             const bridgeMark = findChild(bridgeTile, "sourceMarkImage-ytm-bridge")
             tryCompare(radioMark, "status", Image.Ready)
@@ -399,6 +402,14 @@ FolderCase {
                 }
                 const explore = itemNamed("pluginExplore-" + id)
                 verify(explore && explore.enabled)
+                if (detail) {
+                    const lead = itemNamed("sourceDetailLead-" + id)
+                    verify(!!lead, "The identity and Explore form the detail header")
+                    const pos = explore.mapToItem(lead, 0, 0)
+                    verify(pos.x >= 0 && pos.y >= 0
+                        && pos.x + explore.width <= lead.width
+                        && pos.y + explore.height <= lead.height)
+                }
                 explore.forceActiveFocus(Qt.TabFocusReason)
                 keyClick(Qt.Key_Return)
                 tryCompare(app, "searchOpen", true)

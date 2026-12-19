@@ -9,6 +9,7 @@ Rectangle {
     required property string pluginId
     objectName: "pluginAccountPanel-" + pluginId
     property bool compact: false
+    property bool primarySessionAction: true
     property alias collectionActions: collectionActions.data
     property string heading: qsTr("Cuenta de %1").arg(providerName)
 
@@ -114,7 +115,9 @@ Rectangle {
             width: parent.width
             visible: root.signedIn
             text: root.libraryImportAvailable
-                ? qsTr("Sesión iniciada. Ciacco puede usar tu cuenta y las funciones de importación disponibles en este plugin.")
+                ? (root.compact || collectionActions.implicitHeight <= 0
+                    ? qsTr("Sesión iniciada. Ciacco puede usar tu cuenta y las funciones de importación disponibles en este plugin.")
+                    : qsTr("Elige qué quieres traer a tu biblioteca."))
                 : qsTr("Cuenta conectada. La sesión queda guardada en el servicio local y se usará para las funciones que requieran cuenta.")
             textFormat: Text.PlainText
             color: Theme.textSecondary
@@ -247,7 +250,7 @@ Rectangle {
                     visible: !root.signedIn && !root.guestOnly
                     text: root.busy ? qsTr("Iniciando sesión…") : qsTr("Conectar cuenta")
                     icon: "external"
-                    primary: true
+                    primary: root.primarySessionAction
                     small: root.compact
                     enabled: !root.busy
                     onClicked: root.beginAuth()
