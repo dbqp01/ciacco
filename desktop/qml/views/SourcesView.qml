@@ -873,17 +873,6 @@ Item {
                 }
 
                 ActionButton {
-                    visible: card.installed && card.configSchema.length > 0
-                    text: card.editingConfig ? qsTr("Cerrar") : qsTr("Configurar")
-                    panelOpen: card.editingConfig
-                    small: true
-                    onClicked: {
-                        if (!card.editingConfig) card.resetDrafts();
-                        card.editingConfig = !card.editingConfig;
-                    }
-                }
-
-                ActionButton {
                     id: browseAction
                     objectName: "pluginExplore-" + card.manifest.id
                     readonly property bool hasHome: card.capabilities.includes("home")
@@ -892,7 +881,19 @@ Item {
                     icon: "search"
                     small: true
                     enabled: root.internetEnabled && card.serviceConnected && !root.store.pluginSearching
+                    primary: enabled && !card.editingConfig
                     onClicked: root.catalogueRequested(card.manifest.id, hasHome, visualFocus)
+                }
+
+                ActionButton {
+                    visible: card.installed && card.configSchema.length > 0
+                    text: card.editingConfig ? qsTr("Cerrar") : qsTr("Configurar")
+                    panelOpen: card.editingConfig
+                    small: true
+                    onClicked: {
+                        if (!card.editingConfig) card.resetDrafts();
+                        card.editingConfig = !card.editingConfig;
+                    }
                 }
 
                 ActionButton {
@@ -1299,7 +1300,8 @@ Item {
                     }
 
                     Text {
-                        text: qsTr("Fuentes")
+                        objectName: "sourcesTitle"
+                        text: qsTr("Fuentes y plugins")
                         color: Theme.text
                         font.family: Theme.display
                         font.pixelSize: 34

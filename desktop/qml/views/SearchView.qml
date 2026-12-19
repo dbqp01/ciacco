@@ -934,7 +934,7 @@ Item {
                         id: hintText
                         width: parent.width - hintIcon.width - hintButton.width - 20
                         anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("¿Buscas radio u otros catálogos? Explora Plugins y añade lo que quieras.")
+                        text: qsTr("Agrega plugins en Fuentes para buscar en más catálogos.")
                         textFormat: Text.PlainText
                         color: Theme.textSecondary
                         font.family: Theme.font
@@ -946,7 +946,7 @@ Item {
                         id: hintButton
                         anchors.verticalCenter: parent.verticalCenter
                         small: true
-                        text: qsTr("Abrir Plugins")
+                        text: qsTr("Ver fuentes")
                         icon: "radio"
                         onClicked: root.store.go("sources")
                     }

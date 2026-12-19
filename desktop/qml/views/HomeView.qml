@@ -838,7 +838,7 @@ Item {
                                 }
                                 Text {
                                     width: parent.width
-                                    text: qsTr("Conecta radio, catálogos y servicios de música desde Plugins.")
+                                    text: qsTr("Agrega plugins para buscar y escuchar música de tus servicios.")
                                     color: Theme.textSecondary
                                     font.family: Theme.font
                                     font.pixelSize: 12
@@ -853,7 +853,7 @@ Item {
 
                                 ActionButton {
                                     objectName: "homePluginsNudgeOpen"
-                                    text: qsTr("Ver plugins")
+                                    text: qsTr("Ver fuentes")
                                     icon: "sparkle"
                                     primary: true
                                     small: true

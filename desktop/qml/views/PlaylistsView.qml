@@ -348,8 +348,8 @@ Item {
         ActionButton {
             objectName: "catalogueFrom-playlists"
             visible: (root.store.streamingSources || []).length > 0
-            text: qsTr("Explorar")
-            Accessible.name: qsTr("Explorar listas de tus plugins")
+            text: qsTr("Buscar listas")
+            Accessible.name: qsTr("Buscar listas en tus fuentes")
             icon: "search"
             small: true
             anchors.right: parent.right

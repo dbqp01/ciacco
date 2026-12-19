@@ -93,6 +93,7 @@ FolderCase {
         const name = "pluginExplore-" + sourceId
         tryVerify(() => !!itemNamed(name))
         const action = itemNamed(name)
+        verify(action.enabled && action.primary, "Browsing a ready source is the primary action")
         waitForRendering(action, 500)
         const scroll = itemNamed("sourcesScroll")
         const y = action.mapToItem(scroll.contentItem, 0, 0).y
