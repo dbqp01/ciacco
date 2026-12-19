@@ -43,7 +43,9 @@ jobs:
       - run: cargo build --locked --release -p desktop-ffi
       - name: Configure the native desktop and Qt Test suites
         run: cmake -S desktop -B desktop/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCIACCO_UI_TESTS=ON
-      - run: cmake --build desktop/build --parallel 2
+      - name: Build native desktop and test executables
+        id: native_build
+        run: cmake --build desktop/build --parallel 2
       - name: Run native desktop integration tests
         id: native_ui
         shell: pwsh
@@ -95,6 +97,8 @@ jobs:
           exit 0
       - run: python -I scripts/test-quick.py
       - name: Audit linked Qt modules and QML imports
+        id: qt_audit
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
         shell: pwsh
         run: |
           $bad = 'Qt6?(::)?(CanvasPainter|Graphs|HttpServer|Quick3D|QuickTimeline|VirtualKeyboard)|QtQuick\.(Timeline|VirtualKeyboard)'
@@ -103,9 +107,11 @@ jobs:
           $linked = objdump -p desktop/build/ciacco_desktop.exe
           if ($LASTEXITCODE -ne 0 -or $linked -match $bad) { throw 'Check Qt DLL imports' }
       - name: Verify isolated Windows deployment without publishing
+        id: deployment
+        if: ${{ !cancelled() && steps.qt_audit.outcome == 'success' }}
         run: python -I scripts/windows/package.py desktop/build/ciacco_desktop.exe --verify-only
       - name: Smoke-test an unsigned native installer
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && steps.deployment.outcome == 'success' && github.event_name == 'pull_request' }}
         shell: pwsh
         timeout-minutes: 12
         run: ./scripts/windows/test-install.ps1 -Executable desktop/build/ciacco_desktop.exe
