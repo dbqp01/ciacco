@@ -200,6 +200,20 @@ FolderCase {
         return page
     }
 
+    function test_artist_library_uses_indexed_identity_not_the_search_key() {
+        const page = pageWith(["Sol", "Sól", "山海"])
+        const app = page.store
+        compare(app.normalizeSearchText("Sol"), app.normalizeSearchText("Sól"))
+        compare(app.normalizeSearchText("山海"), "")
+        for (const filter of ["", "local"]) {
+            const rows = app.unifiedLibraryCollections("artist", filter)
+            compare(rows.length, app.artistCount)
+            compare(rows.map(row => row.name).join("|"), "Sol|Sól|山海")
+            verify(rows.every(row => row.local))
+        }
+        compare(part(page, "artistIndex").count, app.artistCount)
+    }
+
     function test_guest_credit_and_immediate_portrait_do_not_fetch() {
         const page = pageWith(["Sol", "Invitada", "Otra persona"], 960)
         const art = shell.localFolderPath(musicFolder) + "/Crédito #1 100%.png"

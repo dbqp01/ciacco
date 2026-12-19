@@ -5436,7 +5436,13 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         const order = [];
         let seq = 0;
         const store = function (candidate) {
-            let key = unifiedCandidateKey(candidate);
+            // Match the local index's case-insensitive identity, not the
+            // forgiving search key. Punctuation and non-Latin names are real
+            // artist credits and must not disappear or inherit another's art.
+            const name = kind === "artist" ? String(candidate.media?.name || candidate.media?.title || "") : "";
+            let key = kind === "artist"
+                ? (name.trim() ? "artist\x1f" + name.toLowerCase() : "")
+                : unifiedCandidateKey(candidate);
             if (!key) return;
             if (!best[key]) {
                 const mergeKey = unifiedAlbumLooseMergeKey(candidate, best, order);
