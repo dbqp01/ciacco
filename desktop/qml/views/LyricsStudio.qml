@@ -641,7 +641,7 @@ FocusScope {
                     checked: root.advanced
                     onClicked: {
                         root.advanced = checked;
-                        if (root.advanced) Qt.callLater(root.revealPrecision);
+                        if (root.advanced) root.revealPrecision();
                     }
                 }
                 IconButton {
