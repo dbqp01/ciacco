@@ -264,11 +264,10 @@ int main(int argc, char *argv[])
     }
     traceStage("core_ready");
     CoreBridge &bridge = *instance;
-    // Preview opt-in. Smoke/route fixtures and normal launches remain manual.
-    if (options.watchLibrary && !options.smoke && !options.routeSmoke) {
-        if (!bridge.enableLibraryWatch())
-            qWarning("Automatic library watching is unavailable; manual scan remains available");
-    }
+    // Restore explicit consent on normal starts only. The QA preview flag
+    // enables this launch without saving consent to the profile.
+    if (!options.smoke && !options.routeSmoke)
+        bridge.prepareLibraryWatch(options.watchLibrary);
     bridge.setJamLabRequested(options.jamLab && explicitAppData && !options.sync && options.agentApi);
     if (!options.captureDir.isEmpty())
         QDir().mkpath(options.captureDir);

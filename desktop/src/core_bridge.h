@@ -24,6 +24,7 @@ class CoreBridge final : public QObject
     Q_PROPERTY(QVariantMap progress READ progress NOTIFY progressChanged)
     Q_PROPERTY(QVariantMap settings READ settings NOTIFY settingsChanged)
     Q_PROPERTY(QVariantMap library READ library NOTIFY libraryChanged)
+    Q_PROPERTY(QVariantMap libraryWatchStatus READ libraryWatchStatus NOTIFY libraryWatchStatusChanged)
     Q_PROPERTY(QVariantList jobs READ jobs NOTIFY jobsChanged)
     Q_PROPERTY(QVariantMap syncInfo READ syncInfo NOTIFY syncInfoChanged)
     Q_PROPERTY(QVariantList plugins READ plugins NOTIFY pluginsChanged)
@@ -56,6 +57,7 @@ public:
     QVariantMap progress() const { return m_progress; }
     QVariantMap settings() const { return m_settings; }
     QVariantMap library() const { return m_library; }
+    QVariantMap libraryWatchStatus() const { return m_libraryWatchStatus; }
     QVariantList jobs() const { return m_jobs; }
     QVariantMap syncInfo() const { return m_syncInfo; }
     QVariantList plugins() const { return m_plugins; }
@@ -72,7 +74,7 @@ public:
     bool systemDark() const { return m_systemDark; }
     bool ready() const { return m_ready; }
     bool smokeMode() const { return m_smokeMode; }
-    bool enableLibraryWatch();
+    void prepareLibraryWatch(bool preview);
     void setJamLabRequested(bool enabled) { m_jamLabRequested = enabled; }
     bool jamLabAvailable() const;
     Q_INVOKABLE QVariantMap jamHost(const QString &action, const QVariantMap &payload);
@@ -86,6 +88,7 @@ public:
     Q_INVOKABLE bool addFolder(const QString &path);
     Q_INVOKABLE bool removeFolder(qint64 folderId);
     Q_INVOKABLE bool scanLibrary(bool full);
+    Q_INVOKABLE QVariantMap setLibraryWatchPreference(bool enabled);
     Q_INVOKABLE bool analyzeLibrary(bool force);
     Q_INVOKABLE bool installMoodModel();
     Q_INVOKABLE bool cancelJob(const QString &jobId);
@@ -210,6 +213,7 @@ signals:
     void pluginPlayPendingChanged();
     void settingsChanged();
     void libraryChanged();
+    void libraryWatchStatusChanged();
     void jobsChanged();
     void syncInfoChanged();
     void errorOccurred(const QString &message);
@@ -282,6 +286,7 @@ private:
 
     void boot();
     void pollFast();
+    void refreshLibraryWatchStatus();
     void refreshPlayer();
     void refreshProgress();
     void refreshQueue();
@@ -322,6 +327,8 @@ private:
     QVariantMap m_progress;
     QVariantMap m_settings;
     QVariantMap m_library;
+    QVariantMap m_libraryWatchStatus;
+    bool m_libraryWatchPrepared = false;
     QVariantList m_jobs;
     QVariantMap m_syncInfo;
     QVariantList m_plugins;

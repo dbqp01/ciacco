@@ -435,6 +435,9 @@ void CoreBridge::pollFast()
     }
 
     ++m_tick;
+    if (m_libraryWatchPrepared && m_tick % 5 == 0) {
+        refreshLibraryWatchStatus();
+    }
     if (m_tick % 10 == 0) {
         refreshJobs();
     }
@@ -887,9 +890,38 @@ bool CoreBridge::removeFolder(qint64 folderId)
     return true;
 }
 
-bool CoreBridge::enableLibraryWatch()
+void CoreBridge::prepareLibraryWatch(bool preview)
 {
-    return m_ready && !m_smokeMode && set_library_watch_enabled(**m_core->core, true);
+    if (!m_ready || m_smokeMode || m_libraryWatchPrepared)
+        return;
+    m_libraryWatchPrepared = true;
+    restore_library_watch_preference(**m_core->core, preview);
+    refreshLibraryWatchStatus();
+}
+
+void CoreBridge::refreshLibraryWatchStatus()
+{
+    const QVariantMap next = parseMap(rustString(library_watch_status_json(**m_core->core)));
+    if (next != m_libraryWatchStatus) {
+        m_libraryWatchStatus = next;
+        emit libraryWatchStatusChanged();
+    }
+}
+
+QVariantMap CoreBridge::setLibraryWatchPreference(bool enabled)
+{
+    if (!m_libraryWatchPrepared) {
+        return {{QStringLiteral("ok"), false},
+                {QStringLiteral("code"), QStringLiteral("unsupported")},
+                {QStringLiteral("status"), m_libraryWatchStatus}};
+    }
+    const QVariantMap reply = parseMap(rustString(set_library_watch_preference_json(**m_core->core, enabled)));
+    const QVariantMap next = reply.value(QStringLiteral("status")).toMap();
+    if (!next.isEmpty() && next != m_libraryWatchStatus) {
+        m_libraryWatchStatus = next;
+        emit libraryWatchStatusChanged();
+    }
+    return reply;
 }
 
 bool CoreBridge::scanLibrary(bool full)

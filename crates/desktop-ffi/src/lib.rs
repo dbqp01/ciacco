@@ -16,7 +16,9 @@ mod updater;
 #[cfg(windows)]
 use library_watch_queue::ScanOutcome;
 #[cfg(windows)]
-use library_watch_worker::{LibraryWatchWorker, ManualScanError, RootWatchStatus, ScanLease};
+use library_watch_worker::{
+    LibraryWatchWorker, ManualScanError, ScanLease, WatchCounts, WatchSupport,
+};
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -89,7 +91,9 @@ pub struct DesktopCore {
     discord: Arc<DiscordPresence>,
     library_scans_stopping: Arc<AtomicBool>,
     #[cfg(windows)]
-    library_watch_enabled: AtomicBool,
+    library_watch_requested: bool,
+    #[cfg(windows)]
+    library_watch_preferred: bool,
     #[cfg(windows)]
     library_watch: Option<LibraryWatchWorker>,
 }
@@ -147,7 +151,8 @@ mod ffi {
         fn library_add_folder_json(core: &DesktopCore, path: &str) -> String;
         fn library_remove_folder_json(core: &DesktopCore, folder_id: i64) -> String;
         fn start_library_scan(core: &DesktopCore, full: bool) -> String;
-        fn set_library_watch_enabled(core: &DesktopCore, enabled: bool) -> bool;
+        fn restore_library_watch_preference(core: &mut DesktopCore, preview: bool);
+        fn set_library_watch_preference_json(core: &mut DesktopCore, enabled: bool) -> String;
         fn library_watch_status_json(core: &DesktopCore) -> String;
         fn analyze_library_json(core: &DesktopCore, force: bool) -> String;
         fn start_mood_install(core: &DesktopCore) -> String;
@@ -436,6 +441,8 @@ pub fn boot_core(
             }
         }
     };
+    #[cfg(windows)]
+    let library_watch_preferred = inner.settings.get().library_auto_watch;
     Ok(Box::new(DesktopCore {
         inner,
         events,
@@ -448,7 +455,9 @@ pub fn boot_core(
         discord: Arc::new(DiscordPresence::new()),
         library_scans_stopping,
         #[cfg(windows)]
-        library_watch_enabled: AtomicBool::new(false),
+        library_watch_requested: false,
+        #[cfg(windows)]
+        library_watch_preferred,
         #[cfg(windows)]
         library_watch,
     }))
@@ -688,83 +697,138 @@ fn library_watch_exclusions(paths: &AppPaths) -> Vec<PathBuf> {
 }
 
 #[cfg(windows)]
-fn refresh_library_watch_roots(core: &DesktopCore) -> bool {
-    let Some(watch) = &core.library_watch else {
-        return false;
-    };
-    match core.inner.db.get_folders() {
-        Ok(folders) => {
-            watch.replace_roots(
-                folders
-                    .into_iter()
-                    .filter(|folder| folder.show_in_collection)
-                    .map(|folder| PathBuf::from(folder.path)),
-            );
-            true
-        }
-        Err(_) => {
-            // Fail closed rather than continuing watches on stale DB authority.
-            watch.replace_roots([]);
-            false
-        }
+fn authorized_watch_roots(core: &DesktopCore) -> Option<Vec<PathBuf>> {
+    Some(
+        core.inner
+            .db
+            .get_folders()
+            .ok()?
+            .into_iter()
+            .filter(|folder| folder.show_in_collection)
+            .map(|folder| PathBuf::from(folder.path))
+            .collect(),
+    )
+}
+
+#[cfg(windows)]
+fn refresh_library_watch_roots(core: &DesktopCore) {
+    if let Some(watch) = &core.library_watch {
+        // Fail closed rather than continuing watches on stale DB authority.
+        watch.replace_roots(authorized_watch_roots(core).unwrap_or_default());
     }
 }
 
-pub fn set_library_watch_enabled(core: &DesktopCore, enabled: bool) -> bool {
+pub fn restore_library_watch_preference(core: &mut DesktopCore, preview: bool) {
+    #[cfg(windows)]
+    if !core.library_scans_stopping.load(Ordering::Acquire) {
+        if let Some(watch) = &core.library_watch {
+            watch.request_platform_probe();
+            if core.library_watch_preferred || preview {
+                if let Some(roots) = authorized_watch_roots(core) {
+                    watch.replace_roots(roots);
+                    core.library_watch_requested = true;
+                } else {
+                    log::warn!("[DesktopFFI] Could not restore automatic library watching");
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (core, preview);
+}
+
+#[cfg(windows)]
+fn change_library_watch_preference(
+    core: &mut DesktopCore,
+    enabled: bool,
+) -> Result<(), &'static str> {
+    if core.library_scans_stopping.load(Ordering::Acquire) {
+        return Err("stopping");
+    }
+    let roots = if enabled {
+        let watch = core.library_watch.as_ref().ok_or("worker_unavailable")?;
+        match watch.support() {
+            WatchSupport::Pending => return Err("pending"),
+            WatchSupport::Unsupported => return Err("unsupported"),
+            WatchSupport::Failed => return Err("worker_unavailable"),
+            WatchSupport::Available => {}
+        }
+        authorized_watch_roots(core).ok_or("folders_unavailable")?
+    } else {
+        Vec::new()
+    };
+    // FFI's exclusive borrow serializes this transaction with shutdown.
+    // Nothing changes in the accepted plan if the atomic settings save fails.
+    core.inner
+        .settings
+        .set_library_auto_watch(enabled)
+        .map_err(|_| "save_failed")?;
+    if let Some(watch) = &core.library_watch {
+        watch.replace_roots(roots);
+    }
+    core.library_watch_requested = enabled;
+    core.library_watch_preferred = enabled;
+    Ok(())
+}
+
+pub fn set_library_watch_preference_json(core: &mut DesktopCore, enabled: bool) -> String {
+    #[cfg(windows)]
+    let result = change_library_watch_preference(core, enabled);
+    #[cfg(not(windows))]
+    let result: Result<(), &str> = {
+        let _ = enabled;
+        Err("unsupported")
+    };
+    serde_json::json!({
+        "ok": result.is_ok(),
+        "code": result.err().unwrap_or_default(),
+        "status": library_watch_status(core),
+    })
+    .to_string()
+}
+
+fn library_watch_status(core: &DesktopCore) -> serde_json::Value {
     #[cfg(windows)]
     {
-        let Some(watch) = &core.library_watch else {
-            return false;
+        let preferred = core.library_watch_preferred;
+        let requested =
+            core.library_watch_requested && !core.library_scans_stopping.load(Ordering::Acquire);
+        let worker = core.library_watch.as_ref();
+        let support = worker.map_or(WatchSupport::Failed, LibraryWatchWorker::support);
+        let active = requested && support == WatchSupport::Available;
+        // Aggregates only: no folder paths or OS error descriptions cross FFI.
+        let counts = if active {
+            worker.map_or_else(WatchCounts::default, LibraryWatchWorker::counts)
+        } else {
+            WatchCounts::default()
         };
-        if core.library_scans_stopping.load(Ordering::Acquire) {
-            return false;
-        }
-        if !enabled {
-            core.library_watch_enabled.store(false, Ordering::Release);
-            watch.replace_roots([]);
-            return true;
-        }
-        let ready = refresh_library_watch_roots(core);
-        core.library_watch_enabled.store(ready, Ordering::Release);
-        ready
+        let support_name = match support {
+            WatchSupport::Pending => "pending",
+            WatchSupport::Available => "available",
+            WatchSupport::Unsupported => "unsupported",
+            WatchSupport::Failed => "failed",
+        };
+        serde_json::json!({
+            "available": worker.is_some(), "preferred": preferred, "active": active,
+            "enabled": active, "support": support_name,
+            "pending": counts.pending || (requested && support == WatchSupport::Pending),
+            "watching": counts.watching, "missing": counts.missing,
+            "unsupported": counts.unsupported, "failed": counts.failed,
+        })
     }
     #[cfg(not(windows))]
     {
-        let _ = (core, enabled);
-        false
+        let _ = core;
+        serde_json::json!({
+            "available": false, "preferred": false, "active": false, "enabled": false,
+            "support": "unsupported", "pending": false,
+            "watching": 0, "missing": 0, "unsupported": 0, "failed": 0,
+        })
     }
 }
 
 pub fn library_watch_status_json(core: &DesktopCore) -> String {
-    #[cfg(windows)]
-    if let Some(watch) = &core.library_watch {
-        // Report aggregates, never main-folder paths or raw backend errors.
-        let mut pending = 0;
-        let mut watching = 0;
-        let mut missing = 0;
-        let mut unsupported = 0;
-        let mut failed = 0;
-        let enabled = core.library_watch_enabled.load(Ordering::Acquire)
-            && !core.library_scans_stopping.load(Ordering::Acquire);
-        if enabled {
-            for (_, status) in watch.statuses() {
-                match status {
-                    RootWatchStatus::Pending => pending += 1,
-                    RootWatchStatus::Watching => watching += 1,
-                    RootWatchStatus::Missing => missing += 1,
-                    RootWatchStatus::Unsupported(_) => unsupported += 1,
-                    RootWatchStatus::Failed(_) => failed += 1,
-                }
-            }
-        }
-        return serde_json::json!({
-            "available": true, "enabled": enabled, "pending": pending,
-            "watching": watching, "missing": missing, "unsupported": unsupported, "failed": failed,
-        })
-        .to_string();
-    }
-    let _ = core;
-    serde_json::json!({ "available": false, "enabled": false }).to_string()
+    library_watch_status(core).to_string()
 }
 
 pub fn library_add_folder_json(core: &DesktopCore, path: &str) -> String {
@@ -778,7 +842,7 @@ pub fn library_add_folder_json(core: &DesktopCore, path: &str) -> String {
     match core.inner.db.add_folder(trimmed) {
         Ok(folder) => {
             #[cfg(windows)]
-            if core.library_watch_enabled.load(Ordering::Acquire) {
+            if core.library_watch_requested {
                 refresh_library_watch_roots(core);
             }
             match core.inner.db.get_library_snapshot() {
@@ -797,7 +861,7 @@ pub fn library_remove_folder_json(core: &DesktopCore, folder_id: i64) -> String 
     match core.inner.db.remove_folder(folder_id) {
         Ok(()) => {
             #[cfg(windows)]
-            if core.library_watch_enabled.load(Ordering::Acquire) {
+            if core.library_watch_requested {
                 refresh_library_watch_roots(core);
             }
             match core.inner.db.get_library_snapshot() {
@@ -4194,6 +4258,140 @@ mod tests {
         value["data"].clone()
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn library_watch_preference_rejects_unavailable_backend_shutdown_and_failed_writes() {
+        let tmp = temp_root("watch-preference-errors");
+        let path = tmp.to_str().unwrap();
+        let mut core = boot_core(path, "", false, false, false).unwrap();
+        for (support, code) in [
+            (WatchSupport::Pending, "pending"),
+            (WatchSupport::Unsupported, "unsupported"),
+            (WatchSupport::Failed, "worker_unavailable"),
+        ] {
+            core.library_watch = Some(LibraryWatchWorker::with_test_support(support));
+            assert_eq!(change_library_watch_preference(&mut core, true), Err(code));
+            assert!(!core.inner.settings.get().library_auto_watch);
+            assert_eq!(library_watch_status(&core)["active"], false);
+        }
+        core.library_watch = None;
+        assert_eq!(
+            change_library_watch_preference(&mut core, true),
+            Err("worker_unavailable")
+        );
+
+        core.library_watch = Some(LibraryWatchWorker::with_test_support(
+            WatchSupport::Available,
+        ));
+        let settings = core.inner.paths.settings_path();
+        let saved = std::fs::read(&settings).ok();
+        if saved.is_some() {
+            std::fs::remove_file(&settings).unwrap();
+        }
+        // A directory cannot be replaced by the atomic settings-file rename.
+        std::fs::create_dir(&settings).unwrap();
+        assert_eq!(
+            change_library_watch_preference(&mut core, true),
+            Err("save_failed")
+        );
+        assert_eq!(library_watch_status(&core)["preferred"], false);
+        assert_eq!(library_watch_status(&core)["active"], false);
+        std::fs::remove_dir(&settings).unwrap();
+        if let Some(saved) = saved {
+            std::fs::write(&settings, saved).unwrap();
+        }
+
+        change_library_watch_preference(&mut core, true).unwrap();
+        let saved = std::fs::read(&settings).unwrap();
+        std::fs::remove_file(&settings).unwrap();
+        std::fs::create_dir(&settings).unwrap();
+        assert_eq!(
+            change_library_watch_preference(&mut core, false),
+            Err("save_failed")
+        );
+        assert_eq!(library_watch_status(&core)["preferred"], true);
+        assert_eq!(library_watch_status(&core)["active"], true);
+        std::fs::remove_dir(&settings).unwrap();
+        std::fs::write(&settings, saved).unwrap();
+
+        shutdown_core(&mut core);
+        assert_eq!(
+            change_library_watch_preference(&mut core, false),
+            Err("stopping")
+        );
+        assert!(core.inner.settings.get().library_auto_watch);
+        assert_eq!(library_watch_status(&core)["active"], false);
+        drop(core);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn library_watch_preference_survives_restart_only_when_explicitly_enabled() {
+        fn wait_for_probe(core: &DesktopCore) {
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            while library_watch_status(core)["support"] == "pending" {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "Windows probe did not finish"
+                );
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        }
+
+        let tmp = temp_root("watch-preference-restore");
+        let path = tmp.to_str().unwrap();
+        let mut core = boot_core(path, "", false, false, false).unwrap();
+        assert_eq!(library_watch_status(&core)["preferred"], false);
+        assert_eq!(library_watch_status(&core)["active"], false);
+        restore_library_watch_preference(&mut core, true);
+        wait_for_probe(&core);
+        if library_watch_status(&core)["support"] == "unsupported" {
+            assert_eq!(
+                change_library_watch_preference(&mut core, true),
+                Err("unsupported")
+            );
+            drop(core);
+            let _ = std::fs::remove_dir_all(tmp);
+            return;
+        }
+        assert_eq!(library_watch_status(&core)["support"], "available");
+        assert_eq!(library_watch_status(&core)["active"], true);
+        assert!(
+            !core.inner.settings.get().library_auto_watch,
+            "preview is transient"
+        );
+        change_library_watch_preference(&mut core, true).unwrap();
+        assert_eq!(library_watch_status(&core)["preferred"], true);
+        drop(core);
+
+        let mut reopened = boot_core(path, "", false, false, false).unwrap();
+        // Boot alone (smoke/route/CLI path) must not restore the preference.
+        assert_eq!(library_watch_status(&reopened)["preferred"], true);
+        assert_eq!(library_watch_status(&reopened)["active"], false);
+        assert_eq!(library_watch_status(&reopened)["support"], "pending");
+        restore_library_watch_preference(&mut reopened, false);
+        wait_for_probe(&reopened);
+        assert_eq!(library_watch_status(&reopened)["active"], true);
+
+        change_library_watch_preference(&mut reopened, false).unwrap();
+        assert_eq!(library_watch_status(&reopened)["preferred"], false);
+        assert_eq!(library_watch_status(&reopened)["active"], false);
+        let mut manual = reopened
+            .library_watch
+            .as_ref()
+            .unwrap()
+            .try_start_manual()
+            .unwrap();
+        assert!(manual.begin());
+        manual.finish(ScanOutcome::Completed);
+        drop(reopened);
+        let reopened = boot_core(path, "", false, false, false).unwrap();
+        assert_eq!(library_watch_status(&reopened)["preferred"], false);
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
     // Run explicitly on a Windows NTFS temporary root. Real profiles are
     // never opened, and stores used by Qt/CLI startup fixtures stay manual.
     #[cfg(windows)]
@@ -4278,7 +4476,7 @@ mod tests {
                 ..SettingsPatch::default()
             })
             .unwrap();
-        assert!(set_library_watch_enabled(&core, true));
+        restore_library_watch_preference(&mut core, true);
         let until = Instant::now() + Duration::from_secs(10);
         loop {
             let tracks = core.inner.db.get_tracks(None).unwrap();
@@ -4351,7 +4549,11 @@ mod tests {
         let summary = library_watch_status_json(&core);
         assert!(!summary.contains(&music.to_string_lossy()[..]));
         shutdown_core(&mut core);
-        assert!(!set_library_watch_enabled(&core, true));
+        let rejected = set_library_watch_preference_json(&mut core, true);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&rejected).unwrap()["code"],
+            "stopping"
+        );
         let rejected: serde_json::Value =
             serde_json::from_str(&start_library_scan(&core, false)).unwrap();
         assert_eq!(rejected["ok"], false);

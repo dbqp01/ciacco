@@ -27,6 +27,24 @@ pub(crate) enum RootWatchStatus {
     Failed(String),
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum WatchSupport {
+    #[default]
+    Pending,
+    Available,
+    Unsupported,
+    Failed,
+}
+
+#[derive(Default)]
+pub(crate) struct WatchCounts {
+    pub(crate) pending: bool,
+    pub(crate) watching: usize,
+    pub(crate) missing: usize,
+    pub(crate) unsupported: usize,
+    pub(crate) failed: usize,
+}
+
 struct Root {
     revision: u64,
     status: RootWatchStatus,
@@ -40,6 +58,8 @@ struct State {
     roots: BTreeMap<PathBuf, Root>,
     next_revision: u64,
     stopped: bool,
+    probe_requested: bool,
+    support: WatchSupport,
 }
 
 impl State {
@@ -298,13 +318,34 @@ impl LibraryWatchWorker {
         self.shared.wake();
     }
 
-    pub(crate) fn statuses(&self) -> Vec<(PathBuf, RootWatchStatus)> {
-        self.shared
-            .state()
-            .roots
-            .iter()
-            .map(|(path, root)| (path.clone(), root.status.clone()))
-            .collect()
+    pub(crate) fn request_platform_probe(&self) {
+        self.shared.state().probe_requested = true;
+        self.shared.wake();
+    }
+
+    pub(crate) fn support(&self) -> WatchSupport {
+        self.shared.state().support
+    }
+
+    pub(crate) fn counts(&self) -> WatchCounts {
+        let mut counts = WatchCounts::default();
+        for root in self.shared.state().roots.values() {
+            match root.status {
+                RootWatchStatus::Pending => counts.pending = true,
+                RootWatchStatus::Watching => counts.watching += 1,
+                RootWatchStatus::Missing => counts.missing += 1,
+                RootWatchStatus::Unsupported(_) => counts.unsupported += 1,
+                RootWatchStatus::Failed(_) => counts.failed += 1,
+            }
+        }
+        counts
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_support(support: WatchSupport) -> Self {
+        let shared = Arc::new(Shared::default());
+        shared.state().support = support;
+        Self { shared }
     }
 
     pub(crate) fn try_start_manual(&self) -> Result<ScanLease, ManualScanError> {
@@ -349,6 +390,29 @@ fn apply_changes(
 }
 
 fn run(shared: Arc<Shared>, mut source: LibraryWatchSource, launch_auto: impl Fn(ScanLease)) {
+    // Smoke/CLI sessions never request a probe. The shared manual lease works
+    // independently of whether Windows supports automatic watching.
+    loop {
+        let state = shared.state();
+        if state.stopped {
+            return;
+        }
+        if state.probe_requested {
+            break;
+        }
+        drop(state);
+        thread::park();
+    }
+    let support = match LibraryWatchSource::preflight_platform() {
+        Ok(()) => WatchSupport::Available,
+        Err(WatchFailure::UnsupportedBackend(_)) => WatchSupport::Unsupported,
+        Err(_) => WatchSupport::Failed,
+    };
+    shared.state().support = support;
+    if support != WatchSupport::Available {
+        return;
+    }
+
     let mut registered: BTreeMap<PathBuf, u64> = BTreeMap::new();
     loop {
         let (remove, attach) = {
@@ -477,7 +541,7 @@ mod tests {
     fn shutdown_while_busy_does_not_join_or_admit_another_scan() {
         let worker = LibraryWatchWorker::start(vec![], |_| false, |_| panic!("no auto")).unwrap();
         worker.replace_roots(vec![]);
-        assert!(worker.statuses().is_empty());
+        assert_eq!(worker.counts().watching, 0);
         let mut manual = worker.try_start_manual().unwrap();
         assert!(manual.begin());
         assert_eq!(worker.try_start_manual().err(), Some(ManualScanError::Busy));

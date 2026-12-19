@@ -59,6 +59,10 @@ impl WatchFailure {
     }
 }
 
+fn extended_config() -> Config {
+    Config::default().with_windows_extended_information(true)
+}
+
 #[derive(Default)]
 pub(crate) struct WatchChanges {
     pub(crate) dirty_roots: BTreeSet<PathBuf>,
@@ -112,6 +116,13 @@ impl LibraryWatchSource {
         }
     }
 
+    /// Probe API availability without opening a library path.
+    pub(crate) fn preflight_platform() -> Result<(), WatchFailure> {
+        RecommendedWatcher::new(|_: notify::Result<Event>| {}, extended_config())
+            .map(drop)
+            .map_err(WatchFailure::from_notify)
+    }
+
     /// Only extended mode is used: no reparse-point traversal and no silent
     /// fallback to the legacy Windows backend on unsupported filesystems.
     pub(crate) fn watch_root(&mut self, root: &Path) -> Result<(), WatchFailure> {
@@ -156,7 +167,7 @@ impl LibraryWatchSource {
                     },
                 );
             },
-            Config::default().with_windows_extended_information(true),
+            extended_config(),
         )
         .map_err(WatchFailure::from_notify)?;
         watcher
