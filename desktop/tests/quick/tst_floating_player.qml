@@ -21,6 +21,25 @@ FolderCase {
         verify(shell.captureWindow(mini(), captureDir + "/" + name + ".png"))
     }
 
+    function revealSettingsToggle(pref, pages) {
+        const center = () => pref.mapToItem(pages, pref.width / 2, pref.height / 2)
+        const clickable = () => {
+            const point = center()
+            return pref.visible && pref.enabled && !pages.moving
+                && point.x >= 2 && point.x < pages.width - 2
+                && point.y >= 2 && point.y < pages.height - 2
+        }
+        for (let notch = 0; notch < 24 && !clickable(); ++notch) {
+            const point = center()
+            if (point.y >= 2 && point.y < pages.height - 2) break
+            const before = pages.contentY
+            mouseWheel(pages, 2, pages.height / 2, 0, point.y < 2 ? 120 : -120,
+                       Qt.NoButton, Qt.NoModifier, 0)
+            tryVerify(() => pages.contentY !== before, 1000, "The wheel should move Settings toward the floating switch")
+        }
+        tryVerify(clickable, 2000, "The floating switch center must be inside the Settings viewport")
+    }
+
     function test_open_without_music_then_follow_queue_and_restore_app() {
         const app = win.store
         verify(app.isReady, app.bootError)
@@ -40,10 +59,28 @@ FolderCase {
         tryVerify(() => !!itemNamed("settingsFloatingPlayer"))
         const pref = itemNamed("settingsFloatingPlayer")
         const pages = itemNamed("settingsContent")
-        pages.contentY = Math.round(pref.mapToItem(pages.contentItem, 0, 0).y - pages.height / 2)
+        // A direct contentY assignment would not take ownership of the
+        // viewport from a pending destination reveal. Scroll like a user.
         waitForPolish(win)
-        mouseClick(pref)
-        tryVerify(() => mini() && mini().visible, 2000, "Settings toggle should open the floating window")
+        revealSettingsToggle(pref, pages)
+        const center = pref.mapToItem(win.contentItem, pref.width / 2, pref.height / 2)
+        verify(center.x >= 0 && center.x < win.width && center.y >= 0 && center.y < win.height)
+        const toggles = []
+        const record = value => toggles.push(value)
+        pref.toggled.connect(record)
+        fixture.beginPointerTrace(pref)
+        let trace
+        try {
+            mouseClick(pref)
+        } finally {
+            trace = fixture.endPointerTrace()
+            pref.toggled.disconnect(record)
+        }
+        compare(toggles, [true], "One click should enable the floating switch. " + trace)
+        tryVerify(() => mini() && mini().visible, 2000, "Settings toggle should open the floating window. "
+                  + JSON.stringify({ enabled: app.settings.floatingPlayerEnabled === true,
+                                     open: app.floatingOpen, loader: findChild(win, "floatingPlayerSlot").status,
+                                     created: !!mini() }))
         const floating = mini()
         floating.width = floating.minimumWidth
         compare(control("floatingTrackTitle").text, "Nada en reproducción")
