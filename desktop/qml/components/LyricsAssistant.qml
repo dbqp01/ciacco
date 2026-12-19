@@ -287,7 +287,8 @@ Item {
         if (timed)
             result.push({id: "studio", icon: "edit", label: qsTr("Ajustar tiempos en Studio")});
         if (words && canGenerate)
-            result.push({id: "repair", icon: "sparkle", label: qsTr("Corregir sincronización con el motor")});
+            result.push({id: "repair", icon: "sparkle", label: qsTr("Corregir tiempos"),
+                         description: qsTr("El motor ajusta los tiempos sin cambiar la letra.")});
         if (searchLabel) result.push({id: "search", icon: "search", label: searchLabel});
         if (searchOnline)
             result.push({id: "lrclib", icon: "search", label: qsTr("Ver versiones en LRCLIB")});
@@ -737,6 +738,7 @@ Item {
                                 spacing: 2
 
                                 Text {
+                                    objectName: "lyricsAssistantActionLabel"
                                     width: parent.width
                                     text: action.text
                                     font.family: Theme.font

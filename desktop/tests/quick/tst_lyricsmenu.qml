@@ -274,6 +274,12 @@ Item {
             const index = assistant.offeredActions.findIndex(a => a.id === example.target)
             const target = row(example.target)
             verify(index >= 0 && target && target.visible && target.enabled)
+            if (example.target === "repair") {
+                const label = findChild(target, "lyricsAssistantActionLabel")
+                compare(label.text, "Corregir tiempos")
+                tryCompare(label, "truncated", false)
+                verify(target.Accessible.description.includes("sin cambiar la letra"))
+            }
             const earlier = index > 0 ? row(assistant.offeredActions[index - 1].id) : null
             if (earlier) verify(target.y >= earlier.y + earlier.height)
             if (example.keyboard) {

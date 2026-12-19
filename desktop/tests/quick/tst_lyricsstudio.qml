@@ -17,7 +17,13 @@ FolderCase {
         tryCompare(edit, "visible", true)
         const repair = findChild(assistantPanel.contentItem, "lyricsAssistantAction-repair")
         if (win.store.localAlignStatus.supported === false) verify(!repair)
-        else verify(repair && repair.y >= edit.y + edit.height, "Repair must not overlap Edit on open")
+        else {
+            verify(repair && repair.y >= edit.y + edit.height, "Repair must not overlap Edit on open")
+            const label = findChild(repair, "lyricsAssistantActionLabel")
+            compare(label.text, "Corregir tiempos")
+            verify(!label.truncated, "Automatic repair label must fit")
+            verify(repair.Accessible.description.includes("sin cambiar la letra"))
+        }
         // Exercise this action without making a misdirected click capable
         // of starting alignment. Mouse/keyboard targets use a separate stub.
         edit.clicked()
