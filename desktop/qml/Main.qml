@@ -1685,7 +1685,7 @@ Window {
     Shortcut {
         sequences: ["M", "Shift+M"]
         autoRepeat: false
-        enabled: win.playbackKeys
+        enabled: win.playbackKeys && app.settings.ambientMode !== true
         onActivated: app.toggleMute()
     }
     Shortcut {
@@ -1725,12 +1725,12 @@ Window {
     }
     Shortcut {
         sequence: "Ctrl+Up"
-        enabled: win.playbackKeys
+        enabled: win.playbackKeys && app.settings.ambientMode !== true
         onActivated: app.setVolume(Math.min(1, app.player.volume + 0.05))
     }
     Shortcut {
         sequence: "Ctrl+Down"
-        enabled: win.playbackKeys
+        enabled: win.playbackKeys && app.settings.ambientMode !== true
         onActivated: app.setVolume(Math.max(0, app.player.volume - 0.05))
     }
 }

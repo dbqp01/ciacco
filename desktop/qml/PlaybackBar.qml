@@ -14,6 +14,8 @@ Item {
     readonly property bool compactDock: width <= 1080
     readonly property int zoneGap: compactDock ? 14 : 20
     readonly property real currentVolume: root.store.player.volume !== undefined ? root.store.player.volume : 0.75
+    readonly property bool ambientVolumeLocked: root.store.settings.ambientMode === true
+    readonly property string ambientVolumeHint: qsTr("Ajusta el volumen de Ambiente en Ajustes → Reproducción.")
     readonly property bool audioLive: root.store.playing && root.visible && Theme.motion && !root.store.settings.liteMode
     readonly property real bassEnergy: audioLive ? Math.max(0, Math.min(1, (root.store.meters?.low ?? root.store.meters?.level ?? 0) * 2.4)) : 0
     readonly property real midEnergy: audioLive ? Math.max(0, Math.min(1, (root.store.meters?.mid ?? root.store.meters?.level ?? 0) * 2.4)) : 0
@@ -854,9 +856,9 @@ Item {
             objectName: "dockAmbient"
             motion: "moon"
             anchors.verticalCenter: parent.verticalCenter
-            tooltip: root.store.settings.ambientMode === true
-                     ? qsTr("Desactivar modo ambiente") : qsTr("Modo ambiente")
-            active: root.store.settings.ambientMode === true
+            tooltip: active ? qsTr("Desactivar modo ambiente") + ". " + root.ambientVolumeHint
+                            : qsTr("Modo ambiente")
+            active: root.ambientVolumeLocked
             activeColor: root.dockAccent
             audioPulse: root.audioLive && root.store.settings.ambientMode === true ? root.playEnergy : 0
             buttonSize: 36
@@ -874,10 +876,20 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             visible: root.store.hasControl("volume")
 
+            HoverHandler { id: lockedVolumeHover; enabled: root.ambientVolumeLocked }
+            ToolTip.visible: lockedVolumeHover.hovered
+            ToolTip.delay: 400
+            ToolTip.text: root.ambientVolumeHint
+
             WheelHandler {
                 target: null
+                enabled: !root.ambientVolumeLocked
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                 property real accumulated: 0
+                onEnabledChanged: if (!enabled) {
+                    accumulated = 0;
+                    root.volumeBadgeVisible = false;
+                }
                 onWheel: function(event) {
                     const fine = event.modifiers & Qt.ShiftModifier;
                     // Shift+wheel may arrive as horizontal motion on Windows.
@@ -906,6 +918,8 @@ Item {
 
                 IconButton {
                     objectName: "dock-mute"
+                    enabled: !root.ambientVolumeLocked
+                    Accessible.description: root.ambientVolumeLocked ? root.ambientVolumeHint : ""
                     icon: root.currentVolume <= 0 ? "volume-mute"
                           : (root.currentVolume < 0.5 ? "volume-low" : "volume")
                     motion: "volume"
@@ -923,6 +937,8 @@ Item {
                 SeekBar {
                     id: volumeBar
                     objectName: "dock-volume"
+                    enabled: !root.ambientVolumeLocked
+                    Accessible.description: root.ambientVolumeLocked ? root.ambientVolumeHint : ""
                     width: root.compactDock ? 72 : 96
                     height: 20
                     continuous: true

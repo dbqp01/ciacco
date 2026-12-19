@@ -9,6 +9,8 @@ Item {
     clip: true
     required property var store
     property int tab: 0
+    readonly property bool ambientVolumeLocked: root.store.settings.ambientMode === true
+    readonly property string ambientVolumeHint: qsTr("Ajusta el volumen de Ambiente en Ajustes → Reproducción.")
 
     // A newly created StageMotion starts settled. Replay the same entry
     // journey when this previously unopened layer is first requested.
@@ -1025,14 +1027,20 @@ Item {
                             icon: "moon"
                             buttonSize: 36
                             iconSize: 17
-                            tooltip: active ? qsTr("Desactivar modo ambiente") : qsTr("Modo ambiente")
-                            active: root.store.settings.ambientMode === true
+                            tooltip: active ? qsTr("Desactivar modo ambiente") + ". " + root.ambientVolumeHint
+                                            : qsTr("Modo ambiente")
+                            active: root.ambientVolumeLocked
                             onClicked: root.store.setAmbientMode(!active)
                         }
                         Item {
                             width: 128
                             height: 36
+                            HoverHandler { id: lockedVolumeHover; enabled: root.ambientVolumeLocked }
+                            ToolTip.visible: lockedVolumeHover.hovered
+                            ToolTip.delay: 400
+                            ToolTip.text: root.ambientVolumeHint
                             WheelHandler {
+                                enabled: !root.ambientVolumeLocked
                                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                                 onWheel: function(event) {
                                     if (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier)) return;
@@ -1045,6 +1053,8 @@ Item {
                             }
                             IconButton {
                                 objectName: "nowMute"
+                                enabled: !root.ambientVolumeLocked
+                                Accessible.description: root.ambientVolumeLocked ? root.ambientVolumeHint : ""
                                 icon: controls.volume <= 0 ? "volume-mute" : controls.volume < 0.5 ? "volume-low" : "volume"
                                 buttonSize: 36
                                 iconSize: 17
@@ -1056,6 +1066,8 @@ Item {
                                 id: volumeControl
                                 onDraggingChanged: if (dragging) root.pointerFocus = volumeControl
                                 objectName: "nowVolume"
+                                enabled: !root.ambientVolumeLocked
+                                Accessible.description: root.ambientVolumeLocked ? root.ambientVolumeHint : ""
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: 84

@@ -1534,7 +1534,7 @@ Item {
                     Preference {
                         width: parent.width
                         title: qsTr("Activar modo ambiente")
-                        subtitle: qsTr("El volumen de la barra edita el nivel activo, sin sobrescribir el normal.")
+                        subtitle: qsTr("Mientras esté activo, cambia su nivel aquí. La barra de reproducción solo muestra el volumen.")
 
                         ToggleSwitch {
                             label: qsTr("Activar modo ambiente")
