@@ -329,6 +329,16 @@ enum PluginCommand {
         #[arg(long)]
         sha256: Option<String>,
     },
+    /// Instalar desde el catálogo y, opcionalmente, conectar su servicio
+    InstallCatalogue {
+        id: String,
+        #[arg(long)]
+        connect: bool,
+    },
+    /// Descargar, verificar y arrancar el servicio gestionado de un plugin
+    Connect { id: String },
+    /// Detener el servicio gestionado de un plugin
+    Disconnect { id: String },
     /// Desinstalar un plugin por id
     Uninstall { id: String },
     /// Buscar catálogo usando un plugin instalado
@@ -1553,6 +1563,47 @@ fn plugin(agent: &Agent, command: PluginCommand, json: bool) -> Result<(), CliEr
             );
             Ok(())
         }
+        PluginCommand::InstallCatalogue { id, connect } => {
+            let _ = agent.post("/v1/plugins/install-catalogue", json!({ "id": id }))?;
+            let info = if connect {
+                agent.post(
+                    &format!("/v1/plugins/{}/connect", api::encode(&id)),
+                    json!({}),
+                )?
+            } else {
+                json!({ "id": id, "installed": true })
+            };
+            if json {
+                return print_json(&info);
+            }
+            println!(
+                "Plugin de catálogo instalado: {id}{}",
+                if connect { " y servicio conectado" } else { "" }
+            );
+            Ok(())
+        }
+        PluginCommand::Connect { id } => {
+            let info = agent.post(
+                &format!("/v1/plugins/{}/connect", api::encode(&id)),
+                json!({}),
+            )?;
+            if json {
+                return print_json(&info);
+            }
+            println!("Servicio conectado: {id}");
+            Ok(())
+        }
+        PluginCommand::Disconnect { id } => {
+            let info = agent.post(
+                &format!("/v1/plugins/{}/disconnect", api::encode(&id)),
+                json!({}),
+            )?;
+            if json {
+                return print_json(&info);
+            }
+            println!("Servicio desconectado: {id}");
+            Ok(())
+        }
         PluginCommand::Uninstall { id } => {
             let res = agent.post(
                 &format!("/v1/plugins/{}/uninstall", api::encode(&id)),
@@ -1644,7 +1695,13 @@ fn headless_plugin(core: &CiaccoCore, command: PluginCommand, json: bool) -> Res
             print_plugins(&list, json)
         }
         PluginCommand::Marketplace => {
-            let items = to_json(&core.plugins.fetch_marketplace().map_err(cli_err)?)?;
+            let items = to_json(
+                &core
+                    .plugins
+                    .discover_plugin_catalogue(ciacco_core::plugins::RegistryRefresh::All)
+                    .map_err(cli_err)?
+                    .entries,
+            )?;
             print_marketplace(&items, json)
         }
         PluginCommand::Install { source, sha256 } => {
@@ -1665,6 +1722,53 @@ fn headless_plugin(core: &CiaccoCore, command: PluginCommand, json: bool) -> Res
                 "Plugin instalado: {} ({})",
                 info.manifest.id, info.manifest.version
             );
+            Ok(())
+        }
+        PluginCommand::InstallCatalogue { id, connect } => {
+            let entry = core
+                .plugins
+                .discover_plugin_catalogue(ciacco_core::plugins::RegistryRefresh::All)
+                .map_err(cli_err)?
+                .entries
+                .into_iter()
+                .find(|entry| entry.id == id)
+                .ok_or_else(|| CliError::Other(format!("No hay plugin '{id}' en el catálogo")))?;
+            let mut info = match core.plugins.get_plugin(&id) {
+                Ok(current) if current.manifest.version == entry.version => current,
+                _ => core
+                    .plugins
+                    .install_catalogue_entry(&entry)
+                    .map_err(cli_err)?,
+            };
+            if connect {
+                info = core.plugins.connect_plugin(&id).map_err(cli_err)?;
+            }
+            let val = to_json(&info)?;
+            if json {
+                return print_json(&val);
+            }
+            println!(
+                "Plugin de catálogo instalado: {id}{}",
+                if connect { " y servicio conectado" } else { "" }
+            );
+            Ok(())
+        }
+        PluginCommand::Connect { id } => {
+            let info = core.plugins.connect_plugin(&id).map_err(cli_err)?;
+            let val = to_json(&info)?;
+            if json {
+                return print_json(&val);
+            }
+            println!("Servicio conectado: {id}");
+            Ok(())
+        }
+        PluginCommand::Disconnect { id } => {
+            let info = core.plugins.disconnect_plugin(&id).map_err(cli_err)?;
+            let val = to_json(&info)?;
+            if json {
+                return print_json(&val);
+            }
+            println!("Servicio desconectado: {id}");
             Ok(())
         }
         PluginCommand::Uninstall { id } => {
@@ -1795,6 +1899,12 @@ fn print_marketplace(items: &Value, json: bool) -> Result<(), CliError> {
             item["version"].as_str().unwrap_or("?"),
             dim(item["description"].as_str().unwrap_or(""))
         );
+        if let Some(audio) = item["accountRequirements"]["audio"].as_str() {
+            println!("   audio: {audio}");
+        }
+        if let Some(lossless) = item["accountRequirements"]["lossless"].as_str() {
+            println!("   sin pérdida: {lossless}");
+        }
     }
     Ok(())
 }
@@ -2263,6 +2373,34 @@ mod tests {
             Commands::Playlist {
                 command: PlaylistCommand::Add { tracks, .. }
             } if tracks == vec![4, 5]
+        ));
+        let cli = Cli::try_parse_from([
+            "ciacco",
+            "plugin",
+            "install-catalogue",
+            "apple-music",
+            "--connect",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Plugin {
+                command: PluginCommand::InstallCatalogue { id, connect: true }
+            } if id == "apple-music"
+        ));
+        let cli = Cli::try_parse_from(["ciacco", "plugin", "connect", "spotify"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Plugin {
+                command: PluginCommand::Connect { id }
+            } if id == "spotify"
+        ));
+        let cli = Cli::try_parse_from(["ciacco", "plugin", "disconnect", "spotify"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Plugin {
+                command: PluginCommand::Disconnect { id }
+            } if id == "spotify"
         ));
         let cli = Cli::try_parse_from(["ciacco", "playlist", "delete", "Noche"]).unwrap();
         assert!(matches!(

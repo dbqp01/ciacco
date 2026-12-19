@@ -24,7 +24,7 @@ static MEDIA_RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLo
 static HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 
 /// Options for opening an HTTP/HTTPS audio stream.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct HttpStreamOptions {
     /// Custom HTTP request headers (e.g. `Authorization`, `Cookie`, API keys).
     pub headers: Vec<(String, String)>,
@@ -34,6 +34,21 @@ pub struct HttpStreamOptions {
     pub extension_hint: Option<String>,
     /// Permission for the lifetime of a provider stream, not just its first request.
     pub internet: Option<InternetLease>,
+    /// Linear playback gain applied by the decoder for provider loudness
+    /// normalization. Downloads ignore this value and keep original bytes.
+    pub normalization_gain: f32,
+}
+
+impl Default for HttpStreamOptions {
+    fn default() -> Self {
+        Self {
+            headers: Vec::new(),
+            mime_hint: None,
+            extension_hint: None,
+            internet: None,
+            normalization_gain: 1.0,
+        }
+    }
 }
 
 /// Seekable (HTTP 206 Range) or sequential (HTTP 200) media source for `symphonia`.
@@ -1113,6 +1128,37 @@ mod tests {
             return None;
         }
         Some((start, end))
+    }
+
+    #[tokio::test]
+    async fn playback_normalization_gain_scales_decoded_stream_samples() {
+        let wav = build_pcm_wav(44_100, 2, 0.25, 440.0);
+        let server = spawn_mock_http_server(wav, MockBehavior::RangeWithAuth);
+        let url = format!("{}/audio/normalized.wav", server.addr);
+        let options = |gain| HttpStreamOptions {
+            headers: vec![("X-Plugin-Auth".into(), "test-secret".into())],
+            normalization_gain: gain,
+            ..Default::default()
+        };
+        let mut original = SymphoniaDecoder::open_url(&url, options(1.0)).unwrap();
+        let mut attenuated = SymphoniaDecoder::open_url(&url, options(0.5)).unwrap();
+        let mut original_pcm = Vec::new();
+        let mut attenuated_pcm = Vec::new();
+        assert!(original.decode_next(&mut original_pcm).unwrap());
+        assert!(attenuated.decode_next(&mut attenuated_pcm).unwrap());
+        assert_eq!(original_pcm.len(), attenuated_pcm.len());
+        let peak = |samples: &[f32]| {
+            samples
+                .iter()
+                .fold(0.0_f32, |peak, sample| peak.max(sample.abs()))
+        };
+        let full_peak = peak(&original_pcm);
+        let scaled_peak = peak(&attenuated_pcm);
+        assert!(full_peak > 0.25, "fixture should have audible amplitude");
+        assert!(
+            (scaled_peak - full_peak * 0.5).abs() < 1e-4,
+            "expected half amplitude, got {scaled_peak} from {full_peak}"
+        );
     }
 
     #[test]

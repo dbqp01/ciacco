@@ -119,6 +119,67 @@ impl Indexer {
         index_all_sync(db)
     }
 
+    /// Incrementally indexes a single newly downloaded file without walking
+    /// every configured music folder. Returns 0 when the path is outside active
+    /// collection folders or disappeared before it could be read.
+    pub fn index_file_sync(&self, db: &Database, path: &Path) -> DbResult<usize> {
+        if !path.is_file() || !is_supported_audio_file(path) {
+            return Ok(0);
+        }
+        let Some(path_str) = path.to_str() else {
+            return Ok(0);
+        };
+        let safe = safe_path(path_str);
+        let _scan = db.scan_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let folders = db.get_folders()?;
+        let folder_ids: Vec<i64> = folders
+            .iter()
+            .filter(|folder| folder.show_in_collection)
+            .filter(|folder| is_path_under_folder(&safe, &safe_path(&folder.path)))
+            .map(|folder| folder.id)
+            .collect();
+        if folder_ids.is_empty() {
+            return Ok(0);
+        }
+        let metadata = match fs::metadata(path) {
+            Ok(metadata) => metadata,
+            Err(_) => return Ok(0),
+        };
+        let track = extract_track_metadata(
+            path,
+            metadata.len() as i64,
+            system_time_to_millis(metadata.created().ok()),
+            system_time_to_millis(metadata.modified().ok()),
+        );
+        if track.audio_hash.is_none() {
+            return Ok(0);
+        }
+        let artwork_key = if track.album_key.is_empty() {
+            format!("{PER_TRACK_ART_PREFIX}{}", track.safe_path)
+        } else {
+            track.album_key.clone()
+        };
+        let existing_artwork = db.load_existing_album_artwork_keys(|| Ok(()))?;
+        let mut new_artworks = Vec::new();
+        if !existing_artwork.contains(&artwork_key) {
+            if let Some(artwork_id) =
+                extract_album_cover(&artwork_key, &[path.to_path_buf()], &db.cover_art_dir())
+            {
+                new_artworks.push((artwork_key, artwork_id));
+            }
+        }
+        let mut folder_links = HashMap::new();
+        folder_links.insert(safe, folder_ids);
+        db.commit_indexed_batch(
+            &[track],
+            &folder_links,
+            &new_artworks,
+            &[],
+            || Ok(()),
+            || Ok(()),
+        )
+    }
+
     /// A full scan rereads tags, sidecars and hashes even when a file's
     /// timestamp and byte count match. Progress is reported outside SQLite
     /// transactions; callbacks must not synchronously re-enter this scan.

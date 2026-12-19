@@ -48,15 +48,17 @@ FolderCase {
         verify(itemNamed("sourcesCatalogueService-catalogue-dependent") !== null);
         verify(itemNamed("sourcesCatalogueService-catalogue-standalone") === null);
 
-        click("sourcesCatalogueInstall-catalogue-standalone");
-        compare(itemNamed("sourcesCatalogueInstall-catalogue-standalone").text, "Confirmar instalación");
-        compare(app.plugins.length, initial);
-        click("sourcesCatalogueCancel-catalogue-standalone");
-        compare(app.plugins.length, initial);
-        verify(!app.pluginInstalling, "Cancelling review must not begin a download");
         compare(itemNamed("sourcesCatalogueInstall-catalogue-standalone").text, "Instalar");
-        click("sourcesCatalogueInstall-catalogue-standalone");
-        compare(itemNamed("sourcesCatalogueInstall-catalogue-standalone").text, "Confirmar instalación");
+        compare(app.plugins.length, initial);
+
+        const dependent = itemNamed("sourcesCatalogueInstall-catalogue-dependent");
+        verify(dependent && !dependent.enabled, "Managed services require explicit consent");
+        verify(itemNamed("sourcesCatalogueConsent-catalogue-dependent") !== null);
+        click("sourcesCatalogueConsent-catalogue-dependent");
+        tryVerify(() => itemNamed("sourcesCatalogueInstall-catalogue-dependent").enabled);
+        click("sourcesCatalogueConsent-catalogue-dependent");
+        tryVerify(() => !itemNamed("sourcesCatalogueInstall-catalogue-dependent").enabled);
+
         click("sourcesCatalogueInstall-catalogue-standalone");
         tryVerify(() => app.pluginById("catalogue-standalone") !== null && !app.pluginInstalling, 10000);
         compare(app.plugins.length, initial + 1);

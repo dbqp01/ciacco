@@ -9,7 +9,7 @@ Column {
     required property bool stacked
     property bool tight: false
     readonly property real posterHeight: tight ? 68 : Window.window && Window.window.height < 690 ? 87 : 149
-    readonly property color ink: Theme.foregroundOn(Theme.accent, [Theme.bg, Theme.elevated], 4.7, Theme.text)
+    readonly property color ink: Theme.accentInk
     readonly property var settings: store.settings || ({})
     readonly property string accent: String(settings.accentColor || "").toLowerCase()
     readonly property string fallback: String(settings.fallbackAccentColor || "").toLowerCase()
@@ -492,6 +492,7 @@ Column {
                 color: Theme.text
                 font.family: Theme.mono
                 font.pixelSize: 12
+                font.features: { "tnum": 1 }
                 Accessible.name: hexLine.title + " (#RRGGBB)"
                 selectByMouse: true
                 background: Rectangle {

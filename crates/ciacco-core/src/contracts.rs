@@ -228,6 +228,9 @@ pub struct PlayerSnapshot {
     pub stream_bitrate: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_mime: Option<String>,
+    /// Actual audio origin when the provider resolves through another service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_source: Option<String>,
 }
 
 /// Replaces the equalizer profile of one output device. `device: None` (or an

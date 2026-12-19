@@ -87,8 +87,8 @@ todo lo que proponen.
 
 ## Deuda documental conocida
 
-- Los workflows `desktop-release.yml` y `android-apk.yml` siguen siendo de 4.6.x y
-  se disparan con tags `v*`. Antes de publicar un tag v5 hay que revisar o retirar
-  esos flujos para que no publiquen artefactos Tauri sobre una release v5.
+- Los workflows `desktop-release.yml` y `android-apk.yml` solo publican con
+  etiquetas estables de v4. El CI nativo bloquea la publicación automática de v5
+  hasta revisar el flujo de distribución nativa firmada.
 - El `[x]` del checklist solo se actualiza con evidencia ejecutada; no se marca por
   lectura de código.

@@ -139,15 +139,24 @@ Item {
         return list;
     }
 
-    readonly property color accent: Theme.light && Theme.accent === Theme.defaultAccent ? "#2563eb" : Theme.accent
-    readonly property color ink: (Theme.luminance(accent) > 0.2) === Theme.dark ? accent : Theme.text
-    readonly property color tint: Theme.dark && Theme.accent === Theme.defaultAccent ? "#4883e0" : accent
-    readonly property color muted: Theme.dark ? "#949494" : Theme.muted
-    readonly property color selected: Qt.rgba(tint.r, tint.g, tint.b, Theme.dark ? 0.19 : 0.14)
+    readonly property color accent: Theme.vividAccent(Theme.accent, Theme.dark)
+    readonly property color ink: Theme.accentInk
+    readonly property color tint: accent
+    readonly property color muted: Theme.muted
+    readonly property color selected: Theme.accentSoft
     readonly property color soft: Qt.rgba(tint.r, tint.g, tint.b, Theme.dark ? 0.11 : 0.085)
+    readonly property bool audioActive: root.visible && root.store.playing && Theme.motion
+                                        && !(root.store.settings?.liteMode ?? false)
+    readonly property string playingPath: root.store.currentTrack?.path
+        ? normalize(root.store.currentTrack.path).toLowerCase() : ""
+    function isPlayingFolder(folder) {
+        if (!folder?.path || !playingPath) return false;
+        const p = normalize(folder.path).toLowerCase() + "/";
+        return playingPath.startsWith(p);
+    }
 
     component LabelText: Text {
-        font.family: "Segoe UI"
+        font.family: Theme.font
         font.pixelSize: 13
         textFormat: Text.PlainText
         color: Theme.text
@@ -155,24 +164,30 @@ Item {
         verticalAlignment: Text.AlignVCenter
     }
     component Count: LabelText {
-        font.family: "Palatino Linotype"
+        font.family: Theme.editorial
         font.italic: true; font.pixelSize: 14
+        font.features: { "tnum": 1 }
         color: root.muted
     }
     component Action: GestureButton {
+        id: actionBtn
+        property bool pointerFocus: false
         padding: 0; horizontalPadding: 0
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
         Accessible.name: text
+        onPressed: pointerFocus = true
+        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
         Keys.onShortcutOverride: function(event) {
-            if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier) event.accepted = true;
+            if (event.key === Qt.Key_Space && !actionBtn.pointerFocus && event.modifiers === Qt.NoModifier)
+                event.accepted = true;
         }
-        Keys.onReturnPressed: clicked()
-        Keys.onEnterPressed: clicked()
+        Keys.onReturnPressed: { pointerFocus = false; clicked(); }
+        Keys.onEnterPressed: { pointerFocus = false; clicked(); }
         background: Rectangle {
             radius: 4
-            color: parent.hovered ? Theme.hover : "transparent"
-            border.color: parent.visualFocus ? Theme.focusRing : "transparent"
+            color: actionBtn.hovered ? Theme.hover : "transparent"
+            border.color: (!actionBtn.pointerFocus && actionBtn.visualFocus) ? Theme.focusRing : "transparent"
         }
     }
     component Solid: Action {
@@ -183,6 +198,7 @@ Item {
         property int size: 12
         width: caption.implicitWidth + size + 31
         contentItem: Item {
+            scale: 1 - 0.04 * solid.gesture.press
             Row {
                 anchors.centerIn: parent; spacing: 5
                 AppIcon {
@@ -203,7 +219,7 @@ Item {
         background: Rectangle {
             radius: Theme.radiusSm
             color: solid.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
-            border.width: solid.visualFocus ? 2 : 0; border.color: caption.color
+            border.width: (!solid.pointerFocus && solid.visualFocus) ? 2 : 0; border.color: caption.color
         }
     }
 
@@ -348,7 +364,7 @@ Item {
             placeholderText: qsTr("Filtrar música"); Accessible.name: placeholderText
             color: Theme.text; placeholderTextColor: root.muted
             selectionColor: root.accent; selectedTextColor: Theme.readableInk(root.accent)
-            font.family: "Segoe UI"; font.pixelSize: 12
+            font.family: Theme.font; font.pixelSize: 12
             background: Rectangle {
                 radius: Theme.radiusSm; color: Theme.searchBg
                 border.color: filter.activeFocus ? Theme.focusRing : Theme.border
@@ -380,7 +396,7 @@ Item {
                 Accessible.name: qsTr("Ruta de la carpeta")
                 color: Theme.text; placeholderTextColor: root.muted
                 selectionColor: root.accent; selectedTextColor: Theme.readableInk(root.accent)
-                font.family: "Segoe UI"; font.pixelSize: 12
+                font.family: Theme.font; font.pixelSize: 12
                 background: Rectangle {
                     radius: 4; color: Theme.bg
                     border.color: pathInput.invalidPath ? Theme.danger : pathInput.activeFocus ? root.ink : Theme.border
@@ -516,7 +532,7 @@ Item {
                     background: Rectangle {
                         radius: 4
                         color: line.selected ? root.selected : enter.hovered ? Theme.hover : "transparent"
-                        border.color: choice.visualFocus ? Theme.focusRing : "transparent"
+                        border.color: (!choice.pointerFocus && choice.visualFocus) ? Theme.focusRing : "transparent"
                     }
                     contentItem: Item {
                         transform: Rise { delay: Math.min(line.index, 9) * 32 }
@@ -528,10 +544,40 @@ Item {
                         }
                         LabelText {
                             x: 31; height: parent.height
-                            width: parent.width - x - (rowTools.opacity > 0 ? rowTools.width + 8 : 8)
+                            width: parent.width - x - (rowTools.opacity > 0 ? rowTools.width + 8 : (folderBars.visible ? 26 : 8))
                             text: root.displayName(choice.text)
                             color: line.selected ? root.ink : enter.hovered ? Theme.text : Theme.textSecondary
                             font.weight: line.selected ? Font.DemiBold : Font.Normal
+                            transform: Translate {
+                                x: enter.hovered && Theme.motion ? 2 : 0
+                                Behavior on x {
+                                    NumberAnimation { duration: Theme.motion ? 130 : 0; easing.type: Easing.OutCubic }
+                                }
+                            }
+                        }
+                        Row {
+                            id: folderBars
+                            visible: root.isPlayingFolder(line.folder) && rowTools.opacity === 0
+                            anchors.right: parent.right; anchors.rightMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 2; height: 12
+                            Repeater {
+                                model: folderBars.visible ? 3 : 0
+                                Rectangle {
+                                    required property int index
+                                    width: 2.5; height: 12; radius: 1.25
+                                    color: root.accent
+                                    readonly property real level: root.audioActive
+                                        ? (index === 0 ? Number(root.store.meters?.low ?? 0)
+                                           : index === 1 ? Number(root.store.meters?.mid ?? 0)
+                                           : Number(root.store.meters?.high ?? 0))
+                                        : (index === 0 ? 0.35 : index === 1 ? 0.62 : 0.44)
+                                    transform: Scale {
+                                        origin.y: 12
+                                        yScale: Math.max(0.24, Math.min(1, isFinite(level) ? level : 0.24))
+                                    }
+                                }
+                            }
                         }
                     }
                     onClicked: if (line.folder) root.selectRoot(line.folder)

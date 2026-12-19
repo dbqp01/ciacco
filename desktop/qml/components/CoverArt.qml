@@ -18,6 +18,8 @@ Item {
     // Allow the cover's existing hover/pulse expansion without undersampling.
     readonly property size decodeTarget: Qt.size(Theme.rasterPixels(width, coverDpr, 1.06),
                                                  Theme.rasterPixels(height, coverDpr, 1.06))
+    // QA-only probe: skip Qt's decoded-image cache to measure what it pins.
+    readonly property bool cacheDecoded: !Qt.application.arguments.includes("--qa-no-image-cache")
 
     implicitWidth: 60
     implicitHeight: 60
@@ -44,8 +46,10 @@ Item {
     }
 
     // Shader masks drop the loaded image on the Qt Quick software backend.
+    // Skip the two-FBO MultiEffect mask on small list/row thumbnails (< 96 px);
     // GraphicsInfo updates when the item is attached to a rendering window.
     readonly property bool useMask: root.masked && Theme.glassBlur
+                                    && Math.max(root.width, root.height) >= 96
                                     && GraphicsInfo.api !== GraphicsInfo.Software
                                     && cover.status === Image.Ready
 
@@ -107,7 +111,7 @@ Item {
             sourceSize: root.decodeTarget
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
-            cache: true
+            cache: root.cacheDecoded
             visible: status === Image.Ready
             layer.enabled: root.useMask
             layer.effect: MultiEffect {

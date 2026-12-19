@@ -72,7 +72,7 @@ Item {
         write: qsTr("Si no hay letra, un modelo puede escribir un borrador a partir de la voz."),
         edit: qsTr("Mueve una marca y mira cómo cambia el momento en que entra la palabra."),
         overview: qsTr("La misma canción puede salir de la ventana sin salir de Ciacco."),
-        radio: qsTr("Los complementos añaden fuentes sin cambiar tu biblioteca.")
+        radio: qsTr("Los plugins añaden música sin cambiar tu biblioteca.")
     })
     readonly property int marker: panel ? score.findIndex(p => p.page === section && p.topic === panel.topic) : firstMarker
     readonly property int position: Math.max(0, route.indexOf(marker))

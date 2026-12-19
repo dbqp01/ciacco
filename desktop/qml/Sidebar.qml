@@ -24,7 +24,7 @@ Item {
     readonly property real searchInset: compact && store.searchOpen ? 65 : 0
     readonly property real navWidth: compact ? width - 4 : width - 25
     readonly property real navInset: compact ? (width - navWidth - 1) / 2 : 12
-    readonly property color secondary: Theme.dark ? Qt.rgba(1, 1, 1, 0.58) : Theme.textSecondary
+    readonly property color secondary: Theme.muted
     property NavItem activeEntry: null
     readonly property string currentRoute: {
         if (store.searchOpen) return "";
@@ -79,6 +79,7 @@ Item {
         height: 62
 
         BrandMark {
+            id: brandMark
             visible: !root.compact || !root.cornerBackVisible
             x: root.compact ? (parent.width - width - 1) / 2 : root.cornerBackVisible ? 48 : 24
             y: root.compact ? 16 : 18
@@ -91,6 +92,13 @@ Item {
             Behavior on rotation { NumberAnimation { duration: Theme.motion ? 260 : 0; easing.type: Easing.OutBack } }
         }
         HoverHandler { id: brandHover }
+        TapHandler {
+            enabled: !root.compact || !root.cornerBackVisible
+            onTapped: {
+                brandMark.pulse();
+                root.store.go("home");
+            }
+        }
 
         Text {
             x: root.cornerBackVisible ? 76 : 52
@@ -98,7 +106,7 @@ Item {
             visible: !root.compact
             text: "iacco"
             color: Theme.text
-            font.family: "Segoe UI"
+            font.family: Theme.font
             font.pixelSize: 21
             font.weight: 800
             font.letterSpacing: -0.63
@@ -177,7 +185,12 @@ Item {
             width: root.compact ? 17 : 14
             height: width
             name: "search"
-            color: root.secondary
+            color: searchField.activeFocus ? Theme.vividAccent(Theme.accent, Theme.dark) : root.secondary
+            scale: Theme.motion && searchField.activeFocus ? 1.14 : (Theme.motion && searchHover.hovered ? 1.06 : 1.0)
+            Behavior on scale {
+                NumberAnimation { duration: Theme.motion ? 200 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.5 }
+            }
+            Behavior on color { ColorAnimation { duration: Theme.durFast } }
         }
         Rectangle {
             id: keycap
@@ -196,7 +209,7 @@ Item {
                 anchors.centerIn: parent
                 text: "Ctrl K"
                 color: root.secondary
-                font.family: "Segoe UI"
+                font.family: Theme.font
                 font.pixelSize: 11
                 font.weight: 500
             }
@@ -217,7 +230,7 @@ Item {
             placeholderTextColor: root.secondary
             selectionColor: Theme.accent
             selectedTextColor: Theme.accentText
-            font.family: "Segoe UI"
+            font.family: Theme.font
             font.pixelSize: root.compact ? 15 : 14
             background: null
             leftPadding: 0
@@ -300,7 +313,7 @@ Item {
         contentItem: Text {
             text: cancel.text
             color: Theme.text
-            font.family: "Segoe UI"
+            font.family: Theme.font
             font.pixelSize: 14
             font.weight: 600
             verticalAlignment: Text.AlignVCenter
@@ -314,7 +327,7 @@ Item {
         height: root.compact ? 1 : topPadding + 21.4
         width: root.navWidth
         leftPadding: 12
-        font.family: "Segoe UI"
+        font.family: Theme.font
         font.pixelSize: 12
         font.weight: 600
         color: root.compact ? "transparent" : root.secondary
@@ -375,6 +388,7 @@ Item {
             border.color: Theme.navPillBorder
 
             Rectangle {
+                id: selectionMark
                 objectName: "railSelectionMark"
                 x: 4
                 y: 9
@@ -382,6 +396,20 @@ Item {
                 height: parent.height - 18
                 color: root.railInk.marker
                 radius: 1.25
+                readonly property bool reactive: marker.selected && marker.visible && root.visible
+                                                 && root.store.playing && Theme.motion
+                                                 && !(root.store.settings?.liteMode ?? false)
+                readonly property real beat: reactive && Number.isFinite(root.store.meters?.level)
+                                             ? Math.max(0, Math.min(1, root.store.meters.level * 2.2)) : 0
+                transform: Scale {
+                    origin.x: selectionMark.width / 2
+                    origin.y: selectionMark.height / 2
+                    yScale: 1 + selectionMark.beat * 0.28
+                    Behavior on yScale {
+                        enabled: selectionMark.reactive
+                        NumberAnimation { duration: Theme.durPress; easing.type: Easing.OutQuad }
+                    }
+                }
             }
         }
     }

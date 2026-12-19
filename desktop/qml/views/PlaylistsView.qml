@@ -166,15 +166,25 @@ Item {
         else toggle.forceActiveFocus(Qt.TabFocusReason);
     }
 
-    readonly property color accent: Theme.light && Theme.accent === Theme.defaultAccent ? "#2563eb" : Theme.accent
-    readonly property color ink: (Theme.luminance(accent) > 0.2) === Theme.dark ? accent : Theme.text
-    readonly property color tint: Theme.dark && Theme.accent === Theme.defaultAccent ? "#4883e0" : accent
-    readonly property color muted: Theme.dark ? "#949494" : Theme.muted
-    readonly property color selected: Qt.rgba(tint.r, tint.g, tint.b, Theme.dark ? 0.19 : 0.14)
+    readonly property color accent: Theme.vividAccent(Theme.accent, Theme.dark)
+    readonly property color ink: Theme.accentInk
+    readonly property color tint: accent
+    readonly property color muted: Theme.muted
+    readonly property color selected: Theme.accentSoft
     readonly property color soft: Qt.rgba(tint.r, tint.g, tint.b, Theme.dark ? 0.11 : 0.085)
+    readonly property bool audioActive: root.visible && root.store.playing && Theme.motion
+                                        && !(root.store.settings?.liteMode ?? false)
+    readonly property string playingPathKey: root.store.currentTrack?.path
+        ? pathKey(root.store.currentTrack.path) : ""
+    function isPlayingList(row) {
+        if (!playingPathKey || !row?.list || row.remote) return false;
+        const paths = row.list.trackPaths;
+        if (!paths?.length) return false;
+        return paths.some(p => pathKey(p) === playingPathKey);
+    }
 
     component LabelText: Text {
-        font.family: "Segoe UI"
+        font.family: Theme.font
         font.pixelSize: 13
         textFormat: Text.PlainText
         color: Theme.text
@@ -182,25 +192,30 @@ Item {
         verticalAlignment: Text.AlignVCenter
     }
     component Count: LabelText {
-        font.family: "Palatino Linotype"
+        font.family: Theme.editorial
         font.italic: true; font.pixelSize: 14
+        font.features: { "tnum": 1 }
         color: root.muted
     }
     component Action: GestureButton {
         id: control
+        property bool pointerFocus: false
         padding: 0; horizontalPadding: 0
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
         Accessible.name: text
+        onPressed: pointerFocus = true
+        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
         Keys.onShortcutOverride: function(event) {
-            if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier) event.accepted = true;
+            if (event.key === Qt.Key_Space && !control.pointerFocus && event.modifiers === Qt.NoModifier)
+                event.accepted = true;
         }
-        Keys.onReturnPressed: clicked()
-        Keys.onEnterPressed: clicked()
+        Keys.onReturnPressed: { pointerFocus = false; clicked(); }
+        Keys.onEnterPressed: { pointerFocus = false; clicked(); }
         background: Rectangle {
             radius: 4
             color: control.hovered ? Theme.hover : "transparent"
-            border.color: control.visualFocus ? Theme.focusRing : "transparent"
+            border.color: (!control.pointerFocus && control.visualFocus) ? Theme.focusRing : "transparent"
         }
     }
     component Tool: IconButton {
@@ -213,7 +228,7 @@ Item {
         topPadding: 0; bottomPadding: 0
         color: Theme.text; placeholderTextColor: root.muted
         selectionColor: root.accent; selectedTextColor: Theme.readableInk(root.accent)
-        font.family: "Segoe UI"; font.pixelSize: 13
+        font.family: Theme.font; font.pixelSize: 13
         background: Rectangle {
             radius: 4; color: Theme.bg
             border.color: field.activeFocus ? root.ink : Theme.border
@@ -233,6 +248,7 @@ Item {
         height: small ? 25 : play ? 28 : 29
         width: caption.implicitWidth + (small ? 36 : play ? 47 : 44)
         contentItem: Item {
+            scale: 1 - 0.04 * pill.gesture.press
             Row {
                 spacing: pill.small ? 4 : 6; anchors.centerIn: parent
                 AppIcon {
@@ -252,8 +268,8 @@ Item {
             radius: Theme.radiusSm
             color: pill.play ? pill.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
                      : pill.hovered ? Theme.hover : pill.small ? root.selected : Theme.side
-            border.width: pill.visualFocus ? 2 : 1
-            border.color: pill.visualFocus ? Theme.focusRing : pill.play || pill.small ? "transparent"
+            border.width: (!pill.pointerFocus && pill.visualFocus) ? 2 : 1
+            border.color: (!pill.pointerFocus && pill.visualFocus) ? Theme.focusRing : pill.play || pill.small ? "transparent"
                 : pill.hovered ? root.ink : Theme.border
         }
     }
@@ -268,6 +284,15 @@ Item {
         Accessible.name: text
         Accessible.selected: selected
         onClicked: root.providerFilter = chip.providerId
+        transform: Scale {
+            origin.x: chip.width / 2
+            origin.y: chip.height / 2
+            xScale: chip.selected ? 1.03 : 1.0
+            yScale: xScale
+            Behavior on xScale {
+                NumberAnimation { duration: Theme.motion ? 190 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.4 }
+            }
+        }
         contentItem: LabelText {
             id: caption
             text: chip.text
@@ -279,7 +304,7 @@ Item {
             radius: 14
             color: chip.selected ? root.selected
                 : chip.hovered ? Theme.hover : "transparent"
-            border.width: chip.visualFocus ? 1 : 0
+            border.width: (!chip.pointerFocus && chip.visualFocus) ? 1 : 0
             border.color: Theme.focusRing
         }
     }
@@ -324,7 +349,7 @@ Item {
             objectName: "catalogueFrom-playlists"
             visible: (root.store.streamingSources || []).length > 0
             text: qsTr("Explorar")
-            Accessible.name: qsTr("Explorar listas de tus fuentes")
+            Accessible.name: qsTr("Explorar listas de tus plugins")
             icon: "search"
             small: true
             anchors.right: parent.right
@@ -350,7 +375,7 @@ Item {
                         selected: root.providerFilter === modelData.id
                         providerId: modelData.id
                         objectName: "playlistProvider-" + (modelData.id || "all")
-                        text: (modelData.name || qsTr("Fuente"))
+                        text: (modelData.name || qsTr("Plugin"))
                             + (modelData.lossless ? "  Lossless" : "")
                     }
                 }
@@ -423,7 +448,7 @@ Item {
                     background: Rectangle {
                         radius: 4
                         color: entry.selected ? root.selected : over.hovered ? Theme.hover : "transparent"
-                        border.color: choice.visualFocus ? Theme.focusRing : "transparent"
+                        border.color: (!choice.pointerFocus && choice.visualFocus) ? Theme.focusRing : "transparent"
                     }
                     contentItem: Item {
                         transform: Rise { delay: Math.min(entry.index, 9) * 32 }
@@ -436,16 +461,47 @@ Item {
                         LabelText {
                             id: title
                             x: 35; y: 6; height: 20
-                            width: parent.width - x - (erase.visible ? 43 : 10) - (quickPlay.opacity ? 28 : 0)
-                        text: entry.dataRow?.list?.name || entry.dataRow?.list?.title || ""
-                        font.weight: Font.Bold; font.letterSpacing: -0.14
+                            width: parent.width - x - (erase.visible ? 43 : 10) - (quickPlay.opacity ? 28 : 0) - (playlistBars.visible ? 22 : 0)
+                            text: entry.dataRow?.list?.name || entry.dataRow?.list?.title || ""
+                            font.weight: Font.Bold; font.letterSpacing: -0.14
                             color: entry.selected ? root.ink : over.hovered ? Theme.text : Theme.textSecondary
+                            transform: Translate {
+                                x: over.hovered && Theme.motion ? 2 : 0
+                                Behavior on x {
+                                    NumberAnimation { duration: Theme.motion ? 130 : 0; easing.type: Easing.OutCubic }
+                                }
+                            }
                         }
                         LabelText {
                             id: subtitle
                             x: title.x; y: 25; width: title.width; height: 20
                             text: root.entryMeta(entry.dataRow)
+                            font.features: { "tnum": 1 }
                             color: Theme.textSecondary
+                        }
+                        Row {
+                            id: playlistBars
+                            visible: root.isPlayingList(entry.dataRow) && quickPlay.opacity === 0
+                            anchors.right: parent.right; anchors.rightMargin: erase.visible ? 40 : 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 2; height: 12
+                            Repeater {
+                                model: playlistBars.visible ? 3 : 0
+                                Rectangle {
+                                    required property int index
+                                    width: 2.5; height: 12; radius: 1.25
+                                    color: root.accent
+                                    readonly property real level: root.audioActive
+                                        ? (index === 0 ? Number(root.store.meters?.low ?? 0)
+                                           : index === 1 ? Number(root.store.meters?.mid ?? 0)
+                                           : Number(root.store.meters?.high ?? 0))
+                                        : (index === 0 ? 0.35 : index === 1 ? 0.62 : 0.44)
+                                    transform: Scale {
+                                        origin.y: 12
+                                        yScale: Math.max(0.24, Math.min(1, isFinite(level) ? level : 0.24))
+                                    }
+                                }
+                            }
                         }
                     }
                     onClicked: if (entry.dataRow?.list) root.choose(entry.dataRow.list)
@@ -701,10 +757,20 @@ Item {
                         ToolTip.delay: 450
                         contentItem: Item {
                             AppIcon {
+                                id: removeIcon
                                 anchors.centerIn: parent
                                 width: 13; height: 13; name: "close"
                                 gesture: remove.gesture
                                 color: remove.hovered ? Theme.danger : root.muted
+                                transform: Scale {
+                                    origin.x: removeIcon.width / 2
+                                    origin.y: removeIcon.height / 2
+                                    xScale: remove.hovered ? 1.16 : 1.0
+                                    yScale: xScale
+                                    Behavior on xScale {
+                                        NumberAnimation { duration: Theme.motion ? 160 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.3 }
+                                    }
+                                }
                             }
                         }
                         // A live refresh can recycle a row between press and release.

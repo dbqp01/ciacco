@@ -48,6 +48,10 @@ Control {
     Rectangle {
         anchors.fill: parent
         radius: Theme.radiusSm
+        transform: Translate {
+            y: Theme.motion && buttonHover.hovered && !pointer.pressed ? -1.0 : 0
+            Behavior on y { NumberAnimation { duration: Theme.motion ? 160 : 0; easing.type: Easing.OutBack } }
+        }
         color: {
             if (root.primary) {
                 return root.primarySurface;
@@ -60,6 +64,18 @@ Control {
         border.width: 1
         border.color: root.primary ? Theme.glassHighlightSoft
                                    : (root.destructive ? Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.45) : Theme.glassBorderStrong)
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.leftMargin: 6
+            anchors.rightMargin: 6
+            height: 1
+            color: root.primary ? Qt.rgba(1, 1, 1, 0.32) : Theme.glassHighlightSoft
+            opacity: buttonHover.hovered && Theme.motion ? 0.85 : 0.32
+            Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+        }
 
         Behavior on color { ColorAnimation { duration: Theme.durFast } }
     }
@@ -78,7 +94,11 @@ Control {
         id: contentRow
         anchors.centerIn: parent
         spacing: 6
-        scale: 1 - 0.04 * score.press
+        scale: Theme.motion ? (1 + 0.025 * score.hoverImpulse - 0.055 * score.pressImpulse) : 1
+        transform: Translate {
+            y: Theme.motion && buttonHover.hovered && !pointer.pressed ? -1.0 : 0
+            Behavior on y { NumberAnimation { duration: Theme.motion ? 160 : 0; easing.type: Easing.OutBack } }
+        }
 
         AppIcon {
             visible: root.icon.length > 0

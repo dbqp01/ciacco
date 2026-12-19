@@ -13,6 +13,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSaveFile>
+#include <QScreen>
 #include <QSGRendererInterface>
 #include <QStandardPaths>
 #include <QStyleHints>
@@ -52,6 +53,8 @@ struct Options {
     bool audio = true;
     bool agentApi = true;
     bool sync = true;
+    bool routeSmoke = false;
+    int qaProbeMs = 1000;
 };
 
 Options parseArguments(const QStringList &arguments)
@@ -75,6 +78,10 @@ Options parseArguments(const QStringList &arguments)
             options.smoke = true;
         } else if (argument == QStringLiteral("--qa-frame-count")) {
             options.qaFrameCount = true;
+        } else if (argument.startsWith(QStringLiteral("--qa-probe-ms="))) {
+            options.qaProbeMs = qBound(50, argument.mid(14).toInt(), 2000);
+        } else if (argument.startsWith(QStringLiteral("--smoke-route="))) {
+            options.routeSmoke = true;
         } else if (argument == QStringLiteral("--jam-lab")) {
             options.jamLab = true;
         } else if (argument == QStringLiteral("--no-audio")) {
@@ -103,15 +110,17 @@ rust::Str rustStr(const QByteArray &bytes)
     return rust::Str(bytes.constData(), size_t(bytes.size()));
 }
 
-void startFrameProbe(QQuickWindow *window, const QString &profile)
+void startFrameProbe(QQuickWindow *window, const QString &profile, int probeMs)
 {
     const auto frames = std::make_shared<std::atomic<quint64>>(0);
     QObject::connect(window, &QQuickWindow::afterFrameEnd, window, [frames] {
         frames->fetch_add(1, std::memory_order_relaxed);
     }, Qt::DirectConnection);
     auto *timer = new QTimer(window);
+    QElapsedTimer elapsed;
+    elapsed.start();
     const QString path = QDir(profile).filePath(QStringLiteral(".qa-frame-count.json"));
-    QObject::connect(timer, &QTimer::timeout, window, [window, frames, path] {
+    QObject::connect(timer, &QTimer::timeout, window, [window, frames, path, elapsed] {
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly))
             return;
@@ -132,17 +141,33 @@ void startFrameProbe(QQuickWindow *window, const QString &profile)
             if (clocks.size() >= 40)
                 break;
         }
-        const QJsonObject sample {
+        QVariant phase;
+        QMetaObject::invokeMethod(window, "qaSmokePhase", Q_RETURN_ARG(QVariant, phase));
+        const auto *store = window->property("store").value<QObject *>();
+        QJsonObject sample {
             {QStringLiteral("activeClocks"), clocks},
             {QStringLiteral("frames"), qint64(frames->load(std::memory_order_relaxed))},
             {QStringLiteral("graphicsApi"), int(window->rendererInterface()->graphicsApi())},
+            {QStringLiteral("renderingOnD3D11"), window->rendererInterface()->graphicsApi() == QSGRendererInterface::Direct3D11},
             {QStringLiteral("active"), window->isActive()},
             {QStringLiteral("visible"), window->isVisible()},
+            {QStringLiteral("exposed"), window->isExposed()},
+            {QStringLiteral("width"), window->width()},
+            {QStringLiteral("height"), window->height()},
+            {QStringLiteral("dpr"), window->devicePixelRatio()},
+            {QStringLiteral("screenHz"), window->screen() ? window->screen()->refreshRate() : 0},
+            {QStringLiteral("elapsedMs"), elapsed.elapsed()},
+            {QStringLiteral("phase"), phase.toString()},
         };
+        if (store) {
+            sample.insert(QStringLiteral("tracks"), store->property("trackCount").toInt());
+            sample.insert(QStringLiteral("playing"), store->property("playing").toBool());
+            sample.insert(QStringLiteral("positionMs"), store->property("positionMs").toDouble());
+        }
         file.write(QJsonDocument(sample).toJson(QJsonDocument::Compact));
         file.commit();
     });
-    timer->start(1000);
+    timer->start(probeMs);
 }
 
 } // namespace
@@ -300,7 +325,7 @@ int main(int argc, char *argv[])
             return;
         }
         if (qaFrameProbe)
-            startFrameProbe(window, options.appData);
+            startFrameProbe(window, options.appData, options.qaProbeMs);
         bridge.initMediaControls(quint64(window->winId()));
         if (!options.importFolder.isEmpty()) {
             if (bridge.addFolder(options.importFolder)) {
@@ -313,7 +338,8 @@ int main(int argc, char *argv[])
     });
 
     if (options.smoke) {
-        QTimer::singleShot(120000, &app, []() { QCoreApplication::exit(3); });
+        QTimer::singleShot(options.routeSmoke ? 300000 : 120000, &app,
+                           []() { QCoreApplication::exit(3); });
     }
 
     return app.exec();

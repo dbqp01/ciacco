@@ -324,6 +324,14 @@ Item {
         required property bool selected
         property bool quiet: false
         property real limit: sources.width
+        property bool pointerFocus: false
+        readonly property bool showKeyFocus: visualFocus && !pointerFocus
+        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+        PointHandler { onActiveChanged: if (active) choice.pointerFocus = true }
+        Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
+        Keys.onShortcutOverride: function(event) {
+            if (event.key === Qt.Key_Space && !choice.pointerFocus) event.accepted = true;
+        }
         padding: 0
         width: Math.max(0, Math.min(limit, title.implicitWidth + (quiet ? 12 : 28)))
         height: 32
@@ -348,11 +356,12 @@ Item {
         background: Rectangle {
             radius: 16
             color: choice.selected && !choice.quiet ? Theme.navActive
-                : choice.hovered || choice.visualFocus ? Theme.hover : "transparent"
-            border.color: choice.visualFocus ? root.accentInk : Theme.navActiveBorder
-            border.width: choice.visualFocus || choice.selected && !choice.quiet ? 1 : 0
+                : choice.hovered || choice.showKeyFocus ? Theme.hover : "transparent"
+            border.color: choice.showKeyFocus ? root.accentInk : Theme.navActiveBorder
+            border.width: choice.showKeyFocus || choice.selected && !choice.quiet ? 1 : 0
             Behavior on color { ColorAnimation { duration: Theme.durFast } }
             Rectangle {
+                id: choiceLine
                 visible: choice.quiet
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
@@ -361,6 +370,12 @@ Item {
                 radius: 1
                 opacity: choice.selected ? 1 : 0
                 color: root.accentInk
+                transform: Scale {
+                    origin.x: choiceLine.width / 2
+                    origin.y: choiceLine.height / 2
+                    xScale: choice.selected ? 1 : 0.35
+                    Behavior on xScale { NumberAnimation { duration: Theme.motion ? 220 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
+                }
                 Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
             }
         }
@@ -498,19 +513,28 @@ Item {
 
         Rectangle {
             id: localTile
+            property bool pointerFocus: false
+            readonly property bool showKeyFocus: activeFocus && !pointerFocus
             visible: artistDelegate.row.local
             width: parent.width
             height: parent.height
             radius: Theme.radiusSm
             color: searchArtistPointer.containsMouse ? Theme.hover : "transparent"
             border.width: 1
-            border.color: activeFocus ? Theme.focusRing : Theme.border
+            border.color: showKeyFocus ? Theme.focusRing : Theme.border
             activeFocusOnTab: true
+            onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+            transform: Translate {
+                y: Theme.motion && searchArtistPointer.containsMouse ? -2 : 0
+                Behavior on y { NumberAnimation { duration: Theme.motion ? 220 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
+            }
+            Behavior on color { ColorAnimation { duration: Theme.durFast } }
             Accessible.role: Accessible.Button
             Accessible.name: artistDelegate.row.media.name || ""
             Accessible.onPressAction: root.fromUnified(
                 artistDelegate.row, artistDelegate.row.media, "artist", null)
             Keys.onPressed: function (event) {
+                pointerFocus = false;
                 if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
                         || event.key === Qt.Key_Space) {
                     root.fromUnified(artistDelegate.row, artistDelegate.row.media, "artist", null);
@@ -549,6 +573,7 @@ Item {
                         ? qsTr(" canción · Local") : qsTr(" canciones · Local"))
                 color: Theme.muted
                 font.family: Theme.font
+                font.features: ({ "tnum": 1 })
                 font.pixelSize: 11
             }
 
@@ -557,8 +582,11 @@ Item {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: root.fromUnified(
-                    artistDelegate.row, artistDelegate.row.media, "artist", null)
+                onPressed: localTile.pointerFocus = true
+                onClicked: {
+                    localTile.pointerFocus = true;
+                    root.fromUnified(artistDelegate.row, artistDelegate.row.media, "artist", null);
+                }
             }
         }
         CatalogueEntry {
@@ -906,7 +934,7 @@ Item {
                         id: hintText
                         width: parent.width - hintIcon.width - hintButton.width - 20
                         anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("¿Buscas radio u otros catálogos? Añade plugins desde Fuentes.")
+                        text: qsTr("¿Buscas radio u otros catálogos? Explora Plugins y añade lo que quieras.")
                         textFormat: Text.PlainText
                         color: Theme.textSecondary
                         font.family: Theme.font
@@ -918,7 +946,7 @@ Item {
                         id: hintButton
                         anchors.verticalCenter: parent.verticalCenter
                         small: true
-                        text: qsTr("Abrir Fuentes")
+                        text: qsTr("Abrir Plugins")
                         icon: "radio"
                         onClicked: root.store.go("sources")
                     }
@@ -951,17 +979,22 @@ Item {
                         Rectangle {
                             id: commandRow
                             required property var modelData
+                            property bool pointerFocus: false
+                            readonly property bool showKeyFocus: activeFocus && !pointerFocus
                             width: results.width
                             height: 46
                             radius: Theme.radiusSm
-                            color: commandPointer.containsMouse || activeFocus ? Theme.hover : "transparent"
-                            border.width: activeFocus ? 2 : 0
+                            color: commandPointer.containsMouse || showKeyFocus ? Theme.hover : "transparent"
+                            border.width: showKeyFocus ? 2 : 0
                             border.color: Theme.focusRing
                             activeFocusOnTab: true
+                            onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+                            Behavior on color { ColorAnimation { duration: Theme.durFast } }
                             Accessible.role: Accessible.Button
                             Accessible.name: modelData.title
                             Accessible.onPressAction: run()
                             Keys.onPressed: function (event) {
+                                pointerFocus = false;
                                 if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                                     run();
                                     event.accepted = true;
@@ -1021,8 +1054,10 @@ Item {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
+                                onPressed: commandRow.pointerFocus = true
                                 onClicked: {
-                                    commandRow.forceActiveFocus();
+                                    commandRow.pointerFocus = true;
+                                    commandRow.forceActiveFocus(Qt.MouseFocusReason);
                                     commandRow.run();
                                 }
                             }
@@ -1085,7 +1120,7 @@ Item {
                     && (!root.combined || (!root.services.length && !root.catalogHomes.length))
                 icon: "folder"
                 title: qsTr("Busca en tu música")
-                body: root.store.folderFeedback || qsTr("Añade una carpeta o activa una fuente: los resultados aparecerán juntos en una sola biblioteca.")
+                body: root.store.folderFeedback || qsTr("Añade una carpeta o activa un plugin: los resultados aparecerán juntos en una sola biblioteca.")
                 actionText: root.store.scanning ? "" : qsTr("Añadir carpeta")
                 onAction: root.store.requestMusicFolder()
             }
@@ -1119,6 +1154,7 @@ Item {
                             height: 38
                             radius: Theme.radiusSm
                             color: shortcutPointer.containsMouse ? Theme.hover : "transparent"
+                            Behavior on color { ColorAnimation { duration: Theme.durFast } }
 
                             Text {
                                 x: 10
@@ -1127,6 +1163,10 @@ Item {
                                 color: Theme.text
                                 font.family: Theme.mono
                                 font.pixelSize: 12
+                                transform: Translate {
+                                    x: Theme.motion && shortcutPointer.containsMouse ? 2 : 0
+                                    Behavior on x { NumberAnimation { duration: Theme.motion ? 180 : 0; easing.type: Easing.OutCubic } }
+                                }
                             }
 
                             Text {

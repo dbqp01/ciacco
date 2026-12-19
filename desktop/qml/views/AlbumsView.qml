@@ -11,6 +11,7 @@ Item {
     // v4 keeps this preference in the view, not in the shared home collection.
     property string sortBy: "title"
     property string providerFilter: ""
+    readonly property bool remoteFilter: providerFilter !== "" && providerFilter !== "local"
     readonly property var providers: typeof store.unifiedLibraryProviders === "function"
         ? store.unifiedLibraryProviders() : []
     readonly property bool unified: (store.streamingSources || []).length > 0
@@ -76,8 +77,7 @@ Item {
     onSelectedKeyChanged: if (sleeveTurn) sleeveTurn.replay()
 
     readonly property string by: artist(album)
-    readonly property color accentInk: (Theme.luminance(Theme.accent) > 0.2) === Theme.dark
-                                       ? Theme.accent : Theme.text
+    readonly property color accentInk: Theme.accentInk
     function artist(item) {
         if (item?.albumArtists?.length) return item.albumArtists.join(", ");
         if (item?.artists?.length) return item.artists.join(", ");
@@ -89,7 +89,7 @@ Item {
     }
 
     component LabelText: Text {
-        font.family: "Segoe UI"
+        font.family: Theme.font
         color: Theme.text
         textFormat: Text.PlainText
         elide: Text.ElideRight
@@ -101,6 +101,11 @@ Item {
         id: action
         required property string glyph
         property bool primary: false
+        property bool pointerFocus: false
+        readonly property bool showKeyFocus: visualFocus && !pointerFocus
+        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+        PointHandler { onActiveChanged: if (active) action.pointerFocus = true }
+        Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
         height: 28
         padding: 0
         horizontalPadding: 0
@@ -109,13 +114,13 @@ Item {
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
         Accessible.name: text
-        ToolTip.visible: (hovered || visualFocus) && caption.truncated
+        ToolTip.visible: (hovered || showKeyFocus) && caption.truncated
         ToolTip.text: text
         background: Rectangle {
             radius: Theme.radiusSm
-            color: action.primary ? Theme.accent : action.hovered ? Theme.active : Theme.elevated
-            border.width: action.visualFocus ? 2 : 0
-            border.color: action.primary ? Theme.accentText : Theme.focusRing
+            color: action.primary ? Theme.vividAccent(Theme.accent, Theme.dark) : action.hovered ? Theme.active : Theme.elevated
+            border.width: action.showKeyFocus ? 2 : 0
+            border.color: action.primary ? Theme.readableInk(Theme.vividAccent(Theme.accent, Theme.dark)) : Theme.focusRing
         }
         contentItem: Item {
             Row {
@@ -136,12 +141,12 @@ Item {
                     text: action ? action.text : ""
                     font.pixelSize: 12
                     font.weight: action.primary ? Font.DemiBold : Font.Medium
-                    color: action.primary ? Theme.accentText : Theme.textSecondary
+                    color: action.primary ? Theme.readableInk(Theme.vividAccent(Theme.accent, Theme.dark)) : Theme.textSecondary
                 }
             }
         }
         Keys.onShortcutOverride: function(event) {
-            if (event.key === Qt.Key_Space) event.accepted = true;
+            if (event.key === Qt.Key_Space && !action.pointerFocus) event.accepted = true;
         }
         Keys.onReturnPressed: clicked()
         Keys.onEnterPressed: clicked()
@@ -198,7 +203,7 @@ Item {
             objectName: "catalogueFrom-albums"
             visible: (root.store.streamingSources || []).length > 0 && collection.width > sort.width + 190
             text: qsTr("Explorar")
-            Accessible.name: qsTr("Explorar álbumes de tus fuentes")
+            Accessible.name: qsTr("Explorar álbumes de tus plugins")
             icon: "search"
             small: true
             anchors.right: sort.left
@@ -225,7 +230,7 @@ Item {
                     required property var modelData
                     readonly property bool selected: root.providerFilter === modelData.id
                     objectName: "albumProvider-" + (modelData.id || "all")
-                    text: (modelData.name || qsTr("Fuente")) + (modelData.lossless ? "  Lossless" : "")
+                    text: (modelData.name || qsTr("Plugin")) + (modelData.lossless ? "  Lossless" : "")
                     width: Math.min(implicitWidth + 22, providerBar.width)
                     height: 28
                     hoverEnabled: true
@@ -236,6 +241,11 @@ Item {
                     Accessible.role: Accessible.Button
                     Accessible.name: text
                     Accessible.selected: selected
+                    property bool pointerFocus: false
+                    readonly property bool showKeyFocus: visualFocus && !pointerFocus
+                    onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+                    PointHandler { onActiveChanged: if (active) providerChip.pointerFocus = true }
+                    Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
                     Keys.onReturnPressed: clicked()
                     onClicked: root.providerFilter = modelData.id
                     background: Rectangle {
@@ -243,7 +253,7 @@ Item {
                         color: providerChip.selected ? Theme.accentSoft
                             : providerChip.hovered ? Theme.hover : Theme.glassCard
                         border.width: 1
-                        border.color: providerChip.visualFocus ? Theme.focusRing
+                        border.color: providerChip.showKeyFocus ? Theme.focusRing
                             : providerChip.selected ? Theme.accentGlow : Theme.glassBorder
                     }
                     contentItem: LabelText {
@@ -287,7 +297,7 @@ Item {
             }
             FontMetrics {
                 id: menuFont
-                font.family: "Segoe UI"
+                font.family: Theme.font
                 font.pixelSize: 12
                 font.weight: Font.Medium
             }
@@ -445,7 +455,8 @@ Item {
             }
             LabelText {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: root.store.scanning ? qsTr("Buscando música…") : qsTr("Todavía no hay álbumes")
+                text: root.remoteFilter ? qsTr("Sin álbumes en este plugin")
+                      : root.store.scanning ? qsTr("Buscando música…") : qsTr("Todavía no hay álbumes")
                 font.pixelSize: 16; font.weight: Font.DemiBold
             }
             LabelText {
@@ -455,18 +466,20 @@ Item {
                 wrapMode: Text.WordWrap
                 font.pixelSize: 13
                 color: Theme.textSecondary
-                text: discovery.visible ? qsTr("Busca un álbum en tus fuentes o añade música de tu equipo.")
+                text: root.remoteFilter ? qsTr("Guarda un álbum desde esta fuente o revisa si requiere una cuenta.")
+                    : discovery.visible ? qsTr("Busca un álbum en tus fuentes o añade música de tu equipo.")
                     : qsTr("Agrega una carpeta de música para explorar tus álbumes.")
             }
             CollectionDiscoveryButton {
                 id: discovery
                 store: root.store
+                allowed: !root.remoteFilter
                 anchors.horizontalCenter: parent.horizontalCenter
             }
             AlbumAction {
                 objectName: "albumAddFolder"
                 anchors.horizontalCenter: parent.horizontalCenter
-                visible: !root.store.scanning
+                visible: !root.store.scanning && !root.remoteFilter
                 enabled: visible
                 primary: !discovery.visible
                 glyph: "folder"
@@ -559,6 +572,8 @@ Item {
                 LabelText {
                     y: 68
                     height: 16; width: parent.width
+                    font.family: Theme.mono
+                    font.features: ({ "tnum": 1 })
                     font.pixelSize: 10
                     font.weight: Font.DemiBold
                     font.letterSpacing: 0.9

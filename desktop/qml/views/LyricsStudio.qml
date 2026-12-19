@@ -40,11 +40,10 @@ FocusScope {
     readonly property int spanMs: Math.max(1, windowEnd - windowStart)
     readonly property int tickStep: spanMs <= 3000 ? 100 : spanMs <= 6000 ? 250 : 500
     readonly property int firstTick: Math.ceil(windowStart / tickStep) * tickStep
-    readonly property color secondary: Theme.dark ? Qt.rgba(1, 1, 1, 0.72) : Theme.textSecondary
-    readonly property color muted: Theme.dark ? Qt.rgba(1, 1, 1, 0.58) : Theme.muted
-    readonly property color accent: Theme.accent === Theme.defaultAccent && Theme.dark ? "#ededed" : Theme.accent
-    readonly property color selection: Theme.accent === Theme.defaultAccent && Theme.dark
-                                       ? Qt.rgba(72 / 255, 131 / 255, 224 / 255, 0.11) : Theme.accentSoft
+    readonly property color secondary: Theme.textSecondary
+    readonly property color muted: Theme.muted
+    readonly property color accent: Theme.vividAccent(Theme.accent, Theme.dark)
+    readonly property color selection: Theme.accentSoft
 
     readonly property bool needsModel: store.localAlignSupported === true && !store.localAlignReady
     readonly property bool downloading: store.localAlignPreparing === true || store.localAlignBusy === true
@@ -469,9 +468,9 @@ FocusScope {
 
     component Caption: Text {
         textFormat: Text.PlainText
-        font.family: "Segoe UI"
+        font.family: Theme.font
         font.pixelSize: 12
-        color: root.muted
+        color: Theme.muted
         elide: Text.ElideRight
     }
 
@@ -580,7 +579,7 @@ FocusScope {
         }
         width: Math.min(1040, Math.round(parent.width * 0.94))
         height: Math.min(760, Math.round(parent.height * 0.86))
-        color: Theme.dark ? "#141414" : Theme.elevated
+        color: Theme.elevated
         radius: 16
         border.color: Theme.borderStrong
         Accessible.role: Accessible.Dialog
@@ -979,7 +978,7 @@ FocusScope {
                         clip: true
                         border.color: Theme.border
                         gradient: Gradient {
-                            GradientStop { position: 0; color: Theme.dark ? "#080808" : Theme.bg }
+                            GradientStop { position: 0; color: Theme.bg }
                             GradientStop { position: 1; color: Theme.bg }
                         }
                         function msAt(px) {
@@ -1157,10 +1156,18 @@ FocusScope {
                         Repeater {
                             model: [-100, -10, 10, 100]
                             delegate: Tool {
+                                id: nudgeBtn
                                 required property int modelData
                                 objectName: "studioNudge" + modelData
                                 width: 52
                                 text: (modelData < 0 ? "−" : "+") + Math.abs(modelData)
+                                font.family: Theme.mono
+                                font.features: ({ "tnum": 1 })
+                                transform: Translate {
+                                    x: Theme.motion && nudgeBtn.hovered && nudgeBtn.enabled
+                                        ? (nudgeBtn.modelData < 0 ? -2 : 2) : 0
+                                    Behavior on x { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
+                                }
                                 onClicked: root.nudge(modelData)
                             }
                         }
@@ -1203,7 +1210,7 @@ FocusScope {
                         rightPadding: 12
                         Accessible.name: fieldLabel.text
                         text: root.marker ? root.marker.text : ""
-                        font.family: "Segoe UI"
+                        font.family: Theme.font
                         font.pixelSize: 14
                         color: Theme.text
                         selectionColor: root.accent
@@ -1290,7 +1297,8 @@ FocusScope {
                 text: (root.selectedTime / 1000).toFixed(2)
                 selectByMouse: true
                 color: Theme.text
-                font.family: "Segoe UI"
+                font.family: Theme.mono
+                font.features: ({ "tnum": 1 })
                 font.pixelSize: 13
                 background: Rectangle {
                     radius: 8

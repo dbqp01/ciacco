@@ -40,8 +40,8 @@ Item {
             live: false
             sourceItem: root.useBlur ? root.backdropSource : null
             sourceRect: Qt.rect(root.backdropX, root.backdropY, root.width, root.height)
-            textureSize: Qt.size(Math.max(1, Math.round(root.width * 0.45)),
-                                 Math.max(1, Math.round(root.height * 0.45)))
+            textureSize: Qt.size(Math.max(1, Math.round(root.width * 0.30)),
+                                 Math.max(1, Math.round(root.height * 0.30)))
             smooth: true
             layer.enabled: root.useBlur
             layer.effect: MultiEffect {
@@ -71,6 +71,7 @@ Item {
     // Only a live stage advertises backdropMoving. Settings cards take a
     // fresh snapshot on a real change, not 30 snapshots per second at rest.
     readonly property bool animatedBackdrop: useBlur && Theme.motion
+                                              && root.opacity > 0.01
                                               && "backdropMoving" in backdropSource
                                               && backdropSource.backdropMoving === true
                                               && !!root.Window.window && root.Window.window.active
@@ -78,7 +79,7 @@ Item {
                                               && root.Window.window.visibility !== Window.Minimized
     Timer {
         objectName: "glassRefresh"
-        interval: 33
+        interval: 66
         repeat: true
         running: root.animatedBackdrop
         onTriggered: backdropCapture.scheduleUpdate()

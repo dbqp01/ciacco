@@ -20,6 +20,13 @@ FolderCase {
         return Array.from(app.queue).map(item => item.entryId).join("|")
     }
 
+    function verifyAlbumAndSuggestions() {
+        const expected = ["first", "gap", "last", "radio-a", "radio-b"]
+            .map(id => "plugin://" + sourceId + "/" + id)
+        tryVerify(() => app.queue.length === expected.length, 10000, "Exactly two suggestions after the three album tracks")
+        compare(Array.from(app.queue).map(item => item.path), expected)
+    }
+
     function clickButton(name) {
         tryVerify(() => !!itemNamed(name)?.enabled, 8000, "Expected an enabled " + name)
         waitForPolish(win)
@@ -80,7 +87,8 @@ FolderCase {
         tryVerify(() => app.playing && app.currentTrack.path === "plugin://native-qa/first", 10000)
         tryVerify(() => entry("first").current && !entry("gap").current)
         verify(!itemNamed("pluginPlayCollection").visualFocus)
-        compare(app.queue.length, 3)
+        verifyAlbumAndSuggestions()
+        compare(app.currentQueueIndex, 0)
         compare(app.trackCount, 0)
         tryVerify(() => app.coverUrlForTrack(app.currentTrack).endsWith("/art.svg"))
         const before = queueIds()
@@ -126,7 +134,7 @@ FolderCase {
         clickButton("pluginPlaybackRetry")
         tryVerify(() => app.playing && app.currentTrack.path === "plugin://native-qa/gap", 10000)
         tryVerify(() => !itemNamed("appToast"), 1000)
-        compare(app.queue.length, 3)
+        verifyAlbumAndSuggestions()
         compare(app.currentQueueIndex, 1)
         tryVerify(() => entry("gap").current && !itemNamed("pluginPlaybackRetry"))
         capture("source-recovered")
@@ -178,12 +186,10 @@ FolderCase {
         tryVerify(() => !app.nowPlayingOpen && app.section === "home")
         verify(app.playing)
         compare(app.currentQueueIndex, 2)
-        // The last remote row extends the queue from the provider's radio,
-        // without duplicating the seed track or mutating the played prefix.
-        tryVerify(() => app.queue.length >= 5 && queueIds().startsWith(recoveredQueue + "|"), 10000)
-        compare(app.queue[3].path, "plugin://native-qa/radio-a")
-        compare(app.queue[4].path, "plugin://native-qa/radio-b")
-        compare(app.queue.filter(item => item.path === "plugin://native-qa/last").length, 1)
+        // Radio was already prepared before the last album track. Advancing
+        // to it must not add a second copy or mutate any queue occurrence.
+        verifyAlbumAndSuggestions()
+        compare(queueIds(), recoveredQueue)
         const extendedQueue = queueIds()
         app.togglePlay()
         tryCompare(app, "playing", false)
@@ -233,6 +239,9 @@ FolderCase {
         clickButton("dockNext")
         tryVerify(() => app.playing && app.currentTrack?.path === "plugin://native-qa/first", 10000)
         compare(app.currentQueueIndex, 1)
+        // Let the loopback fixture respond: an early radio extension must not
+        // add to a queue that already has an explicitly selected local next item.
+        wait(250)
         compare(queueIds(), mixed)
         clickButton("dockNext")
         tryVerify(() => app.playing && app.currentId === disk.id && app.currentQueueIndex === 2, 8000)

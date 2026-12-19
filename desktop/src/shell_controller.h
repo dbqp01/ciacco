@@ -47,6 +47,8 @@ public:
     Q_INVOKABLE void toggleMaximize();
     Q_INVOKABLE void quit();
     Q_INVOKABLE bool captureWindow(QObject *window, const QString &path);
+    // QA only: ask Windows to decommit free heap pages and trim the working set.
+    Q_INVOKABLE void qaTrimHeap();
     Q_INVOKABLE void openExternal(const QString &pathOrUrl);
     Q_INVOKABLE QString localFolderPath(const QUrl &url) const;
     Q_INVOKABLE QUrl localFolderUrl(const QString &input) const;

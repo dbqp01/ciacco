@@ -36,14 +36,14 @@ del desarrollador como si estuviera disponible para todos.
 
 ## Prueba de aceptación en Windows
 
-- En un perfil nuevo, abre **Fuentes → Descubrir plugins**. Una entrada del
+- En un perfil nuevo, abre **Plugins → Descubrir plugins**. Una entrada del
   catálogo de Ciacco aparece sin copiar URLs. Descubrir no instala ni activa.
 - Instala el proveedor desde su tarjeta, revisa permisos y actívalo. No debes
   abrir una terminal ni configurar un endpoint si el proveedor es autosuficiente.
 - Busca y reproduce una pista de prueba autorizada. Confirma que avanza el
   reloj en Ciacco y aparece en su cola. Prueba Inicio si declaras `home`.
-- Fuerza una caída controlada del proveedor. La biblioteca local y las demás
-  fuentes deben seguir disponibles. Desactiva o desinstala y comprueba que ya
+- Fuerza una caída controlada del proveedor. La biblioteca local y los demás
+  plugins deben seguir disponibles. Desactiva o desinstala y comprueba que ya
   no se consulta. Un ZIP incorrecto no debe quedar instalado parcialmente.
 
 **YouTube Music:** el paquete de referencia del catálogo contiene un descriptor

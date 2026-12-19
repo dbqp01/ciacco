@@ -8,7 +8,7 @@ import tempfile
 scripts = Path(__file__).resolve().parent
 qml = scripts.parent / 'desktop/qml'
 components = ('ActionButton', 'AppIcon', 'ButtonGesture', 'GestureButton', 'GestureMenuItem',
-              'IconButton', 'PlayGlyph', 'SeekBar', 'ToggleSwitch')
+              'IconButton', 'PlayGlyph', 'PluginAccountPanel', 'SeekBar', 'ToggleSwitch')
 required_tests = (
     'PlaybackPosition::test_keyboard()',
     'PlaybackPosition::test_pointer()',
@@ -23,6 +23,7 @@ required_tests = (
     'ControlMotion::test_touch_and_stable_target()',
     'ControlMotion::test_keyboard_activate_and_reopen()',
     'ControlMotion::test_semantic_atlas(heart)',
+    'PluginAccountState::test_guest_mode_hides_account_actions()',
 )
 
 with tempfile.TemporaryDirectory() as tmp:

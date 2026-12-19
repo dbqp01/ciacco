@@ -47,7 +47,7 @@ const DENORMAL_THRESHOLD: f64 = 1e-24;
 /// Maximum number of interleaved output channels supported with zero heap allocation.
 const MAX_CHANNELS: usize = 8;
 /// Soft-limiter knee threshold; linear pass-through below this level, smooth tanh ceiling up to 1.0.
-const SOFT_CLIP_KNEE: f64 = 0.85;
+const SOFT_CLIP_KNEE: f64 = 0.98;
 
 #[inline(always)]
 fn flush_denormal(v: f64) -> f64 {
@@ -73,7 +73,7 @@ pub fn loudness_shelf_gains(volume: f32) -> (f32, f32) {
 }
 
 /// Smooth C1 soft-limiter that guarantees output stays finite and within `[-1.0, 1.0]`.
-/// Bit-exact linear pass-through for `|x| <= 0.85`; smooth tanh saturation above `0.85`.
+/// Bit-exact linear pass-through for `|x| <= 0.98`; smooth tanh saturation above `0.98`.
 #[inline]
 pub fn soft_clip(x: f64) -> f32 {
     if !x.is_finite() {
@@ -1853,6 +1853,19 @@ mod tests {
             linear_out.iter().any(|s| s.abs() > 1.05),
             "linear variant must expose the boosted peak for the post-volume limiter"
         );
+    }
+
+    #[test]
+    fn soft_clip_keeps_normal_levels_linear_and_bounds_hot_peaks() {
+        for sample in [-0.97_f64, -0.5, 0.0, 0.5, 0.97] {
+            assert_eq!(soft_clip(sample), sample as f32);
+        }
+        for sample in [-4.0_f64, -1.3, 1.3, 4.0, f64::NAN, f64::INFINITY] {
+            let output = soft_clip(sample);
+            assert!(output.is_finite() && (-1.0..=1.0).contains(&output));
+        }
+        assert!(soft_clip(1.3) > 0.99);
+        assert!(soft_clip(-1.3) < -0.99);
     }
 
     #[test]

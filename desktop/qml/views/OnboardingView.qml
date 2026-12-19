@@ -118,7 +118,7 @@ Rectangle {
         },
         {
             key: "sources",
-            term: qsTr("Fuentes"),
+            term: qsTr("Plugins"),
             value: sourceSummary(),
             step: 5
         }
@@ -341,8 +341,8 @@ Rectangle {
         if (typeof store.catalogueRequiresService === "function" && store.catalogueRequiresService(info.manifest || card))
             return qsTr("Activarla no confirma que el servicio esté disponible.");
         const caps = card.capabilities || [];
-        if (caps.indexOf("home") >= 0) return qsTr("Aparece en Inicio cuando la fuente responde.");
-        return qsTr("Puedes probar la fuente en Ciacco.");
+        if (caps.indexOf("home") >= 0) return qsTr("Aparece en Inicio cuando el plugin responde.");
+        return qsTr("Puedes probar el plugin en Ciacco.");
     }
 
     function refreshPlugins() {
@@ -494,7 +494,7 @@ Rectangle {
                                     { icon: "library", title: qsTr("Biblioteca local"), sub: qsTr("FLAC, MP3, Opus y más") },
                                     { icon: "eq", title: qsTr("Audio DSP real"), sub: qsTr("EQ 10 bandas y AutoEQ") },
                                     { icon: "lyrics", title: qsTr("Letras a tiempo"), sub: qsTr("Alineado local y Studio") },
-                                    { icon: "radio", title: qsTr("Fuentes y LAN"), sub: qsTr("Radio y sincronización") }
+                                    { icon: "radio", title: qsTr("Plugins y LAN"), sub: qsTr("Radio y streaming") }
                                 ]
 
                                 Rectangle {
@@ -2251,10 +2251,10 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width - consentToggle.width - 8
                     text: cardSurface.manifest.sessionOnly === true
-                        ? qsTr("Las pistas de esta fuente son de sesión y no se guardan en listas.")
+                        ? qsTr("Las pistas de este plugin son de sesión y no se guardan en listas.")
                         : cardSurface.manifest.service != null
-                            ? qsTr("Confirmo descargar y ejecutar el servicio externo declarado, con verificación SHA-256 y supervisión local.")
-                            : qsTr("Confirmo los permisos indicados. El complemento se instala apagado.")
+                            ? qsTr("Acepto descargar y ejecutar el servicio local de este plugin. Puedes detenerlo cuando quieras.")
+                            : qsTr("Acepto instalar este plugin. Se activa solo si tú lo decides.")
                     color: Theme.textSecondary
                     font.family: Theme.font
                     font.pixelSize: 11
@@ -2390,7 +2390,7 @@ Rectangle {
                         }
                         Text {
                             width: parent.width
-                            text: qsTr("Más música, desde tus fuentes.")
+                            text: qsTr("Más música, desde tus plugins.")
                             color: Theme.text
                             font.family: Theme.display
                             font.pixelSize: 30
@@ -2400,7 +2400,7 @@ Rectangle {
                         }
                         Text {
                             width: parent.width
-                            text: qsTr("Estos plugins vienen de los repositorios que añadas y del catálogo incluido. Instálalos y actívalos aquí: las fuentes activas suenan de forma nativa en Ciacco y las que declaran Inicio aparecen en tu Home.")
+                            text: qsTr("Estos plugins vienen de los repositorios que añadas y del catálogo incluido. Instálalos y actívalos aquí: los plugins activos suenan de forma nativa en Ciacco y los que declaran Inicio aparecen en tu Home.")
                             color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 13
@@ -2473,7 +2473,7 @@ Rectangle {
 
                 Text {
                     width: parent.width
-                    text: qsTr("Los permisos de cada plugin están a la vista; puedes revisarlos o quitar fuentes desde Fuentes cuando quieras.")
+                    text: qsTr("Los permisos de cada plugin están a la vista; puedes revisarlos o quitar plugins desde Plugins cuando quieras.")
                     color: Theme.muted
                     font.family: Theme.font
                     font.pixelSize: 11

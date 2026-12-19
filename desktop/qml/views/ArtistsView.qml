@@ -39,8 +39,8 @@ Item {
         return covers;
     }
     readonly property bool loading: !!artist && (store.artistInfoLoading || "").toLowerCase() === artist.toLowerCase()
-    readonly property color accent: Theme.light && Theme.accent === Theme.defaultAccent ? "#2563eb" : Theme.accent
-    readonly property color ink: (Theme.luminance(accent) > 0.2) === Theme.dark ? accent : Theme.text
+    readonly property color accent: Theme.vividAccent(Theme.accent, Theme.dark)
+    readonly property color ink: Theme.accentInk
     property string albumKey: ""
     readonly property var albumGroups: {
         const main = [], guest = [];
@@ -188,7 +188,7 @@ Item {
 
     component LabelText: Text {
         color: Theme.text
-        font.family: "Segoe UI"
+        font.family: Theme.font
         textFormat: Text.PlainText
         elide: Text.ElideRight
         verticalAlignment: Text.AlignVCenter
@@ -217,15 +217,20 @@ Item {
     }
 
     component ArtistButton: GestureButton {
+        id: artistBtn
+        property bool pointerFocus: false
         hoverEnabled: true
         padding: 0; horizontalPadding: 0
         focusPolicy: Qt.StrongFocus
         Accessible.name: text
+        onPressed: pointerFocus = true
+        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
         Keys.onShortcutOverride: function(event) {
-            if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier) event.accepted = true;
+            if (event.key === Qt.Key_Space && !artistBtn.pointerFocus && event.modifiers === Qt.NoModifier)
+                event.accepted = true;
         }
-        Keys.onReturnPressed: clicked()
-        Keys.onEnterPressed: clicked()
+        Keys.onReturnPressed: { pointerFocus = false; clicked(); }
+        Keys.onEnterPressed: { pointerFocus = false; clicked(); }
     }
 
     component FilterButton: ArtistButton {
@@ -240,7 +245,7 @@ Item {
         background: Rectangle {
             radius: Theme.radiusSm
             color: filterButton.hovered ? Theme.hover : directory.selected
-            border.color: filterButton.visualFocus ? Theme.focusRing : "transparent"
+            border.color: (!filterButton.pointerFocus && filterButton.visualFocus) ? Theme.focusRing : "transparent"
         }
     }
 
@@ -251,6 +256,12 @@ Item {
         height: 44
         width: Math.max(main ? 145 : 132, caption.implicitWidth + 70)
         textCue: false
+        transform: Translate {
+            y: control.down ? 1 : (control.hovered && Theme.motion ? -1.5 : 0)
+            Behavior on y {
+                NumberAnimation { duration: Theme.motion ? 170 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.25 }
+            }
+        }
         contentItem: Item {
             scale: 1 - 0.04 * control.gesture.press
             Row {
@@ -274,8 +285,8 @@ Item {
             radius: Theme.radiusSm
             color: control.main ? (control.hovered ? Qt.lighter(root.accent, 1.07) : root.accent)
                 : Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, control.hovered ? 0.18 : 0.12)
-            border.color: control.visualFocus ? Theme.focusRing : "transparent"
-            border.width: control.visualFocus ? 2 : 0
+            border.color: (!control.pointerFocus && control.visualFocus) ? Theme.focusRing : "transparent"
+            border.width: (!control.pointerFocus && control.visualFocus) ? 2 : 0
         }
     }
 
@@ -392,13 +403,17 @@ Item {
                     Rectangle {
                         required property int index
                         readonly property bool lifted: Theme.motion && heroHover.hovered
-                        x: portrait.x + (index ? (lifted ? -11 : -8) : (lifted ? 13 : 10))
-                        y: portrait.y + (index ? 14 : 12) + (lifted ? 4 : 0)
+                        x: portrait.x + (index ? -8 : 10)
+                        y: portrait.y + (index ? 14 : 12)
                         width: portrait.width; height: width; radius: width / 2
                         color: index ? "transparent" : Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.22)
                         border.color: index ? Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.15) : "transparent"
-                        Behavior on x { enabled: Theme.motion; NumberAnimation { duration: 480; easing.type: Easing.OutQuart } }
-                        Behavior on y { enabled: Theme.motion; NumberAnimation { duration: 480; easing.type: Easing.OutQuart } }
+                        transform: Translate {
+                            x: lifted ? (index ? -3 : 3) : 0
+                            y: lifted ? 4 : 0
+                            Behavior on x { enabled: Theme.motion; NumberAnimation { duration: 480; easing.type: Easing.OutQuart } }
+                            Behavior on y { enabled: Theme.motion; NumberAnimation { duration: 480; easing.type: Easing.OutQuart } }
+                        }
                     }
                 }
                 Canvas {
@@ -537,7 +552,7 @@ Item {
                 x: details.stacked ? 20 : 32
                 visible: !root.artist && (root.store.streamingSources || []).length > 0
                 text: qsTr("Explorar")
-                Accessible.name: qsTr("Explorar artistas de tus fuentes")
+                Accessible.name: qsTr("Explorar artistas de tus plugins")
                 icon: "search"
                 small: true
                 onClicked: root.store.browseCatalogue("artist")
@@ -558,7 +573,7 @@ Item {
                         required property var modelData
                         readonly property bool selected: root.providerFilter === modelData.id
                         objectName: "artistProvider-" + (modelData.id || "all")
-                        text: (modelData.name || qsTr("Fuente")) + (modelData.lossless ? "  Lossless" : "")
+                        text: (modelData.name || qsTr("Plugin")) + (modelData.lossless ? "  Lossless" : "")
                         height: 28
                         horizontalPadding: 11
                         Accessible.selected: selected
@@ -568,7 +583,7 @@ Item {
                             color: providerChip.selected ? Theme.accentSoft
                                 : providerChip.hovered ? Theme.hover : Theme.glassCard
                             border.width: 1
-                            border.color: providerChip.visualFocus ? Theme.focusRing
+                            border.color: (!providerChip.pointerFocus && providerChip.visualFocus) ? Theme.focusRing
                                 : providerChip.selected ? Theme.accentGlow : Theme.glassBorder
                         }
                         contentItem: LabelText {
@@ -664,7 +679,13 @@ Item {
                         background: Rectangle {
                             radius: 8
                             color: "transparent"
-                            border.color: tile.visualFocus ? Theme.focusRing : "transparent"
+                            border.color: (!tile.pointerFocus && tile.visualFocus) ? Theme.focusRing : "transparent"
+                        }
+                        transform: Translate {
+                            y: tile.hovered && Theme.motion ? -3 : 0
+                            Behavior on y {
+                                NumberAnimation { duration: Theme.motion ? 180 : 0; easing.type: Easing.OutCubic }
+                            }
                         }
                         contentItem: Item {
                             CoverArt {
@@ -744,6 +765,7 @@ Item {
                         x: caption.x + caption.width + 10; y: 18; height: 36
                         text: line.modelData?.list.length || 0
                         font.family: Theme.editorial; font.italic: true; font.pixelSize: 14
+                        font.features: { "tnum": 1 }
                         color: directory.muted
                     }
                     LabelText {
@@ -762,7 +784,7 @@ Item {
                         text: qsTr("Reproducir colaboraciones")
                         background: Rectangle {
                             radius: width / 2; color: mini.hovered ? Theme.hover : directory.selected
-                            border.color: mini.visualFocus ? Theme.focusRing : "transparent"
+                            border.color: (!mini.pointerFocus && mini.visualFocus) ? Theme.focusRing : "transparent"
                         }
                         textCue: false
                         contentItem: AppIcon { gesture: mini.gesture; name: "play"; filled: true; color: root.ink }

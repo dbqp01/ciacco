@@ -25,9 +25,12 @@ Item {
 
     signal activated()
 
+    property bool pointerFocus: false
+    readonly property bool showKeyFocus: activeFocus && !pointerFocus
     width: cardWidth
     height: cardWidth + (albumBrowser ? 48 : 54)
     activeFocusOnTab: true
+    onActiveFocusChanged: if (!activeFocus) pointerFocus = false
     ButtonGesture {
         id: sleeve
         hovered: hover.hovered
@@ -59,8 +62,8 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        anchors.margins: root.albumBrowser ? -7 : -8
-        radius: root.albumBrowser ? 8 : Theme.radiusMd
+        anchors.margins: -8
+        radius: Theme.radiusMd
         color: hover.hovered ? Theme.glassCardHover : "transparent"
         border.width: 1
         border.color: hover.hovered ? Theme.glassBorder : "transparent"
@@ -82,9 +85,13 @@ Item {
         title: album ? album.title : ""
         source: root.coverSource
         visible: !root.blankSleeve
-        radius: root.albumBrowser ? 5 : Theme.coverRadius
+        radius: Theme.coverRadius
         masked: root.rounded
         scale: 1 + .018 * sleeve.approach - .035 * sleeve.press
+        transform: Translate {
+            y: Theme.motion && hover.hovered ? -3 : 0
+            Behavior on y { NumberAnimation { duration: Theme.motion ? 240 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
+        }
 
         // Optional editorial italic numeral badge (01, 02, ...)
         Rectangle {
@@ -102,7 +109,7 @@ Item {
             Text {
                 anchors.centerIn: parent
                 text: String(root.badgeIndex).padStart(2, "0")
-                color: "#f5f5f7"
+                color: Qt.rgba(1, 1, 1, 0.96)
                 font.family: Theme.editorial
                 font.italic: true
                 font.pixelSize: 11
@@ -113,8 +120,12 @@ Item {
     Rectangle {
         anchors.fill: cover
         visible: root.blankSleeve
-        radius: 5
+        radius: Theme.coverRadius
         color: Theme.coverBg
+        transform: Translate {
+            y: Theme.motion && hover.hovered ? -3 : 0
+            Behavior on y { NumberAnimation { duration: Theme.motion ? 240 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
+        }
         AppIcon {
             anchors.centerIn: parent
             name: "album"
@@ -130,6 +141,8 @@ Item {
         id: playingBadge
         objectName: "albumPlaying"
         visible: root.albumBrowser && !!root.album && root.store?.currentTrack?.albumKey === root.album.albumKey
+        readonly property bool barLive: visible && root.visible && !!root.store?.playing
+                                        && Theme.motion && !(root.store?.settings?.liteMode ?? false)
         x: 8; y: 8
         width: 32; height: 22
         radius: 5
@@ -142,12 +155,29 @@ Item {
             Repeater {
                 model: playingBadge.visible ? 3 : 0
                 Rectangle {
+                    id: eqBar
                     required property int index
                     anchors.bottom: parent.bottom
                     width: 3
-                    height: root.store?.playing && Theme.motion
-                            ? 3 + 9 * ([root.store.meters.low, root.store.meters.mid, root.store.meters.high][index] || 0) : 3
-                    color: Theme.textSecondary
+                    height: 12
+                    radius: 1.5
+                    color: playingBadge.barLive ? Theme.vividAccent(Theme.accent, Theme.dark) : Theme.muted
+                    readonly property real band: {
+                        if (!playingBadge.barLive) return 0.25;
+                        const m = root.store?.meters;
+                        if (!m) return 0.25;
+                        const raw = index === 0 ? m.low : index === 1 ? m.mid : m.high;
+                        return Number.isFinite(raw) ? Math.max(0.22, Math.min(1.0, raw)) : 0.25;
+                    }
+                    transform: Scale {
+                        origin.x: eqBar.width / 2
+                        origin.y: eqBar.height
+                        yScale: eqBar.band
+                        Behavior on yScale {
+                            enabled: playingBadge.barLive
+                            NumberAnimation { duration: Theme.durPress; easing.type: Easing.OutQuad }
+                        }
+                    }
                 }
             }
         }
@@ -158,13 +188,13 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: cover.bottom
-        anchors.topMargin: root.albumBrowser ? 6 : 9
+        anchors.topMargin: 8
         text: root.albumBrowser ? (album?.title || qsTr("Álbum desconocido")) : (album ? album.title : "")
         textFormat: root.albumBrowser ? Text.PlainText : Text.AutoText
         color: Theme.text
-        font.family: root.albumBrowser ? "Segoe UI" : Theme.font
+        font.family: Theme.font
         font.pixelSize: 14
-        font.weight: root.albumBrowser ? Font.DemiBold : 600
+        font.weight: 600
         elide: Text.ElideRight
     }
 
@@ -172,12 +202,12 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: titleText.bottom
-        anchors.topMargin: root.albumBrowser ? 6 : 2
+        anchors.topMargin: 2
         text: root.credit
         textFormat: root.albumBrowser ? Text.PlainText : Text.AutoText
-        color: root.albumBrowser ? Theme.textSecondary : Theme.muted
-        font.family: root.albumBrowser ? "Segoe UI" : Theme.font
-        font.pixelSize: root.albumBrowser ? 13 : 12
+        color: Theme.muted
+        font.family: Theme.font
+        font.pixelSize: 12
         elide: Text.ElideRight
     }
 
@@ -188,7 +218,7 @@ Item {
         color: "transparent"
         border.width: 1
         border.color: Theme.accentRing
-        visible: root.activeFocus
+        visible: root.showKeyFocus
     }
 
     HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
@@ -196,7 +226,9 @@ Item {
     MouseArea {
         id: pointer
         anchors.fill: parent
+        onPressed: root.pointerFocus = true
         onClicked: {
+            root.pointerFocus = true;
             root.activate();
         }
         // A play-only card already played on the first click.
@@ -219,26 +251,36 @@ Item {
         focusPolicy: Qt.StrongFocus
         hoverEnabled: true
         enabled: !!root.album && !!root.store
+        property bool pointerFocus: false
+        readonly property bool showKeyFocus: visualFocus && !pointerFocus
+        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+        PointHandler { onActiveChanged: if (active) playButton.pointerFocus = true }
+        Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
         Accessible.name: qsTr("Reproducir %1").arg(root.album?.title || qsTr("Álbum desconocido"))
-        readonly property bool revealed: hover.hovered || hovered || root.activeFocus || activeFocus
+        readonly property bool revealed: hover.hovered || hovered || root.showKeyFocus || showKeyFocus
+        readonly property color fillAccent: Theme.vividAccent(Theme.accent, Theme.dark)
         opacity: revealed ? 1 : 0
         // Animate paint only; the play target stays 38 px even on the first frame.
-        property real visualScale: !Theme.motion ? 1 : down ? 0.92 : hovered ? 1.08 : revealed ? 1 : 0.86
+        property real visualScale: !Theme.motion ? 1 : down ? 0.92 : hovered ? 1.08 : revealed ? 1 : 0.84
+        transform: Translate {
+            y: !Theme.motion ? 0 : playButton.revealed ? (hover.hovered ? -3 : 0) : 6
+            Behavior on y { NumberAnimation { duration: Theme.motion ? 240 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.5 } }
+        }
         Behavior on opacity { NumberAnimation { duration: Theme.motion ? 160 : 0 } }
-        Behavior on visualScale { NumberAnimation { duration: Theme.motion ? 240 : 0; easing.type: Easing.OutBack } }
+        Behavior on visualScale { NumberAnimation { duration: Theme.motion ? 240 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.5 } }
         background: Rectangle {
             scale: playButton.visualScale
             radius: width / 2
-            color: Theme.accent
-            border.width: playButton.visualFocus ? 2 : 1
-            border.color: playButton.visualFocus ? Theme.accentText : Theme.glassHighlightSoft
+            color: playButton.fillAccent
+            border.width: playButton.showKeyFocus ? 2 : 1
+            border.color: playButton.showKeyFocus ? Theme.readableInk(playButton.fillAccent) : Theme.glassHighlightSoft
         }
         contentItem: AppIcon {
             scale: playButton.visualScale
             name: "play"
             gesture: playButton.gesture
             filled: true
-            color: Theme.accentText
+            color: Theme.readableInk(playButton.fillAccent)
         }
         Keys.onReturnPressed: clicked()
         Keys.onEnterPressed: clicked()
@@ -246,9 +288,10 @@ Item {
     }
 
     Keys.onShortcutOverride: function (event) {
-        if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier) event.accepted = true;
+        if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier && !root.pointerFocus) event.accepted = true;
     }
     Keys.onPressed: function (event) {
+        root.pointerFocus = false;
         if (root.activeFocus && (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
             root.activate();
             event.accepted = true;

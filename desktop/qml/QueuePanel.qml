@@ -17,14 +17,11 @@ FocusScope {
 
     readonly property bool showsOrigins: (store.queue || []).some(entry => !!sourceId(entry))
     readonly property Item entryFocus: saveForm.visible ? playlistName : closeAction
-    readonly property bool daylight: Theme.light && Theme.accent === Theme.defaultAccent
-    readonly property color tint: daylight ? "#2563eb" : Theme.accent
-    readonly property color ink: daylight ? "#1d4ed8"
-                                         : (Theme.luminance(tint) > 0.2) === Theme.dark ? tint : Theme.text
-    readonly property color subdued: Theme.dark ? Qt.rgba(1, 1, 1, 0.58) : Theme.muted
-    readonly property color secondary: Theme.dark ? Qt.rgba(1, 1, 1, 0.72) : Theme.textSecondary
-    readonly property color selected: Theme.accent === Theme.defaultAccent
-                                      ? (Theme.dark ? "#1c4883e0" : "#192563eb") : Theme.accentSoft
+    readonly property color tint: Theme.vividAccent(Theme.accent, Theme.dark)
+    readonly property color ink: Theme.accentInk
+    readonly property color subdued: Theme.muted
+    readonly property color secondary: Theme.textSecondary
+    readonly property color selected: Theme.accentSoft
     implicitWidth: 326
     Accessible.name: qsTr("A continuación")
 
@@ -70,9 +67,17 @@ FocusScope {
         queueList.itemAtIndex(slot)?.forceActiveFocus();
     }
 
-    // The desktop drawer is opaque. No controls below its padding may fire.
+    // The desktop drawer is opaque with elevated glass edge craft. No controls below its padding may fire.
     Rectangle { anchors.fill: parent; color: Theme.side }
-    Rectangle { width: 1; height: parent.height; color: Theme.border }
+    Rectangle { anchors.fill: parent; color: Theme.glassDrawer }
+    Rectangle { width: 1; height: parent.height; color: Theme.glassBorder }
+    Rectangle {
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: 1
+        color: Theme.glassHighlightSoft
+    }
     MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onWheel: event => event.accepted = true }
 
     component TextAction: GestureButton {
@@ -136,7 +141,7 @@ FocusScope {
             text: root.store.queue.length === 1 ? qsTr("1 canción")
                                                : qsTr("%1 canciones").arg(root.store.queue.length)
             color: root.subdued; elide: Text.ElideRight
-            font.family: "Segoe UI"; font.pixelSize: 12; font.features: {"tnum": 1}
+            font.family: Theme.font; font.pixelSize: 12; font.features: {"tnum": 1}
             verticalAlignment: Text.AlignVCenter
         }
         Row {
@@ -188,6 +193,29 @@ FocusScope {
         anchors.rightMargin: 12
         visible: root.savingPlaylist && root.store.queue.length > 0
         height: visible ? 40 : 0
+        opacity: visible ? 1 : 0
+        property real slideY: visible ? 0 : -8
+        transform: Translate { y: saveForm.slideY }
+        onVisibleChanged: {
+            if (visible && Theme.motion) {
+                saveFormEnter.restart();
+            } else {
+                saveFormEnter.stop();
+                opacity = visible ? 1 : 0;
+                slideY = visible ? 0 : -8;
+            }
+        }
+        ParallelAnimation {
+            id: saveFormEnter
+            NumberAnimation {
+                target: saveForm; property: "opacity"
+                from: 0; to: 1; duration: 190; easing.type: Easing.OutCubic
+            }
+            NumberAnimation {
+                target: saveForm; property: "slideY"
+                from: -8; to: 0; duration: 220; easing.type: Easing.OutCubic
+            }
+        }
 
         TextField {
             id: playlistName
@@ -263,6 +291,10 @@ FocusScope {
             required property int index
             readonly property bool current: root.store.currentQueueIndex === index
             readonly property bool focused: activeFocus || up.activeFocus || down.activeFocus || remove.activeFocus
+            readonly property bool audioLive: current && root.visible && root.store.playing
+                                              && Theme.motion && root.store.settings.liteMode !== true
+            property bool pointerFocus: false
+            readonly property bool showKeyFocus: activeFocus && !pointerFocus
             readonly property string song: modelData.title || String(modelData.path || "").split(/[\\/]/).pop()
             readonly property string providerId: root.sourceId(modelData)
             readonly property string origin: {
@@ -276,6 +308,7 @@ FocusScope {
                 const artist = modelData.artist || qsTr("Artista desconocido");
                 return origin ? qsTr("%1 · %2").arg(origin).arg(artist) : artist;
             }
+            onActiveFocusChanged: if (!activeFocus) pointerFocus = false
             width: queueList.width
             height: 48; radius: 4
             activeFocusOnTab: true
@@ -285,13 +318,14 @@ FocusScope {
             Accessible.onPressAction: root.store.playQueueIndex(index)
             Keys.onPressed: function (event) {
                 if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    pointerFocus = false;
                     root.store.playQueueIndex(index);
                     event.accepted = true;
                 }
             }
             onFocusedChanged: if (focused) queueList.positionViewAtIndex(index, ListView.Contain)
             color: current ? root.selected : hover.hovered ? Theme.hover : "transparent"
-            border.width: activeFocus ? 2 : 0
+            border.width: showKeyFocus ? 2 : 0
             border.color: Theme.focusRing
 
             HoverHandler { id: hover }
@@ -302,6 +336,7 @@ FocusScope {
                 height: parent.height
                 cursorShape: Qt.PointingHandCursor
                 onClicked: {
+                    queueRow.pointerFocus = true;
                     rowScore.activate();
                     root.store.playQueueIndex(queueRow.index);
                 }
@@ -331,7 +366,7 @@ FocusScope {
             }
             Rectangle {
                 anchors.fill: cover; radius: cover.radius
-                color: "#8f000000"; visible: queueRow.current
+                color: Theme.scrim; visible: queueRow.current
                 Row {
                     id: bars
                     anchors.centerIn: parent; spacing: 2; height: 13
@@ -339,12 +374,17 @@ FocusScope {
                         model: queueRow.current ? 3 : 0
                         Rectangle {
                             required property int index
-                            y: bars.height - height
-                            width: 3; radius: 1; color: root.daylight ? root.ink : "#ffffff"
-                            height: 4 + 9 * (root.store.playing && Theme.motion
-                                    ? (index === 0 ? root.store.meters.low
-                                       : index === 1 ? root.store.meters.mid : root.store.meters.high)
-                                    : 0)
+                            width: 3; height: 13; radius: 1.5
+                            color: Qt.rgba(1, 1, 1, 0.94)
+                            readonly property real level: queueRow.audioLive
+                                ? (index === 0 ? Number(root.store.meters?.low ?? 0)
+                                   : index === 1 ? Number(root.store.meters?.mid ?? 0)
+                                   : Number(root.store.meters?.high ?? 0))
+                                : (index === 0 ? 0.34 : index === 1 ? 0.56 : 0.42)
+                            transform: Scale {
+                                origin.y: 13
+                                yScale: Math.max(0.24, Math.min(1, isFinite(level) ? level : 0.24))
+                            }
                         }
                     }
                 }
@@ -387,7 +427,7 @@ FocusScope {
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.store.formatTime(queueRow.modelData.durationMs)
                 color: root.subdued
-                font.family: "Segoe UI"; font.pixelSize: 12; font.features: {"tnum": 1}
+                font.family: Theme.mono; font.pixelSize: 12; font.features: {"tnum": 1}
             }
 
             Row {
@@ -396,6 +436,12 @@ FocusScope {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 1
                 opacity: hover.hovered || queueRow.focused ? 1 : 0
+                transform: Translate {
+                    x: hover.hovered || queueRow.focused ? 0 : 6
+                    Behavior on x {
+                        NumberAnimation { duration: Theme.motion ? 160 : 0; easing.type: Easing.OutCubic }
+                    }
+                }
                 Behavior on opacity {
                     NumberAnimation { duration: Theme.motion ? 140 : 0; easing.type: Easing.OutQuart }
                 }
@@ -404,8 +450,15 @@ FocusScope {
                     objectName: "queueUp-" + queueRow.index
                     icon: "chevron-down"; rotation: 180
                     tooltip: qsTr("Subir canción")
-                    buttonSize: 22; iconSize: 13; baseColor: root.subdued
+                    buttonSize: 22; iconSize: 13; baseColor: upHover.hovered ? Theme.text : root.subdued
                     enabled: queueRow.index > 0
+                    HoverHandler { id: upHover }
+                    transform: Translate {
+                        y: up.gesture.press > 0.01 ? -3.2 : (upHover.hovered && up.enabled ? -1.8 : 0)
+                        Behavior on y {
+                            NumberAnimation { duration: Theme.motion ? 135 : 0; easing.type: Easing.OutCubic }
+                        }
+                    }
                     onClicked: root.editRow(queueRow.index, -1)
                 }
                 IconButton {
@@ -413,8 +466,15 @@ FocusScope {
                     objectName: "queueDown-" + queueRow.index
                     icon: "chevron-down"
                     tooltip: qsTr("Bajar canción")
-                    buttonSize: 22; iconSize: 13; baseColor: root.subdued
+                    buttonSize: 22; iconSize: 13; baseColor: downHover.hovered ? Theme.text : root.subdued
                     enabled: queueRow.index < root.store.queue.length - 1
+                    HoverHandler { id: downHover }
+                    transform: Translate {
+                        y: down.gesture.press > 0.01 ? 3.2 : (downHover.hovered && down.enabled ? 1.8 : 0)
+                        Behavior on y {
+                            NumberAnimation { duration: Theme.motion ? 135 : 0; easing.type: Easing.OutCubic }
+                        }
+                    }
                     onClicked: root.editRow(queueRow.index, 1)
                 }
                 IconButton {
@@ -425,6 +485,15 @@ FocusScope {
                     buttonSize: 22; iconSize: 16
                     baseColor: removeHover.hovered ? Theme.danger : root.subdued
                     HoverHandler { id: removeHover }
+                    transform: Scale {
+                        origin.x: remove.width / 2
+                        origin.y: remove.height / 2
+                        xScale: removeHover.hovered ? 1.12 : 1.0
+                        yScale: xScale
+                        Behavior on xScale {
+                            NumberAnimation { duration: Theme.motion ? 160 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.3 }
+                        }
+                    }
                     onClicked: root.editRow(queueRow.index, 0)
                 }
             }

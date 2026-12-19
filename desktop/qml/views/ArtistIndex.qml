@@ -17,10 +17,18 @@ Rectangle {
 
     implicitWidth: 300
     color: Qt.rgba(Theme.side.r, Theme.side.g, Theme.side.b, 0.72)
-    readonly property color muted: Theme.dark ? "#949494" : Theme.muted
-    readonly property color selected: Theme.dark && root.accent === Theme.defaultAccent
-                                      ? Qt.rgba(72 / 255, 131 / 255, 224 / 255, 0.11)
-                                      : Qt.rgba(accent.r, accent.g, accent.b, Theme.light ? 0.085 : 0.11)
+    readonly property color muted: Theme.muted
+    readonly property color vivid: Theme.vividAccent(Theme.accent, Theme.dark)
+    readonly property color selected: Theme.accentSoft
+    readonly property bool audioActive: root.visible && root.store.playing && Theme.motion
+                                        && !(root.store.settings?.liteMode ?? false)
+    readonly property var currentTrack: root.store.currentTrack || null
+    function isPlayingArtist(name) {
+        if (!name || !currentTrack) return false;
+        const key = name.toLowerCase();
+        return !!(currentTrack.artists?.some(a => a.toLowerCase() === key)
+               || currentTrack.albumArtists?.some(a => a.toLowerCase() === key));
+    }
     readonly property var sourceArtists: root.artists !== null ? root.artists
         : (typeof store.unifiedLibraryCollections === "function"
             ? store.unifiedLibraryCollections("artist", "") : store.artists)
@@ -60,7 +68,7 @@ Rectangle {
     }
 
     component LabelText: Text {
-        font.family: "Segoe UI"
+        font.family: Theme.font
         textFormat: Text.PlainText
         color: Theme.text
         elide: Text.ElideRight
@@ -70,20 +78,24 @@ Rectangle {
     component EntryButton: GestureButton {
         id: action
         property bool current: false
+        property bool pointerFocus: false
         padding: 0; horizontalPadding: 0
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
         Accessible.selected: current
+        onPressed: pointerFocus = true
+        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
         Keys.onShortcutOverride: function(event) {
-            if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier) event.accepted = true;
+            if (event.key === Qt.Key_Space && !action.pointerFocus && event.modifiers === Qt.NoModifier)
+                event.accepted = true;
         }
-        Keys.onReturnPressed: clicked()
-        Keys.onEnterPressed: clicked()
+        Keys.onReturnPressed: { pointerFocus = false; clicked(); }
+        Keys.onEnterPressed: { pointerFocus = false; clicked(); }
         background: Rectangle {
             radius: action.height < 30 ? 4 : 8
             color: action.current ? root.selected
                                   : action.hovered ? Theme.hover : "transparent"
-            border.color: action.visualFocus ? Theme.focusRing : "transparent"
+            border.color: (!action.pointerFocus && action.visualFocus) ? Theme.focusRing : "transparent"
             Behavior on color { enabled: Theme.motion; ColorAnimation { duration: Theme.durFast } }
         }
     }
@@ -138,6 +150,7 @@ Rectangle {
         LabelText {
             y: 6; height: 23; text: root.total
             font.family: Theme.editorial; font.italic: true; font.pixelSize: 14
+            font.features: { "tnum": 1 }
             color: root.muted
         }
     }
@@ -185,8 +198,20 @@ Rectangle {
                             letters.contentX = x + width - letters.width;
                     }
                     contentItem: LabelText {
+                        id: jumpText
                         text: jump.text
-                        transform: Translate { y: 2 * jump.gesture.press - 2.6 * jump.gesture.approach }
+                        transform: [
+                            Scale {
+                                origin.x: jumpText.width / 2
+                                origin.y: jumpText.height / 2
+                                xScale: jump.current ? 1.18 : (jump.hovered ? 1.14 : 1.0)
+                                yScale: xScale
+                                Behavior on xScale {
+                                    NumberAnimation { duration: Theme.motion ? 180 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.4 }
+                                }
+                            },
+                            Translate { y: 2 * jump.gesture.press - 2.6 * jump.gesture.approach }
+                        ]
                         font.pixelSize: 12; font.weight: Font.Bold
                         color: jump.current ? root.ink : jump.hovered ? Theme.text : root.muted
                         horizontalAlignment: Text.AlignHCenter
@@ -276,15 +301,45 @@ Rectangle {
                         visible: !(row.entry?.local === false && !!row.entry?.artworkUrl)
                     }
                     LabelText {
-                        x: 64; y: 7; width: parent.width - 74; height: 22
+                        x: 64; y: 7; width: parent.width - (playingBars.visible ? 98 : 74); height: 22
                         text: selectArtist.text
                         color: selectArtist.current ? root.ink : Theme.text
                         font.pixelSize: 15; font.weight: Font.Bold
+                        transform: Translate {
+                            x: selectArtist.hovered && Theme.motion ? 2 : 0
+                            Behavior on x {
+                                NumberAnimation { duration: Theme.motion ? 130 : 0; easing.type: Easing.OutCubic }
+                            }
+                        }
                     }
                     LabelText {
-                        x: 64; y: 31; width: parent.width - 74; height: 17
+                        x: 64; y: 31; width: parent.width - (playingBars.visible ? 98 : 74); height: 17
                         text: root.entryMeta(row.entry)
-                        font.pixelSize: 12; color: root.muted
+                        font.pixelSize: 12; font.features: { "tnum": 1 }; color: root.muted
+                    }
+                    Row {
+                        id: playingBars
+                        visible: !!row.artist && root.isPlayingArtist(row.artist)
+                        anchors.right: parent.right; anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 2; height: 12
+                        Repeater {
+                            model: playingBars.visible ? 3 : 0
+                            Rectangle {
+                                required property int index
+                                width: 2.5; height: 12; radius: 1.25
+                                color: root.vivid
+                                readonly property real level: root.audioActive
+                                    ? (index === 0 ? Number(root.store.meters?.low ?? 0)
+                                       : index === 1 ? Number(root.store.meters?.mid ?? 0)
+                                       : Number(root.store.meters?.high ?? 0))
+                                    : (index === 0 ? 0.35 : index === 1 ? 0.62 : 0.44)
+                                transform: Scale {
+                                    origin.y: 12
+                                    yScale: Math.max(0.24, Math.min(1, isFinite(level) ? level : 0.24))
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -90,7 +90,7 @@ Item {
         if (!internetEnabled) {
             for (const source of homeSources) {
                 setPluginHomeRecord(source.id, { loading: false, checked: false,
-                    health: "unavailable", error: qsTr("Sin Internet · fuente no disponible") });
+                    health: "unavailable", error: qsTr("Sin Internet · plugin no disponible") });
             }
             catalogDebounce.stop();
             clearCatalogSearch();
@@ -148,14 +148,21 @@ Item {
     readonly property bool paused: player.paused === true
     readonly property int currentId: player.trackId !== undefined && player.trackId !== null ? player.trackId : -1
     readonly property real positionMs: progress.positionMs !== undefined ? progress.positionMs : (player.positionMs || 0)
+    readonly property var trackById: {
+        const map = Object.create(null);
+        for (let i = 0; i < tracks.length; ++i) {
+            const t = tracks[i];
+            if (t && t.id !== undefined) map[t.id] = t;
+        }
+        return map;
+    }
     readonly property var currentTrack: {
         if (currentId < 0) {
             return null;
         }
-        for (let i = 0; i < tracks.length; ++i) {
-            if (tracks[i].id === currentId) {
-                return tracks[i];
-            }
+        const local = trackById[currentId];
+        if (local) {
+            return local;
         }
         const indexed = currentQueueIndex >= 0 ? queue[currentQueueIndex] : null;
         // Remote entries may share trackId 0. Only the active slot identifies them.
@@ -188,18 +195,33 @@ Item {
                                         ? currentTrack.durationMs
                                         : (player.durationMs || 0)
     readonly property real progressFraction: durationMs > 0 ? Math.max(0, Math.min(1, positionMs / durationMs)) : 0
-    readonly property var meters: {
+    property var meters: ({ low: 0, mid: 0, high: 0, level: 0, kick: 0, pan: 0, centroid: 0 })
+    onProgressChanged: syncMeters()
+    function syncMeters() {
         const p = progress || {};
         const m = p.meters || {};
-        return {
-            low: p.levelLow || m.levelLow || 0,
-            mid: p.levelMid || m.levelMid || 0,
-            high: p.levelHigh || m.levelHigh || 0,
-            level: p.level || m.level || 0,
-            kick: p.kickImpulse || m.kickImpulse || 0,
-            pan: p.stereoPan || m.stereoPan || 0,
-            centroid: m.spectralCentroid || 0
-        };
+        const low = p.levelLow || m.levelLow || 0;
+        const mid = p.levelMid || m.levelMid || 0;
+        const high = p.levelHigh || m.levelHigh || 0;
+        const level = p.level || m.level || 0;
+        const kick = p.kickImpulse || m.kickImpulse || 0;
+        const pan = p.stereoPan || m.stereoPan || 0;
+        const centroid = m.spectralCentroid || 0;
+        const prev = meters;
+        const eps = 0.008;
+        const changed = (a, b) => Math.abs(a - b) > eps || ((a === 0) !== (b === 0));
+        if (!changed(low, prev.low) && !changed(mid, prev.mid) && !changed(high, prev.high)
+                && !changed(level, prev.level) && !changed(kick, prev.kick)
+                && !changed(pan, prev.pan) && !changed(centroid, prev.centroid)) {
+            return;
+        }
+        meters = { low, mid, high, level, kick, pan, centroid };
+    }
+    function capCacheMap(map, limit) {
+        const maxEntries = limit || 80;
+        const keys = Object.keys(map);
+        for (let i = 0; i < keys.length - maxEntries; ++i) delete map[keys[i]];
+        return map;
     }
     readonly property bool effectsVisible: settings.bloomIntensity !== "off"
                                             && settings.liteMode !== true
@@ -242,8 +264,8 @@ Item {
     readonly property string pluginLyricsUnavailableMessage: {
         const info = pluginLyricRef ? pluginById(pluginLyricRef.pluginId) : null;
         return info && !info.enabled && info.manifest?.capabilities?.includes("lyrics")
-            ? qsTr("Activa la fuente para ver sus letras.")
-            : qsTr("Esta fuente no ofrece letras");
+            ? qsTr("Activa el plugin para ver sus letras.")
+            : qsTr("Este plugin no ofrece letras");
     }
     readonly property bool pluginLyricsSupported: {
         if (!pluginLyricRef || typeof core.requestPluginLyrics !== "function") return false;
@@ -703,8 +725,8 @@ Item {
         if (/\bHTTP (?:401|403)\b/i.test(error))
             return qsTr("La fuente no concedió acceso. Revisa sus permisos en Fuentes.");
         if (/\bHTTP 429\b/i.test(error))
-            return qsTr("La fuente limitó las consultas. Inténtalo más tarde.");
-        return qsTr("La fuente no respondió. Puedes reintentarlo.");
+            return qsTr("El plugin limitó las consultas. Inténtalo más tarde.");
+        return qsTr("El plugin no respondió. Puedes reintentarlo.");
     }
 
     function clearSourceResults() {
@@ -922,18 +944,18 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         });
     }
     readonly property var commandList: [
-        { id: "play", title: "Reproducir", subtitle: "Reanudar o iniciar la biblioteca" },
-        { id: "pause", title: "Pausa", subtitle: "Pausar la reproducción" },
-        { id: "next", title: "Siguiente", subtitle: "Saltar a la pista siguiente" },
-        { id: "previous", title: "Anterior", subtitle: "Volver a la pista anterior" },
-        { id: "shuffle", title: "Aleatorio", subtitle: "Reproducir toda la biblioteca en orden aleatorio" },
-        { id: "queue", title: "Cola", subtitle: "Abrir la cola de reproducción" },
-        { id: "eq", title: "Ecualizador", subtitle: "Abrir el ecualizador" },
-        { id: "nowplaying", title: "Ahora suena", subtitle: "Abrir la pista actual con letras" },
-        { id: "lyrics", title: "Letras e IA", subtitle: "Motores de letras sincronizadas y análisis local" },
-        { id: "sources", title: "Fuentes", subtitle: "Radio y plugins" },
-        { id: "settings", title: "Ajustes", subtitle: "Abrir los ajustes" },
-        { id: "library", title: "Biblioteca", subtitle: "Abrir la biblioteca" }
+        { id: "play", title: qsTr("Reproducir"), subtitle: qsTr("Reanudar o iniciar la biblioteca") },
+        { id: "pause", title: qsTr("Pausa"), subtitle: qsTr("Pausar la reproducción") },
+        { id: "next", title: qsTr("Siguiente"), subtitle: qsTr("Saltar a la pista siguiente") },
+        { id: "previous", title: qsTr("Anterior"), subtitle: qsTr("Volver a la pista anterior") },
+        { id: "shuffle", title: qsTr("Aleatorio"), subtitle: qsTr("Reproducir toda la biblioteca en orden aleatorio") },
+        { id: "queue", title: qsTr("Cola"), subtitle: qsTr("Abrir la cola de reproducción") },
+        { id: "eq", title: qsTr("Ecualizador"), subtitle: qsTr("Abrir el ecualizador") },
+        { id: "nowplaying", title: qsTr("Ahora suena"), subtitle: qsTr("Abrir la pista actual con letras") },
+        { id: "lyrics", title: qsTr("Letras e IA"), subtitle: qsTr("Motores de letras sincronizadas y análisis local") },
+        { id: "sources", title: qsTr("Fuentes"), subtitle: qsTr("Radio, catálogos y streaming") },
+        { id: "settings", title: qsTr("Ajustes"), subtitle: qsTr("Abrir los ajustes") },
+        { id: "library", title: qsTr("Biblioteca"), subtitle: qsTr("Abrir la biblioteca") }
     ]
 
     // ----- Settings sections -----
@@ -1213,8 +1235,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             const next = Object.assign({}, store.artistInfoCache);
             const useful = info?.musicbrainzId || info?.biography || info?.bio || info?.imagePath;
             if (useful) {
+                delete next[key];
                 next[key] = info;
-                store.artistInfoCache = next;
+                store.artistInfoCache = store.capCacheMap(next, 80);
             } else if (store.internetEnabled) {
                 // No identity from this lookup is not a permanent session result.
                 const failed = Object.assign({}, store.artistPrefetchFailed);
@@ -1340,7 +1363,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             const connected = info?.enabled === true
                 && info?.manifest?.service != null
                 && info?.service?.state === "running";
-            store.showToast((connected ? "Fuente instalada y conectada: " : "Plugin instalado: ") + label);
+            store.showToast((connected ? "Plugin instalado y conectado: " : "Plugin instalado: ") + label);
             if (info?.manifest?.id) store.invalidatePluginLyrics(info.manifest.id);
             if (pendingConnect && info?.manifest?.id === pendingConnect
                     && !store.pluginServiceConnected(info)) {
@@ -1434,14 +1457,14 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 let message = "Suscripciones importadas (" + artistCount + " artistas, "
                     + localCount + " locales, " + remoteCount + " remotas).";
                 if (summary && summary.incomplete)
-                    message += " La fuente falló antes del final; se conservó lo importado.";
+                    message += " El plugin falló antes del final; se conservó lo importado.";
                 store.showToast(message);
             } else if (kind === "likes") {
                 const localCount = summary && summary.lovedLocal ? summary.lovedLocal : 0;
                 const remoteCount = summary && summary.remoteOnly ? summary.remoteOnly : 0;
                 let message = "Me gusta importados (" + localCount + " locales, " + remoteCount + " remotos).";
                 if (summary && summary.incomplete)
-                    message += " La fuente falló antes del final; se conservó lo importado.";
+                    message += " El plugin falló antes del final; se conservó lo importado.";
                 store.showToast(message);
             } else {
                 const name = summary && summary.playlistName ? summary.playlistName : "playlist";
@@ -1480,7 +1503,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             store.pluginConnecting = false;
             store.pluginConnectingId = "";
             const label = info?.manifest?.name || pluginId;
-            store.showToast("Fuente conectada: " + label);
+            store.showToast("Plugin conectado: " + label);
             store.invalidatePluginLyrics(pluginId);
             const checked = Object.assign({}, store.pluginAuthChecked);
             delete checked[pluginId];
@@ -1511,7 +1534,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             store.pluginConnecting = false;
             store.pluginConnectingId = "";
             const label = info?.manifest?.name || pluginId;
-            store.showToast("Fuente detenida: " + label);
+            store.showToast("Plugin detenido: " + label);
             store.invalidatePluginLyrics(pluginId);
             store.setPluginAuthRecord(pluginId, null);
             const checked = Object.assign({}, store.pluginAuthChecked);
@@ -1631,7 +1654,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             if (!row || !ref || ref.pluginId !== pluginId) return;
             const message = skipped
                 ? qsTr("No se pudo reproducir «%1». Se pasó a la siguiente pista local.").arg(title)
-                : qsTr("La fuente no pudo reproducir «%1». Puedes reintentar o elegir otra pista.").arg(title);
+                : qsTr("El plugin no pudo reproducir «%1». Puedes reintentar o elegir otra pista.").arg(title);
             store.failedPluginPlayback = { pluginId: pluginId, entryId: entryId,
                                              remoteId: ref.remoteId, title: title, message: message };
             store.showToast(message);
@@ -2509,15 +2532,15 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     function pluginCapabilityLabels(capabilities) {
         const labels = {
             home: "Inicio",
-            health: "Estado de la fuente",
-            lyrics: "Letras de la fuente",
+            health: "Estado del plugin",
+            lyrics: "Letras del plugin",
             search: "Buscar",
             stream: "Escuchar en streaming",
             download: "Descargar",
             import_playlists: "Importar listas",
             import_likes: "Importar Me gustos",
             import_subscriptions: "Importar suscripciones",
-            auth: "Conectar cuenta"
+            auth: "Cuenta o sesión local"
         };
         return (capabilities || []).map(function (cap) {
             return labels[cap] || String(cap);
@@ -2611,7 +2634,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     function installBundledPlugin(pluginId) {
         if (pluginInstalling) return false;
         if (typeof core.installBundledPlugin !== "function") {
-            showToast("Esta versión no permite instalar fuentes incluidas.");
+            showToast("Esta versión no permite instalar plugins incluidos.");
             return false;
         }
         pluginInstalling = true;
@@ -2619,7 +2642,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         if (core.installBundledPlugin(pluginId) < 0) {
             pluginInstalling = false;
             pluginInstallingId = "";
-            showToast("No se pudo instalar la fuente.");
+            showToast("No se pudo instalar el plugin.");
             return false;
         }
         return true;
@@ -2633,7 +2656,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         }
         if (pluginInstalling) return false;
         if (typeof core.installPluginPath !== "function") {
-            showToast("Esta versión no permite instalar fuentes locales.");
+            showToast("Esta versión no permite instalar plugins locales.");
             return false;
         }
         pluginInstalling = true;
@@ -2641,7 +2664,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         if (core.installPluginPath(cleanPath) < 0) {
             pluginInstalling = false;
             pluginInstallingId = "";
-            showToast("No se pudo instalar la fuente.");
+            showToast("No se pudo instalar el plugin.");
             return false;
         }
         return true;
@@ -2667,7 +2690,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         if (core.connectPlugin(pluginId) < 0) {
             pluginConnecting = false;
             pluginConnectingId = "";
-            showToast("No se pudo iniciar la conexión con la fuente.");
+            showToast("No se pudo iniciar la conexión con el plugin.");
             return false;
         }
         return true;
@@ -2718,7 +2741,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         if (core.disconnectPlugin(pluginId) < 0) {
             pluginConnecting = false;
             pluginConnectingId = "";
-            showToast("No se pudo detener la fuente.");
+            showToast("No se pudo detener el plugin.");
             return false;
         }
         return true;
@@ -3143,8 +3166,8 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             next = Object.assign(next, {
                 title: next.title || qsTr("Radio"),
                 subtitle: kind === "radio-artist"
-                          ? qsTr("Radio del artista · generada por la fuente")
-                          : qsTr("Radio de la pista · generada por la fuente"),
+                          ? qsTr("Radio del artista · generada por el plugin")
+                          : qsTr("Radio de la pista · generada por el plugin"),
                 tracks: list(data.tracks)
             });
         } else if (kind === "playlist") {
@@ -3388,7 +3411,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         if (health && core.checkPluginHealth(id) < 0) setPluginHomeRecord(id, { health: "unavailable" });
         if (typeof core.fetchPluginHome !== "function" || core.fetchPluginHome(id) < 0) {
             setPluginHomeRecord(id, { loading: false, checked: true,
-                error: qsTr("No se pudo iniciar la carga de la fuente.") });
+                error: qsTr("No se pudo iniciar la carga del plugin.") });
             return false;
         }
         return true;
@@ -3436,10 +3459,16 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 id: shelf.id || ("shelf-" + i),
                 title: title,
                 subtitle: shelf.subtitle || "",
+                library: typeof shelf.library === "boolean" ? shelf.library : null,
                 items: items
             });
         }
         return { pluginId: pluginId, shelves: shelves };
+    }
+
+    function pluginLibraryShelves(feed) {
+        return Array.from(feed?.shelves || [])
+            .filter(shelf => shelf?.library !== false);
     }
 
     function openPluginHomeDetail(pluginId, item) {
@@ -3556,7 +3585,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             pluginConnectAfterInstallId = provider.id;
             if (typeof core.installBundledPlugin !== "function") {
                 pluginConnectAfterInstallId = "";
-                showToast("Esta versión no permite instalar fuentes incluidas.");
+                showToast("Esta versión no permite instalar plugins incluidos.");
                 return false;
             }
             const started = installBundledPlugin(provider.id);
@@ -3564,7 +3593,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             return started;
         }
         pluginConnectAfterInstallId = "";
-        showToast("No se pudo identificar el origen de esta fuente.");
+        showToast("No se pudo identificar el origen de este plugin.");
         return false;
     }
 
@@ -3761,16 +3790,22 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
 
     function cacheLyricsResult(trackId, lyrics) {
         const next = Object.assign({}, lyricsCache);
+        delete next[trackId];
         next[trackId] = lyrics;
-        lyricsCache = next;
+        lyricsCache = capCacheMap(next, 80);
         displayLyrics(trackId, lyrics);
     }
 
     function setRemoteLyricsCache(path, lyrics) {
         if (!path) return;
         const next = Object.assign({}, remoteLyricsCache);
-        if (lyrics && lyrics.text) next[path] = lyrics;
-        else delete next[path];
+        if (lyrics && lyrics.text) {
+            delete next[path];
+            next[path] = lyrics;
+            capCacheMap(next, 80);
+        } else {
+            delete next[path];
+        }
         remoteLyricsCache = next;
     }
 
@@ -3781,8 +3816,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         const result = core.savedRemoteLyrics(path);
         const lyric = result && result.text ? result : null;
         const next = Object.assign({}, remoteLyricsCache);
+        delete next[path];
         next[path] = lyric;
-        remoteLyricsCache = next;
+        remoteLyricsCache = capCacheMap(next, 80);
         return lyric;
     }
 
@@ -3920,7 +3956,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         const requestId = core.requestPluginLyrics(ref.pluginId, ref.remoteId);
         if (requestId <= 0) {
             forgetPluginLyricsRequest();
-            lyricsError = qsTr("No se pudo solicitar la letra a la fuente.");
+            lyricsError = qsTr("No se pudo solicitar la letra al plugin.");
             return false;
         }
         pluginLyricRequestId = requestId;
@@ -4026,7 +4062,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 if (pluginLyricsTrack) {
                     if (pluginLyricsSupported) requestProviderLyrics(true);
                     else showToast(online
-                        ? qsTr("La fuente no ofrece los datos necesarios para buscar esta letra.")
+                        ? qsTr("El plugin no ofrece los datos necesarios para buscar esta letra.")
                         : qsTr("La búsqueda en línea está apagada. Revísala en Ajustes → Integraciones."));
                 } else {
                     requestLyrics(false);
@@ -4223,7 +4259,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     function compareCurrentLyrics() {
         if (!currentTrack) return false;
         if (currentTrack.id <= 0 && !canCompareRemoteLyrics) {
-            showToast(qsTr("La fuente no ofrece el título, artista o duración para comparar esta grabación."));
+            showToast(qsTr("El plugin no ofrece el título, artista o duración para comparar esta grabación."));
             return false;
         }
         if (!internetEnabled || settings.downloadLyricsOnline !== true
@@ -4540,8 +4576,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         if (!settings.followAlbumCoverColor || !artworkPath || currentTrack?.artworkId !== artworkPath)
             return;
         const next = Object.assign({}, coverPaletteCache);
+        delete next[artworkPath];
         next[artworkPath] = /^#[0-9a-f]{6}$/i.test(palette?.accent || "") ? palette : null;
-        coverPaletteCache = next;
+        coverPaletteCache = capCacheMap(next, 80);
         applyTheme();
     }
 
@@ -5147,7 +5184,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 }
                 const feed = typeof pluginHomeFor === "function"
                     ? pluginHomeFor(source.id)?.feed : null;
-                const shelves = Array.from(feed?.shelves || []);
+                const shelves = pluginLibraryShelves(feed);
                 for (let sh = 0; sh < shelves.length; ++sh) {
                     const items = Array.from(shelves[sh]?.items || []);
                     for (let i = 0; i < items.length; ++i) {
@@ -5415,7 +5452,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 if (!source?.id || (filter && source.id !== filter)) continue;
                 const feed = typeof pluginHomeFor === "function"
                     ? pluginHomeFor(source.id)?.feed : null;
-                const shelves = Array.from(feed?.shelves || []);
+                const shelves = pluginLibraryShelves(feed);
                 let index = 0;
                 for (let sh = 0; sh < shelves.length; ++sh) {
                     const items = Array.from(shelves[sh]?.items || []);

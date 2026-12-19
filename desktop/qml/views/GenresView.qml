@@ -98,15 +98,15 @@ Item {
         if (songLoader.item) songLoader.item.positionViewAtBeginning();
     }
 
-    readonly property color accent: Theme.light && Theme.accent === Theme.defaultAccent ? "#2563eb" : Theme.accent
-    readonly property color ink: (Theme.luminance(accent) > 0.2) === Theme.dark ? accent : Theme.text
-    readonly property color tint: Theme.dark && Theme.accent === Theme.defaultAccent ? "#4883e0" : accent
-    readonly property color muted: Theme.dark ? "#949494" : Theme.muted
-    readonly property color selected: Qt.rgba(tint.r, tint.g, tint.b, Theme.dark ? 0.19 : 0.14)
+    readonly property color accent: Theme.vividAccent(Theme.accent, Theme.dark)
+    readonly property color ink: Theme.accentInk
+    readonly property color tint: accent
+    readonly property color muted: Theme.muted
+    readonly property color selected: Theme.accentSoft
     readonly property color soft: Qt.rgba(tint.r, tint.g, tint.b, Theme.dark ? 0.11 : 0.085)
 
     component LabelText: Text {
-        font.family: "Segoe UI"
+        font.family: Theme.font
         font.pixelSize: 13
         textFormat: Text.PlainText
         color: Theme.text
@@ -114,13 +114,14 @@ Item {
         verticalAlignment: Text.AlignVCenter
     }
     component Count: LabelText {
-        font.family: "Palatino Linotype"
+        font.family: Theme.editorial
         font.italic: true; font.pixelSize: 14
+        font.features: { "tnum": 1 }
         color: root.muted
     }
     component Rule: Rectangle {
         x: 16; y: 67
-        width: parent.width - 32; height: 1; color: Theme.border
+        width: parent.width - 32; height: 1; color: Theme.glassBorder
     }
     component Heading: Row {
         required property string label
@@ -141,19 +142,24 @@ Item {
         wrapMode: Text.WordWrap
     }
     component Action: GestureButton {
+        id: actionBtn
+        property bool pointerFocus: false
         padding: 0; horizontalPadding: 0
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
         Accessible.name: text
+        onPressed: pointerFocus = true
+        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
         Keys.onShortcutOverride: function(event) {
-            if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier) event.accepted = true;
+            if (event.key === Qt.Key_Space && !actionBtn.pointerFocus && event.modifiers === Qt.NoModifier)
+                event.accepted = true;
         }
-        Keys.onReturnPressed: clicked()
-        Keys.onEnterPressed: clicked()
+        Keys.onReturnPressed: { pointerFocus = false; clicked(); }
+        Keys.onEnterPressed: { pointerFocus = false; clicked(); }
         background: Rectangle {
             radius: 4
-            color: parent.hovered ? Theme.hover : "transparent"
-            border.color: parent.visualFocus ? Theme.focusRing : "transparent"
+            color: actionBtn.hovered ? Theme.hover : "transparent"
+            border.color: (!actionBtn.pointerFocus && actionBtn.visualFocus) ? Theme.focusRing : "transparent"
         }
     }
     component Solid: Action {
@@ -164,6 +170,7 @@ Item {
         property int size: 12
         width: iconOnly ? height : caption.implicitWidth + size + (size === 13 ? 28 : 23)
         contentItem: Item {
+            scale: 1 - 0.04 * solid.gesture.press
             Row {
                 anchors.centerIn: parent; spacing: 5
                 AppIcon {
@@ -185,7 +192,7 @@ Item {
         background: Rectangle {
             radius: Theme.radiusSm
             color: solid.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
-            border.width: solid.visualFocus ? 2 : 0; border.color: caption.color
+            border.width: (!solid.pointerFocus && solid.visualFocus) ? 2 : 0; border.color: caption.color
         }
     }
 
@@ -246,7 +253,7 @@ Item {
             Accessible.name: placeholderText
             color: Theme.text; placeholderTextColor: root.muted
             selectionColor: root.accent; selectedTextColor: Theme.readableInk(root.accent)
-            font.family: "Segoe UI"; font.pixelSize: 13
+            font.family: Theme.font; font.pixelSize: 13
             background: Rectangle {
                 radius: Theme.radiusSm; color: Theme.searchBg
                 border.color: filter.activeFocus ? Theme.focusRing : Theme.border
@@ -286,7 +293,7 @@ Item {
                 background: Rectangle {
                     radius: 4
                     color: entry.chosen ? root.selected : entry.hovered ? Theme.hover : "transparent"
-                    border.color: entry.visualFocus ? Theme.focusRing : "transparent"
+                    border.color: (!entry.pointerFocus && entry.visualFocus) ? Theme.focusRing : "transparent"
                 }
                 contentItem: Item {
                     LabelText {
@@ -295,6 +302,12 @@ Item {
                         font.weight: entry.chosen ? Font.Bold : Font.Normal
                         color: entry.chosen ? root.ink : Theme.text
                         font.letterSpacing: -0.1
+                        transform: Translate {
+                            x: entry.hovered && Theme.motion ? 2 : 0
+                            Behavior on x {
+                                NumberAnimation { duration: Theme.motion ? 130 : 0; easing.type: Easing.OutCubic }
+                            }
+                        }
                     }
                     Count {
                         id: countLabel

@@ -33,6 +33,25 @@ FolderCase {
                && top.y + control.height <= win.height)
     }
 
+    function test_plugin_home_library_marker_filters_discovery_only_shelves() {
+        const feed = app.normalizePluginHome({ shelves: [
+            { id: "saved", title: "Guardados", library: true, items: [
+                { kind: "album", remoteId: "saved-album", title: "Guardado" }
+            ] },
+            { id: "discover", title: "Nuevos", library: false, items: [
+                { kind: "album", remoteId: "new-album", title: "Nuevo" }
+            ] },
+            { id: "legacy", title: "Proveedor antiguo", items: [
+                { kind: "album", remoteId: "legacy-album", title: "Antiguo" }
+            ] }
+        ] }, "fixture-marker")
+        compare(feed.shelves[0].library, true)
+        compare(feed.shelves[1].library, false)
+        compare(feed.shelves[2].library, null)
+        const visible = app.pluginLibraryShelves(feed).map(shelf => shelf.id)
+        compare(visible.join(","), "saved,legacy")
+    }
+
     function test_local_and_two_sources_then_refusal() {
         verify(app.unifiedTrackIsLossless({ mimeType: "audio/flac" }))
         verify(app.unifiedTrackIsFlac({ fileName: "tema.flac" }))

@@ -430,15 +430,26 @@ Item {
                 }
             }
             Rectangle {
+                id: tabIndicator
                 readonly property var target: sectionTabs.count ? sectionTabs.itemAt(root.activeGroup) : null
-                x: target ? target.x + 8 : 0
+                x: 0
                 y: target ? target.y + target.height - 2 : 0
-                width: target ? target.width - 16 : 0
+                width: 100
                 height: root.strong ? 3 : 2
                 radius: 1
                 color: root.pigment
-                Behavior on x { enabled: root.motion; NumberAnimation { duration: 235; easing.type: Easing.OutQuart } }
-                Behavior on width { enabled: root.motion; NumberAnimation { duration: 190; easing.type: Easing.OutCubic } }
+                transform: [
+                    Scale {
+                        origin.x: 0
+                        origin.y: 0
+                        xScale: tabIndicator.target ? Math.max(0, (tabIndicator.target.width - 16) / 100) : 0
+                        Behavior on xScale { enabled: root.motion; NumberAnimation { duration: 190; easing.type: Easing.OutCubic } }
+                    },
+                    Translate {
+                        x: tabIndicator.target ? tabIndicator.target.x + 8 : 0
+                        Behavior on x { enabled: root.motion; NumberAnimation { duration: 235; easing.type: Easing.OutQuart } }
+                    }
+                ]
             }
         }
         Rectangle { y: parent.height; width: parent.width; height: 1; color: Theme.glassBorder }
@@ -493,7 +504,7 @@ Item {
             radius: 12
             gradient: Gradient {
                 orientation: Gradient.Horizontal
-                GradientStop { position: 0; color: Theme.dark ? "#0e0e14" : "#fbfbff" }
+                GradientStop { position: 0; color: Theme.hero }
                 GradientStop { position: 1; color: Theme.accentWash(Theme.elevated, Theme.accent, .28, 1) }
             }
         }
@@ -557,10 +568,10 @@ Item {
                 ctx.translate(width / 2, height / 2);
                 ctx.scale(width / 180, height / 180);
                 const ink = ctx.createLinearGradient(-64, -55, 61, 80);
-                ink.addColorStop(0, bold ? Theme.text : light ? "#935739" : "#ffcbac");
+                ink.addColorStop(0, bold ? Theme.text : light ? Theme.accentWash(Theme.warning, Theme.text, 0.35, 1) : Theme.accentWash(Theme.warning, Theme.text, 0.55, 1));
                 ink.addColorStop(.38, tint);
-                ink.addColorStop(.69, bold ? Theme.text : light ? "#583395" : "#b692ff");
-                ink.addColorStop(1, bold ? Theme.text : light ? "#006052" : "#8ae4de");
+                ink.addColorStop(.69, bold ? Theme.text : Theme.bloomMidColor);
+                ink.addColorStop(1, bold ? Theme.text : Theme.accentWash(Theme.success, Theme.bloomHighColor, 0.45, 1));
                 ctx.strokeStyle = ink;
                 ctx.lineWidth = bold ? 1.9 : 1.14;
                 const count = bold ? 10 : 21;
@@ -823,16 +834,23 @@ Item {
                         color: Theme.borderStrong
                     }
                     Rectangle {
+                        id: routeDot
                         anchors.horizontalCenter: parent.horizontalCenter
                         y: 7
-                        width: parent.modelData.active ? 13 : 8
-                        height: width
-                        radius: width / 2
+                        width: 13
+                        height: 13
+                        radius: 6.5
                         color: parent.modelData.active ? root.pigment : Theme.elevated
                         border.color: root.pigment
-                        Behavior on width {
-                            enabled: root.motion && route.visible
-                            NumberAnimation { duration: 210; easing.type: Easing.OutBack }
+                        transform: Scale {
+                            origin.x: routeDot.width / 2
+                            origin.y: routeDot.height / 2
+                            xScale: routeDot.parent.modelData.active ? 1.0 : 8 / 13
+                            yScale: xScale
+                            Behavior on xScale {
+                                enabled: root.motion && route.visible
+                                NumberAnimation { duration: 210; easing.type: Easing.OutBack }
+                            }
                         }
                     }
                     Text {
@@ -1289,6 +1307,9 @@ Item {
                             applied: root.eq.enabled === true
                             preset: root.eq.preset || qsTr("Flat")
                             motion: root.motion
+                            playing: root.store.playing
+                            liteMode: root.store.settings?.liteMode === true
+                            meters: root.store.meters
                         }
 
                         Preference {
@@ -2283,7 +2304,7 @@ Item {
                     Preference {
                         width: parent.width
                         title: qsTr("Acceso a Internet")
-                        subtitle: qsTr("Activado por defecto. Si lo desactivas, Ciacco no consulta fuentes, letras o artistas ni descarga modelos o actualizaciones. No afecta a tu música local ni a la red local.")
+                        subtitle: qsTr("Activado por defecto. Si lo desactivas, Ciacco no consulta plugins, letras o artistas ni descarga modelos o actualizaciones. No afecta a tu música local ni a la red local.")
 
                         ToggleSwitch {
                             objectName: "settingsInternetEnabled"
@@ -2297,7 +2318,7 @@ Item {
                 Card {
                     width: parent.width
                     heading: qsTr("Fuentes y plugins")
-                    detail: qsTr("Revisa qué permisos solicita cada plugin antes de instalarlo. Gestiona los repositorios desde Fuentes.")
+                    detail: qsTr("Revisa qué permisos solicita cada plugin antes de instalarlo. Gestiona los repositorios desde Plugins.")
 
                     Readout {
                         objectName: "settingsSourceCounts"
@@ -2312,13 +2333,13 @@ Item {
                         stages: [
                             { label: qsTr("Tu biblioteca"), active: true },
                             { label: (root.store.plugins || []).some(p => p.enabled)
-                                     ? qsTr("Fuentes activas") : qsTr("Sin fuentes activas"),
+                                     ? qsTr("Plugins activos") : qsTr("Sin plugins activos"),
                               active: (root.store.plugins || []).some(p => p.enabled) }
                         ]
                     }
                     ActionButton {
                         objectName: "settingsOpenSources"
-                        text: qsTr("Abrir Fuentes")
+                        text: qsTr("Abrir Plugins")
                         icon: "radio"
                         primary: true
                         onClicked: root.store.go("sources")
@@ -2568,7 +2589,7 @@ Item {
                 Card {
                     width: parent.width
                     heading: qsTr("Ciacco")
-                    detail: qsTr("Tu música, letras sincronizadas y fuentes opcionales. Los ajustes de este equipo no se sincronizan con Android.")
+                    detail: qsTr("Tu música, letras sincronizadas y plugins opcionales. Los ajustes de este equipo no se sincronizan con Android.")
 
                     Grid {
                         columns: 2
@@ -2718,29 +2739,23 @@ Item {
         implicitHeight: cardColumn.implicitHeight + 36
         height: implicitHeight
 
-        SoftShadow {
-            anchors.fill: surface
-            radius: surface.radius
-            color: Theme.shadowSoft
-            fillColor: Theme.dark ? "#0e0e10" : "#fcfcfe"
-            blur: 0.7
-            verticalOffset: 12
-            blurMax: 40
-        }
-
-        GlassSurface {
+        Rectangle {
             id: surface
             anchors.fill: parent
             radius: 16
-            blurEnabled: !root.settings.liteMode
-            blurAmount: 0.72
-            blurMax: 36
-            tint: Theme.glassPaneTop
-            tintEnd: Theme.glassPaneBottom
-            borderColor: Theme.glassBorder
-            backdropSource: settingsBackdrop
-            backdropX: card.mapToItem(settingsBackdrop, 0, 0).x + root.backdropEpoch * 0
-            backdropY: card.mapToItem(settingsBackdrop, 0, 0).y + root.backdropEpoch * 0
+            color: Theme.glassCard
+            border.width: 1
+            border.color: Theme.glassBorder
+
+            Rectangle {
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: parent.radius
+                anchors.rightMargin: parent.radius
+                height: 1
+                color: Theme.glassHighlightSoft
+            }
         }
 
         Rectangle {

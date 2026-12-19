@@ -12,7 +12,7 @@ Item {
     property int choice: 0
     readonly property var entries: radio ? [
         { key: "radio", name: qsTr("Internet Radio"), title: qsTr("Más allá de tu carpeta."),
-          body: qsTr("Internet Radio añade búsqueda y reproducción de emisoras. Compara qué verías al darle acceso y qué queda si la fuente falla."),
+          body: qsTr("Internet Radio añade búsqueda y reproducción de emisoras. Compara qué verías al darle acceso y qué queda si el plugin falla."),
           choices: [qsTr("Permisos"), qsTr("Activa"), qsTr("Sin red")] }
     ] : [
         { key: "shelf", name: qsTr("Biblioteca"), title: qsTr("Una canción, dos vistas."),
@@ -23,7 +23,7 @@ Item {
     readonly property bool motion: ui.motion && visible
     readonly property bool indexed: choice === 1
     readonly property string hint: radio
-        ? qsTr("Es una simulación. Para cambiar permisos de verdad, abre Fuentes en el resumen.")
+        ? qsTr("Es una simulación. Para cambiar permisos de verdad, abre Plugins en el resumen.")
         : ui.scanning ? qsTr("Leyendo tu carpeta. Puedes seguir mientras termina.")
         : ui.folders ? qsTr("Carpetas vinculadas: %1. Puedes revisarlas en el resumen.").arg(ui.folders)
         : qsTr("La muestra es ficticia. Si eliges una carpeta real, Ciacco empezará a indexarla. También puedes hacerlo después.")

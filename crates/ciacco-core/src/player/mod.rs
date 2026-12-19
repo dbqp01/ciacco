@@ -32,7 +32,9 @@ static SESSION_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 static QUEUE_ENTRY_NONCE: OnceLock<u64> = OnceLock::new();
 static QUEUE_ENTRY_COUNTER: AtomicU64 = AtomicU64::new(0);
 const PLUGIN_PREFETCH_MIN_TRACK_MS: u64 = 15_000;
-const AUTO_RADIO_BATCH: usize = 20;
+const AUTO_RADIO_BATCH: usize = 50;
+const AUTO_RADIO_MIN_REMAINING: usize = 8;
+const AUTO_RADIO_MAX_PAGES: u32 = 3;
 const AUTO_RADIO_RETRY: Duration = Duration::from_secs(45);
 
 fn queue_entry_id() -> String {
@@ -55,6 +57,27 @@ fn preferred_plugin_stream_quality(plugins: &PluginManager, uri: &str) -> Option
         .ok()
         .filter(|info| info.manifest.lossless)
         .map(|_| "lossless")
+}
+
+fn playback_normalization_gain(loudness_db: Option<f32>) -> f32 {
+    let Some(db) = loudness_db.filter(|value| value.is_finite()) else {
+        return 1.0;
+    };
+    let db = db.clamp(0.0, 24.0);
+    if db < 0.01 {
+        1.0
+    } else {
+        10f64.powf(-(db as f64) / 20.0) as f32
+    }
+}
+
+// Start recommendations early only during a continuous session in one source.
+// A local track or another provider still queued ahead of us is a deliberate
+// transition, not an empty remote queue to refill.
+fn remaining_queue_is_from_source(remaining: &[QueueItem], plugin_id: &str) -> bool {
+    remaining
+        .iter()
+        .all(|item| parse_plugin_uri(&item.path).is_some_and(|(id, _)| id == plugin_id))
 }
 
 fn plugin_queue_item(plugin_id: &str, meta: crate::plugins::PluginTrack) -> Option<QueueItem> {
@@ -89,6 +112,139 @@ fn plugin_queue_item(plugin_id: &str, meta: crate::plugins::PluginTrack) -> Opti
         ..Track::default()
     };
     Some(queue_item(&track))
+}
+
+#[derive(Debug, Clone)]
+struct RecordingFingerprint {
+    title: String,
+    artist_tokens: Vec<String>,
+    duration_ms: u64,
+}
+
+fn fold_recording_char(character: char) -> char {
+    match character {
+        'á' | 'à' | 'ä' | 'â' | 'ã' | 'å' => 'a',
+        'é' | 'è' | 'ë' | 'ê' => 'e',
+        'í' | 'ì' | 'ï' | 'î' => 'i',
+        'ó' | 'ò' | 'ö' | 'ô' | 'õ' => 'o',
+        'ú' | 'ù' | 'ü' | 'û' => 'u',
+        'ñ' => 'n',
+        'ç' => 'c',
+        'ý' | 'ÿ' => 'y',
+        _ => character,
+    }
+}
+
+fn fold_recording_text(raw: &str) -> String {
+    raw.chars()
+        .flat_map(char::to_lowercase)
+        .map(fold_recording_char)
+        .collect()
+}
+
+fn normalize_recording_title(raw: &str) -> String {
+    let folded = fold_recording_text(raw);
+    let mut base = folded.as_str();
+    if let Some(index) = folded.find(['(', '[']) {
+        if index > 0 && folded[..index].trim().chars().count() >= 2 {
+            base = &folded[..index];
+        }
+    }
+    const NOISE_SUFFIXES: &[&str] = &[
+        "official",
+        "video",
+        "audio",
+        "lyric",
+        "letra",
+        "visualizer",
+        "remaster",
+        "live",
+        "en vivo",
+        "mv",
+        "hd",
+        "4k",
+    ];
+    let mut head = base;
+    if let Some((left, right)) = base.rsplit_once(" - ") {
+        let suffix = right.trim();
+        if NOISE_SUFFIXES.iter().any(|noise| suffix.contains(noise)) {
+            head = left;
+        }
+    }
+    let mut words = Vec::new();
+    for word in head
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+    {
+        if !words.is_empty() && matches!(word, "feat" | "ft" | "featuring" | "with") {
+            break;
+        }
+        words.push(word);
+    }
+    words.join(" ")
+}
+
+fn recording_artist_tokens(raw: &str) -> Vec<String> {
+    let folded = fold_recording_text(raw);
+    let mut tokens: Vec<String> = folded
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| word.chars().count() >= 2)
+        .filter(|word| {
+            !matches!(
+                *word,
+                "the"
+                    | "and"
+                    | "de"
+                    | "del"
+                    | "la"
+                    | "el"
+                    | "los"
+                    | "las"
+                    | "of"
+                    | "feat"
+                    | "featuring"
+                    | "with"
+                    | "vs"
+                    | "by"
+            )
+        })
+        .map(str::to_string)
+        .collect();
+    tokens.sort();
+    tokens.dedup();
+    tokens
+}
+
+fn recording_fingerprint(title: &str, artist: &str, duration_ms: u64) -> RecordingFingerprint {
+    RecordingFingerprint {
+        title: normalize_recording_title(title),
+        artist_tokens: recording_artist_tokens(artist),
+        duration_ms,
+    }
+}
+
+fn same_recording(left: &RecordingFingerprint, right: &RecordingFingerprint) -> bool {
+    if left.title.is_empty() || left.title != right.title {
+        return false;
+    }
+    if !left.artist_tokens.is_empty() && !right.artist_tokens.is_empty() {
+        let overlap = left
+            .artist_tokens
+            .iter()
+            .filter(|token| right.artist_tokens.contains(token))
+            .count();
+        if overlap == 0 {
+            return false;
+        }
+        let smallest = left.artist_tokens.len().min(right.artist_tokens.len());
+        let union = left.artist_tokens.len() + right.artist_tokens.len() - overlap;
+        return overlap == smallest || (overlap >= 2 && overlap * 2 >= union);
+    }
+    if left.duration_ms > 0 && right.duration_ms > 0 {
+        left.duration_ms.abs_diff(right.duration_ms) <= 8_000
+    } else {
+        true
+    }
 }
 
 /// Match legacy rows by track/path and occurrence order. Old shuffled
@@ -172,6 +328,7 @@ struct PlayerState {
     /// Quality of the last resolved provider stream; cleared for local tracks.
     stream_bitrate: Option<u32>,
     stream_mime: Option<String>,
+    stream_source: Option<String>,
     volume: f32,
     /// Output-device preference last sent to the engine; `None` = never applied.
     /// Unrelated settings patches must not touch (and reopen) the output stream.
@@ -193,6 +350,7 @@ impl PlayerState {
         self.duration_ms = self.current_item().map_or(0, |item| item.duration_ms);
         self.stream_bitrate = None;
         self.stream_mime = None;
+        self.stream_source = None;
         self.restored_pending_seek_ms = if self.paused {
             self.current_item().map(|item| (item.path.clone(), 0))
         } else {
@@ -251,6 +409,7 @@ impl PlayerState {
             queue_len: self.queue.len(),
             stream_bitrate: self.stream_bitrate,
             stream_mime: self.stream_mime.clone(),
+            stream_source: self.stream_source.clone(),
         }
     }
 }
@@ -295,6 +454,8 @@ struct PluginPrefetchJob {
 struct PluginExtendJob {
     sequence: u64,
     current_path: String,
+    current_entry_id: String,
+    current_index: usize,
     plugin_id: String,
     remote_id: String,
 }
@@ -389,6 +550,7 @@ const PLUGIN_PLAY_COMMITTING: u8 = 2;
 struct StreamQuality {
     bitrate: Option<u32>,
     mime: Option<String>,
+    source: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -1103,6 +1265,7 @@ impl Player {
             state.duration_ms = duration_ms;
             state.stream_bitrate = quality.as_ref().and_then(|q| q.bitrate);
             state.stream_mime = quality.as_ref().and_then(|q| q.mime.clone());
+            state.stream_source = quality.as_ref().and_then(|q| q.source.clone());
             state.restored_pending_seek_ms = None;
         }
         // Preload local successors in the engine and warm remote successors in
@@ -1950,6 +2113,7 @@ impl Player {
         // Gapless promotion only preloads local files; drop the remote stream's label.
         state.stream_bitrate = None;
         state.stream_mime = None;
+        state.stream_source = None;
         state.restored_pending_seek_ms = None;
         true
     }
@@ -2171,9 +2335,16 @@ impl Player {
                 let preferred = preferred_plugin_stream_quality(plugins.as_ref(), &track.path);
                 let resolved = plugins.resolve_uri(&track.path, preferred)?;
                 internet.check()?;
+                let normalization_gain = playback_normalization_gain(resolved.loudness_db);
+                if track.duration_ms == 0 {
+                    if let Some(duration_ms) = resolved.duration_ms {
+                        track.duration_ms = duration_ms;
+                    }
+                }
                 quality = Some(StreamQuality {
                     bitrate: resolved.bitrate,
                     mime: resolved.mime.clone(),
+                    source: resolved.source,
                 });
                 track.path = resolved.url;
                 http_options = Some(HttpStreamOptions {
@@ -2181,6 +2352,7 @@ impl Player {
                     mime_hint: resolved.mime,
                     extension_hint: None,
                     internet: Some(internet),
+                    normalization_gain,
                 });
             }
         }
@@ -2239,6 +2411,7 @@ impl Player {
             guard.duration_ms = duration_ms;
             guard.stream_bitrate = quality.as_ref().and_then(|q| q.bitrate);
             guard.stream_mime = quality.as_ref().and_then(|q| q.mime.clone());
+            guard.stream_source = quality.as_ref().and_then(|q| q.source.clone());
             if let Some(idx) = guard.queue_index {
                 if let Some(item) = guard.queue.get_mut(idx) {
                     if item.duration_ms == 0 && duration_ms > 0 {
@@ -2383,16 +2556,17 @@ impl Player {
             mime_hint: resolved.mime,
             extension_hint: None,
             internet: Some(internet),
+            normalization_gain: playback_normalization_gain(resolved.loudness_db),
         };
         if let Err(err) = crate::audio::http_source::warm_first_chunk(&resolved.url, &options) {
             log::debug!("[Player] Remote next prefetch could not warm audio: {err}");
         }
     }
 
-    /// When a remote track is the last playable row, keep the listening session
-    /// going with the provider's track radio (related tracks as fallback).
-    /// Appended rows are ordinary `plugin://` queue rows, deduplicated against
-    /// the queue, and only committed while this exact row is still last.
+    /// Keep a remote listening session going with the provider's track radio
+    /// (related tracks as fallback) before the queue runs out. Appended rows are
+    /// ordinary `plugin://` queue rows, deduplicated against the queue by path
+    /// and recording metadata, and only committed while the same row is current.
     fn schedule_queue_extension(&self) {
         let seed = {
             let state = self.lock_state();
@@ -2408,19 +2582,29 @@ impl Player {
             let Some(current) = state.current_item() else {
                 return;
             };
-            if index + 1 < state.queue.len() || state.queue.len() >= MAX_STORED_QUEUE {
+            let remaining = state.queue.len().saturating_sub(index + 1);
+            if remaining > AUTO_RADIO_MIN_REMAINING || state.queue.len() >= MAX_STORED_QUEUE {
                 return;
             }
             let Some((plugin_id, remote_id)) = parse_plugin_uri(&current.path) else {
                 return;
             };
-            if remote_id.trim().is_empty() {
+            if remote_id.trim().is_empty()
+                || !remaining_queue_is_from_source(&state.queue[index + 1..], plugin_id)
+            {
                 return;
             }
-            let key = format!("{}\x1f{index}\x1f{}", current.path, state.queue.len());
+            let key = format!(
+                "{}\x1f{}\x1f{index}\x1f{}",
+                current.entry_id,
+                current.path,
+                state.queue.len()
+            );
             (
                 key,
                 current.path.clone(),
+                current.entry_id.clone(),
+                index,
                 plugin_id.to_string(),
                 remote_id.to_string(),
             )
@@ -2435,7 +2619,7 @@ impl Player {
             return;
         };
         if plugins
-            .check_capability(&seed.2, PluginCapability::Search)
+            .check_capability(&seed.4, PluginCapability::Search)
             .is_err()
         {
             return;
@@ -2459,8 +2643,10 @@ impl Player {
         let _ = self.inner.extend_tx.send(PluginExtendJob {
             sequence,
             current_path: seed.1,
-            plugin_id: seed.2,
-            remote_id: seed.3,
+            current_entry_id: seed.2,
+            current_index: seed.3,
+            plugin_id: seed.4,
+            remote_id: seed.5,
         });
     }
 
@@ -2493,10 +2679,30 @@ impl Player {
         {
             return;
         }
-        let radio = plugins
-            .get_radio(&job.plugin_id, "track", &job.remote_id, 0)
-            .map(|page| page.tracks)
-            .unwrap_or_default();
+        let mut radio = Vec::new();
+        let mut next_page = Some(0u32);
+        let mut pages_fetched = 0u32;
+        while let Some(page) = next_page.take() {
+            if pages_fetched >= AUTO_RADIO_MAX_PAGES || radio.len() >= AUTO_RADIO_BATCH {
+                break;
+            }
+            if !self.plugin_extend_current(&job) {
+                return;
+            }
+            match plugins.get_radio(&job.plugin_id, "track", &job.remote_id, page) {
+                Ok(result) => {
+                    pages_fetched += 1;
+                    radio.extend(result.tracks);
+                    if let Some(next) = result.next_page.filter(|next| *next > page) {
+                        next_page = Some(next);
+                    }
+                }
+                Err(err) => {
+                    log::debug!("[Player] Auto radio page {page} failed: {err}");
+                    break;
+                }
+            }
+        }
         if !self.plugin_extend_current(&job) {
             return;
         }
@@ -2529,7 +2735,16 @@ impl Player {
             let Some(current) = state.current_item() else {
                 return;
             };
-            if current.path != job.current_path || index + 1 != state.queue.len() {
+            if index != job.current_index
+                || current.path != job.current_path
+                || current.entry_id != job.current_entry_id
+            {
+                return;
+            }
+            let remaining = state.queue.len().saturating_sub(index + 1);
+            if remaining > AUTO_RADIO_MIN_REMAINING
+                || !remaining_queue_is_from_source(&state.queue[index + 1..], &job.plugin_id)
+            {
                 return;
             }
             let capacity = MAX_STORED_QUEUE.saturating_sub(state.queue.len());
@@ -2537,8 +2752,13 @@ impl Player {
             if limit == 0 {
                 return;
             }
-            let mut seen: HashSet<String> =
+            let mut seen_paths: HashSet<String> =
                 state.queue.iter().map(|item| item.path.clone()).collect();
+            let mut seen_recordings: Vec<RecordingFingerprint> = state
+                .queue
+                .iter()
+                .map(|item| recording_fingerprint(&item.title, &item.artist, item.duration_ms))
+                .collect();
             let mut next_items = Vec::new();
             for meta in tracks {
                 if next_items.len() >= limit {
@@ -2547,9 +2767,18 @@ impl Player {
                 let Some(item) = plugin_queue_item(&job.plugin_id, meta) else {
                     continue;
                 };
-                if item.path == job.current_path || !seen.insert(item.path.clone()) {
+                if item.path == job.current_path || !seen_paths.insert(item.path.clone()) {
                     continue;
                 }
+                let fingerprint =
+                    recording_fingerprint(&item.title, &item.artist, item.duration_ms);
+                if seen_recordings
+                    .iter()
+                    .any(|seen| same_recording(seen, &fingerprint))
+                {
+                    continue;
+                }
+                seen_recordings.push(fingerprint);
                 next_items.push(item);
             }
             if next_items.is_empty() {
@@ -3451,6 +3680,161 @@ mod tests {
         assert_eq!(queue[1].title, "Next one");
         assert_eq!(queue[2].path, "plugin://radio-fixture/next-2");
         assert!(queue.iter().all(|item| !item.entry_id.is_empty()));
+    }
+
+    #[test]
+    fn early_radio_keeps_deliberate_transitions_in_the_remaining_queue() {
+        let row = |path: &str| {
+            queue_item(&Track {
+                path: path.into(),
+                ..Track::default()
+            })
+        };
+        assert!(remaining_queue_is_from_source(&[], "playing"));
+        assert!(remaining_queue_is_from_source(
+            &[row("plugin://playing/album-track")],
+            "playing"
+        ));
+        assert!(!remaining_queue_is_from_source(
+            &[row("plugin://playing/album-track"), row("music/next.wav")],
+            "playing"
+        ));
+        assert!(!remaining_queue_is_from_source(
+            &[row("plugin://other-source/next")],
+            "playing"
+        ));
+    }
+
+    #[test]
+    fn radio_extension_replenishes_early_paginates_and_rejects_duplicate_versions() {
+        let env = setup_env("auto-radio-early");
+        let package = env.root.join("radio-pagination-package");
+        fs::create_dir_all(&package).unwrap();
+        let manifest = serde_json::json!({
+            "id": "radio-paged",
+            "name": "Paged radio fixture",
+            "version": "1.0.0",
+            "apiVersion": 1,
+            "runtime": "js",
+            "entry": "index.js",
+            "capabilities": ["search", "stream"]
+        });
+        fs::write(
+            package.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            package.join("index.js"),
+            r#"
+            globalThis.plugin = {
+                search() { return { items: [] }; },
+                getRadio(kind, id, page) {
+                    if (page === 0) {
+                        return {
+                            tracks: [
+                                { remoteId: "lamb-poolside", title: "Lamb's Wool (with Poolside)",
+                                  artists: ["Foster The People", "Poolside"], durationMs: 295000 },
+                                { remoteId: "lamb-remaster", title: "Lamb's Wool - Official Audio",
+                                  artists: ["Foster The People"], durationMs: 277000 },
+                                { remoteId: "unique-1", title: "Unique Song",
+                                  artists: ["Other Artist"], durationMs: 200000 }
+                            ],
+                            nextPage: 1
+                        };
+                    }
+                    return {
+                        tracks: [
+                            { remoteId: "unique-2", title: "Another Song",
+                              artists: ["Third Artist"], durationMs: 210000 }
+                        ],
+                        nextPage: null
+                    };
+                }
+            };
+            "#,
+        )
+        .unwrap();
+        let manager = Arc::new(PluginManager::new(
+            env.paths.plugins_dir(),
+            env.paths.plugin_registry_cache_dir(),
+            Arc::clone(&env.db),
+            Arc::clone(&env.settings),
+        ));
+        manager.install_from_dir(&package).unwrap();
+        manager.set_enabled("radio-paged", true).unwrap();
+        env.player.set_plugins(manager);
+        {
+            let mut state = env.player.lock_state();
+            state.queue = vec![
+                queue_item(&Track {
+                    path: "plugin://radio-paged/lamb".into(),
+                    title: "Lamb's Wool".into(),
+                    artists: vec!["Foster The People".into()],
+                    duration_ms: 277_000,
+                    ..Track::default()
+                }),
+                queue_item(&Track {
+                    path: "plugin://radio-paged/upcoming".into(),
+                    title: "Upcoming".into(),
+                    artists: vec!["Someone".into()],
+                    duration_ms: 180_000,
+                    ..Track::default()
+                }),
+            ];
+            state.queue_index = Some(0);
+            state.playing = true;
+            state.paused = false;
+        }
+        env.player.refresh_preload();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while env.player.queue().len() < 4 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let queue = env.player.queue();
+        assert_eq!(
+            queue.len(),
+            4,
+            "early extension should append both unique pages while dropping duplicate versions"
+        );
+        let paths: Vec<_> = queue.iter().map(|item| item.path.as_str()).collect();
+        assert!(paths.contains(&"plugin://radio-paged/unique-1"));
+        assert!(paths.contains(&"plugin://radio-paged/unique-2"));
+        assert!(!paths.iter().any(|path| path.contains("lamb-")));
+    }
+
+    #[test]
+    fn recording_fingerprint_matches_versions_but_not_unrelated_artists() {
+        let studio = recording_fingerprint("Lamb's Wool", "Foster The People", 277_000);
+        let collaboration = recording_fingerprint(
+            "Lamb's Wool (with Poolside)",
+            "Foster The People, Poolside",
+            295_000,
+        );
+        let unrelated = recording_fingerprint("Lamb's Wool", "Another Artist", 277_000);
+        assert!(same_recording(&studio, &collaboration));
+        assert!(!same_recording(&studio, &unrelated));
+
+        let accented = recording_fingerprint("Canción (Remastered 2011)", "Chino & Nacho", 250_000);
+        let plain = recording_fingerprint("Cancion", "Chino y Nacho", 245_000);
+        assert!(same_recording(&accented, &plain));
+
+        let different_titles = recording_fingerprint("Lamb's Wool", "Foster The People", 277_000);
+        let other_song = recording_fingerprint("Imagination", "Foster The People", 277_000);
+        assert!(!same_recording(&different_titles, &other_song));
+    }
+
+    #[test]
+    fn loudness_db_becomes_playback_attenuation_only() {
+        assert_eq!(playback_normalization_gain(None), 1.0);
+        assert_eq!(playback_normalization_gain(Some(0.0)), 1.0);
+        assert_eq!(playback_normalization_gain(Some(-4.0)), 1.0);
+        assert_eq!(playback_normalization_gain(Some(f32::NAN)), 1.0);
+        let gain = playback_normalization_gain(Some(9.0));
+        assert!(
+            (gain - 0.354_813).abs() < 0.0001,
+            "9 dB should attenuate to about 0.355, got {gain}"
+        );
     }
 
     #[test]

@@ -23,11 +23,12 @@ QtObject {
     readonly property color hero: dark ? "#0c0c0e" : "#ffffff"
     readonly property color text: dark ? "#f5f5f7" : "#14151a"
     readonly property color textSecondary: dark ? "#a6a7b0" : "#52535c"
-    readonly property color muted: dark ? "#7c7d87" : "#6b6c75"
+    readonly property color muted: dark ? "#94949a" : "#6b6c75"
     readonly property color faint: muted
     readonly property color accent: accentColor
     // Solid roles must remain legible even when the artwork changes the accent.
     readonly property color accentText: readableInk(accent)
+    readonly property color accentInk: foregroundOn(accent, uniteSurfaces([bg, bg], [elevated, elevated]), 4.6, text)
     readonly property color focusRing: dark ? "#f5f5f7" : "#20222b"
 
     // Round up to cache-friendly physical pixels: never request less detail
@@ -52,6 +53,17 @@ QtObject {
         const l = luminance(surface);
         // Pick the stronger of the two contrast ratios for an opaque surface.
         return 1.05 / (l + 0.05) >= (l + 0.05) / 0.05 ? "#ffffff" : "#000000";
+    }
+
+    function vividAccent(color, darkMode) {
+        const c = Qt.color(color);
+        if (c.hslSaturation < 0.08) return darkMode ? "#f5f5f7" : "#18181b";
+        const hue = c.hslHue < 0 ? 0 : c.hslHue;
+        const sat = darkMode ? Math.max(c.hslSaturation, 0.56) : Math.max(c.hslSaturation, 0.58);
+        const light = darkMode
+            ? Math.max(0.56, Math.min(0.76, c.hslLightness + 0.24))
+            : Math.max(0.26, Math.min(0.42, c.hslLightness));
+        return Qt.hsla(hue, Math.min(0.88, sat), light, 1.0);
     }
     // Opt-in contrast for chrome. Inputs to a range are effective sRGB
     // colors, not raw layers: translucent paint must be composited first.

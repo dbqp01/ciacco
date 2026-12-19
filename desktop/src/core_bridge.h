@@ -332,5 +332,13 @@ private:
     QHash<QString, qint64> m_pluginHealthRequests;
     qint64 m_pluginSearchRequestId = 0;
     qint64 m_pluginDetailRequestId = 0;
+    QByteArray m_lastPlayerJson;
+    QByteArray m_lastProgressJson;
+    QByteArray m_lastQueueJson;
+    QByteArray m_lastSettingsJson;
+    QByteArray m_lastLibraryJson;
+    QByteArray m_lastJobsJson;
+    QByteArray m_lastSyncJson;
+    QByteArray m_lastPluginsJson;
     int m_tick = 0;
 };
