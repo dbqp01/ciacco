@@ -7,7 +7,9 @@ Rectangle {
 
     required property var store
     required property string pluginId
+    objectName: "pluginAccountPanel-" + pluginId
     property bool compact: false
+    property alias collectionActions: collectionActions.data
     property string heading: qsTr("Cuenta de %1").arg(providerName)
 
     readonly property var info: typeof store.pluginById === "function" ? store.pluginById(pluginId) : null
@@ -38,7 +40,7 @@ Rectangle {
 
     visible: supportsAuth && connected
     width: parent ? parent.width : 0
-    implicitHeight: visible ? accountColumn.implicitHeight + (compact ? 16 : 22) : 0
+    implicitHeight: visible ? accountColumn.implicitHeight + (compact ? 16 : 36) : 0
     height: implicitHeight
     radius: Theme.radiusSm
     color: Theme.glassInput
@@ -72,8 +74,8 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.margins: compact ? 8 : 10
-        spacing: 7
+        anchors.margins: compact ? 8 : 18
+        spacing: root.compact ? 7 : 12
 
         Row {
             width: parent.width
@@ -93,7 +95,7 @@ Rectangle {
                 textFormat: Text.PlainText
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 12
+                font.pixelSize: root.compact ? 12 : 16
                 font.weight: 600
                 elide: Text.ElideRight
             }
@@ -103,7 +105,7 @@ Rectangle {
                 text: root.signInLabel
                 color: root.signedIn ? Theme.success : root.pending ? Theme.accent : Theme.muted
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: root.compact ? 11 : 13
                 font.weight: 600
             }
         }
@@ -117,7 +119,7 @@ Rectangle {
             textFormat: Text.PlainText
             color: Theme.textSecondary
             font.family: Theme.font
-            font.pixelSize: 11
+            font.pixelSize: root.compact ? 11 : 13
             lineHeight: 1.2
             wrapMode: Text.WordWrap
         }
@@ -129,7 +131,7 @@ Rectangle {
             textFormat: Text.PlainText
             color: Theme.warning
             font.family: Theme.font
-            font.pixelSize: 11
+            font.pixelSize: root.compact ? 11 : 13
             wrapMode: Text.WordWrap
         }
 
@@ -145,7 +147,7 @@ Rectangle {
                 textFormat: Text.PlainText
                 color: Theme.textSecondary
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: root.compact ? 11 : 13
                 lineHeight: 1.2
                 wrapMode: Text.WordWrap
             }
@@ -157,7 +159,7 @@ Rectangle {
                 textFormat: Text.PlainText
                 color: Theme.textSecondary
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: root.compact ? 11 : 13
                 lineHeight: 1.2
                 wrapMode: Text.WordWrap
             }
@@ -194,7 +196,7 @@ Rectangle {
                     text: qsTr("Abrir página de verificación")
                     icon: "external"
                     primary: true
-                    small: true
+                    small: root.compact
                     onClicked: shell.openExternal(root.verifyUrl)
                 }
                 ActionButton {
@@ -202,7 +204,7 @@ Rectangle {
                     visible: root.code.length > 0
                     text: qsTr("Copiar código")
                     icon: "check"
-                    small: true
+                    small: root.compact
                     onClicked: {
                         if (core.copyToClipboard(root.code)) root.store.showToast(qsTr("Código copiado."));
                     }
@@ -210,46 +212,65 @@ Rectangle {
                 ActionButton {
                     objectName: "pluginAuthCancel-" + root.pluginId
                     text: qsTr("Cancelar")
-                    small: true
+                    small: root.compact
                     enabled: !root.busy
                     onClicked: root.logoutAuth()
                 }
             }
         }
 
-        Flow {
+        Item {
             width: parent.width
             visible: !root.pending
-            spacing: 6
+            readonly property bool stacked: width < 540 && collectionActions.implicitHeight > 0
+            height: stacked ? collectionActions.implicitHeight + sessionActions.implicitHeight + 10
+                            : Math.max(collectionActions.implicitHeight, sessionActions.implicitHeight)
 
-            ActionButton {
-                objectName: "pluginAuthStart-" + root.pluginId
-                visible: !root.signedIn && !root.guestOnly
-                text: root.busy ? qsTr("Iniciando sesión…") : qsTr("Conectar cuenta")
-                icon: "external"
-                primary: true
-                small: true
-                enabled: !root.busy
-                onClicked: root.beginAuth()
+            Flow {
+                id: collectionActions
+                anchors.left: parent.left
+                anchors.right: parent.stacked ? parent.right : sessionActions.left
+                anchors.rightMargin: parent.stacked ? 0 : 12
+                spacing: 8
             }
-            ActionButton {
-                objectName: "pluginAuthLogout-" + root.pluginId
-                visible: root.signedIn
-                text: root.busy ? qsTr("Cerrando sesión…") : qsTr("Cerrar sesión")
-                icon: "close"
-                destructive: true
-                small: true
-                enabled: !root.busy
-                onClicked: root.logoutAuth()
-            }
-            ActionButton {
-                objectName: "pluginAuthRefresh-" + root.pluginId
-                visible: root.auth.state === "failed" && !root.signedIn
-                text: qsTr("Comprobar de nuevo")
-                icon: "refresh"
-                small: true
-                enabled: !root.busy
-                onClicked: root.refreshAuth()
+
+            Flow {
+                id: sessionActions
+                anchors.left: root.compact ? parent.left : undefined
+                anchors.right: root.compact ? undefined : parent.right
+                y: parent.stacked ? collectionActions.implicitHeight + 10 : 0
+                width: implicitWidth
+                spacing: 6
+
+                ActionButton {
+                    objectName: "pluginAuthStart-" + root.pluginId
+                    visible: !root.signedIn && !root.guestOnly
+                    text: root.busy ? qsTr("Iniciando sesión…") : qsTr("Conectar cuenta")
+                    icon: "external"
+                    primary: true
+                    small: root.compact
+                    enabled: !root.busy
+                    onClicked: root.beginAuth()
+                }
+                ActionButton {
+                    objectName: "pluginAuthLogout-" + root.pluginId
+                    visible: root.signedIn
+                    text: root.busy ? qsTr("Cerrando sesión…") : qsTr("Cerrar sesión")
+                    icon: "close"
+                    destructive: root.compact
+                    small: root.compact
+                    enabled: !root.busy
+                    onClicked: root.logoutAuth()
+                }
+                ActionButton {
+                    objectName: "pluginAuthRefresh-" + root.pluginId
+                    visible: root.auth.state === "failed" && !root.signedIn
+                    text: qsTr("Comprobar de nuevo")
+                    icon: "refresh"
+                    small: root.compact
+                    enabled: !root.busy
+                    onClicked: root.refreshAuth()
+                }
             }
         }
     }

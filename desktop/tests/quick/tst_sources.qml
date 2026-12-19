@@ -380,4 +380,108 @@ FolderCase {
         compare(Number(app.settings.pluginNudgeLastShownMs), 1700000000123)
         verify(app.setSetting("pluginNudgeLastShownMs", original))
     }
+
+    function test_browse_returns_to_the_same_inventory_or_detail_action() {
+        if (!inventoryFixturePath) inventoryFixturePath = fixture.createHomePluginFixture(false)
+        const id = "fixture-home"
+        verify(app.installPluginPath(inventoryFixturePath))
+        tryVerify(() => !!app.pluginById(id) && !app.pluginInstalling)
+        verify(app.setPluginEnabled(id, true))
+        tryVerify(() => app.pluginHomeFor(id)?.feed?.shelves.length > 0)
+        try {
+            app.go("sources")
+            for (const detail of [false, true]) {
+                tryVerify(() => !!itemNamed("sourceDetails-" + id))
+                if (detail) {
+                    itemNamed("sourceDetails-" + id).forceActiveFocus(Qt.TabFocusReason)
+                    keyClick(Qt.Key_Return)
+                    tryVerify(() => !!itemNamed("sourceDetailBack"))
+                }
+                const explore = itemNamed("pluginExplore-" + id)
+                verify(explore && explore.enabled)
+                explore.forceActiveFocus(Qt.TabFocusReason)
+                keyClick(Qt.Key_Return)
+                tryCompare(app, "searchOpen", true)
+                keyClick(Qt.Key_Escape)
+                tryCompare(app, "searchOpen", false)
+                tryVerify(() => itemNamed("pluginExplore-" + id)?.activeFocus)
+                compare(itemNamed("sourcesView").detailId, detail ? id : "")
+                if (detail) keyClick(Qt.Key_Escape)
+            }
+        } finally {
+            app.go("home")
+            app.uninstallPlugin(id)
+            tryVerify(() => !app.pluginById(id))
+        }
+    }
+
+    function test_installed_detail_prioritizes_account_actions() {
+        const path = fixture.createNativeAccountPluginFixture(false)
+        verify(path.length > 0, "Requires the isolated account fixture")
+        const id = "fixture-account-music"
+        const previousTheme = app.settings.theme || "dark"
+        const original = app.bundledPlugins
+        verify(app.installPluginPath(path))
+        tryVerify(() => !!app.pluginById(id) && !app.pluginInstalling)
+        verify(app.setPluginEnabled(id, true))
+        const manifest = Object.assign({}, app.pluginById(id).manifest, {
+            name: "Nube de música", author: "Estudio de prueba", license: "MIT",
+            description: ("Información técnica para el catálogo de prueba. ").repeat(20)
+        })
+        app.bundledPlugins = original.concat([manifest])
+        try {
+            for (const data of [
+                {tag: "desktop-dark", w: 1917, h: 1023, light: false},
+                {tag: "desktop-light", w: 1917, h: 1023, light: true},
+                {tag: "compact-dark", w: 960, h: 620, light: false}
+            ]) {
+                win.width = data.w
+                win.height = data.h
+                verify(app.setSetting("theme", data.light ? "light" : "dark"))
+                tryCompare(Theme, "light", data.light)
+                // Capture the settled palette, not a dark/light crossfade.
+                wait(Theme.durSlow + 50)
+                app.go("sources")
+                tryVerify(() => !!itemNamed("sourceDetails-" + id))
+                const entry = itemNamed("sourceDetails-" + id)
+                entry.forceActiveFocus(Qt.TabFocusReason)
+                keyClick(Qt.Key_Return)
+                tryVerify(() => !!itemNamed("pluginAccountPanel-" + id))
+                tryVerify(() => !!itemNamed("sourceImportLikes-" + id)?.enabled)
+                const account = itemNamed("pluginAccountPanel-" + id)
+                const action = itemNamed("sourceImportLikes-" + id)
+                const logout = itemNamed("pluginAuthLogout-" + id)
+                const permissions = itemNamed("sourcePermissionsHeading-" + id)
+                waitForPolish(win)
+                for (const control of [action, logout]) {
+                    const pos = control.mapToItem(account, 0, 0)
+                    verify(pos.x >= 0 && pos.y >= 0 && pos.x + control.width <= account.width + 1
+                           && pos.y + control.height <= account.height + 1, control.objectName)
+                    const global = control.mapToItem(win.contentItem, 0, 0)
+                    verify(global.y + control.height < win.height - Theme.footerHeight)
+                }
+                verify(permissions.mapToItem(win.contentItem, 0, 0).y
+                    > account.mapToItem(win.contentItem, 0, account.height).y)
+                verify(!itemNamed("sourceDescription-" + id))
+                verify(!itemNamed("sourceUninstall-" + id))
+                verify(itemNamed("sourceEnable-" + id).checked)
+                tryVerify(() => !itemNamed("appToast"), 6000)
+                capture("plugins-cuenta-" + data.tag)
+                const technical = itemNamed("sourceTechnical-" + id)
+                technical.forceActiveFocus(Qt.TabFocusReason)
+                keyClick(Qt.Key_Return)
+                tryVerify(() => !!itemNamed("sourceDescription-" + id))
+                keyClick(Qt.Key_Escape)
+                tryVerify(() => itemNamed("sourceDetails-" + id)?.activeFocus)
+                compare(app.marketplacePlugins.length, 0, "Review does not query the catalogue")
+            }
+        } finally {
+            app.go("home")
+            app.bundledPlugins = original
+            app.uninstallPlugin(id)
+            tryVerify(() => !app.pluginById(id))
+            verify(app.setSetting("theme", previousTheme))
+        }
+    }
+
 }
