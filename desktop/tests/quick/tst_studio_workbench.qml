@@ -59,4 +59,34 @@ FolderCase {
         compare(panel.words[0].timeMs, 1000)
         fake.studioOpen = false
     }
+
+    function test_precision_receives_first_click_after_draft_arrives() {
+        win.requestActivate()
+        tryCompare(win, "active", true)
+        const previousLyrics = fake.lyricsData
+        const previousMotion = Theme.motion
+        Theme.motion = false
+        fake.lyricsData = { hasWordTiming: false, lines: [] }
+        try {
+            const panel = createTemporaryObject(editor, win.contentItem, {z: 500})
+            verify(panel)
+            fake.studioOpen = true
+            const precision = findChild(panel, "studioAdvanced")
+            verify(precision && !precision.visible)
+            compare(panel.line, null)
+            // Settle the empty editor, then deliver the first click in the
+            // same turn as the loaded draft, without another layout pass.
+            waitForPolish(precision.parent)
+            if (typeof precision.parent.forceLayout === "function") precision.parent.forceLayout()
+            fake.lyricsData = previousLyrics
+            panel.loadDraft()
+            verify(precision.visible && precision.enabled)
+            mouseClick(precision)
+            compare(panel.advanced, true, "A newly visible Precision must accept its first click")
+        } finally {
+            fake.studioOpen = false
+            fake.lyricsData = previousLyrics
+            Theme.motion = previousMotion
+        }
+    }
 }
