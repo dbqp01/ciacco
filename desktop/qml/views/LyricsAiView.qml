@@ -40,7 +40,7 @@ Item {
             name: qsTr("Lite"),
             profile: qsTr("LIGERO · CPU"),
             flow: qsTr("Letra existente → tiempos · Audio → letra"),
-            specs: "wav2vec2 int8 + Whisper compacto · ~470 MB"
+            specs: qsTr("Whisper compacto + ajuste de tiempos")
         },
         {
             id: "basic",
@@ -48,15 +48,15 @@ Item {
             name: qsTr("Turbo"),
             profile: qsTr("ESCRITORIO · GPU OPCIONAL"),
             flow: qsTr("Audio → transcribe y alinea"),
-            specs: "Whisper turbo q8 + wav2vec2 · ~1.1 GB"
+            specs: qsTr("Modelo de voz configurable")
         },
         {
             id: "medium",
             num: "03",
             name: qsTr("Studio"),
-            profile: qsTr("PC POTENTE · NVIDIA 5 GB"),
-            flow: qsTr("Audio complejo → máxima precisión"),
-            specs: "Whisper large-v3 f16 + wav2vec2 · ~3.4 GB"
+            profile: qsTr("GPU NVIDIA · CUDA"),
+            flow: qsTr("Audio → transcribe con Large v3 y ajusta los tiempos"),
+            specs: qsTr("Requiere 5 GiB de memoria de vídeo")
         },
         {
             id: "auto",
@@ -64,7 +64,7 @@ Item {
             name: qsTr("Smart"),
             profile: qsTr("AUTOMÁTICO"),
             flow: qsTr("Lite si hay letra · Whisper si falta"),
-            specs: "Lite · Turbo · Studio si hace falta"
+            specs: qsTr("Elige el método según la letra disponible")
         }
     ]
 
@@ -94,32 +94,28 @@ Item {
             return qsTr("Es un ajuste de Ciacco, independiente de si Windows marca la conexión como medida. Los modelos instalados siguen disponibles.");
         if (state === "error") return qsTr("Revisa el detalle antes de volver a intentarlo.");
         if (ready) return qsTr("Todo corre en tu equipo, sin subir el audio.");
-        return qsTr("%1 la primera vez; después funciona sin conexión.").arg(firstRunSize);
+        return qsTr("Descarga el modelo y los archivos de apoyo una vez. Después puedes trabajar con tus archivos sin conexión.");
     }
 
-    readonly property string diskEstimate: {
-        switch (activePlan) {
-        case "medium":
-            return qsTr("~2.8 GB (large-v3 + wav2vec2 + CUDA)");
-        case "basic":
-            return backend === "cuda"
-                    ? qsTr("~2.2 GB (turbo + wav2vec2 + CUDA)")
-                    : qsTr("~1 GB (turbo + wav2vec2)");
-        case "auto":
-            if (mediumReady) return qsTr("~2.8 GB (turbo + large-v3 + wav2vec2 + CUDA)");
-            return backend === "cuda"
-                    ? qsTr("~2.2 GB (turbo + wav2vec2 + CUDA)")
-                    : qsTr("~1 GB (turbo + wav2vec2)");
-        default:
-            return qsTr("~470 MB");
-        }
+    function modelRecommendation(model) {
+        if (model.allowed !== true) return "";
+        if (model.id === "ggml-base-q8_0.bin" && activePlan === "lite") return qsTr("Recomendado para Lite");
+        if (model.id === "ggml-large-v3-turbo-q8_0.bin" && activePlan === "basic") return qsTr("Recomendado para Turbo");
+        if (model.id === "ggml-large-v3-turbo-q8_0.bin" && activePlan === "auto") return qsTr("Recomendado al transcribir");
+        return "";
     }
 
-    readonly property string firstRunSize: {
-        if (activePlan === "medium") return qsTr("~2.3 GB");
-        if (activePlan === "basic") return backend === "cuda" ? qsTr("~1.8 GB") : qsTr("~1 GB");
-        if (activePlan === "auto") return mediumReady ? qsTr("~2.3 GB") : qsTr("~1 GB");
-        return qsTr("~468 MB");
+    function modelExactSize(model) {
+        const bytes = Number(model?.sizeBytes || 0);
+        return bytes > 0 && isFinite(bytes)
+            ? qsTr("%1 bytes").arg(bytes.toLocaleString(Qt.locale(), "f", 0)) : "";
+    }
+
+    function modelSize(model) {
+        const bytes = Number(model?.sizeBytes || 0);
+        if (bytes <= 0 || !isFinite(bytes)) return qsTr("Tamaño sin dato");
+        const mb = (bytes / 1000000).toLocaleString(Qt.locale(), "f", 1);
+        return model.downloaded ? qsTr("%1 MB en disco").arg(mb) : qsTr("%1 MB de descarga").arg(mb);
     }
 
     readonly property real downloadPercent: status.totalBytes > 0
@@ -187,6 +183,7 @@ Item {
     }
 
     Flickable {
+        id: viewport
         objectName: "lyricsHubViewport"
         anchors.fill: parent
         contentWidth: width
@@ -627,7 +624,7 @@ Item {
                         }
                         Text {
                             width: parent.width
-                            text: qsTr("%1 · %2 en disco").arg(root.planDisplayName(root.activePlan)).arg(root.diskEstimate)
+                            text: qsTr("Perfil: %1").arg(root.planDisplayName(root.activePlan))
                             color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 12
@@ -797,10 +794,8 @@ Item {
                                 width: parent.width
                                 wrapMode: Text.Wrap
                                 text: root.activePlan === "medium"
-                                      ? qsTr("Studio usa siempre Large v3")
-                                      : root.activePlan === "lite"
-                                        ? qsTr("Lite usa modelos compactos")
-                                        : qsTr("Turbo y Smart usan este modelo")
+                                      ? qsTr("Studio usa un único modelo de voz.")
+                                      : qsTr("Whisper crea una letra a partir del audio. Elegir un modelo no inicia una descarga.")
                                 color: Theme.muted
                                 font.family: Theme.font
                                 font.pixelSize: 12
@@ -821,7 +816,8 @@ Item {
                         Text {
                             width: parent.width
                             visible: root.activePlan === "medium"
-                            text: qsTr("Large v3 f16 da la máxima precisión y solo se ofrece en equipos con GPU NVIDIA de 5 GB o más. Cambia a Turbo o Smart para elegir otro modelo.")
+                            text: qsTr("%1. Large v3 f16 requiere una GPU NVIDIA con CUDA y al menos 5 GiB de memoria de vídeo. Cambia de perfil si quieres elegir otro modelo.")
+                                .arg(root.modelSize(root.effectiveModel))
                             color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 12
@@ -839,12 +835,20 @@ Item {
                                 Rectangle {
                                     id: modelRow
                                     objectName: "lyricsModel-" + modelData.id
-                                    activeFocusOnTab: interactive
+                                    activeFocusOnTab: focusable
                                     Accessible.role: Accessible.RadioButton
                                     Accessible.checkable: true
                                     Accessible.checked: active
                                     Accessible.name: modelData.label || modelData.id
+                                    Accessible.description: [modelStatus.text, modelMeta.text, root.modelExactSize(modelData)].filter(Boolean).join(". ")
                                     Accessible.onPressAction: chooseModel()
+                                    onActiveFocusChanged: if (activeFocus) {
+                                        const y = mapToItem(viewport.contentItem, 0, 0).y;
+                                        const next = y < viewport.contentY ? y - 8
+                                            : y + height > viewport.contentY + viewport.height
+                                                ? y + height - viewport.height + 8 : viewport.contentY;
+                                        viewport.contentY = Math.max(0, Math.min(next, viewport.contentHeight - viewport.height));
+                                    }
                                     Keys.onSpacePressed: chooseModel()
                                     Keys.onReturnPressed: chooseModel()
                                     Keys.onEnterPressed: chooseModel()
@@ -863,10 +867,11 @@ Item {
                                     required property var modelData
                                     readonly property bool active: modelData.selected === true
                                     readonly property bool blocked: modelData.allowed !== true
-                                    readonly property bool interactive: !blocked && !active && !root.busy && root.supported
+                                    readonly property bool focusable: !blocked && !root.busy && root.supported
+                                    readonly property bool interactive: focusable && !active
 
                                     width: parent.width
-                                    height: Math.max(46, modelLabels.height + 16)
+                                    height: Math.max(46, modelLabels.height + 16, modelMeta.height + 16)
                                     radius: Theme.radiusSm
                                     color: active ? Theme.accentSoft
                                                   : (modelMouse.containsMouse && interactive ? Theme.glassCardHover : Theme.glassInput)
@@ -915,6 +920,7 @@ Item {
                                             textFormat: Text.PlainText
                                         }
                                         Text {
+                                            id: modelStatus
                                             objectName: "lyricsModelStatus"
                                             width: parent.width
                                             wrapMode: Text.Wrap
@@ -922,9 +928,10 @@ Item {
                                             text: {
                                                 if (!modelRow.modelData.allowed)
                                                     return modelRow.modelData.reason || qsTr("No compatible con este equipo");
-                                                if (!modelRow.modelData.downloaded) return qsTr("Por descargar");
-                                                if (modelRow.modelData.selected) return qsTr("En uso");
-                                                return qsTr("Disponible");
+                                                const availability = modelRow.modelData.downloaded
+                                                    ? qsTr("Descargado") : qsTr("Sin descargar");
+                                                return [root.modelRecommendation(modelRow.modelData), availability]
+                                                    .filter(Boolean).join(" · ");
                                             }
                                             color: modelRow.active ? Theme.accent
                                                                    : (!modelRow.modelData.allowed ? Theme.warning : Theme.muted)
@@ -935,16 +942,20 @@ Item {
 
                                     Text {
                                         id: modelMeta
+                                        objectName: "lyricsModelBytes"
                                         anchors.right: parent.right
                                         anchors.rightMargin: 12
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: Math.min(implicitWidth, parent.width * 0.45)
                                         horizontalAlignment: Text.AlignRight
-                                        text: root.formatBytes(modelRow.modelData.sizeBytes || 0)
+                                        text: root.modelSize(modelRow.modelData)
+                                        ToolTip.visible: modelMetaHover.hovered && !!ToolTip.text
+                                        ToolTip.text: root.modelExactSize(modelRow.modelData)
+                                        HoverHandler { id: modelMetaHover }
                                         color: Theme.muted
                                         font.family: Theme.mono
                                         font.pixelSize: 11
-                                        elide: Text.ElideRight
+                                        wrapMode: Text.Wrap
                                     }
 
                                     MouseArea {
@@ -961,7 +972,7 @@ Item {
                         Text {
                             width: parent.width
                             visible: root.activePlan !== "medium"
-                            text: qsTr("Los modelos f16 o large sin turbo necesitan una GPU NVIDIA dedicada de 5 GB o más; en CPU o gráfica integrada no son viables.")
+                            text: qsTr("Los modelos grandes sin Turbo o de precisión completa requieren una GPU NVIDIA con CUDA y 5 GiB de memoria de vídeo o más. Ciacco muestra qué modelos admite tu equipo.")
                             color: Theme.muted
                             font.family: Theme.font
                             font.pixelSize: 11

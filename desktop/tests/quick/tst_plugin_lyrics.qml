@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Controls
 import QtTest
 import Ciacco.Desktop
 
@@ -41,6 +42,15 @@ TestCase {
                 property var appliedLyricVersions: []
                 property var localAlignStatus: ({})
                 property var savedRemote: []
+                property int modelSettingsWrites: 0
+                function replaceSettings(next) {
+                    modelSettingsWrites++
+                    settings = next
+                    const models = localAlignStatus.whisperModels || []
+                    localAlignStatus = Object.assign({}, localAlignStatus, {whisperModels: models.map(model =>
+                        Object.assign({}, model, {selected: model.id === next.whisperModelId}))})
+                    return true
+                }
                 function saveRemoteLyrics(path, lrc, source) {
                     savedRemote = savedRemote.concat([{path, lrc, source}])
                     const text = lrc.slice(lrc.indexOf("]") + 1)
@@ -172,6 +182,62 @@ TestCase {
         tools.destroy()
         frame.width = 1280
         frame.height = 800
+    }
+
+    function test_model_radio_selects_one_model_with_keyboard_without_downloading() {
+        api.settings = Object.assign({}, api.settings, {localSyncPlan: "basic", whisperModelId: "ggml-base-q8_0.bin"})
+        api.localAlignStatus = {supported: true, ready: false, state: "idle", whisperModels: [
+            {id: "ggml-base-q8_0.bin", label: "Base · q8_0", selected: true, downloaded: true,
+             allowed: true, sizeBytes: 81768585},
+            {id: "ggml-large-v3-turbo-q8_0.bin", label: "Large v3 Turbo · q8_0", selected: false,
+             downloaded: false, allowed: true, sizeBytes: 874188075},
+            {id: "unknown-size", label: "Modelo de prueba", selected: false, downloaded: false,
+             allowed: true, sizeBytes: 0}
+        ]}
+        frame.width = 960
+        frame.height = 620
+        frame.color = Theme.bg
+        try {
+            const tools = createTemporaryObject(lyricsTools, frame.contentItem)
+            verify(!!tools)
+            frame.requestActivate()
+            tryCompare(frame, "active", true)
+            const base = findChild(tools, "lyricsModel-ggml-base-q8_0.bin")
+            const turbo = () => findChild(tools, "lyricsModel-ggml-large-v3-turbo-q8_0.bin")
+            tryVerify(() => !!base && !!turbo())
+            const label = findChild(turbo(), "lyricsModelStatus")
+            const size = findChild(turbo(), "lyricsModelBytes")
+            compare(label.text, "Recomendado para Turbo · Sin descargar")
+            compare(size.text.replace(",", "."), "874.2 MB de descarga")
+            compare(size.ToolTip.text.replace(/\D/g, ""), "874188075")
+            const unknown = findChild(tools, "lyricsModel-unknown-size")
+            compare(findChild(unknown, "lyricsModelBytes").text, "Tamaño sin dato")
+            compare(findChild(base, "lyricsModelStatus").text, "Descargado")
+            verify(base.active && base.activeFocusOnTab && !base.interactive)
+            base.forceActiveFocus(Qt.TabFocusReason)
+            tryCompare(base, "activeFocus", true)
+            keyClick(Qt.Key_Tab)
+            tryVerify(() => turbo().activeFocus)
+            const view = findChild(tools, "lyricsHubViewport")
+            const y = turbo().mapToItem(view, 0, 0).y
+            verify(y >= 0 && y + turbo().height <= view.height)
+            keyClick(Qt.Key_Space)
+            tryCompare(api, "modelSettingsWrites", 1)
+            tryVerify(() => turbo().active)
+            compare(api.settings.whisperModelId, "ggml-large-v3-turbo-q8_0.bin")
+            const current = findChild(tools, "lyricsHubSelectedModel")
+            compare(current.text, "Seleccionado: Large v3 Turbo · q8_0")
+            verify(findChild(turbo(), "lyricsModelStatus").text.includes("Sin descargar"))
+            verify(!app.localAlignPreparing && !app.localAlignStatus.ready)
+            if (captureDir.length > 0) {
+                wait(80)
+                verify(shell.captureWindow(frame, captureDir + "/simulacion-selector-turbo.png"))
+            }
+            tools.destroy()
+        } finally {
+            frame.width = 1280
+            frame.height = 800
+        }
     }
 
     function test_audio_capability_and_discarded_generation() {
