@@ -197,7 +197,8 @@ FolderCase {
             {tag: "wide-light", w: 1280, h: 800, light: true},
             {tag: "compact-dark", w: 960, h: 620, light: false},
             {tag: "wide-dark", w: 1280, h: 800, light: false},
-            {tag: "large-dark", w: 1536, h: 864, light: false}
+            {tag: "large-dark", w: 1536, h: 864, light: false},
+            {tag: "desktop-dark", w: 1917, h: 1023, light: false}
         ]
     }
 
@@ -231,7 +232,14 @@ FolderCase {
             tryVerify(() => itemNamed("pluginInventory")?.visible && !!itemNamed("sourceTile-fixture-home"))
             const inventory = itemNamed("pluginInventory")
             const grid = itemNamed("pluginInventoryGrid")
-            compare(inventory.columns, data.w >= 1536 ? 3 : 2)
+            compare(inventory.columns, 2)
+            if (data.w === 1917) {
+                const view = itemNamed("sourcesView")
+                const left = inventory.mapToItem(view, 0, 0).x
+                verify(inventory.width <= 960 && left >= 100)
+                fuzzyCompare(left, view.width - left - inventory.width, 1)
+                compare(inventory.pageCount, 1, "All twelve services fit without scrolling")
+            }
             compare(itemNamed("sourceStatus-fixture-home").text, "Solo esta sesión")
             compare(itemNamed("sourcesIntroduction").text, "Fuente activa: Fixture Home")
             compare(itemNamed("sourceStatus-ytm-bridge").text, "No instalado")

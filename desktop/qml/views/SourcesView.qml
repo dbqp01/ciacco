@@ -12,6 +12,9 @@ Item {
     required property string appDataDir
     objectName: "sourcesView"
     property real chromeClearance: 0
+    // Keep each service name and action together instead of adding columns
+    // as the desktop grows. The header and detail share the inventory rail.
+    readonly property real readingWidth: Math.max(1, Math.min(960, width - Theme.pagePadding * 2))
     property string pane: "installed"
     property int requestedPage: 0
     property string detailId: ""
@@ -1560,10 +1563,8 @@ Item {
         id: header
         anchors.top: parent.top
         anchors.topMargin: Math.max(22, root.chromeClearance + 5)
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.leftMargin: Theme.pagePadding
-        anchors.rightMargin: Theme.pagePadding
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: root.readingWidth
         spacing: 10
 
         Text {
@@ -1683,7 +1684,7 @@ Item {
         readonly property int gap: 4
         readonly property int columnGap: 28
         readonly property int tileHeight: 59
-        readonly property int columns: Math.max(1, Math.min(3, Math.floor((width + columnGap) / (349 + columnGap))))
+        readonly property int columns: Math.max(1, Math.min(2, Math.floor((width + columnGap) / (349 + columnGap))))
         readonly property real spaceForTiles: height - inventoryTop.height - gap
         readonly property int capacity: columns * Math.max(1, Math.floor((spaceForTiles + gap) / (tileHeight + gap)))
         readonly property int pageCount: Math.max(1, Math.ceil(root.inventory.length / capacity))
@@ -1850,9 +1851,9 @@ Item {
 
         Column {
             id: body
-            x: Theme.pagePadding
+            anchors.horizontalCenter: parent.horizontalCenter
             y: 0
-            width: parent.width - Theme.pagePadding * 2
+            width: root.readingWidth
             spacing: 24
 
             Loader {
