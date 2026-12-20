@@ -1318,6 +1318,40 @@ bool CoreBridge::addPlaylistTrack(const QString &playlistPath, qint64 trackId)
     return data.toObject().value(QStringLiteral("added")).toBool();
 }
 
+QVariantMap CoreBridge::saveRemotePlaylistTrack(const QString &playlistPath, const QString &name,
+                                                     const QString &pluginId, const QVariantMap &track)
+{
+    if (!m_ready)
+        return {};
+    const QByteArray path = playlistPath.toUtf8(), title = name.toUtf8(), source = pluginId.toUtf8();
+    const QByteArray metadata = QJsonDocument(QJsonObject::fromVariantMap(track)).toJson(QJsonDocument::Compact);
+    const QString raw = rustString(save_remote_playlist_track_json(
+        **m_core->core, rustStr(path), rustStr(title), rustStr(source), rustStr(metadata)));
+    if (playlistPath.isEmpty())
+        return applyPlaylistRecord(raw);
+    QJsonValue data;
+    QString error;
+    if (!applyEnvelope(raw, &data, &error, true))
+        return {};
+    applyLibraryPayload(data);
+    return {{QStringLiteral("added"), data.toObject().value(QStringLiteral("added")).toBool()}};
+}
+
+bool CoreBridge::removeRemotePlaylistTrack(const QString &playlistPath, const QString &uri)
+{
+    if (!m_ready)
+        return false;
+    const QByteArray path = playlistPath.toUtf8(), remote = uri.toUtf8();
+    const QString raw = rustString(remove_remote_playlist_track_json(
+        **m_core->core, rustStr(path), rustStr(remote)));
+    QJsonValue data;
+    QString error;
+    if (!applyEnvelope(raw, &data, &error, true))
+        return false;
+    applyLibraryPayload(data);
+    return data.toObject().value(QStringLiteral("removed")).toBool();
+}
+
 bool CoreBridge::removePlaylistTrack(const QString &playlistPath, qint64 trackId,
                                      const QString &expectedTrackPath)
 {

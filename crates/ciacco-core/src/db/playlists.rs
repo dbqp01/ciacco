@@ -220,12 +220,17 @@ pub(crate) fn add_custom_playlist_track(
     track: &str,
 ) -> DbResult<bool> {
     let file = validate_custom_playlist_path(playlists_dir, path)?;
+    add_track_to_validated_playlist(&file, track)
+}
+
+/// Writes only to a path already validated by its caller.
+pub(super) fn add_track_to_validated_playlist(file: &Path, track: &str) -> DbResult<bool> {
     let track = track.trim();
     if track.is_empty() || track.starts_with('#') || track.contains(['\n', '\r', '\0']) {
         return Err(DbError::Message("Invalid playlist track".into()));
     }
     // Do not recreate a deleted list, or overwrite a list we failed to read.
-    let bytes = fs::read(&file)?;
+    let bytes = fs::read(file)?;
     let content = decode_playlist_content(&bytes);
     let parent = file.parent().unwrap_or_else(|| Path::new("."));
     let key = track_key(parent, track);
@@ -253,7 +258,7 @@ pub(crate) fn add_custom_playlist_track(
     }
     updated.push_str(track);
     updated.push_str(newline);
-    write_playlist_atomic(&file, updated.as_bytes())?;
+    write_playlist_atomic(file, updated.as_bytes())?;
     Ok(true)
 }
 

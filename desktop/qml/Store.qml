@@ -2046,7 +2046,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             showToast("La lista está vacía.");
             return;
         }
-        playTracksList(entries, 0);
+        const first = entries.findIndex(playlistTrackPlayable);
+        if (first >= 0) playPlaylistEntries(entries, first, false);
+        else showToast(qsTr("No hay canciones disponibles para reproducir."));
     }
 
     function togglePlay() {
@@ -2431,11 +2433,61 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         }
     }
 
+    function canSaveRemotePlaylistTrack(pluginId) {
+        const manifest = pluginById(pluginId)?.manifest;
+        return !!manifest && manifest.sessionOnly !== true && (manifest.capabilities || []).includes("stream");
+    }
+
+    function saveRemoteTrackInPlaylist(playlistPath, name, pluginId, item) {
+        if (!item?.remoteId || !canSaveRemotePlaylistTrack(pluginId)) return false;
+        const result = core.saveRemotePlaylistTrack(playlistPath || "", String(name || "").trim(), pluginId, {
+            remoteId: item.remoteId, title: item.title || item.name || "",
+            artists: Array.from(item.artists || []), album: item.album || item.albumTitle || "",
+            durationMs: Number(item.durationMs) || 0
+        });
+        if (!result || (!result.id && result.added === undefined)) return false;
+        if (playlistPath && selectedPlaylistPath === playlistPath)
+            playlistTracks = core.playlistEntries(playlistPath);
+        showToast(result.id ? qsTr("Lista creada: %1").arg(result.name)
+            : result.added ? qsTr("Añadida a la lista.") : qsTr("Esta canción ya está en la lista."));
+        return true;
+    }
+
+    function playlistTrackPlayable(track) {
+        const ref = pluginReferenceForPath(track?.path);
+        return ref ? internetEnabled && pluginById(ref.pluginId)?.enabled === true
+            && canSaveRemotePlaylistTrack(ref.pluginId) : track?.id > 0;
+    }
+
+    function playPlaylistEntries(list, startIndex, shuffle) {
+        const initial = Number(startIndex) || 0;
+        if (!shuffle && !playlistTrackPlayable(list?.[initial])) {
+            showToast(qsTr("Esta canción no está disponible. Comprueba la conexión y que la fuente esté activa."));
+            return false;
+        }
+        const entries = (list || []).filter(playlistTrackPlayable);
+        if (!entries.length) return false;
+        if (!entries.some(track => pluginReferenceForPath(track.path))) {
+            if (shuffle) shuffleTracksList(entries);
+            else playTracksList(entries, list.slice(0, initial).filter(playlistTrackPlayable).length);
+            return true;
+        }
+        if (shuffle) {
+            for (let i = entries.length - 1; i > 0; --i) {
+                const j = Math.floor(Math.random() * (i + 1));
+                const item = entries[i]; entries[i] = entries[j]; entries[j] = item;
+            }
+        }
+        return playUnifiedTracks(entries, shuffle ? 0 : list.slice(0, initial).filter(playlistTrackPlayable).length);
+    }
+
     function removeFromPlaylist(playlistPath, track) {
         if (!track?.path || !customPlaylists.some(p => p.id === playlistPath)) return false;
-        // Pass the raw library path with its ID; only the backend edits the
-        // source, including entries this library cannot resolve.
-        if (!core.removePlaylistTrack(playlistPath, track.id, track.path)) return false;
+        // Pass the raw provider URI, or the local path with its ID, as seen.
+        const removed = pluginReferenceForPath(track.path)
+            ? core.removeRemotePlaylistTrack(playlistPath, track.path)
+            : core.removePlaylistTrack(playlistPath, track.id, track.path);
+        if (!removed) return false;
         if (selectedPlaylistPath === playlistPath)
             playlistTracks = core.playlistEntries(playlistPath);
         showToast(qsTr("Canción quitada de la lista."));

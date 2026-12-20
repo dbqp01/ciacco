@@ -1859,6 +1859,15 @@ Item {
                             icon: stateLabel === "saved" ? "folder" : "download"
                             onClicked: root.store.downloadPluginTrack(topResult.row.providerId, topResult.media)
                         }
+                        PlaylistSaveControl {
+                            objectName: "searchTopSavePlaylist"
+                            compact: false
+                            visible: !!topResult.row && !topResult.local && topResult.kind === "track"
+                                && root.store.canSaveRemotePlaylistTrack(topResult.row.providerId)
+                            store: root.store
+                            pluginId: topResult.row?.providerId || ""
+                            media: topResult.media
+                        }
                         Repeater {
                             model: topResult.local && topResult.kind === "artist" ? root.artistProviders : []
                             ActionButton {

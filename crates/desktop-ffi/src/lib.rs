@@ -232,6 +232,19 @@ mod ffi {
         fn sync_status_json(core: &DesktopCore) -> String;
         fn create_playlist_json(core: &DesktopCore, name: &str, ids_json: &str) -> String;
         fn save_queue_playlist_json(core: &DesktopCore, name: &str) -> String;
+        fn save_remote_playlist_track_json(
+            core: &DesktopCore,
+            playlist_path: &str,
+            name: &str,
+            plugin_id: &str,
+            track_json: &str,
+        ) -> String;
+        fn remove_remote_playlist_track_json(
+            core: &DesktopCore,
+            playlist_path: &str,
+            uri: &str,
+        ) -> String;
+
         fn add_playlist_track_json(
             core: &DesktopCore,
             playlist_path: &str,
@@ -2710,15 +2723,171 @@ pub fn create_playlist_json(core: &DesktopCore, name: &str, ids_json: &str) -> S
     create_playlist_from_paths(core, name, &paths)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemotePlaylistMetadata {
+    remote_id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    artists: Vec<String>,
+    #[serde(default)]
+    album: String,
+    #[serde(default)]
+    duration_ms: u64,
+}
+
+fn playlist_display_text(text: &str) -> String {
+    // A media URL is not portable metadata. Strip whole URL-like words and
+    // bound the size/shape of values stored for offline display.
+    text.split_whitespace()
+        .filter(|word| !word.contains("://"))
+        .take(100)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(240)
+        .collect()
+}
+
+fn safe_playlist_remote_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 1024
+        && id.trim() == id
+        && !id.contains("://")
+        && !id.contains(['?', '#', '&', '=', '%'])
+        && !id.contains(char::from(92))
+        && !id.chars().any(char::is_control)
+}
+
+fn cache_playlist_row(
+    core: &DesktopCore,
+    uri: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_ms: u64,
+) -> Result<(), ciacco_core::db::DbError> {
+    core.inner
+        .db
+        .cache_playlist_remote_track(&ciacco_core::db::PluginTrackMapRow {
+            plugin_uri: uri.to_owned(),
+            local_track_id: None,
+            title: playlist_display_text(title),
+            artist: playlist_display_text(artist),
+            album: playlist_display_text(album),
+            duration_ms: duration_ms.min(24 * 60 * 60 * 1000),
+            artwork_url: None,
+            mime_type: String::new(),
+            bitrate: 0,
+            lossless: false,
+            updated_at: 0,
+        })
+}
+
+pub fn save_remote_playlist_track_json(
+    core: &DesktopCore,
+    playlist_path: &str,
+    name: &str,
+    plugin_id: &str,
+    track_json: &str,
+) -> String {
+    let Ok(track) = serde_json::from_str::<RemotePlaylistMetadata>(track_json) else {
+        return err_json("No se pudo leer la pista de la fuente.");
+    };
+    if !safe_playlist_remote_id(&track.remote_id) {
+        return err_json("Identificador de pista no válido.");
+    }
+    let plugin = match core.inner.plugins.get_plugin(plugin_id) {
+        Ok(info) => info.manifest,
+        Err(err) => return err_json(err),
+    };
+    if plugin.session_only || !plugin.capabilities.contains(&PluginCapability::Stream) {
+        return err_json("Esta fuente no admite referencias reproducibles en listas locales.");
+    }
+
+    let uri = ciacco_core::plugins::format_plugin_uri(plugin_id, &track.remote_id);
+    let artists = track
+        .artists
+        .iter()
+        .take(20)
+        .map(|s| playlist_display_text(s))
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+    // The playlist is authoritative on membership. Only cache after a valid,
+    // successful edit, and retain the durable reference if optional metadata fails.
+    let (playlist, added) = if playlist_path.is_empty() {
+        match core
+            .inner
+            .db
+            .create_custom_playlist(name, std::slice::from_ref(&uri), None)
+        {
+            Ok(new) => (Some(new), true),
+            Err(err) => return err_json(err),
+        }
+    } else {
+        match core
+            .inner
+            .db
+            .add_remote_playlist_reference(playlist_path, &uri)
+        {
+            Ok(added) => (None, added),
+            Err(err) => return err_json(err),
+        }
+    };
+    if let Err(error) = cache_playlist_row(
+        core,
+        &uri,
+        &track.title,
+        &artists,
+        &track.album,
+        track.duration_ms,
+    ) {
+        log::warn!("Could not cache saved playlist metadata: {error}");
+    }
+    match playlist {
+        Some(playlist) => playlist_created_response(core, playlist),
+        None => playlist_edit_result(core, "added", added),
+    }
+}
+
+fn playlist_edit_result(core: &DesktopCore, field: &str, changed: bool) -> String {
+    match core.inner.db.get_library_snapshot() {
+        Ok(snapshot) => ok_json(serde_json::json!({ (field): changed, "library": snapshot })),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn remove_remote_playlist_track_json(
+    core: &DesktopCore,
+    playlist_path: &str,
+    uri: &str,
+) -> String {
+    let Some((_, id)) = ciacco_core::plugins::parse_plugin_uri(uri) else {
+        return err_json("Identificador de pista no válido.");
+    };
+    if !safe_playlist_remote_id(id) {
+        return err_json("Identificador de pista no válido.");
+    }
+    match core
+        .inner
+        .db
+        .remove_custom_playlist_track(playlist_path, uri)
+    {
+        Ok(removed) => playlist_edit_result(core, "removed", removed),
+        Err(err) => err_json(err),
+    }
+}
+
 pub fn save_queue_playlist_json(core: &DesktopCore, name: &str) -> String {
     // Clone the queue under the Player's state lock once; then let edits and
     // playback continue while we save the displayed order under the DB lock.
-    let paths: Vec<_> = core
-        .inner
-        .player
-        .queue()
-        .into_iter()
-        .map(|row| row.path)
+    let queue = core.inner.player.queue();
+    let paths: Vec<_> = queue
+        .iter()
+        .map(|row| row.path.clone())
         .filter(|path| !path.is_empty())
         .collect();
     if paths.is_empty() {
@@ -2736,20 +2905,53 @@ pub fn save_queue_playlist_json(core: &DesktopCore, name: &str) -> String {
     }) {
         return err_json("La cola contiene una ruta que no se puede guardar en una lista M3U.");
     }
+    if paths.iter().any(|path| {
+        path.starts_with("plugin://")
+            && ciacco_core::plugins::parse_plugin_uri(path)
+                .is_none_or(|(_, id)| !safe_playlist_remote_id(id))
+    }) {
+        return err_json("La cola incluye una referencia de plugin que no se puede guardar.");
+    }
     // The managed writer deduplicates exact paths in first-occurrence order.
     // No TrackID lookup: local unindexed tracks and durable plugin URIs stay in the list.
-    create_playlist_from_paths(core, name, &paths)
+    let playlist = match core.inner.db.create_custom_playlist(name, &paths, None) {
+        Ok(playlist) => playlist,
+        Err(err) => return err_json(err),
+    };
+    let mut cached = std::collections::HashSet::new();
+    for row in &queue {
+        if ciacco_core::plugins::parse_plugin_uri(&row.path)
+            .is_some_and(|(_, id)| safe_playlist_remote_id(id))
+            && cached.insert(row.path.as_str())
+        {
+            if let Err(error) = cache_playlist_row(
+                core,
+                &row.path,
+                &row.title,
+                &row.artist,
+                &row.album,
+                row.duration_ms,
+            ) {
+                log::warn!("Could not cache saved playlist metadata: {error}");
+            }
+        }
+    }
+    playlist_created_response(core, playlist)
 }
 
 fn create_playlist_from_paths(core: &DesktopCore, name: &str, paths: &[String]) -> String {
     match core.inner.db.create_custom_playlist(name, paths, None) {
-        Ok(playlist) => match core.inner.db.get_library_snapshot() {
-            Ok(snapshot) => ok_json(serde_json::json!({
-                "playlist": playlist,
-                "library": snapshot,
-            })),
-            Err(err) => err_json(err),
-        },
+        Ok(playlist) => playlist_created_response(core, playlist),
+        Err(err) => err_json(err),
+    }
+}
+
+fn playlist_created_response(
+    core: &DesktopCore,
+    playlist: ciacco_core::models::CustomPlaylist,
+) -> String {
+    match core.inner.db.get_library_snapshot() {
+        Ok(snapshot) => ok_json(serde_json::json!({ "playlist": playlist, "library": snapshot })),
         Err(err) => err_json(err),
     }
 }
@@ -2852,11 +3054,44 @@ pub fn playlist_entries_json(core: &DesktopCore, playlist_path: &str) -> String 
         Ok(paths) => {
             let mut tracks = Vec::with_capacity(paths.len());
             for path in &paths {
-                match core.inner.db.get_track_by_path(path) {
-                    Ok(Some(track)) => tracks.push(track),
-                    Ok(None) => {}
-                    Err(err) => return err_json(err),
-                }
+                let track = if let Some((_, id)) = ciacco_core::plugins::parse_plugin_uri(path) {
+                    if !safe_playlist_remote_id(id) {
+                        continue;
+                    }
+                    match core.inner.db.get_plugin_track_map(path) {
+                        Ok(Some(info)) => Track {
+                            path: path.clone(),
+                            title: if info.title.is_empty() {
+                                id.to_owned()
+                            } else {
+                                info.title
+                            },
+                            artists: info
+                                .artist
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                                .collect(),
+                            album_title: info.album,
+                            duration_ms: info.duration_ms,
+                            ..Track::default()
+                        },
+                        Ok(None) => Track {
+                            path: path.clone(),
+                            title: id.to_owned(),
+                            ..Track::default()
+                        },
+                        Err(err) => return err_json(err),
+                    }
+                } else {
+                    match core.inner.db.get_track_by_path(path) {
+                        Ok(Some(track)) => track,
+                        Ok(None) => continue,
+                        Err(err) => return err_json(err),
+                    }
+                };
+                tracks.push(track);
             }
             ok_json(serde_json::json!({
                 "paths": paths,
@@ -5154,7 +5389,9 @@ mod tests {
         assert_eq!(fs::read_to_string(path).unwrap(), saved);
         let entries = ok_envelope(&playlist_entries_json(&core, path));
         assert_eq!(entries["paths"].as_array().unwrap().len(), 3);
-        assert_eq!(entries["tracks"].as_array().unwrap().len(), 1);
+        assert_eq!(entries["tracks"].as_array().unwrap().len(), 2);
+        assert_eq!(entries["tracks"][0]["path"], "plugin://fixture/Song");
+        assert_eq!(entries["tracks"][0]["title"], "Song");
         ok_envelope(&set_playlist_tracks_json(&core, path, "[]"));
         assert!(core.inner.db.get_playlist_entries(path).unwrap().is_empty());
         drop(core);
@@ -5267,6 +5504,105 @@ mod tests {
         assert_eq!(repeat["removed"], false);
         assert_eq!(fs::read(path).unwrap(), expected.as_bytes());
         assert_eq!(fs::read(&external).unwrap(), original.as_bytes());
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn guest_playlist_resolves_case_sensitive_metadata_after_reopening_without_login() {
+        let root = temp_root("guest-remote-playlist");
+        let profile = root.to_str().unwrap();
+        let mut core = boot_core(profile, "", false, false, false).unwrap();
+        for (id, temporary) in [("guest-fixture", false), ("guest-session", true)] {
+            let source = root.join(id);
+            fs::create_dir_all(&source).unwrap();
+            fs::write(
+                source.join("manifest.json"),
+                serde_json::json!({
+                    "id": id, "name": id, "version": "1", "apiVersion": 1,
+                    "entry": "index.js", "capabilities": ["stream"], "sessionOnly": temporary,
+                })
+                .to_string(),
+            )
+            .unwrap();
+            fs::write(source.join("index.js"), "globalThis.plugin = {};").unwrap();
+            core.inner.plugins.install_from_dir(&source).unwrap();
+        }
+
+        let first = r#"{"remoteId":"Track","title":"Pista A","artists":["Artista A"],"durationMs":8000,
+                        "artworkUrl":"https://example.invalid/?token=secret","streamUrl":"https://example.invalid/?signed=secret"}"#;
+        let second = r#"{"remoteId":"track","title":"Pista B","artists":["Artista B"]}"#;
+        let created = ok_envelope(&save_remote_playlist_track_json(
+            &core,
+            "",
+            "Invitada",
+            "guest-fixture",
+            first,
+        ));
+        let path = created["playlist"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(
+            ok_envelope(&save_remote_playlist_track_json(
+                &core,
+                &path,
+                "",
+                "guest-fixture",
+                second
+            ))["added"],
+            true
+        );
+        assert_eq!(
+            ok_envelope(&save_remote_playlist_track_json(
+                &core,
+                &path,
+                "",
+                "guest-fixture",
+                second
+            ))["added"],
+            false
+        );
+        assert!(
+            save_remote_playlist_track_json(&core, &path, "", "guest-session", first)
+                .contains("\"ok\":false")
+        );
+        let unsafe_id = r#"{"remoteId":"track?token=secret","title":"No guardar"}"#;
+        assert!(
+            save_remote_playlist_track_json(&core, &path, "", "guest-fixture", unsafe_id)
+                .contains("\"ok\":false")
+        );
+        assert!(!fs::read_to_string(&path).unwrap().contains("secret"));
+        shutdown_core(&mut core);
+        drop(core);
+
+        let mut core = boot_core(profile, "", false, false, false).unwrap();
+        assert!(core.inner.db.get_tracks(None).unwrap().is_empty());
+        let opened = ok_envelope(&playlist_entries_json(&core, &path));
+        assert_eq!(opened["tracks"].as_array().unwrap().len(), 2);
+        assert_eq!(opened["tracks"][0]["path"], "plugin://guest-fixture/Track");
+        assert_eq!(opened["tracks"][0]["artists"][0], "Artista A");
+        assert_eq!(opened["tracks"][1]["path"], "plugin://guest-fixture/track");
+        assert_eq!(opened["tracks"][1]["title"], "Pista B");
+        assert!(opened["tracks"][0]["artworkUrl"].is_null());
+        assert!(core
+            .inner
+            .db
+            .get_plugin_track_map("plugin://guest-fixture/Track")
+            .unwrap()
+            .unwrap()
+            .artwork_url
+            .is_none());
+        assert_eq!(
+            ok_envelope(&remove_remote_playlist_track_json(
+                &core,
+                &path,
+                "plugin://guest-fixture/track"
+            ))["removed"],
+            true
+        );
+        assert_eq!(
+            core.inner.db.get_playlist_entries(&path).unwrap(),
+            ["plugin://guest-fixture/Track"]
+        );
+        shutdown_core(&mut core);
         drop(core);
         let _ = fs::remove_dir_all(root);
     }

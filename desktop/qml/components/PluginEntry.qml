@@ -199,6 +199,16 @@ Item {
             text: entry.downloadState === "pending" ? qsTr("Descargando…")
                 : entry.downloadState === "saved" ? qsTr("Guardada") : ""
         }
+        PlaylistSaveControl {
+            id: saveToList
+            objectName: entry.objectName + "-savePlaylist"
+            visible: !entry.tile && entry.track && !!entry.media.remoteId
+                && entry.store.canSaveRemotePlaylistTrack(entry.sourceId)
+            anchors.verticalCenter: parent.verticalCenter
+            store: entry.store
+            pluginId: entry.sourceId
+            media: entry.media
+        }
         IconButton {
             id: save
             enabled: entry.downloadState !== "pending"

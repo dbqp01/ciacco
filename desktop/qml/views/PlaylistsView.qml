@@ -30,6 +30,7 @@ Item {
     // As in v4 playlist-match.ts, preserve playlist order and repeated entries.
     // Derive visible counts from the index without rewriting missing paths.
     function pathKey(path) {
+        if (String(path || "").startsWith("plugin://")) return String(path);
         const parts = [];
         for (const part of String(path || "").replace(/\\/g, "/").normalize("NFC").split("/")) {
             if (!part || part === ".") continue;
@@ -44,14 +45,25 @@ Item {
         return index;
     }
     function resolve(list) {
-        return (list?.trackPaths || []).map(p => byPath.get(pathKey(p))).filter(t => !!t);
+        const paths = list?.trackPaths || [];
+        if (paths.some(p => String(p).startsWith("plugin://")))
+            return Array.from(core.playlistEntries(list.id || list.path));
+        return paths.map(path => byPath.get(pathKey(path))).filter(Boolean);
     }
     readonly property var songs: external ? store.playlistTracks : resolve(custom)
+    readonly property int playableCount: songs.filter(track => store.playlistTrackPlayable(track)).length
+    readonly property bool hasOnlineSources: store.internetEnabled && (store.searchSources || []).length > 0
+    function playList(rows, requested, shuffle) {
+        const first = requested >= 0 ? requested : rows.findIndex(track => store.playlistTrackPlayable(track));
+        if (first >= 0) store.playPlaylistEntries(rows, first, shuffle);
+    }
+
     readonly property var entries: {
         const rows = [];
         for (const list of own)
             rows.push({list, key:list.id,
-                count:(list.trackPaths || []).filter(p => byPath.has(pathKey(p))).length});
+                count:(list.trackPaths || []).filter(p =>
+                    String(p).startsWith("plugin://") || byPath.has(pathKey(p))).length});
         for (const list of disk)
             rows.push({list, key:list.path, count:list.trackCount, external:true});
         return rows;
@@ -440,7 +452,7 @@ Item {
                     onDoubleClicked: {
                         if (!entry.dataRow?.list || entry.dataRow.external) return;
                         const tracks = root.resolve(entry.dataRow.list);
-                        if (tracks.length) root.store.playTracksList(tracks, 0);
+                        root.playList(tracks, -1, false);
                     }
                     onActiveFocusChanged: if (activeFocus) entry.reveal()
                 }
@@ -457,7 +469,7 @@ Item {
                     onClicked: {
                         const row = entry.dataRow;
                         if (row.external) root.store.playPlaylistPath(row.key);
-                        else root.store.playTracksList(root.resolve(row.list), 0);
+                        else root.playList(root.resolve(row.list), -1, false);
                     }
                 }
                 Tool {
@@ -564,23 +576,23 @@ Item {
                 }
                 Pill {
                     objectName: "playlistImport"
-                    visible: !!root.external && root.songs.length > 0
+                    visible: !!root.external && root.songs.length > 0 && root.songs.every(track => track.id > 0)
                     text: qsTr("Importar")
                     onClicked: root.store.createPlaylistWithTracks(root.external.name, root.songs, true)
                 }
                 Pill {
                     objectName: "playlistPlay"
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: root.songs.length > 0
+                    visible: root.playableCount > 0
                     play: true; text: qsTr("Reproducir")
-                    onClicked: root.store.playTracksList(root.songs, 0)
+                    onClicked: root.playList(root.songs, -1, false)
                 }
                 Tool {
                     objectName: "playlistShuffle"
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: root.songs.length > 0
+                    visible: root.playableCount > 0
                     icon: "shuffle"; tooltip: qsTr("Aleatorio")
-                    onClicked: root.store.shuffleTracksList(root.songs)
+                    onClicked: root.playList(root.songs, -1, true)
                 }
             }
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
@@ -675,6 +687,7 @@ Item {
                 store: root.store
                 track: root.songs[index]
                 playlistDetail: true; showAlbum: false
+                metaLabel: remoteTrack && !root.store.playlistTrackPlayable(track) ? qsTr("Fuente no disponible") : ""
                 playlistAction: root.custom && !root.external ? removeControl : null
                 Component {
                     id: removeControl
@@ -722,7 +735,7 @@ Item {
                 }
                 currentBackground: root.soft
                 externalPlayback: true
-                onPlayRequested: root.store.playTracksList(root.songs, index)
+                onPlayRequested: root.playList(root.songs, index, false)
                 onActiveFocusChanged: if (activeFocus) tracks.positionViewAtIndex(index, ListView.Contain)
             }
         }
@@ -740,17 +753,21 @@ Item {
             body: !root.current ? (root.entries.length ? qsTr("Selecciona una lista para abrirla.")
                 : qsTr("Ponle nombre a tu lista y añade canciones de tu equipo."))
                 : missingSongs ? qsTr("Añade la carpeta donde guardas las canciones de esta lista.")
-                : root.store.tracks.length === 0 ? qsTr("Añade una carpeta con música para llenar esta lista.")
+                : root.store.tracks.length === 0 ? (root.hasOnlineSources
+                    ? qsTr("Busca música y usa Guardar en lista. No necesitas descargarla.")
+                    : qsTr("Añade una carpeta con música para llenar esta lista."))
                 : qsTr("Elige las canciones que quieras agregar.")
             actionObjectName: "playlistEmptyAction"
             actionText: !root.current ? (root.entries.length ? "" : qsTr("Crear lista"))
-                : missingSongs || root.store.tracks.length === 0 ? qsTr("Añadir carpeta de música")
-                : qsTr("Agregar canciones")
+                : missingSongs || root.store.tracks.length === 0
+                    ? (root.hasOnlineSources ? qsTr("Buscar música") : qsTr("Añadir carpeta de música"))
+                    : qsTr("Agregar canciones")
             onAction: {
                 if (!root.current) {
                     input.forceActiveFocus(Qt.TabFocusReason);
                 } else if (missingSongs || root.store.tracks.length === 0) {
-                    root.store.requestMusicFolder();
+                    if (root.hasOnlineSources) root.store.openSearch();
+                    else root.store.requestMusicFolder();
                 } else {
                     root.togglePicker();
                 }

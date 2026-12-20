@@ -1288,6 +1288,30 @@ impl Database {
         Ok(())
     }
 
+    /// Cache only portable display metadata for saved playlist references.
+    /// Do not overwrite a downloaded-file mapping or persist transport URLs.
+    pub fn cache_playlist_remote_track(&self, row: &PluginTrackMapRow) -> DbResult<()> {
+        self.lock_conn()?.execute(
+            "INSERT INTO PluginTrackMap (PluginUri, Title, Artist, Album, DurationMs, UpdatedAt)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (PluginUri) DO UPDATE SET
+                Title = COALESCE(NULLIF(excluded.Title, ''), PluginTrackMap.Title),
+                Artist = COALESCE(NULLIF(excluded.Artist, ''), PluginTrackMap.Artist),
+                Album = COALESCE(NULLIF(excluded.Album, ''), PluginTrackMap.Album),
+                DurationMs = COALESCE(NULLIF(excluded.DurationMs, 0), PluginTrackMap.DurationMs),
+                UpdatedAt = excluded.UpdatedAt",
+            params![
+                row.plugin_uri,
+                row.title,
+                row.artist,
+                row.album,
+                row.duration_ms as i64,
+                now_millis()
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Exact provider identities for copies still indexed in this library.
     pub fn saved_plugin_track_ids(&self) -> DbResult<BTreeMap<String, i64>> {
         let conn = self.lock_conn()?;
@@ -2065,6 +2089,12 @@ impl Database {
         playlists::existing_custom_playlist_for_removal(&self.paths.playlists, path)?;
         let _guard = self.lock_playlist_writes()?;
         playlists::remove_custom_playlist_track(&self.paths.playlists, path, track)
+    }
+
+    pub fn add_remote_playlist_reference(&self, path: &str, uri: &str) -> DbResult<bool> {
+        let _guard = self.lock_playlist_writes()?;
+        let file = playlists::existing_custom_playlist_for_removal(&self.paths.playlists, path)?;
+        playlists::add_track_to_validated_playlist(&file, uri)
     }
 
     pub fn set_custom_playlist_tracks(&self, path: &str, track_paths: &[String]) -> DbResult<()> {
