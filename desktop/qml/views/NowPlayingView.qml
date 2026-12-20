@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Effects
 import QtQuick.Controls
+import QtQuick.Shapes
 import Ciacco.Desktop
 
 Item {
@@ -52,7 +53,7 @@ Item {
         return null;
     }
     property Item pointerFocus: null
-    readonly property bool chromeHeld: coverHover.hovered || loveHover.hovered
+    readonly property bool chromeHeld: coverHover.hovered || loveHover.hovered || reactionHover.hovered
                                         || (controlHover.hovered && controlHover.point.position.y >= controls.covered)
                                         || controlPress.active || seekControl.dragging || volumeControl.dragging
                                         || sleepMenu.visible || store.eqOpen || store.queueOpen || store.studioOpen
@@ -324,6 +325,65 @@ Item {
         const id = path.slice(9).split("/")[0];
         const info = (root.store.plugins || []).find(p => p.manifest && p.manifest.id === id);
         return info && info.manifest.name ? info.manifest.name : id;
+    }
+
+    component ReactionButton: Button {
+        id: button
+        required property string label
+        required property string identity
+        required property bool selected
+        required property color neutralInk
+        property bool thumbsDown: false
+        property string pressedIdentity: ""
+        signal chosen(string expectedIdentity)
+
+        width: 36
+        height: 36
+        padding: 0
+        hoverEnabled: true
+        focusPolicy: Qt.NoFocus
+        activeFocusOnTab: false
+        readonly property color ink: button.selected ? Theme.accentInk : button.neutralInk
+        readonly property string hint: button.selected ? qsTr("Quitar: %1").arg(label) : label
+
+        Accessible.role: Accessible.Button
+        Accessible.name: label
+        Accessible.description: button.selected ? qsTr("Pulsa de nuevo para quitar esta reacción.")
+                                                : qsTr("Solo en este dispositivo.")
+        Accessible.checkable: true
+        Accessible.checked: button.selected
+        Accessible.onPressAction: if (enabled) button.chosen(identity)
+        ToolTip.visible: hovered
+        ToolTip.delay: 420
+        ToolTip.text: hint
+
+        onPressed: pressedIdentity = identity
+        onClicked: chosen(pressedIdentity)
+        background: Rectangle {
+            radius: width / 2
+            color: button.selected ? Theme.accentSoft
+                 : button.hovered || button.down ? Theme.hover : "transparent"
+        }
+        contentItem: Item {
+            Shape {
+                width: 24
+                height: 24
+                anchors.centerIn: parent
+                scale: 0.81
+                rotation: button.thumbsDown ? 180 : 0
+                preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                    strokeColor: button.ink
+                    fillColor: button.selected ? button.ink : "transparent"
+                    strokeWidth: 1.8
+                    capStyle: ShapePath.RoundCap
+                    joinStyle: ShapePath.RoundJoin
+                    PathSvg {
+                        path: "M8 10h-3.5Q3 10 3 11.5v7Q3 20 4.5 20H8z M8 10l3.4-4.6L12 3q3.2 0 2.8 3.3L14 9h5q2.4 0 1.9 2.4l-1.2 6.7q-.4 1.9-2.4 1.9H8z"
+                    }
+                }
+            }
+        }
     }
 
     component MetadataLink: Text {
@@ -790,6 +850,65 @@ Item {
                         tooltip: filledIcon ? qsTr("Quitar de Me gusta") : qsTr("Me gusta")
                         baseColor: filledIcon ? Theme.love : root.secondary
                         onClicked: if (root.track) root.store.toggleLove(root.track)
+                    }
+                    // The two online reactions fit the existing 48 × 80 px
+                    // metadata seat. The local heart and title width do not move.
+                    Item {
+                        id: reactions
+                        objectName: "nowTrackReactions"
+                        width: love.width
+                        height: 76
+                        anchors.right: parent.right
+                        readonly property var reference: root.track?.id === 0
+                            && typeof root.store.pluginReferenceForPath === "function"
+                            ? root.store.pluginReferenceForPath(root.track.path) : null
+                        readonly property string identity: reference && root.sceneOpen
+                            && typeof root.store.canReactToPluginTrack === "function"
+                            && root.store.canReactToPluginTrack(reference.pluginId)
+                            ? root.track.path : ""
+                        property string reaction: ""
+
+                        visible: identity !== ""
+                        enabled: visible && root.contentReveal > 0.5
+                        HoverHandler { id: reactionHover; enabled: reactions.enabled }
+
+                        onIdentityChanged: reaction = identity
+                            ? root.store.pluginTrackReaction(reference.pluginId, reference.remoteId) : ""
+
+                        function choose(value, expectedIdentity) {
+                            if (!enabled || expectedIdentity !== identity || !reference) return;
+                            const { pluginId, remoteId } = reference;
+                            const current = root.store.pluginTrackReaction(pluginId, remoteId);
+                            if (expectedIdentity !== identity) return;
+                            reaction = current;
+                            if (!current) return;
+                            const next = current === value ? "none" : value;
+                            if (root.store.setPluginTrackReaction(pluginId, remoteId, next)
+                                && expectedIdentity === identity)
+                                reaction = next;
+                        }
+
+                        ReactionButton {
+                            objectName: "nowPluginLike"
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.top: parent.top
+                            identity: reactions.identity
+                            neutralInk: root.secondary
+                            label: qsTr("Me gusta")
+                            selected: reactions.reaction === "like"
+                            onChosen: key => reactions.choose("like", key)
+                        }
+                        ReactionButton {
+                            objectName: "nowPluginDislike"
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.bottom: parent.bottom
+                            identity: reactions.identity
+                            neutralInk: root.secondary
+                            label: qsTr("No me gusta")
+                            selected: reactions.reaction === "dislike"
+                            thumbsDown: true
+                            onChosen: key => reactions.choose("dislike", key)
+                        }
                     }
                 }
 
