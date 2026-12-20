@@ -4,8 +4,8 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::{ACCEPT, ETAG, IF_NONE_MATCH, USER_AGENT};
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::contracts::{CoreError, CoreResult};
 
-use super::registry::{sha256_hex, RegistryEntry};
+use super::registry::{RegistryEntry, sha256_hex};
 use super::run_plugin_async;
 
 pub(super) const CIACCO_REGISTRY: &str = "https://github.com/dbqp01/ciacco-plugin-catalog";
@@ -231,7 +231,12 @@ struct CacheMeta {
 #[serde(untagged)]
 enum RegistryDocument {
     List(Vec<RegistryEntry>),
-    Wrapped { plugins: Vec<RegistryEntry> },
+    Wrapped {
+        plugins: Vec<RegistryEntry>,
+        // Old clients ignore this field and continue reading the legacy list.
+        #[serde(default, rename = "pluginsV2")]
+        compatible_releases: serde_json::Value,
+    },
 }
 
 pub(super) fn load_catalogue(
@@ -471,8 +476,49 @@ fn parse_entries(bytes: &[u8]) -> Result<Vec<RegistryEntry>, RegistryIssue> {
         serde_json::from_slice(input).map_err(|_| RegistryIssue::Invalid)?;
     Ok(match doc {
         RegistryDocument::List(items) => items,
-        RegistryDocument::Wrapped { plugins } => plugins,
+        RegistryDocument::Wrapped {
+            mut plugins,
+            compatible_releases,
+        } => {
+            if let serde_json::Value::Array(releases) = compatible_releases {
+                for release in releases {
+                    let Ok(candidate) = serde_json::from_value::<RegistryEntry>(release) else {
+                        // An unknown capability in a new release must not hide the legacy list.
+                        continue;
+                    };
+                    let Some(current) = plugins.iter_mut().find(|entry| entry.id == candidate.id)
+                    else {
+                        continue;
+                    };
+                    if candidate.validate_pinned_download().is_ok()
+                        && matches!(
+                            (stable_version(&candidate.version), stable_version(&current.version)),
+                            (Some(new), Some(old)) if new > old
+                        )
+                    {
+                        *current = candidate;
+                    }
+                }
+            }
+            plugins
+        }
     })
+}
+
+fn stable_version(version: &str) -> Option<[u64; 3]> {
+    let mut parts = version.split('.');
+    let mut numbers = [0; 3];
+    for number in &mut numbers {
+        let part = parts.next()?;
+        if part.is_empty()
+            || !part.bytes().all(|b| b.is_ascii_digit())
+            || (part.len() > 1 && part.starts_with('0'))
+        {
+            return None;
+        }
+        *number = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(numbers)
 }
 
 fn read_small(path: &Path, limit: usize) -> Option<Vec<u8>> {
@@ -513,6 +559,57 @@ fn unix_seconds() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compatible_releases_preserve_legacy_and_ignore_bad_or_unsupported_updates() {
+        let entry = |id: &str, version: &str, capabilities: &[&str]| {
+            serde_json::json!({
+                "id": id, "name": id, "version": version, "runtime": "http",
+                "capabilities": capabilities,
+                "downloadUrl": "https://example.org/plugin.zip",
+                "sha256": "a".repeat(64)
+            })
+        };
+        let legacy = entry("bridge", "0.5.4", &["search"]);
+        let other = entry("other", "1.0.0", &["search"]);
+        let mut invalid = entry("bridge", "9.0.0", &["search"]);
+        invalid["sha256"] = serde_json::json!("invalid");
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "plugins": [legacy, other],
+            "pluginsV2": [
+                entry("bridge", "9.0.0", &["future_capability"]),
+                invalid,
+                entry("bridge", "0.5.5", &["search", "artist_tracks"]),
+                entry("bridge", "0.5.3", &["search"]),
+                entry("bridge", "0.6.0-preview", &["search"]),
+                entry("unknown", "9.0.0", &["search"])
+            ]
+        }))
+        .unwrap();
+
+        #[derive(Deserialize)]
+        struct LegacyReader {
+            plugins: Vec<RegistryEntry>,
+        }
+        let old: LegacyReader = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(old.plugins[0].version, "0.5.4");
+        assert_eq!(old.plugins[0].capabilities.len(), 1);
+        let resolved = parse_entries(&bytes).unwrap();
+        assert_eq!(resolved.len(), 2);
+        assert_eq!(resolved[0].version, "0.5.5");
+        assert_eq!(resolved[0].capabilities.len(), 2);
+        assert_eq!(resolved[1], old.plugins[1]);
+
+        let malformed_overlay = serde_json::to_vec(&serde_json::json!({
+            "plugins": [old.plugins[0]],
+            "pluginsV2": {"mistyped": true}
+        }))
+        .unwrap();
+        assert_eq!(
+            parse_entries(&malformed_overlay).unwrap()[0].version,
+            "0.5.4"
+        );
+    }
 
     #[test]
     fn github_root_uses_contents_without_guessing_default_branch() {
