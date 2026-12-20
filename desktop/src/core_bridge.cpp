@@ -226,32 +226,34 @@ void CoreBridge::refreshAll()
     refreshPlugins();
 }
 
-void CoreBridge::refreshPlayer()
+bool CoreBridge::refreshPlayer(QueueRefresh queueRefresh)
 {
     const rust::String raw = player_snapshot_json(**m_core->core);
     if (matchesRaw(raw, m_lastPlayerJson)) {
-        return;
+        return false;
     }
     const QByteArray bytes = copyRaw(raw);
     const QVariantMap snapshot = parseMapBytes(bytes);
     if (snapshot.isEmpty()) {
-        return;
+        return false;
     }
     m_lastPlayerJson = bytes;
-    applyPlayerSnapshot(snapshot);
+    return applyPlayerSnapshot(snapshot, queueRefresh);
 }
 
-void CoreBridge::applyPlayerSnapshot(const QVariantMap &snapshot)
+bool CoreBridge::applyPlayerSnapshot(const QVariantMap &snapshot, QueueRefresh queueRefresh)
 {
     if (snapshot == m_player) {
-        return;
+        return false;
     }
     const int previousQueueLen = m_player.value(QStringLiteral("queueLen")).toInt();
     m_player = snapshot;
     emit playerChanged();
-    if (previousQueueLen != snapshot.value(QStringLiteral("queueLen")).toInt()) {
+    const bool lengthChanged = previousQueueLen != snapshot.value(QStringLiteral("queueLen")).toInt();
+    if (lengthChanged && queueRefresh == QueueRefresh::Immediate) {
         refreshQueue();
     }
+    return lengthChanged;
 }
 
 // Read the audio callback's latest envelope without building and parsing a
@@ -409,14 +411,14 @@ void CoreBridge::pollFast()
     // notifications a stopped player does not need ten JSON round trips per
     // second; keep a one-second reconciliation for sleep timers and recovery.
     // Active transport stays at 100 ms for the lyric and seek clocks.
+    bool queueNeedsRefresh = playbackChanged;
     const bool advancing = m_player.value(QStringLiteral("playing")).toBool()
                            && !m_player.value(QStringLiteral("paused")).toBool();
     if (playbackChanged || advancing || m_tick % 10 == 0) {
-        refreshPlayer();
+        queueNeedsRefresh |= refreshPlayer(QueueRefresh::Deferred);
         refreshProgress();
     }
     if (playbackChanged) {
-        refreshQueue();
         updateDiscord(m_player.value(QStringLiteral("playing")).toBool()
                           && !m_player.value(QStringLiteral("paused")).toBool(),
                       m_player.value(QStringLiteral("positionMs")).toLongLong());
@@ -430,8 +432,13 @@ void CoreBridge::pollFast()
             handleResponse(response.value(QStringLiteral("id")).toLongLong(),
                            response.value(QStringLiteral("kind")).toString(),
                            QJsonValue::fromVariant(response.value(QStringLiteral("data"))),
-                           response.value(QStringLiteral("error")).toString());
+                           response.value(QStringLiteral("error")).toString(), queueNeedsRefresh);
         }
+    }
+    // Length changes, same-length edits and a successful plugin play may be
+    // reported in one poll. Read the latest queue only once after both streams.
+    if (queueNeedsRefresh) {
+        refreshQueue();
     }
 
     ++m_tick;
@@ -484,7 +491,8 @@ void CoreBridge::handleEvent(const QVariantMap &event)
 void CoreBridge::handleResponse(qint64 requestId,
                                 const QString &kind,
                                 const QJsonValue &data,
-                                const QString &error)
+                                const QString &error,
+                                bool &queueNeedsRefresh)
 {
     const PendingRequest pending = m_pending.take(requestId);
     if (kind == QStringLiteral("lyrics") || kind == QStringLiteral("align")) {
@@ -675,8 +683,8 @@ void CoreBridge::handleResponse(qint64 requestId,
             if (!playbackError.isEmpty()) {
                 emit errorOccurred(playbackError);
             } else {
-                refreshPlayer();
-                refreshQueue();
+                refreshPlayer(QueueRefresh::Deferred);
+                queueNeedsRefresh = true;
             }
         }
     } else if (kind == QStringLiteral("plugin_download")) {

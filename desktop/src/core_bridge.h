@@ -283,6 +283,8 @@ signals:
     void pluginImportFailed(const QString &kind, const QString &error);
 
 private:
+    enum class QueueRefresh { Immediate, Deferred };
+
     struct PendingRequest {
         QString kind;
         qint64 trackId = -1;
@@ -294,7 +296,7 @@ private:
     void boot();
     void pollFast();
     void refreshLibraryWatchStatus();
-    void refreshPlayer();
+    bool refreshPlayer(QueueRefresh queueRefresh = QueueRefresh::Immediate);
     void refreshProgress();
     void refreshQueue();
     void refreshSettings();
@@ -302,8 +304,9 @@ private:
     void refreshJobs();
     void refreshSync();
     void handleEvent(const QVariantMap &event);
-    void handleResponse(qint64 requestId, const QString &kind, const QJsonValue &data, const QString &error);
-    void applyPlayerSnapshot(const QVariantMap &snapshot);
+    void handleResponse(qint64 requestId, const QString &kind, const QJsonValue &data, const QString &error,
+                        bool &queueNeedsRefresh);
+    bool applyPlayerSnapshot(const QVariantMap &snapshot, QueueRefresh queueRefresh = QueueRefresh::Immediate);
     void applyQueuePayload(const QJsonValue &data);
     void applyLibraryPayload(const QJsonValue &data);
     QVariantMap applyPlaylistRecord(const QString &raw);
