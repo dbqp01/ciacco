@@ -714,10 +714,14 @@ Window {
         readonly property bool backdropMoving: stageBackdrop.backdropMoving
         anchors.fill: parent
 
-    // ----- Stable collection backdrop; colour and motion belong to listening -----
+    // Browsing shares a shallow color wash with the frosted rail; the
+    // immersive listening and lyrics surfaces still own their own backdrop.
     Item {
         id: stageBackdrop
-        readonly property bool backdropMoving: false
+        objectName: "collectionBackdrop"
+        readonly property bool browsing: !app.nowPlayingOpen && !app.studioOpen
+            && !app.onboardingOpen && (app.section !== "lyrics" || app.searchOpen)
+        readonly property bool backdropMoving: browseEffects.animating
         anchors.fill: parent
 
         Rectangle {
@@ -726,10 +730,31 @@ Window {
             Behavior on color { ColorAnimation { duration: Theme.durSlow } }
         }
 
-        // Do not animate or wash the browsing canvas with the current cover.
-        // NowPlayingView owns its immersive EffectCanvas; the dock retains its
-        // bounded cover-palette bloom. User colour/effect preferences stay intact.
+        Rectangle {
+            objectName: "collectionAmbientWash"
+            width: parent.width
+            height: Math.min(280, parent.height)
+            visible: stageBackdrop.browsing && Theme.hasAmbientColor && Theme.glassBlur
+            gradient: Gradient {
+                GradientStop {
+                    position: 0.0
+                    color: Theme.accentWash(Theme.bg, Theme.ambientColor, .82, Theme.dark ? .22 : .14)
+                }
+                GradientStop {
+                    position: 0.52
+                    color: Theme.accentWash(Theme.bg, Theme.ambientColor, .64, Theme.dark ? .08 : .05)
+                }
+                GradientStop { position: 1.0; color: "transparent" }
+            }
+        }
 
+        EffectCanvas {
+            id: browseEffects
+            anchors.fill: parent
+            store: app
+            intensity: 0.35
+            synOn: stageBackdrop.browsing && Theme.glassBlur
+        }
     }
     } // end glassScene
 
@@ -836,7 +861,7 @@ Window {
         width: win.width <= 1000 ? 64 : implicitWidth
         height: win.height - Theme.footerHeight
         store: app
-        backdropSource: null // Stable navigation needs no captured or blurred surface.
+        backdropSource: stageBackdrop.browsing ? stageBackdrop : null
         z: 2
         onOpenSearchRequested: win.focusSearch()
         onCloseSearchRequested: win.closeSearchAndRestoreFocus()

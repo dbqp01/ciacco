@@ -125,15 +125,17 @@ QtObject {
         return safe;
     }
 
-    function railColors(strong) {
-        // Navigation is an opaque, neutral reading surface. Keep the chosen
-        // accent on meaningful state (marker, glyph, badge), not behind every row.
-        // Strong contrast adjusts the ink below, without changing user colours.
-        const washTop = side;
-        const washBottom = side;
-        const rail = [side, side];
-        const pill = active;
-        const glow = Qt.rgba(0, 0, 0, 0);
+    function railColors(strong, frosted) {
+        // Contrast is computed against the whole range of pixels behind the
+        // glass, not a snapshot. High contrast and Lite keep the solid rail.
+        const glass = frosted && !strong;
+        const pigment = hasAmbientColor ? ambientColor : accent;
+        const washTop = glass ? accentWash(dark ? elevated : side, pigment, dark ? .18 : .12, dark ? .76 : .87) : side;
+        const washBottom = glass ? glassRailBottom : side;
+        const backing = [Qt.rgba(0, 0, 0, 1), Qt.rgba(1, 1, 1, 1)];
+        const rail = glass ? uniteSurfaces(surfaceOver(washTop, backing), surfaceOver(washBottom, backing)) : [side, side];
+        const pill = glass && dark ? accentWash(side, accent, .35, navPill.a) : active;
+        const glow = glass ? accentWash(side, accent, .46, dark ? .22 : .14) : Qt.rgba(0, 0, 0, 0);
         const shadowFill = side;
         const shadow = uniteSurfaces(rail, uniteSurfaces(surfaceOver(glow, rail), [shadowFill, shadowFill]));
         // The selected pill passes beneath other rows. Include every layer
@@ -165,7 +167,7 @@ QtObject {
     readonly property color accentGlow: Qt.rgba(accent.r, accent.g, accent.b, dark ? 0.24 : 0.18)
     readonly property color accentRing: Qt.rgba(accent.r, accent.g, accent.b, dark ? 0.48 : 0.40)
 
-    // Glass is reserved for overlaid surfaces; navigation uses the opaque side role.
+    // Frosted navigation and overlay surfaces.
     readonly property color glassRailTop: dark ? Qt.rgba(0.035, 0.035, 0.04, 0.86) : Qt.rgba(0.98, 0.98, 0.99, 0.88)
     readonly property color glassRailBottom: dark ? Qt.rgba(0.02, 0.02, 0.025, 0.92) : Qt.rgba(0.95, 0.96, 0.98, 0.86)
     readonly property color glassBar: dark ? Qt.rgba(0.025, 0.025, 0.03, 0.90) : Qt.rgba(0.98, 0.98, 0.99, 0.92)

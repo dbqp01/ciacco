@@ -59,10 +59,12 @@ Item {
     implicitWidth: 216
     property bool preferHighContrast: Qt.HighContrast !== undefined
         && Qt.styleHints.accessibility?.contrastPreference === Qt.HighContrast
-    readonly property var railInk: Theme.railColors(preferHighContrast)
+    readonly property var railInk: Theme.railColors(preferHighContrast, backdropSource !== null && Theme.glassBlur)
 
     GlassSurface {
+        objectName: "collectionRailGlass"
         anchors.fill: parent
+        blurEnabled: !root.preferHighContrast
         backdropSource: root.backdropSource
         backdropX: root.x
         backdropY: root.y
