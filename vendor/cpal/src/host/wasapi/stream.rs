@@ -298,7 +298,9 @@ fn run_output(
     data_callback: &mut dyn FnMut(&mut Data, &OutputCallbackInfo),
     error_callback: &mut dyn FnMut(StreamError),
 ) {
-    boost_current_thread_priority();
+    // Scheduling is scoped to this render thread, not the process or window.
+    // A service failure must not reach the stream's fatal error callback.
+    let _mmcss = OutputMmcss::try_enter();
 
     loop {
         match process_commands_and_await_signal(&mut run_ctxt, error_callback) {
@@ -319,6 +321,36 @@ fn run_output(
             ControlFlow::Break => break,
             ControlFlow::Continue => continue,
         }
+    }
+}
+
+struct OutputMmcss {
+    handle: HANDLE,
+    // MMCSS requires deregistration from the thread that joined the task.
+    _same_thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl OutputMmcss {
+    fn try_enter() -> Option<Self> {
+        let mut task_index = 0;
+        let handle = unsafe {
+            Threading::AvSetMmThreadCharacteristicsW(windows::core::w!("Audio"), &mut task_index)
+        }
+        .ok()?;
+        let registration = Self {
+            handle,
+            _same_thread: std::marker::PhantomData,
+        };
+        // If setting the requested relative priority fails, Drop also runs here.
+        unsafe { Threading::AvSetMmThreadPriority(handle, Threading::AVRT_PRIORITY_NORMAL) }
+            .ok()?;
+        Some(registration)
+    }
+}
+
+impl Drop for OutputMmcss {
+    fn drop(&mut self) {
+        let _ = unsafe { Threading::AvRevertMmThreadCharacteristics(self.handle) };
     }
 }
 
