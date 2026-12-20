@@ -22,9 +22,10 @@ use crate::network::{run_optional, InternetLease};
 
 use super::manifest::{is_safe_stream_url, is_url_allowed, PluginManifest};
 use super::{
-    plugin_http_client, run_plugin_async, PluginAlbumDetail, PluginArtistDetail, PluginHealth,
-    PluginHomeFeed, PluginLyrics, PluginPlaylistDetail, PluginPlaylistsPage, PluginProvider,
-    PluginRelated, PluginSearchResult, PluginSubscriptionsPage, PluginTracksPage, ResolvedStream,
+    plugin_http_client, run_plugin_async, PluginAlbumDetail, PluginArtistDetail,
+    PluginArtistTracksPage, PluginHealth, PluginHomeFeed, PluginLyrics, PluginPlaylistDetail,
+    PluginPlaylistsPage, PluginProvider, PluginRelated, PluginSearchResult,
+    PluginSubscriptionsPage, PluginTracksPage, ResolvedStream,
 };
 
 const DEFAULT_LOOP_ITERATION_LIMIT: u64 = 200_000;
@@ -348,6 +349,13 @@ impl PluginProvider for JsPluginProvider {
 
     fn get_artist(&self, remote_id: &str) -> CoreResult<PluginArtistDetail> {
         self.call_method("getArtist", &[Value::String(remote_id.to_string())])
+    }
+
+    fn get_artist_tracks(&self, remote_id: &str, page: u32) -> CoreResult<PluginArtistTracksPage> {
+        self.call_method(
+            "getArtistTracks",
+            &[Value::String(remote_id.to_string()), Value::from(page)],
+        )
     }
 
     fn get_radio(&self, kind: &str, remote_id: &str, page: u32) -> CoreResult<PluginTracksPage> {

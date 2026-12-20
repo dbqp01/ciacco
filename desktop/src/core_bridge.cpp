@@ -638,6 +638,10 @@ void CoreBridge::handleResponse(qint64 requestId,
     } else if (kind == QStringLiteral("plugin_lyrics")) {
         if (pending.kind == kind)
             emit pluginLyricsReady(requestId, pending.subject, data.toObject().toVariantMap(), error);
+    } else if (kind == QStringLiteral("plugin_artist_tracks")) {
+        if (pending.kind == kind)
+            emit pluginArtistTracksReady(QString::number(requestId), pending.subject, pending.collectionKind,
+                                         pending.collectionPage, data.toObject().toVariantMap(), error);
     } else if (kind == QStringLiteral("plugin_artist")) {
         if (!error.isEmpty()) {
             emit pluginArtistFailed(pending.subject, error);
@@ -2250,6 +2254,26 @@ int CoreBridge::requestPluginLyrics(const QString &pluginId, const QString &remo
         **m_core->core, rustStr(idUtf8), rustStr(remoteUtf8)));
     return trackAsyncRequest(raw, QStringLiteral("plugin_lyrics"),
                              QStringLiteral("plugin://") + pluginId + QLatin1Char('/') + remoteId);
+}
+
+QString CoreBridge::requestPluginArtistTracks(const QString &pluginId, const QString &artistId, qint64 page)
+{
+    const QString artist = artistId.trimmed();
+    if (!m_ready || pluginId.isEmpty() || artist.isEmpty() || page < 0 || page > 0xffffffffLL)
+        return {};
+    const QByteArray idUtf8 = pluginId.toUtf8();
+    const QByteArray artistUtf8 = artist.toUtf8();
+    const QString raw = rustString(plugin_artist_tracks_request(
+        **m_core->core, rustStr(idUtf8), rustStr(artistUtf8), quint32(page)));
+    QJsonValue data;
+    QString error;
+    if (!applyEnvelope(raw, &data, &error, false))
+        return {};
+    const auto requestId = qint64(data.toObject().value(QStringLiteral("requestId")).toDouble());
+    if (requestId <= 0)
+        return {};
+    m_pending.insert(requestId, PendingRequest{QStringLiteral("plugin_artist_tracks"), -1, pluginId, artist, page});
+    return QString::number(requestId);
 }
 
 int CoreBridge::openPluginArtist(const QString &pluginId, const QString &remoteId)

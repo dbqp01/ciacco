@@ -331,6 +331,12 @@ mod ffi {
         ) -> String;
         fn plugin_lyrics_request(core: &DesktopCore, plugin_id: &str, remote_id: &str) -> String;
         fn plugin_artist_request(core: &DesktopCore, plugin_id: &str, remote_id: &str) -> String;
+        fn plugin_artist_tracks_request(
+            core: &DesktopCore,
+            plugin_id: &str,
+            remote_id: &str,
+            page: u32,
+        ) -> String;
         fn plugin_detail_request(
             core: &DesktopCore,
             plugin_id: &str,
@@ -3946,6 +3952,32 @@ pub fn plugin_artist_request(core: &DesktopCore, plugin_id: &str, remote_id: &st
     });
     match result {
         Ok(id) => request_started(id, "plugin_artist"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_artist_tracks_request(
+    core: &DesktopCore,
+    plugin_id: &str,
+    remote_id: &str,
+    page: u32,
+) -> String {
+    let plugin_id = plugin_id.to_owned();
+    let remote_id = remote_id.to_owned();
+    let inner = Arc::clone(&core.inner);
+    let request = spawn_async(core, "plugin_artist_tracks", async move {
+        let result = tokio::task::spawn_blocking(move || {
+            inner
+                .plugins
+                .get_artist_tracks(&plugin_id, &remote_id, page)
+        })
+        .await
+        .map_err(|_| "No se pudieron consultar las canciones de la fuente.".to_string())?
+        .map_err(|err| err.to_string())?;
+        serde_json::to_value(result).map_err(|err| err.to_string())
+    });
+    match request {
+        Ok(id) => request_started(id, "plugin_artist_tracks"),
         Err(err) => err_json(err),
     }
 }

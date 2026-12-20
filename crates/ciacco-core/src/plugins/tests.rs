@@ -926,6 +926,76 @@ fn install_user_library_fixture(
 }
 
 #[test]
+fn artist_tracks_pages_respect_coverage_and_capabilities() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let paths = Arc::clone(&requests);
+    let server = spawn_test_server(move |path, _, body| {
+        assert!(body.is_empty());
+        paths.lock().unwrap().push(path.clone());
+        let result = match path.as_str() {
+            "/v1/artists/artist%2Fid/tracks?page=0" => json!({
+                "coverage":"published","incomplete":false,"nextPage":1,
+                "tracks":[{"remoteId":"first","title":"First","artists":["A"],
+                           "artworkUrl":"https://outside.invalid/cover"}]
+            }),
+            "/v1/artists/artist%2Fid/tracks?page=1" => json!({
+                "coverage":"published","incomplete":false,"nextPage":1,
+                "tracks":[{"remoteId":"second","title":"Second","artists":["A"]}]
+            }),
+            "/v1/artists/popular/tracks?page=0" => json!({
+                "coverage":"popular","incomplete":false,"nextPage":1,"tracks":[]
+            }),
+            _ => return (404, vec![], vec![]),
+        };
+        (200, vec![], serde_json::to_vec(&result).unwrap())
+    });
+    let old = TestEnv::new("artist_tracks_legacy");
+    install_user_library_fixture(&old, &server.base_url, &[PluginCapability::Search], false);
+    assert!(old
+        .plugins
+        .get_artist_tracks(USER_LIBRARY_FIXTURE, "artist/id", 0)
+        .unwrap_err()
+        .to_string()
+        .contains("artist_tracks"));
+    assert!(requests.lock().unwrap().is_empty());
+
+    let env = TestEnv::new("artist_tracks_pages");
+    install_user_library_fixture(
+        &env,
+        &server.base_url,
+        &[PluginCapability::ArtistTracks],
+        false,
+    );
+    assert!(env
+        .plugins
+        .get_artist_tracks(USER_LIBRARY_FIXTURE, "artist/id", 51)
+        .is_err());
+    let first = env
+        .plugins
+        .get_artist_tracks(USER_LIBRARY_FIXTURE, "artist/id", 0)
+        .unwrap();
+    assert_eq!(first.tracks[0].remote_id, "first");
+    assert!(first.tracks[0].artwork_url.is_none());
+    assert_eq!(first.next_page, Some(1));
+    assert!(!first.incomplete);
+    let second = env
+        .plugins
+        .get_artist_tracks(USER_LIBRARY_FIXTURE, "artist/id", 1)
+        .unwrap();
+    assert_eq!(second.tracks[0].remote_id, "second");
+    assert_eq!(second.next_page, None);
+    assert!(second.incomplete);
+    let popular = env
+        .plugins
+        .get_artist_tracks(USER_LIBRARY_FIXTURE, "popular", 0)
+        .unwrap();
+    assert_eq!(popular.coverage, super::PluginArtistTracksCoverage::Popular);
+    assert_eq!(popular.next_page, None);
+    assert!(popular.incomplete);
+    assert_eq!(requests.lock().unwrap().len(), 3);
+}
+
+#[test]
 fn user_library_rejects_scope_internet_and_session_only_before_http() {
     use super::PluginUserLibraryKind::{Likes, Playlists};
 

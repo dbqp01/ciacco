@@ -181,6 +181,7 @@ public:
     Q_INVOKABLE QString requestPluginUserLibrary(const QString &pluginId, const QString &kind, qint64 page);
     Q_INVOKABLE int requestPluginLyrics(const QString &pluginId, const QString &remoteId);
     Q_INVOKABLE int openPluginArtist(const QString &pluginId, const QString &remoteId);
+    Q_INVOKABLE QString requestPluginArtistTracks(const QString &pluginId, const QString &artistId, qint64 page);
     Q_INVOKABLE int openPluginDetail(const QString &pluginId, const QString &kind, const QString &remoteId);
     Q_INVOKABLE bool playPluginTrack(const QString &pluginId,
                                      const QString &remoteId,
@@ -265,6 +266,8 @@ signals:
                                 qint64 page, const QVariantMap &result, const QString &error);
     void pluginLyricsReady(qint64 requestId, const QString &trackPath,
                            const QVariantMap &lyrics, const QString &error);
+    void pluginArtistTracksReady(const QString &requestId, const QString &pluginId, const QString &artistId,
+                                 qint64 page, const QVariantMap &result, const QString &error);
     void pluginArtistReady(const QString &pluginId, const QVariantMap &result);
     void pluginArtistFailed(const QString &pluginId, const QString &error);
     void pluginDetailReady(const QString &pluginId, const QString &kind, const QString &remoteId, const QVariantMap &result);

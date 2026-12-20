@@ -316,6 +316,24 @@ pub struct PluginTracksPage {
     pub next_page: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginArtistTracksCoverage {
+    Published,
+    Popular,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginArtistTracksPage {
+    pub tracks: Vec<PluginTrack>,
+    pub next_page: Option<u32>,
+    pub coverage: PluginArtistTracksCoverage,
+    pub incomplete: bool,
+}
+
+pub const MAX_ARTIST_TRACKS_PAGE: u32 = 50;
+
 #[derive(Debug, Clone, Copy)]
 pub enum PluginUserLibraryKind {
     Playlists,
@@ -475,6 +493,7 @@ pub trait PluginProvider: Send + Sync {
     fn get_album(&self, remote_id: &str) -> CoreResult<PluginAlbumDetail>;
     fn get_playlist(&self, remote_id: &str) -> CoreResult<PluginPlaylistDetail>;
     fn get_artist(&self, remote_id: &str) -> CoreResult<PluginArtistDetail>;
+    fn get_artist_tracks(&self, remote_id: &str, page: u32) -> CoreResult<PluginArtistTracksPage>;
     fn get_radio(&self, kind: &str, remote_id: &str, page: u32) -> CoreResult<PluginTracksPage>;
     fn get_related(&self, remote_id: &str) -> CoreResult<PluginRelated>;
     fn get_lyrics(&self, remote_id: &str) -> CoreResult<PluginLyrics>;
@@ -1163,6 +1182,38 @@ impl PluginManager {
             catalog_artwork_for(manifest, base_url, &mut artist.artwork_url);
         }
         Ok(detail)
+    }
+
+    pub fn get_artist_tracks(
+        &self,
+        plugin_id: &str,
+        remote_id: &str,
+        page: u32,
+    ) -> CoreResult<PluginArtistTracksPage> {
+        let remote_id = remote_id.trim();
+        if remote_id.is_empty() || remote_id.len() > 1024 || page > MAX_ARTIST_TRACKS_PAGE {
+            return Err(CoreError::InvalidArgument(
+                "Página de artista no válida.".into(),
+            ));
+        }
+        let provider = self
+            .prepare_operation(plugin_id, PluginCapability::ArtistTracks)?
+            .into_provider()?;
+        let mut result = provider.get_artist_tracks(remote_id, page)?;
+        if result.coverage == PluginArtistTracksCoverage::Popular
+            || result
+                .next_page
+                .is_some_and(|next| next <= page || next > MAX_ARTIST_TRACKS_PAGE)
+        {
+            result.next_page = None;
+            result.incomplete = true;
+        }
+        catalog_track_artwork(
+            provider.manifest(),
+            provider.public_base_url(),
+            &mut result.tracks,
+        );
+        Ok(result)
     }
 
     pub fn get_album(&self, plugin_id: &str, remote_id: &str) -> CoreResult<PluginAlbumDetail> {

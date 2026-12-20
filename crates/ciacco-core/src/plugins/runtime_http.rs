@@ -16,8 +16,8 @@ use crate::network::{run_optional, InternetLease};
 use super::manifest::{is_safe_stream_url, is_url_allowed, validate_plugin_id, PluginManifest};
 use super::{
     plugin_http_client_for, run_plugin_async, PluginAlbumDetail, PluginArtistDetail,
-    PluginAuthStatus, PluginHealth, PluginHomeFeed, PluginLyrics, PluginPlaylistDetail,
-    PluginPlaylistsPage, PluginProvider, PluginRelated, PluginSearchResult,
+    PluginArtistTracksPage, PluginAuthStatus, PluginHealth, PluginHomeFeed, PluginLyrics,
+    PluginPlaylistDetail, PluginPlaylistsPage, PluginProvider, PluginRelated, PluginSearchResult,
     PluginSubscriptionsPage, PluginTracksPage, ResolvedStream,
 };
 
@@ -275,6 +275,15 @@ impl PluginProvider for HttpPluginAdapter {
 
     fn get_artist(&self, remote_id: &str) -> CoreResult<PluginArtistDetail> {
         let url = self.endpoint(&["v1", "artists", remote_id], &[])?;
+        self.send_json(reqwest::Method::GET, url, None)
+    }
+
+    fn get_artist_tracks(&self, remote_id: &str, page: u32) -> CoreResult<PluginArtistTracksPage> {
+        let page_str = page.to_string();
+        let url = self.endpoint(
+            &["v1", "artists", remote_id, "tracks"],
+            &[("page", &page_str)],
+        )?;
         self.send_json(reqwest::Method::GET, url, None)
     }
 
