@@ -640,7 +640,9 @@ fn read_playlist_structure(path: &Path) -> PlaylistStructure {
 
 fn track_key(parent: &Path, track: &str) -> String {
     if is_plugin_uri(track) {
-        return track.to_ascii_lowercase();
+        // The host emits the lowercase scheme and only permits lowercase
+        // provider IDs. The remaining provider track ID is opaque.
+        return track.to_owned();
     }
     let candidate = Path::new(track);
     let resolved = if candidate.is_absolute() {
