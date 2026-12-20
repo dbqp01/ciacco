@@ -66,8 +66,11 @@ Item {
     function kindAllowed(kind) { return !kindFilter || kindFilter === kind; }
     readonly property bool overview: !remote && !kindFilter && !localFilter && !store.commandQuery
         && !!store.trimmedQuery
-    readonly property var topRow: overview
-        ? strongestMatch(store.trimmedQuery, [unifiedTracks, unifiedArtists, unifiedAlbums, unifiedPlaylists]) : null
+    readonly property var rankedMatches: overview
+        ? rankMatches(store.trimmedQuery, [unifiedArtists, unifiedTracks, unifiedAlbums, unifiedPlaylists])
+        : ({ top: null, choices: [] })
+    readonly property var topRow: rankedMatches.top
+    readonly property var priorityMatches: rankedMatches.choices
     // Keep edition qualifiers and all scripts: stripping "(live)" or folding unrelated
     // non-Latin names to the same key would turn a weak match into a confident action.
     function titleKey(text) {
@@ -75,31 +78,51 @@ Item {
             .replace(/([a-z])[\u0300-\u036f]+/g, "$1").replace(/[\u0027\u2019]/g, "")
             .replace(/[\s\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e\u2010-\u2027\u3000-\u3002]+/g, " ").trim();
     }
-    function strongestMatch(text, groups) {
+    function withoutArtistArticle(name) {
+        // Only fold a Spanish article when a multi-word artist name remains.
+        return name.replace(/^(?:el|la|los|las) (?=\S+ \S)/, "");
+    }
+    function rankMatches(text, groups) {
         const query = titleKey(text);
-        if (!query) return null;
-        let exact = null, exactCount = 0, prefix = null, prefixCount = 0;
+        if (!query) return { top: null, choices: [] };
+        const exact = [], artistPrefixes = [];
+        let prefix = null, prefixCount = 0;
         const words = query.split(" ").length;
+        const artistQuery = withoutArtistArticle(query);
         for (const group of groups) {
             for (const row of group) {
-                const name = titleKey(row.media?.title || row.media?.name);
-                if (name === query) { exact = row; ++exactCount; }
-                else if (words >= 2 && name.startsWith(query + " ")) {
+                const artist = row.kind === "artist";
+                const name = titleKey(artist ? (row.media?.name || row.media?.title) : (row.media?.title || row.media?.name));
+                const artistName = artist ? withoutArtistArticle(name) : "";
+                if (name === query || (artist && artistName === artistQuery)) {
+                    exact.push(row);
+                } else if (words >= 2 && (name.startsWith(query + " ")
+                           || (artist && artistName.startsWith(artistQuery + " ")))) {
                     ++prefixCount;
-                    if (words * 2 >= name.split(" ").length) prefix = row;
+                    const compareName = artist ? artistName : name;
+                    const compareQuery = artist ? artistQuery : query;
+                    if (compareQuery.split(" ").length * 2 >= compareName.split(" ").length) {
+                        prefix = row;
+                        if (artist) artistPrefixes.push(row);
+                    }
                 }
             }
         }
         // Origin is a choice, not a tiebreaker: preserve equally named hits in their groups.
-        return exactCount ? (exactCount === 1 ? exact : null) : (prefixCount === 1 ? prefix : null);
+        if (exact.length === 1) return { top: exact[0], choices: [] };
+        if (exact.length > 1)
+            return { top: null, choices: exact.some(row => row.kind === "artist") ? exact : [] };
+        return prefixCount === 1 ? { top: prefix, choices: [] }
+            : { top: null, choices: artistPrefixes };
     }
     function previewRows(kind, rows, limit) {
         if (!kindAllowed(kind)) return [];
         if (!overview) return rows;
-        return rows.filter(row => row !== topRow).slice(0, limit);
+        return rows.filter(row => row !== topRow && !priorityMatches.includes(row)).slice(0, limit);
     }
     function hasMore(kind, rows, shown) {
-        return overview && rows.length > shown.length + (topRow?.kind === kind ? 1 : 0);
+        return overview && rows.length > shown.length + (topRow?.kind === kind ? 1 : 0)
+            + priorityMatches.filter(row => row.kind === kind).length;
     }
     readonly property var visibleTracks: previewRows("track", unifiedTracks, topRow ? 3 : 4)
     readonly property var visibleAlbums: previewRows("album", unifiedAlbums, 2)
@@ -222,6 +245,21 @@ Item {
         return typeof store.unifiedMetaLabel === "function" ? store.unifiedMetaLabel(row) : "";
     }
 
+    function kindLabel(kind) {
+        if (kind === "track") return qsTr("Canción");
+        if (kind === "artist") return qsTr("Artista");
+        if (kind === "album") return qsTr("Álbum");
+        return qsTr("Lista");
+    }
+
+    function localResultId(row) {
+        const m = row.media;
+        const key = row.kind === "track" ? m.id
+            : row.kind === "album" ? unifiedAlbums.indexOf(row)
+            : row.kind === "artist" ? unifiedArtists.indexOf(row) : (m.id || m.path);
+        return "localSearchResult-" + row.kind + "-" + key;
+    }
+
     onPluginDetailChanged: if (!pluginDetail && detailFromCombined) {
         detailFromCombined = false;
         if (combinedReturnY >= 0) Qt.callLater(function () {
@@ -339,6 +377,8 @@ Item {
             }
         } else if (topResult.visible && topAction.enabled) {
             topAction.forceActiveFocus(Qt.TabFocusReason);
+        } else if (priorityResults.count > 0) {
+            priorityResults.itemAt(0).focusFirst();
         } else if (visibleTracks.length > 0 && trackResults.count > 0) {
             trackResults.itemAt(0).focusFirst();
         } else if (visibleAlbums.length > 0 && albumResults.count > 0) {
@@ -352,7 +392,8 @@ Item {
         }
     }
 
-    readonly property bool hasVisibleHits: !!topRow || visibleTracks.length > 0 || visibleAlbums.length > 0
+    readonly property bool hasVisibleHits: !!topRow || priorityMatches.length > 0
+        || visibleTracks.length > 0 || visibleAlbums.length > 0
         || visibleArtists.length > 0 || visiblePlaylists.length > 0
     readonly property var pluginDetail: store.pluginDetail
 
@@ -466,6 +507,7 @@ Item {
     component CatalogueEntry: PluginEntry {
         id: result
         required property var row
+        property bool showType: false
         readonly property var localMatch: row.localMatch || null
         store: root.store
         media: row.media
@@ -476,7 +518,11 @@ Item {
         tile: kind !== "track"
         width: tile ? root.remoteTileWidth : results.width
         sourceId: row.source?.id || ""
-        providerLabel: row.providerLabel || row.source?.name || row.source?.id || ""
+        providerLabel: {
+            const name = row.providerLabel || row.source?.name || row.source?.id || "";
+            // PluginEntry already names artist, album and playlist.
+            return showType && kind === "track" ? [root.kindLabel(kind), name].filter(Boolean).join(" · ") : name;
+        }
         badge: row.badge || row.qualityLabel || ""
         objectName: row.source
             ? "catalogResult-" + row.source.id + "-" + kind + "-" + row.media.remoteId : ""
@@ -525,10 +571,13 @@ Item {
     component LocalCollectionResult: GestureButton {
         id: localEntry
         required property var row
+        property bool choice: false
         readonly property var media: row.media
         readonly property bool album: row.kind === "album"
+        readonly property bool artist: row.kind === "artist"
+        readonly property bool track: row.kind === "track"
         readonly property string title: media.title || media.name || ""
-        Accessible.name: qsTr("Abrir %1").arg(title)
+        Accessible.name: track ? qsTr("Reproducir %1").arg(title) : qsTr("Abrir %1").arg(title)
         onClicked: root.fromUnified(row, media, row.kind, localEntry)
         background: Rectangle {
             radius: Theme.radiusMd
@@ -540,31 +589,48 @@ Item {
                 x: 6
                 anchors.verticalCenter: parent.verticalCenter
                 width: 46; height: width
-                visible: localEntry.album
+                visible: localEntry.album || localEntry.track
                 title: localEntry.title
                 source: visible && localEntry.visible ? root.store.coverUrlForTrack(localEntry.media) : ""
+            }
+            ArtistPortrait {
+                x: 6
+                anchors.verticalCenter: parent.verticalCenter
+                width: 46; height: width
+                visible: localEntry.artist
+                store: root.store
+                artist: visible ? localEntry.title : ""
+                accent: Theme.accent
             }
             AppIcon {
                 x: 18
                 anchors.verticalCenter: parent.verticalCenter
                 name: "list"; width: 22; height: width
-                visible: !localEntry.album; color: Theme.textSecondary
+                visible: localEntry.row.kind === "playlist"; color: Theme.textSecondary
             }
             Column {
-                x: 64
+                anchors.left: parent.left
+                anchors.leftMargin: 64
                 anchors.right: parent.right
                 anchors.rightMargin: 26
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 2
                 Text {
+                    objectName: "searchLocalCollectionTitle"
                     width: parent.width; text: localEntry.title
                     textFormat: Text.PlainText; color: Theme.text
                     font.family: Theme.font; font.pixelSize: 15; font.weight: 650
                     elide: Text.ElideRight
                 }
                 Text {
+                    objectName: "searchLocalCollectionCredit"
                     width: parent.width
-                    text: localEntry.album
+                    text: localEntry.choice
+                        ? (localEntry.track || localEntry.album
+                            ? [root.kindLabel(localEntry.row.kind), (localEntry.media.artists || []).join(", "),
+                               qsTr("Biblioteca")].filter(Boolean).join(" · ")
+                            : qsTr("%1 de tu biblioteca").arg(root.kindLabel(localEntry.row.kind)))
+                        : localEntry.album
                         ? [(localEntry.media.artists || []).join(", "), localEntry.row.qualityLabel || qsTr("Local")].filter(Boolean).join(" · ")
                         : qsTr("Lista de tu biblioteca")
                     textFormat: Text.PlainText; elide: Text.ElideRight
@@ -574,7 +640,8 @@ Item {
             AppIcon {
                 anchors.right: parent.right; anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
-                name: "chevron-right"; width: 14; height: width; color: Theme.textSecondary
+                name: localEntry.track ? "play" : "chevron-right"
+                width: 14; height: width; color: Theme.textSecondary
             }
         }
     }
@@ -1392,8 +1459,7 @@ Item {
                 readonly property bool localPlayback: local || (!!row?.localMatch && row.preferLocalMatch !== false)
                 readonly property bool canActivate: local || (kind === "track" && localPlayback)
                     || (!!media.remoteId && caps.includes(kind === "track" ? "stream" : "search"))
-                readonly property string typeText: kind === "track" ? qsTr("Canción")
-                    : kind === "artist" ? qsTr("Artista") : kind === "album" ? qsTr("Álbum") : qsTr("Lista")
+                readonly property string typeText: root.kindLabel(kind)
                 readonly property bool narrow: width < 500
                 width: parent.width
                 height: narrow ? 136 : 122
@@ -1404,12 +1470,8 @@ Item {
                     readonly property string title: topResult.name
                     readonly property string providerLabel: topResult.row?.providerLabel || ""
                     readonly property alias action: topAction
-                    readonly property string idPrefix: "localSearchResult-" + topResult.kind + "-"
                     objectName: !topResult.row ? "" : topResult.local
-                        ? idPrefix + (topResult.kind === "track" ? topResult.media.id
-                            : topResult.kind === "album" ? root.unifiedAlbums.indexOf(topResult.row)
-                            : topResult.kind === "artist" ? root.unifiedArtists.indexOf(topResult.row)
-                            : (topResult.media.id || topResult.media.path))
+                        ? root.localResultId(topResult.row)
                         : "catalogResult-" + topResult.row.providerId + "-" + topResult.kind + "-" + topResult.media.remoteId
                     anchors.fill: parent
                     radius: Theme.radiusMd
@@ -1510,6 +1572,51 @@ Item {
                                 ? qsTr("Descargando…") : stateLabel === "failed" ? qsTr("Reintentar descarga") : qsTr("Descargar")
                             icon: stateLabel === "saved" ? "folder" : "download"
                             onClicked: root.store.downloadPluginTrack(topResult.row.providerId, topResult.media)
+                        }
+                    }
+                }
+            }
+            Column {
+                objectName: "searchPriorityMatches"
+                width: parent.width
+                spacing: 10
+                visible: root.priorityMatches.length > 0
+                GroupHeading {
+                    kind: ""
+                    label: root.priorityMatches.every(row => row.kind === "artist") ? qsTr("Artistas") : qsTr("Coincidencias")
+                    more: false
+                }
+                Flow {
+                    width: parent.width
+                    spacing: root.resultGap
+                    Repeater {
+                        id: priorityResults
+                        model: root.priorityMatches
+                        Item {
+                            id: matchSlot
+                            required property var modelData
+                            width: root.remoteTileWidth
+                            height: 70
+                            function focusFirst() {
+                                if (modelData.local) localMatch.forceActiveFocus(Qt.TabFocusReason);
+                                else if (remoteMatch.action.enabled) remoteMatch.action.forceActiveFocus(Qt.TabFocusReason);
+                            }
+                            LocalCollectionResult {
+                                id: localMatch
+                                anchors.fill: parent
+                                visible: matchSlot.modelData.local
+                                row: matchSlot.modelData
+                                choice: true
+                                objectName: visible ? root.localResultId(row) : ""
+                            }
+                            CatalogueEntry {
+                                id: remoteMatch
+                                visible: !matchSlot.modelData.local
+                                row: matchSlot.modelData
+                                width: parent.width
+                                height: parent.height
+                                showType: true
+                            }
                         }
                     }
                 }

@@ -7,7 +7,7 @@ FolderCase {
     name: "SearchTopResult"
     readonly property var app: win.store
     readonly property string primary: "fixture-nube"
-    readonly property string peer: "fixture-rio-search"
+    readonly property string peer: "fixture-rio"
     property var umbral: null
     property string playlistId: ""
 
@@ -19,7 +19,7 @@ FolderCase {
 
     function initTestCase() {
         const first = fixture.createUnifiedLibraryFixture(false)
-        const second = fixture.createSearchPeerFixture()
+        const second = fixture.createUnifiedLibraryFixture(true)
         if (!first || !second) skip("Requires the synthetic loopback providers")
         verify(app.isReady, app.bootError)
         app.finishOnboarding()
@@ -176,6 +176,103 @@ FolderCase {
         verifyPrivateReturn("Marcador")
         tryVerify(() => itemNamed("pluginKind-playlist")?.selected)
         tryCompare(itemNamed("searchResultsScroll"), "contentY", offset)
+    }
+
+    function test_named_artist_precedes_credited_songs_without_merging_origins() {
+        const folder = fixture.createCuartetoSearchFixture()
+        verify(folder && app.addFolder(folder))
+        tryCompare(app, "trackCount", 6, 10000)
+        const query = "cuarteto de nos"
+        const artist = "El Cuarteto de Nos"
+        typeQuery(query)
+        catalogReady(primary, peer)
+        compare(app.searchTrackResults.map(track => track.title).sort(),
+                ["Circuito abierto", "Doble reflejo", "Patio de papel", "Vuelta lenta"])
+        const localChoice = () => visibleItem(item => item.row?.local && item.row.kind === "artist"
+            && item.title === artist, itemNamed("searchPriorityMatches"))
+        const firstName = "catalogResult-" + primary + "-artist-cuarteto-nube"
+        const secondName = "catalogResult-" + peer + "-artist-cuarteto-rio"
+        const trackName = "localSearchResult-track-" + app.searchTrackResults[0].id
+        shot("buscar-cuarteto-todo")
+        verify(!itemNamed("SearchTopResult"), "Identical names from distinct origins are not a unique artist")
+        tryVerify(() => !!itemNamed("searchPriorityMatches") && !!itemNamed(trackName),
+                  5000, "Exact artist choices take priority over tracks which only share their credit")
+        const view = itemNamed("searchResultsScroll")
+        const track = itemNamed(trackName)
+        for (const [name, target] of [["Biblioteca", localChoice], [firstName, () => itemNamed(firstName)],
+                                     [secondName, () => itemNamed(secondName)]]) {
+            const row = target()
+            tryVerify(() => !!row && insideResults(row), 5000, name + " must fit above the fold")
+            const bottom = row.mapToItem(view, 0, row.height).y
+            const trackTop = track.mapToItem(view, 0, 0).y
+            verify(bottom <= trackTop, name + " should be above songs matched by artist credit")
+        }
+        compare(view.contentY, 0)
+        verify(!!visibleItem(item => item.objectName === "searchLocalCollectionCredit"
+                                 && item.text.includes("biblioteca"), localChoice()))
+        const albumNames = app.searchAlbumResults.map(album => album.title)
+        compare(albumNames, ["Cuaderno norte", "Cuaderno sur"])
+        for (const name of albumNames) {
+            const album = visibleItem(item => item.row?.local && item.row.kind === "album" && item.title === name)
+            verify(!!album, "Missing indexed album " + name)
+            const title = visibleItem(item => item.objectName === "searchLocalCollectionTitle", album)
+            verify(!!title, "Missing readable label for " + name)
+            compare(title.text, name)
+            const origin = title.mapToItem(album, 0, 0)
+            verify(origin.x >= 0 && origin.y >= 0 && origin.y + title.height <= album.height + 1
+                   && !title.truncated && title.width >= title.contentWidth,
+                "The compact album tile must display " + title.text)
+        }
+
+        clickArtistRow(localChoice, "Biblioteca")
+        tryCompare(app, "searchOpen", false)
+        tryCompare(app, "selectedArtist", artist)
+        click("windowCornerBack")
+        verifyCombinedArtistReturn(query)
+
+        for (const [name, provider, ref, song] of [
+            [firstName, primary, "cuarteto-nube", "Nubes de tinta"],
+            [secondName, peer, "cuarteto-rio", "Marea de vidrio"]
+        ]) {
+            clickArtistRow(() => itemNamed(name), name)
+            tryVerify(() => app.pluginDetail?.kind === "artist"
+                            && app.pluginDetail?.remoteId === ref, 5000, provider)
+            tryCompare(app, "pluginDetailLoading", false, 8000)
+            compare(app.pluginSearchPluginId, provider)
+            compare(app.pluginDetailError, "")
+            tryVerify(() => app.pluginDetail?.tracks?.some(item => item.title === song))
+            click("pluginDetailBack")
+            verifyCombinedArtistReturn(query)
+        }
+
+        catalogReady(primary, peer)
+        providerReplies.clear()
+        click("searchLibraryScope")
+        typeQuery("el cuarteto de nos")
+        verifyTop("artist", artist, true)
+        typeQuery(query)
+        verifyTop("artist", artist, true)
+        shot("buscar-cuarteto-biblioteca")
+        wait(1400)
+        compare(providerReplies.count, 0)
+        compare(app.catalogQuery, "")
+        compare(Object.keys(app.catalogSearchRequests).length, 0)
+        verify(!app.catalogDebouncePending)
+    }
+
+    function clickArtistRow(target, label) {
+        tryVerify(() => insideResults(target()), 8000, label)
+        const row = target()
+        waitForPolish(itemNamed("searchResultsScroll"))
+        tryVerify(() => waitForRendering(row, 150) || insideResults(row), 1500)
+        mouseClick(row)
+    }
+
+    function verifyCombinedArtistReturn(query) {
+        tryCompare(app, "searchOpen", true)
+        tryCompare(app, "pluginDetail", null)
+        tryCompare(app, "trimmedQuery", query)
+        tryVerify(() => itemNamed("catalogAllSources")?.selected)
     }
 
     function test_private_track_artist_and_playlist_open_from_top() {

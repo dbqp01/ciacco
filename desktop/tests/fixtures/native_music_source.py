@@ -43,6 +43,17 @@ class NativeFixture(BaseHTTPRequestHandler):
                 for key, title in (("first", "Primer pulso"), ("gap", "Segundo pulso"),
                                    ("last", "Tercer pulso"))]
 
+    def cuarteto(self):
+        # The delayed peer and the primary deliberately share a display name,
+        # but each detail is only served by its own stable identity.
+        artist_id = "cuarteto-rio" if self.server.fail_home_second else "cuarteto-nube"
+        title = "Marea de vidrio" if self.server.fail_home_second else "Nubes de tinta"
+        artist = {"remoteId": artist_id, "name": "El Cuarteto de Nos"}
+        song = {"remoteId": artist_id + "-track", "title": title, "artists": [artist["name"]],
+                "album": "Edición en directo", "durationMs": 8000,
+                "artworkUrl": f"{self.origin()}/art.svg"}
+        return artist, song
+
     def send(self, status, content, mime="application/json", headers=()):
         self.send_response(status)
         self.send_header("Content-Type", mime)
@@ -98,6 +109,12 @@ class NativeFixture(BaseHTTPRequestHandler):
             self.result({"playlist": {"remoteId": "list", "title": "Primera lista",
                                       "trackCount": 3, "artworkUrl": f"{self.origin()}/art.svg"},
                          "tracks": self.tracks()})
+        elif self.server.unified and path.startswith("/v1/artists/cuarteto-"):
+            artist, song = self.cuarteto()
+            if path == "/v1/artists/" + artist["remoteId"]:
+                self.result({"artist": artist, "tracks": [song]})
+            else:
+                self.result({}, 404)
         elif path == "/v1/albums/saved":
             self.result({"album":{"remoteId":"saved", "title":"Guardable",
                                   "artists":["Synthetic"],
@@ -121,6 +138,15 @@ class NativeFixture(BaseHTTPRequestHandler):
             if self.server.delay_catalog_ms:
                 time.sleep(self.server.delay_catalog_ms / 1000)
             kind = parse_qs(urlsplit(self.path).query).get("kind", ["track"])[0]
+            if self.server.unified and query.lower().removeprefix("el ") == "cuarteto de nos":
+                artist, song = self.cuarteto()
+                items = []
+                if kind in ("all", "main", "artist"):
+                    items.append({"kind": "artist", **artist})
+                if kind in ("all", "main", "track"):
+                    items.append({"kind": "track", **song})
+                self.result({"items": items})
+                return
             if self.server.unified and kind in ("all", "main"):
                 items = [{"kind": "track", **track} for track in self.tracks()
                          if query.lower() in track["title"].lower()]

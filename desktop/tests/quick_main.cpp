@@ -163,6 +163,16 @@ public:
 
     Q_INVOKABLE QUrl createHighlightsFixture() const { return createAlbumFixture(false); }
     Q_INVOKABLE QUrl createGenreFixture() const { return createAlbumFixture(true); }
+    Q_INVOKABLE QUrl createCuartetoSearchFixture() const
+    {
+        if (createAlbumFixture(false, "Patio de papel", "El Cuarteto de Nos", "Cuaderno norte",
+                               "Vuelta lenta", QStringLiteral("artist-search/disc-a")).isEmpty()
+            || createAlbumFixture(false, "Circuito abierto", "El Cuarteto de Nos", "Cuaderno sur",
+                                  "Doble reflejo", QStringLiteral("artist-search/disc-b")).isEmpty())
+            return {};
+        const QDir root(m_profiles.filePath(QString::number(m_run)));
+        return QUrl::fromLocalFile(root.filePath(QStringLiteral("artist-search")));
+    }
     Q_INVOKABLE QUrl createLongTitleFixture() const
     {
         // Still spans two lines under narrow UI fonts at the 960 px viewport.
@@ -500,12 +510,16 @@ public:
 
 private:
     // Opt into mixed tags in a separate directory, never on the shared WAV.
-    QUrl createAlbumFixture(bool withGenres, const QByteArray &firstTitle = "Umbral") const
+    QUrl createAlbumFixture(bool withGenres, const QByteArray &firstTitle = "Umbral",
+                            const QByteArray &artist = "Darsena", const QByteArray &release = "Par de estudio",
+                            const QByteArray &secondTitle = "Amanecer", const QString &fixtureDirectory = {}) const
     {
         if (!m_profiles.isValid() || m_run < 1)
             return {};
         const QDir root(m_profiles.filePath(QString::number(m_run)));
-        const QDir album(root.filePath(withGenres ? QStringLiteral("Genero") : QStringLiteral("Par de estudio")));
+        const auto folder = fixtureDirectory.isEmpty()
+            ? (withGenres ? QStringLiteral("Genero") : QStringLiteral("Par de estudio")) : fixtureDirectory;
+        const QDir album(root.filePath(folder));
         QFile source(m_silentWav);
         if (!source.open(QIODevice::ReadOnly) || !root.mkpath(album.absolutePath()))
             return {};
@@ -526,9 +540,9 @@ private:
                     value.append('\0'); // RIFF padding is not part of the declared size.
                 tags.writeRawData(value.constData(), value.size());
             };
-            field("IART", "Darsena");
-            field("IPRD", "Par de estudio");
-            field("INAM", track == 1 ? firstTitle : QByteArray("Amanecer"));
+            field("IART", artist);
+            field("IPRD", release);
+            field("INAM", track == 1 ? firstTitle : secondTitle);
             field("IPRT", QByteArray::number(track));
             if (withGenres)
                 field("IGNR", track == 1 ? "Ambient;Jazz;jAzZ" : "Ambient;Soul");
