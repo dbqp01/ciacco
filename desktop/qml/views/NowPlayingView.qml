@@ -1375,10 +1375,10 @@ Item {
                 id: lyricsAssistant
                 z: 3
                 objectName: "nowLyricsAssistant"
-                anchors.left: tools.right
-                anchors.leftMargin: 8
+                anchors.right: pane.right
+                anchors.rightMargin: 15
                 anchors.verticalCenter: tabs.verticalCenter
-                availableWidth: Math.max(0, pane.width - x - 15)
+                availableWidth: pane.width - tools.x - tools.width - anchors.rightMargin - 8
                 clearanceBelow: lyricsTab.y + lyricView.y + lyricView.focusBand - height - 13
                 visible: root.tab === 0 && available
                 sceneOpen: root.sceneOpen && root.tab === 0

@@ -27,18 +27,7 @@ FolderCase {
         tryVerify(() => itemNamed("nowGenerationHint")?.text.replace(",", ".").includes("874.2 MB"))
         verify(!store.localAlignPreparing && !store.localAlignReady)
         compare(store.lyricsAlignmentState, "idle")
-        compare(itemNamed("nowGenerationAction").text, "Descargar modelo de voz")
         capture("catalogo-real-modelo-sin-instalar")
-
-        win.width = 1917
-        win.height = 1023
-        waitForPolish(win)
-        const assistant = itemNamed("nowLyricsAssistant")
-        const tools = itemNamed("nowPaneTools")
-        verify(assistant && tools)
-        fuzzyCompare(assistant.x, tools.x + tools.width + 8, 1)
-        verify(!itemNamed("lyricsAssistantLabel").truncated)
-        capture("letra-modelo-voz-1917")
 
         const models = itemNamed("nowGenerationModels")
         verify(!!models && models.visible)

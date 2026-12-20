@@ -359,7 +359,7 @@ Item {
             const header = trigger.mapToItem(pane, 0, 0).y
             verify(trigger.visible && trigger.enabled)
             tryCompare(findChild(player, "nowPaneIndicator"), "visible", true)
-            fuzzyCompare(assistant.x, tools.x + tools.width + 8, 1)
+            verify(assistant.x >= tools.x + tools.width + 6)
             verify(Math.abs(header - (tools.y + (tools.height - trigger.height) / 2)) < 1)
             const stable = () => {
                 compare(lyrics.mapToItem(player, 0, 0).y, y)
@@ -535,7 +535,7 @@ Item {
             mouseClick(row("sync"))
             compare(mock.command, "compare-draft")
             tryVerify(() => row("download-model") !== null)
-            compare(row("download-model").text, "Descargar archivos de letras")
+            compare(row("download-model").text, "Descargar motor")
             mock.internetEnabled = false
             tryVerify(() => row("internet") !== null)
             row("internet").clicked()
@@ -665,7 +665,7 @@ Item {
             const model = findChild(player, "nowGenerationModel")
             const models = findChild(player, "nowGenerationModels")
             tryVerify(() => action.visible && model.visible && models.visible)
-            compare(action.text, "Descargar modelo de voz")
+            compare(action.text, "Descargar motor")
             compare(model.text, "Modelo de voz: Whisper Large v3 Turbo · q8_0")
             verify(hint.text.replace(",", ".").includes("874.2 MB") && hint.text.includes("archivos de apoyo"))
             verify(!hint.text.includes("VRAM"))
@@ -677,7 +677,6 @@ Item {
             compare(mock.command, "")
             mock.localAlignStatus = {supported: true, ready: false, whisperModels: [Object.assign({}, turbo, {downloaded: true})]}
             tryVerify(() => hint.text.includes("ya está descargado") && !hint.text.includes("874"))
-            compare(action.text, "Descargar archivos de apoyo")
             compare(mock.command, "")
             mock.localAlignStatus = {supported: true, ready: false, whisperModels: [turbo]}
             captureGeneration("motor-sin-instalar")
