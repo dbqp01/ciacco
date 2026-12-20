@@ -6,8 +6,7 @@ members = [
     "crates/android-ffi",
     "cli",
 ]
-# Legacy Tauri crate stays isolated until Wave 1 finishes extracting ciacco-core.
-exclude = ["src-tauri", "vendor/cpal"]
+exclude = ["vendor/cpal"]
 
 [patch.crates-io]
 # CPAL 0.15.3 WASAPI COM enumerator lifetime fix (see vendor/cpal/CIACCO-PATCH.md).

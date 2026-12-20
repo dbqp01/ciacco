@@ -21,7 +21,7 @@ una casilla abierta significa que falta evidencia del recorrido. Compilar no bas
 | Scripts | `scripts/` | MCP de desarrollo, pruebas QML, empaquetado y validación del APK |
 | Sitio independiente | [website/](website/README.md) | Astro con npm y lockfile propios |
 
-Fuera del workspace Cargo: `src-tauri/` es la app de referencia 4.6.2.
+La referencia histórica de Tauri/Svelte queda en la etiqueta `v4.6.2`.
 
 ## Navegación rápida de v5
 
@@ -67,13 +67,8 @@ cargo test --workspace --locked
 Para escritorio, UI, smoke, empaquetado, modelos, Android y benches usa ese runbook.
 El bench se mide con `bench/README.md` y nunca sustituye las pruebas de correctitud.
 
-## Referencia 4.6.2 (leer para diseño/UX; modificar solo si la tarea lo pide)
+## Referencia histórica y publicación
 
-- Consulta `git show v4.6.2:README.md`, `src/` y `src-tauri/` para comparar la experiencia. No copies la arquitectura Tauri/Svelte ni migres su SQLite, `localStorage` o protocolo de sincronización.
-- Comandos: `npm run check`, `npm test`,
-  `cargo test --manifest-path src-tauri/Cargo.toml`. Usa `npm run tauri`, no
-  `cargo tauri`.
-- El [CI nativo](.github/workflows/ci.yml) bloquea la publicación automática de v5.
-  Antes de etiquetar revisa [los flujos de entrega](docs/verificacion-v5.md#qué-exige-el-ci)
-  y confirma que los de Tauri sigan limitados a v4.
-- El remoto es `origin` (`dbqp01/ciacco`).
+- Consulta `git show v4.6.2:README.md` o `git ls-tree -r v4.6.2 -- src src-tauri` solo como referencia.
+- La publicación automática de v5 sigue bloqueada hasta revisar la distribución nativa firmada. Ver [qué exige el CI](docs/verificacion-v5.md#qué-exige-el-ci).
+- El remoto es `origin` (`dbqp01/ciacco`), con `main` como rama de desarrollo.

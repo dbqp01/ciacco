@@ -5,7 +5,11 @@ Sigue la [regla de documentación](README.md#qué-documentar). Los [resultados d
 
 ## En desarrollo
 
-### 20 de diciembre de 2026\n\n- **Integridad y reproducción.** Una lectura incompleta ya no se interpreta como un borrado durante la sincronización. Vaciar la cola devuelve un error si la sesión no se puede guardar. El motor distingue los errores de decodificación del fin de pista y atiende la pausa mientras espera un paquete HTTP. Ver [arquitectura](desarrollo/arquitectura.md).
+### 20 de diciembre de 2026
+
+- **Repositorio.** La app Tauri/Svelte y sus flujos de empaquetado salen de `main`. El código histórico queda en `v4.6.2`; el CI nativo de Windows y Android sigue en `main`.
+
+- **Integridad y reproducción.** Una lectura incompleta ya no se interpreta como un borrado durante la sincronización. Vaciar la cola devuelve un error si la sesión no se puede guardar. El motor distingue los errores de decodificación del fin de pista y atiende la pausa mientras espera un paquete HTTP. Ver [arquitectura](desarrollo/arquitectura.md).
 
 - **Gustos y exclusiones.** Corazón para «Me gusta» y «No me gusta» para canciones locales, pistas de plugins y artistas. Consulta [cómo funcionan](producto/windows.md#listas-y-reacciones-de-invitado).
 - **Pistas de invitado.** Puedes guardar pistas de servicios compatibles en listas locales. Las reacciones privadas influyen en las siguientes sugerencias automáticas sin escribir en la cuenta del proveedor. Ver [listas y reacciones](producto/windows.md#listas-y-reacciones-de-invitado). Referencias `fc478d14`, `27df2094` y `bacf9441`.

@@ -1,7 +1,7 @@
 # Verificación y benches — Ciacco v5
 
 Ejecuta los comandos desde la raíz del repositorio. El
-workspace Cargo no incluye `src-tauri` (app de referencia 4.6.2).
+código de Tauri/Svelte queda en la etiqueta histórica `v4.6.2`.
 
 Reglas generales:
 
@@ -47,7 +47,7 @@ El [flujo nativo](../.github/workflows/ci.yml) se ejecuta en push y pull request
 
 - **Windows.** M1, compilación Release, enumeración y ejecución de las tres suites de M2 y controles QML. Con compilación correcta, la auditoría de dependencias y el despliegue aislado pueden ejecutarse aunque falle la interfaz. En pull request se ensaya además un instalador sin firma tras validar el despliegue. Un despliegue correcto no compensa una suite fallida.
 - **Android.** M7 compila dos ABI y valida el APK. Las pruebas de dispositivo físico se registran aparte.
-- **Etiquetas.** Un push de `v5*` añade la prueba CLAP y activa un trabajo que falla deliberadamente para impedir la publicación automática. Los flujos [de escritorio](../.github/workflows/desktop-release.yml) y [de APK](../.github/workflows/android-apk.yml) publican Tauri con etiquetas estables de v4. Los artefactos de `master` pertenecen a esa línea.
+- **Etiquetas.** Un push de `v5*` añade la prueba CLAP y activa un trabajo que falla deliberadamente para impedir la publicación automática. Los flujos antiguos de Tauri se conservan solo en la etiqueta `v4.6.2`.
 
 ## M1 — Core Rust y CLI (rápido)
 

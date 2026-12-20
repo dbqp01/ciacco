@@ -2,7 +2,7 @@
 
 El sitio de presentación es una aplicación Astro estática independiente.
 Usa [su propio manifiesto](package.json) y [lockfile de npm](package-lock.json).
-El `package.json` de la raíz corresponde al cliente Tauri de referencia.
+La aplicación de escritorio v5 no usa un manifiesto npm en la raíz.
 
 ## Desarrollo local
 

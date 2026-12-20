@@ -25,9 +25,9 @@ Al iniciar la API local, la app escribe `<perfil>/agent.json` (en Windows, por d
   loopback; no hay CORS.
 - Para comandos que necesitan el servicio, la CLI puede iniciar la app en bandeja con
   `--tray` (configurable con `CIACCO_APP_EXE`; `--no-launch` lo desactiva). En
-  Windows busca primero
-  `%LOCALAPPDATA%\Programs\Ciacco-v5\ciacco_desktop.exe`; el viejo
-  `%LOCALAPPDATA%\Ciacco\dafhi.exe` queda solo como fallback legacy.
+  Windows busca `%LOCALAPPDATA%\Programs\Ciacco-v5\ciacco_desktop.exe`.
+  También busca el ejecutable nativo junto a la CLI; en desarrollo puedes indicar
+  su ruta con `CIACCO_APP_EXE`.
 - Cada invocación de la CLI busca el servicio del perfil. Si se pierde la
   conexión, [MCP](src/mcp.rs) vuelve a conectar y solo reintenta herramientas
   de lectura. Antes de repetir una escritura comprueba el resultado.

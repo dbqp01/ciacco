@@ -254,8 +254,7 @@ impl Agent {
 
 fn app_candidates(exe_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    // Installed v5 desktop app (Windows: %LOCALAPPDATA%\Programs\Ciacco-v5).
-    // Kept first so v5 wins over legacy builds/installs when both exist.
+    #[cfg(windows)]
     if let Some(local) = dirs::data_local_dir() {
         candidates.push(
             local
@@ -265,18 +264,7 @@ fn app_candidates(exe_dir: Option<&Path>) -> Vec<PathBuf> {
         );
     }
     if let Some(dir) = exe_dir {
-        candidates.push(dir.join("Ciacco.exe"));
-        candidates.push(dir.join("dafhi.exe"));
-    }
-    // Dev checkout: the CLI lives in cli/, the app binary in src-tauri/target.
-    if let Some(manifest) = option_env!("CARGO_MANIFEST_DIR") {
-        let root = Path::new(manifest).parent().unwrap_or(Path::new("."));
-        candidates.push(root.join("src-tauri/target/debug/dafhi.exe"));
-        candidates.push(root.join("src-tauri/target/release/dafhi.exe"));
-    }
-    // Legacy Tauri install (Windows: %LOCALAPPDATA%\Ciacco\dafhi.exe).
-    if let Some(local) = dirs::data_local_dir() {
-        candidates.push(local.join("Ciacco").join("dafhi.exe"));
+        candidates.push(dir.join(format!("ciacco_desktop{}", std::env::consts::EXE_SUFFIX)));
     }
     candidates
 }
@@ -316,17 +304,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn candidates_prefer_the_v5_desktop_over_the_legacy_app() {
-        let candidates = app_candidates(None);
-        let local = dirs::data_local_dir().expect("local app data dir");
-        let v5 = local
-            .join("Programs")
-            .join("Ciacco-v5")
-            .join("ciacco_desktop.exe");
-        let legacy = local.join("Ciacco").join("dafhi.exe");
-        let v5_index = candidates.iter().position(|path| *path == v5);
-        let legacy_index = candidates.iter().position(|path| *path == legacy);
-        assert!(v5_index.is_some_and(|index| Some(index) < legacy_index));
+    fn candidates_include_only_the_native_desktop() {
+        let adjacent = Path::new("test-app");
+        let candidates = app_candidates(Some(adjacent));
+        let filename = format!("ciacco_desktop{}", std::env::consts::EXE_SUFFIX);
+        assert_eq!(candidates.last(), Some(&adjacent.join(&filename)));
+        assert!(candidates.iter().all(|path| path.ends_with(&filename)));
+        #[cfg(windows)]
+        if let Some(local) = dirs::data_local_dir() {
+            assert_eq!(
+                candidates.first(),
+                Some(&local.join("Programs").join("Ciacco-v5").join(&filename))
+            );
+        }
     }
 
     #[test]

@@ -8,7 +8,7 @@ node_modules/
 dist/
 .svelte-kit/
 
-# Rust / Tauri / v5 workspace build artifacts
+# Rust workspace build artifacts; keep ignoring local historical output
 target/
 src-tauri/target/
 src-tauri/gen/
