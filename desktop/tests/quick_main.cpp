@@ -8,6 +8,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
+#include <QImage>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QJsonArray>
@@ -171,6 +172,18 @@ public:
                                   "Doble reflejo", QStringLiteral("artist-search/disc-b")).isEmpty())
             return {};
         const QDir root(m_profiles.filePath(QString::number(m_run)));
+        // Real folder artwork exercises the native index, the file URL and
+        // the non-playing search palette. These colors are fixture-only.
+        QImage art(64, 64, QImage::Format_RGB32);
+        for (int y = 0; y < art.height(); ++y) {
+            auto *line = reinterpret_cast<QRgb *>(art.scanLine(y));
+            for (int x = 0; x < art.width(); ++x)
+                line[x] = x < 42 ? qRgb(205, 75, 37) : qRgb(24, 98, 186);
+        }
+        for (const auto &dir : {QStringLiteral("disc-a"), QStringLiteral("disc-b")}) {
+            if (!art.save(root.filePath(QStringLiteral("artist-search/") + dir + QStringLiteral("/cover.png"))))
+                return {};
+        }
         return QUrl::fromLocalFile(root.filePath(QStringLiteral("artist-search")));
     }
     Q_INVOKABLE QUrl createLongTitleFixture() const

@@ -179,6 +179,8 @@ FolderCase {
     }
 
     function test_named_artist_shows_one_origin_and_only_credited_songs() {
+        verify(app.setSetting("followAlbumCoverColor", true))
+        verify(app.setSetting("liteMode", false))
         const folder = fixture.createCuartetoSearchFixture()
         verify(folder && app.addFolder(folder))
         tryCompare(app, "trackCount", 6, 10000)
@@ -208,7 +210,17 @@ FolderCase {
         verify(!itemNamed(firstArtist) && !itemNamed(secondArtist), "Overview shows exactly one artist origin")
         verify(!itemNamed(secondTrack) && !withText("Nubes de tinta") && !withText(noise))
         compare(view.contentY, 0)
+        const glow = itemNamed("searchResultLight")
+        const rail = itemNamed("collectionRailGlass")
+        tryVerify(() => glow?.artwork.startsWith("file:") && glow.pigments[0]?.s > 0.2,
+                  5000, "The credited local cover supplies real color before playback")
+        tryVerify(() => rail?.useBlur && rail.tint.a < 1, 3000, "Browsing uses translucent chrome")
         shot("buscar-cuarteto-todo")
+        verify(app.setSetting("liteMode", true))
+        tryVerify(() => !glow.artwork && !rail.useBlur && rail.tint.a >= 0.99)
+        shot("buscar-cuarteto-lite")
+        verify(app.setSetting("liteMode", false))
+        tryVerify(() => glow.pigments[0]?.s > 0.2 && rail.useBlur, 5000)
         const originalWidth = win.width
         const originalHeight = win.height
         try {

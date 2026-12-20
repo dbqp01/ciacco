@@ -3,6 +3,7 @@
 import QtQuick
 import QtQuick.Controls
 import Ciacco.Desktop
+import "../effects/Synesthesia.js" as Palette
 
 Item {
     id: root
@@ -1541,6 +1542,23 @@ Item {
                     || (!!media.remoteId && caps.includes(kind === "track" ? "stream" : "search"))
                 readonly property string typeText: root.kindLabel(kind)
                 readonly property bool narrow: width < 520
+                readonly property string paletteArt: {
+                    if (!visible || !row || root.store.settings.liteMode
+                            || root.store.settings.followAlbumCoverColor === false) return "";
+                    const ownArt = kind === "artist" && local ? resultPortrait.photo
+                        : local ? (kind === "playlist" ? "" : root.store.coverUrlForTrack(media))
+                        : media.artworkUrl || "";
+                    if (kind !== "artist") return ownArt;
+                    // This list is already filtered to the matched identity and source.
+                    // A credited cover supplies the light first; a real portrait
+                    // is the fallback and remains a separate image.
+                    for (const song of root.visibleTracks) {
+                        const art = song.local ? root.store.coverUrlForTrack(song.track || song.media)
+                            : song.media?.artworkUrl;
+                        if (art) return art;
+                    }
+                    return ownArt;
+                }
                 width: parent.width
                 height: Math.max(narrow ? 145 : 172, topCopy.height + (narrow ? topButtons.height + 38 : 42))
                 visible: !!row
@@ -1558,7 +1576,55 @@ Item {
                     color: Theme.hero
                     border.color: Theme.border
 
-                    // One quiet surface; the artwork carries the color.
+                    // Sample a thumbnail once. The surface below paints only
+                    // two soft lights, never the cover bitmap or a stretched portrait.
+                    Canvas {
+                        id: resultLight
+                        objectName: "searchResultLight"
+                        anchors.fill: parent
+                        readonly property string artwork: topResult.paletteArt
+                        property string sampled: ""
+                        property var pigments: []
+                        onArtworkChanged: {
+                            if (sampled && sampled !== artwork) unloadImage(sampled);
+                            sampled = artwork;
+                            pigments = [];
+                            if (sampled) loadImage(sampled, Qt.size(32, 32));
+                            requestPaint();
+                        }
+                        onImageLoaded: requestPaint()
+                        onWidthChanged: requestPaint()
+                        onHeightChanged: requestPaint()
+                        Connections {
+                            target: Theme
+                            function onLightChanged() { resultLight.requestPaint(); }
+                        }
+                        onPaint: {
+                            const ctx = getContext("2d");
+                            ctx.reset();
+                            ctx.clearRect(0, 0, width, height);
+                            if (!artwork || !isImageLoaded(artwork)) return;
+                            if (!pigments.length) pigments = Palette.coverPalette(ctx.createImageData(artwork).data, false);
+                            const main = pigments[0];
+                            if (!main || main.s < .10) return;
+                            const paintLight = (cx, cy, radius, pigment, strength) => {
+                                const fade = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
+                                const light = Theme.dark ? Math.min(.62, pigment.l + .06) : .56;
+                                const tint = alpha => Qt.hsla(pigment.h / 360, pigment.s, light, alpha);
+                                fade.addColorStop(0, tint(strength));
+                                fade.addColorStop(.52, tint(strength * .54));
+                                fade.addColorStop(1, tint(0));
+                                ctx.fillStyle = fade;
+                                ctx.fillRect(0, 0, width, height);
+                            };
+                            paintLight(Math.min(width * .62, 560), height * .18, Math.min(width * .46, 375),
+                                main, Theme.dark ? .20 : .14);
+                            if (pigments[1]?.s >= .10)
+                                paintLight(width * .80, height * .90, Math.min(width * .32, 265),
+                                    pigments[1], Theme.dark ? .15 : .10);
+                        }
+                    }
+
                     // The left rail ties the portrait and the action together.
                     Rectangle {
                         x: 1
@@ -1591,6 +1657,7 @@ Item {
                             radius: topResult.kind === "artist" ? width / 2 : Theme.radiusSm
                         }
                         ArtistPortrait {
+                            id: resultPortrait
                             anchors.fill: parent
                             visible: topResult.kind === "artist" && topResult.local
                             store: root.store
