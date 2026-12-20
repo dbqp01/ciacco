@@ -69,6 +69,15 @@ FolderCase {
         fuzzyCompare(point(home).y, compact ? 112 : 143.4, 1)
         fuzzyCompare(point(highlights).y, point(home).y + home.height + (compact ? 1 : 2), 0.5)
         verify(point(album).y > point(highlights).y + highlights.height)
+        const services = itemNamed("railServicesHeading")
+        const plugins = itemNamed("rail-sources")
+        verify(plugins)
+        compare(!!services, !compact)
+        if (!compact) {
+            verify(point(services).y >= point(highlights).y + highlights.height)
+            verify(point(plugins).y >= point(services).y + services.height - 1)
+        }
+        verify(point(album).y >= point(plugins).y + plugins.height)
         const settings = itemNamed("rail-settings")
         const pinnedY = point(settings).y
         verify(settings.glyphVisible)
@@ -104,7 +113,7 @@ FolderCase {
         }
         if (data.route === "lyrics") compare(win.sectionLabel, "Letras")
         if (data.route === "sources") {
-            compare(win.sectionLabel, "Fuentes")
+            compare(win.sectionLabel, "Plugins")
             verify(itemNamed("sourcesView") !== null)
         }
         tryCompare(button, "active", true)

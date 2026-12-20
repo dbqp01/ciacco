@@ -481,8 +481,21 @@ Item {
                 onClicked: root.store.go("highlights")
             }
 
+            Heading {
+                objectName: "railServicesHeading"
+                visible: !root.compact
+                text: qsTr("Servicios de música")
+            }
             Destination {
                 route: "sources"
+                // On the compact rail, separate the group within the existing
+                // gap rather than pushing the last whole destination offscreen.
+                Rectangle {
+                    visible: root.compact
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 24; height: 1
+                    color: Theme.glassBorder
+                }
                 text: qsTr("Plugins")
                 glyph: "radio"
                 onClicked: root.store.go("sources")
