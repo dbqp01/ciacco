@@ -1,17 +1,18 @@
 # Benches de Ciacco
 
-Estado: 2026-12-14. Un bench **mide**; no sustituye las pruebas de correctitud ni
-marca por sí solo el checklist de producto.
+Para [Windows](../docs/README.md) mide el ejecutable
+real. El resto de los bancos permite aislar costes o consultar prototipos.
+Registra las pruebas funcionales en el [checklist](../docs/verificacion/aceptacion.md).
 
 ## Qué bench usar
 
 | Carpeta | Qué es | Uso actual |
 |---|---|---|
-| `bench/native/` | Arnés C++/Qt Quick que carga el QML del mock; mide FPS, p95, CPU y RAM sin el suelo de Python | **Canónico para UI/mock**. Ver `bench/native/README.md` |
+| `bench/native/` | Arnés C++/Qt Quick que carga el QML del mock; mide FPS, p95, CPU y RAM sin el suelo de Python | **Canónico para UI/mock**. Ver [guía del banco nativo](native/README.md) |
 | `bench/windows-memory.ps1` | Tour del ejecutable real de Windows con FLAC, biblioteca sintética y telemetría por vista | Línea base de memoria del escritorio Release |
-| `bench/mock/` | Mock funcional de la UI en PySide6; hizo falta para validar la experiencia antes del shell C++ | Histórico de investigación; no usar como gate |
-| `bench/effects/` | Medición aislada de bloom, glass, karaoke y flotante en PySide6 | Histórico de investigación |
-| `bench/mobile/` | Prototipo QML en Android | Histórico: la app móvil v5 es Jetpack Compose en `devices/` |
+| [Mock](mock/README.md) | Mock funcional de la UI en PySide6; hizo falta para validar la experiencia antes del shell C++ | Histórico de investigación; no usar como gate |
+| [Efectos](effects/README.md) | Medición aislada de bloom, glass, karaoke y flotante en PySide6 | Histórico de investigación |
+| [Prototipo móvil](mobile/README.md) | Prototipo QML en Android | Histórico: la app móvil v5 es Jetpack Compose en `devices/` |
 
 El mock usa bandas simuladas. Las mediciones del ejecutable real se toman con
 el arnés de Windows y se comprueban por separado de las del mock.
@@ -26,12 +27,13 @@ el arnés de Windows y se comprueban por separado de las del mock.
    otras cargas compitiendo por CPU/GPU.
 3. Ventana visible y expuesta. En Qt/QML exportar `QT_ASSUME_STDERR_HAS_CONSOLE=1`
    para ver errores de QML; una corrida con warnings de carga no es válida.
-4. Misma configuración de tema/efectos entre corridas comparables. `--no-effects`,
-   `--no-syn`, `--stopped` y variantes `-nosyn` sirven para A/B, no para promediarlos
-   en una sola cifra.
+4. Misma configuración de tema/efectos entre corridas comparables. En el banco
+   nativo del mock, `--no-effects`, `--no-syn`, `--stopped` y variantes `-nosyn`
+   sirven para A/B, no para promediarlos en una sola cifra.
 5. Tres corridas completas; reportar **mediana** y rango (p05/p95 de FPS, p95 de
    frame, CPU por núcleo y total, RAM privada). Mantener las corridas comparables.
-6. En Windows la memoria del gate es `PrivateUsage`, no `WorkingSetSize`. En Android
+6. En Windows registra memoria privada (`PrivateUsage`) y residente por separado,
+   sin confundirla con `WorkingSetSize`. En Android
    físico se reporta PMF (`RssAnon + swap`), no solo PSS de emulador.
 7. No uses una corrida con FPS anormalmente altos y CPU casi nula: suele ser una
    ventana ocluida o un present omitido. Repite.
@@ -54,7 +56,7 @@ $env:QT_ASSUME_STDERR_HAS_CONSOLE = "1"
 .\bench\native\build-release\ciacco_bench.exe --suite
 ```
 
-Opciones y método detallado: `bench/native/README.md`.
+Opciones y método detallado: [guía del banco nativo](native/README.md).
 
 ## Medir la memoria del escritorio real en Windows
 

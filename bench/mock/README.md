@@ -1,6 +1,6 @@
 # Mock funcional de Ciacco — Qt 6.12 / Qt Quick
 
-Mock de la UI completa de Ciacco sobre el motor real de Qt Quick 6.12.1
+Prototipo histórico de la UI de Ciacco sobre Qt Quick 6.12.1
 (PySide6 solo arranca la ventana y mide; QML y el render son C++). No hay
 backend: la reproducción es simulada, pero la navegación, la búsqueda, la cola,
 los ajustes, el Now Playing y el reproductor flotante funcionan de verdad dentro
@@ -10,9 +10,12 @@ El objetivo era ver **cómo se siente la app entera**, cuántas funciones caben 
 cuánta CPU cuesta a 60 fps, después de que el bench de efectos aislados dejara
 la CPU sin medir.
 
+El mock y sus cifras no acreditan rendimiento ni funcionalidades del escritorio
+v5. Para medir el ejecutable actual usa el [protocolo del escritorio real](../README.md#medir-la-memoria-del-escritorio-real-en-windows).
+
 ## Capturas
 
-- [Contact sheet](out/tour/contact-sheet.png) — todas las vistas de un vistazo.
+- `out/tour/contact-sheet.png` reúne las vistas del recorrido. Las capturas de `out/` se generan localmente.
 - `out/tour/home.png`, `albums.png`, `artists.png`, `tracks.png`, `settings.png`,
   `search.png`, `nowplaying.png`, `queue.png`, `home-light.png`.
 - `out/tour/floating-window.png` — ventana flotante real, aparte del mock.
@@ -70,7 +73,7 @@ la CPU sin medir.
   de la captura real); el resto usa letras genéricas.
 - 13 álbumes y 20 pistas de muestra, no las 416 canciones reales.
 
-## Alineación con la app real
+## Comparación histórica con la app de referencia
 
 Se extrajeron los tokens de `src/app.css` y las capturas reales de
 `website/public/assets/shots/`, no se inventó el look.
@@ -107,7 +110,7 @@ el refresco de 144 Hz. FPS con `frameSwapped`; CPU con el delta de
 Estas cifras son del harness de Python y llevan su suelo (~10,5 % de un núcleo
 incluso en Inicio). El mismo QML medido en C++ (`bench/native/`) da 1,2–5,1 %
 en corridas tranquilas, 157 MB y 143–144 fps sostenidos; esa es la referencia
-para la app real. La tabla es anterior a la sinestesia y a la pasada de
+para comparar este mock sin Python, no para la app real. La tabla es anterior a la sinestesia y a la pasada de
 animación; con ambas, las 23 filas del bench nativo quedan en 143,2–144,1 fps
 (mediana de 3 suites) y en reposo el mock sigue a 1,3–1,8 fps. Con animación
 continua el tick de 16 ms ya no capa los presents: la ventana pinta a 144 por
@@ -216,7 +219,7 @@ de la ola se copia de `bench/effects/shaders/wave.frag.qsb`.
 - El footer no implementa arrastrar la portada, menús contextuales ni cola de
   audio real.
 
-**Veredicto:** la UI completa cabe en Qt Quick sin perder el look, con ~25
+**Conclusión histórica del prototipo:** la UI simulada cabía en Qt Quick sin perder el look, con ~25
 funciones interactivas, 62 fps sostenidos en el harness de Python y 143–144 fps
 en el bench nativo con sinestesia y la animación completa (mediana de 3 suites;
 129–183 MB de RAM). El coste por frame está en los bindings/repaints y en
@@ -224,4 +227,4 @@ mantener el render loop a vsync mientras hay animación, no en los shaders: en
 proceso limpio, 5–12 % de un núcleo con tick de 60 y 25–36 % con tick de 144;
 en reposo, 1,3–1,8 fps y 0,15 % del CPU total. Es un upper bound del harness, no
 la medición final de la app C++; el bench nativo (`bench/native/README.md`) es
-la referencia que confirma que la UI entera se sostiene sin el suelo de Python.
+una referencia del mock sin el suelo de Python, no del producto actual.

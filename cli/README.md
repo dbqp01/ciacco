@@ -14,7 +14,7 @@ tú / agente ──► ciacco (CLI o `ciacco mcp`) ──HTTP 127.0.0.1──►
 
 ## Cómo se conecta
 
-Al arrancar, la app escribe `<config>/Ciacco/agent.json`:
+Al iniciar la API local, la app escribe `<perfil>/agent.json` (en Windows, por defecto `%APPDATA%\Ciacco\agent.json`):
 
 ```json
 { "port": 62375, "token": "…", "pid": 1234 }
@@ -23,14 +23,14 @@ Al arrancar, la app escribe `<config>/Ciacco/agent.json`:
 - Solo escucha en `127.0.0.1`, en un puerto efímero, y cada arranque genera un
   token nuevo. Todas las requests exigen `Authorization: Bearer` y un `Host`
   loopback; no hay CORS.
-- Si la app no está corriendo, la CLI la lanza oculta en la bandeja con
+- Para comandos que necesitan el servicio, la CLI puede iniciar la app en bandeja con
   `--tray` (configurable con `CIACCO_APP_EXE`; `--no-launch` lo desactiva). En
   Windows busca primero
   `%LOCALAPPDATA%\Programs\Ciacco-v5\ciacco_desktop.exe`; el viejo
   `%LOCALAPPDATA%\Ciacco\dafhi.exe` queda solo como fallback legacy.
-- Si la app se reinicia, la CLI y `ciacco mcp` releen `agent.json` (nuevo puerto
-  y token) y se reconectan solos; las tools de escritura no se reintentan para
-  no duplicar cambios.
+- Cada invocación de la CLI busca el servicio del perfil. Si se pierde la
+  conexión, [MCP](src/mcp.rs) vuelve a conectar y solo reintenta herramientas
+  de lectura. Antes de repetir una escritura comprueba el resultado.
 - `--agent <PATH>` o `CIACCO_AGENT_JSON` apuntan a otro `agent.json`.
 - `--app-data <PATH>` usa otro directorio de datos (`ciacco-v5.db`, ajustes,
   `agent.json`, playlists) sin tocar el perfil normal. Sin esta opción usa el
@@ -43,8 +43,8 @@ Al arrancar, la app escribe `<config>/Ciacco/agent.json`:
 | Situación | Qué hace la CLI |
 |---|---|
 | `agent.json` vivo y `/v1/status` responde | Todo por HTTP loopback. |
-| Sin app, comando de datos (`status`, `library`, `analysis`, `analyze`, `similar`, `playlist`) | One-shot: abre SQLite, ejecuta y cierra. `enable_audio = false`, no toca la tarjeta de sonido. |
-| Sin app, comando de reproducción (`play`, `control`) | Lanza la app con `--tray` y espera `agent.json` (salvo `--no-launch`). |
+| Sin app, comando de datos (`status`, `library`, `analysis`, `analyze`, `similar`, `playlist`, `plugin`) | One-shot: abre SQLite, ejecuta y cierra. `enable_audio = false`, no toca la tarjeta de sonido. |
+| Sin app, operación que exige servicio (`play`, `control`, `playback`, `lyrics`, `align`, `jobs`, `compute` o `mcp`) | Lanza la app con `--tray` y espera `agent.json` (salvo `--no-launch`). |
 | `ciacco daemon` | Toma el lock de `agent.json` y ejecuta el núcleo con audio en primer plano hasta Ctrl-C. `--no-audio` deja solo la API/biblioteca; `--sync` habilita el servidor LAN si está configurado. |
 
 Dos procesos no pueden publicar `agent.json` a la vez: el segundo recibe un
@@ -56,17 +56,36 @@ conflicto claro en vez de mezclar dos escritores de audio o DB.
 npm install -g ciacco
 ```
 
-Windows x64; el paquete npm trae el binario compilado y no tiene dependencias.
+El paquete npm está definido para Windows x64 e incluye un binario compilado.
+La versión publicada puede corresponder a otra revisión: comprueba su versión
+y compatibilidad con tu compilación antes de usarla.
 
 ## Compilar (desarrollo)
 
 ```powershell
-cargo build --manifest-path cli/Cargo.toml --release
-# binario: cli/target/release/ciacco.exe
+cargo build -p ciacco --locked --release
+.\target\release\ciacco.exe --help
+.\target\release\ciacco.exe plugin --help
 ```
 
-El paquete npm vive en `cli/npm/`: `npm pack` allí compila y copia el binario
-antes de empaquetar (`prepack`).
+Ejecuta desde la raíz. El workspace usa `target/release/ciacco.exe`. Si preparas
+el paquete de [npm](npm/README.md), revisa [prepack](npm/scripts/prepare.js).
+Busca `cli/target/release/ciacco.exe` y podría fallar o tomar un binario antiguo.
+Con `CARGO_TARGET_DIR` apuntando a la ruta absoluta de `cli/target` durante ese
+paso, ambas rutas coinciden. Comprueba la versión y el hash antes de distribuir.
+
+### Comprobar un perfil aislado
+
+```powershell
+$perfil = Join-Path $env:TEMP ("ciacco-cli-" + [guid]::NewGuid().ToString('N'))
+.\target\release\ciacco.exe --no-launch --app-data $perfil status
+.\target\release\ciacco.exe --no-launch --app-data $perfil plugin list
+```
+
+Usa una consola sin `CIACCO_AGENT_JSON` ni `--agent`. Una ruta explícita del
+agente tiene prioridad sobre la del perfil. `--no-launch` evita que se abra la
+aplicación normal. Si necesitas transporte, inicia en otra consola el escritorio
+o daemon con el mismo `--app-data`.
 
 ## Uso
 
@@ -105,6 +124,9 @@ ciacco mcp
 ciacco daemon [--no-audio] [--sync]
 ```
 
+- `lyrics export <id> --out <ruta>` escribe directamente en la ruta indicada.
+  Elige un destino nuevo para no reemplazar un LRC. En [Studio](../docs/producto/windows.md#letras-y-studio),
+  **Exportar copia** rechaza una ruta ocupada.
 - `--json` (global) devuelve el JSON crudo de la API, para agentes. En
   `analysis --json` el embedding CLAP de 512 dimensiones viaja completo; en
   texto solo se resume.
@@ -130,13 +152,13 @@ varios binarios `ciacco` en paralelo para verificar búsquedas, playlists
 compartidas, reproducción, jobs y el fallback one-shot al apagar el daemon:
 
 ```
-cargo test --manifest-path cli/Cargo.toml --test concurrent_cli
+cargo test --locked --manifest-path cli/Cargo.toml --test concurrent_cli
 ```
 
 ## MCP
 
-`ciacco mcp` habla JSON-RPC 2.0 por stdio y expone 21 tools con los mismos
-nombres de la API (`ciacco_status`, `search_tracks`, `playback_control`,
+`ciacco mcp` habla JSON-RPC 2.0 por stdio. El [servidor](src/mcp.rs) expone
+21 herramientas en `tools/list` (`ciacco_status`, `search_tracks`, `playback_control`,
 `get_lyrics`, `set_lyrics`, `align_lyrics`, `analyze`, `get_analysis`,
 `create_playlist`, `update_playlist`, `edit_playlist_tracks`,
 `delete_playlist`, `list_jobs`, `get_job`, `cancel_job`, `compute_peers`, …).
@@ -169,18 +191,17 @@ que explica la CLI y el MCP, y el servidor `ciacco mcp` ya configurado.
 
 Requiere el binario `ciacco` en `PATH` para el MCP; sin eso, la skill sigue
 funcionando con la CLI. Las reglas que debe respetar un agente están en
-[`docs/reglas-uso-agentico.md`](../docs/reglas-uso-agentico.md).
+[`docs/integraciones/api-local.md`](../docs/integraciones/api-local.md).
 
-## Límites (v1)
+## Límites actuales
 
 - Solo escritorio; Android no tiene CLI (la app sigue siendo el daemon).
 - La reproducción y las letras requieren la app o `ciacco daemon`; el modo
-  one-shot es solo para datos, indexado y análisis DSP.
+  one-shot admite también operaciones de plugins. Estas pueden usar la red o escribir en el perfil según la acción.
 - Jobs en memoria: reiniciar la app los pierde (el cliente recibe 404).
 - `library search` carga la biblioteca completa por llamada (~100–300 ms en
   decenas de miles de pistas); se optimiza solo si duele.
-- `align` usa el motor local y solo funciona en Windows; el motor remoto llega
-  con la fase de cómputo en la nube. No sobrescribe un `.lrc` escrito a mano
+- `align` usa el motor local y solo funciona en Windows. No sobrescribe un `.lrc` escrito a mano
   (devuelve 409): para reemplazarlo, `lyrics set --overwrite` primero.
 - Con la app o `ciacco daemon`, `jobs cancel` detiene análisis e indexados
   en curso. Si se acepta la cancelación de `index`, no se publican cambios
@@ -191,5 +212,5 @@ funcionando con la CLI. Las reglas que debe respetar un agente están en
   no está implementado (fase de cómputo remoto).
 - Playlists: `delete`, `add` y `remove` solo tocan la carpeta gestionada por
   Ciacco; nunca borran ni reescriben los `.m3u8` escaneados del usuario.
-- Los ajustes (`/v1/settings`) se cambian desde la app; la API los expone a
-  shells pero la CLI todavía no tiene comandos para ellos.
+- La API admite lectura y cambios parciales en `/v1/settings`. La CLI carece
+  de un comando específico para ajustes. Consulta las [reglas de uso](../docs/integraciones/api-local.md#4-operaciones-permitidas-y-prohibidas).

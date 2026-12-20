@@ -1,28 +1,10 @@
 # Ciacco — guía para agentes
 
-Lee esto antes de tocar el repo. La rama activa es **v5** (core `5.0.0-alpha.0`).
-La app pública **4.6.2** (Tauri 2 + Svelte 5, en `src/`, `src-tauri/`, `package.json`,
-`README.md` y `ROADMAP.md`) es la **referencia de producto, diseño y comportamiento**
-de v5: v5 busca un estilo visual y una experiencia similares o casi idénticos,
-mejorándolos y añadiendo features nuevas. No copies su arquitectura Tauri/Svelte ni
-migres su SQLite, `localStorage` o protocolo sync; v5 es una implementación nativa
-limpia.
-
-## Empieza aquí
-
-| Necesitas | Documento |
-|---|---|
-| Índice, estado y qué documento manda | `docs/README.md` |
-| Mapa real de capas, módulos, modelos y flujos | `docs/arquitectura.md` |
-| Qué está verificado de producto | `docs/checklist-producto-1.0.md` |
-| Cómo comprobar y cómo medir | `docs/verificacion-v5.md` |
-| Qué sí, qué no y revisión visual | `docs/buenas-practicas.md` |
-| Plugins, sidecars y frontera de licencias | `docs/plugins.md` |
-| Reglas de uso de API/CLI/MCP | `docs/reglas-uso-agentico.md` |
-| Estándares de UI, color y presupuestos | `docs/estandares-skills-por-capa.md` |
-
-Un `[ ]` en el checklist significa **no verificado end-to-end**, no necesariamente
-sin implementar. No marques `[x]` por compilar: hace falta evidencia del recorrido.
+Trabaja sobre **Ciacco v5**. Comprueba la rama y la revisión con
+`git status -sb` y `git log -1 --oneline`. Empieza por el [índice](docs/README.md)
+y la [hoja de ruta](ROADMAP.md). Para cambios entre capas consulta
+[Arquitectura](docs/desarrollo/arquitectura.md). En [aceptación](docs/verificacion/aceptacion.md)
+una casilla abierta significa que falta evidencia del recorrido. Compilar no basta.
 
 ## Mapa del repo (v5)
 
@@ -33,12 +15,20 @@ sin implementar. No marques `[x]` por compilar: hace falta evidencia del recorri
 | FFI Android | `crates/android-ffi/` | Puente UniFFI + audio JNI |
 | Escritorio | `desktop/` | Shell Qt 6.12.1 / QML / C++17 |
 | Android v5 | `devices/` | App Jetpack Compose + Kotlin |
-| CLI y MCP | `cli/` | Cliente HTTP loopback y modo one-shot |
+| CLI y MCP del reproductor | `cli/` | Cliente HTTP loopback y modo one-shot |
 | Plugins de ejemplo | `plugins/` | `internet-radio` (incluido), `audius` (histórico, no incluido) |
 | Bench | `bench/` | Arnés de rendimiento y prototipos; ver `bench/README.md` |
-| Scripts | `scripts/` | Quick tests QML, empaquetado, chequeo APK, utilidades |
+| Scripts | `scripts/` | MCP de desarrollo, pruebas QML, empaquetado y validación del APK |
+| Sitio independiente | [website/](website/README.md) | Astro con npm y lockfile propios |
 
 Fuera del workspace Cargo: `src-tauri/` es la app de referencia 4.6.2.
+
+## Navegación rápida de v5
+
+Para símbolos y relaciones usa el MCP de desarrollo `ciacco_v5` con `find`,
+`refs` y `trace`. Ejecuta `refresh` si falta el índice o está desactualizado.
+[Instalación y CLI alternativa](docs/desarrollo/flujo.md#navegar-el-código-con-ciacco_v5).
+Para literales usa `rg -n`. Contrasta la ruta estática con el código y las pruebas.
 
 ## Reglas de trabajo
 
@@ -56,12 +46,13 @@ Fuera del workspace Cargo: `src-tauri/` es la app de referencia 4.6.2.
   campo) a una ruta ignorada (`desktop/build*/...` o `%TEMP%`), sin modificar el
   original ni versionar la copia; si incluye `agent.json`, tokens o cookies, no
   los uses ni los publiques. Deja el repo sin rastro de datos personales. Ver
-  `docs/buenas-practicas.md`.
+  `docs/desarrollo/flujo.md`.
 - No ejecutes builds Debug y Release a la vez: comparten `target/cxxbridge`. Para
   rendimiento, solo Release; Debug enlaza el core sin optimizar y distorsiona.
 - No hagas commits, ramas, instaladores ni releases salvo pedido explícito.
-- Actualiza la documentación cuando cambie un contrato, un comando o una decisión
-  duradera; evita duplicar la misma regla en varios documentos.
+- Registra cada cambio significativo en [Cambios de v5](docs/cambios.md)
+  siguiendo la [regla de documentación](docs/README.md#qué-documentar). Las
+  correcciones y los retoques visuales rutinarios quedan fuera.
 
 ## Comprobaciones frecuentes
 
@@ -78,13 +69,11 @@ El bench se mide con `bench/README.md` y nunca sustituye las pruebas de correcti
 
 ## Referencia 4.6.2 (leer para diseño/UX; modificar solo si la tarea lo pide)
 
-- `README.md`, `ROADMAP.md`, `src/`, `src-tauri/` y `package.json` documentan la app
-  4.6.2 publicada y sus decisiones de producto. Úsalos como referencia de features,
-  flujos, textos, apariencia y aceptación; no como arquitectura ni estado de v5.
+- Consulta `git show v4.6.2:README.md`, `src/` y `src-tauri/` para comparar la experiencia. No copies la arquitectura Tauri/Svelte ni migres su SQLite, `localStorage` o protocolo de sincronización.
 - Comandos: `npm run check`, `npm test`,
   `cargo test --manifest-path src-tauri/Cargo.toml`. Usa `npm run tauri`, no
   `cargo tauri`.
-- `.github/workflows/desktop-release.yml` y `android-apk.yml` son flujos legacy
-  4.6.x. El gate v5 es `.github/workflows/ci.yml`. Antes de etiquetar una release v5,
-  revisa que los workflows legacy no se disparen sobre el tag.
+- El [CI nativo](.github/workflows/ci.yml) bloquea la publicación automática de v5.
+  Antes de etiquetar revisa [los flujos de entrega](docs/verificacion-v5.md#qué-exige-el-ci)
+  y confirma que los de Tauri sigan limitados a v4.
 - El remoto es `origin` (`dbqp01/ciacco`).
