@@ -4536,9 +4536,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     // Portraits for the artists on screen, two at a time. Each call replaces
     // the pending window so fast scrolling never queues every artist passed.
     function prefetchArtistPhotos(names) {
-        if (settings.downloadArtistInformation !== true) {
-            return;
-        }
+        if (!internetEnabled || settings.downloadArtistInformation !== true) names = [];
         const pending = Object.assign({}, artistPrefetchPending);
         for (const queued of artistPrefetchQueue) {
             delete pending[queued.toLowerCase()];
@@ -4559,6 +4557,17 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     function drainArtistPrefetch() {
+        if (!internetEnabled || settings.downloadArtistInformation !== true) {
+            // A request already in flight may finish after consent changes.
+            // Drop queued names, without losing accounting for in-flight names.
+            if (artistPrefetchQueue.length) {
+                const pending = Object.assign({}, artistPrefetchPending);
+                for (const name of artistPrefetchQueue) delete pending[name.toLowerCase()];
+                artistPrefetchQueue = [];
+                artistPrefetchPending = pending;
+            }
+            return;
+        }
         while (artistPrefetchActive < 2 && artistPrefetchQueue.length > 0) {
             const queue = artistPrefetchQueue.slice();
             const name = queue.shift();

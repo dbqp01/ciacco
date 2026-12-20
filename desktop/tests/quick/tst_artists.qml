@@ -214,6 +214,41 @@ FolderCase {
         compare(part(page, "artistIndex").count, app.artistCount)
     }
 
+    function test_paused_portrait_permission_drops_waiting_requests() {
+        const app = createTemporaryObject(offline, null)
+        verify(app)
+        const api = app.core
+        for (const key of ["internetEnabled", "downloadArtistInformation"]) {
+            api.settings = Object.assign({}, api.settings, {internetEnabled: true, downloadArtistInformation: true})
+            const before = api.requests.length
+            const a = "a" + key, b = "b" + key, c = "c" + key
+            app.prefetchArtistPhotos([a, b, c])
+            compare(api.requests.length, before + 2)
+            api.settings = Object.assign({}, api.settings, {[key]: false})
+            api.artistInfoReady(a, {name: a, biography: "test"})
+            api.artistInfoReady(b, {name: b, biography: "test"})
+            compare(api.requests.length, before + 2)
+            compare(app.artistPrefetchQueue.length, 0)
+            compare(Object.keys(app.artistPrefetchPending).length, 0)
+        }
+    }
+
+    function test_visible_artist_grid_submits_a_bounded_window() {
+        const names = Array.from({length: 100}, (_, i) => "Artist " + i.toString().padStart(2, "0"))
+        const page = pageWith(names)
+        const app = page.store, api = app.core
+        app.section = "artists"
+        api.settings = Object.assign({}, api.settings, {downloadArtistInformation: true, internetEnabled: true})
+        tryVerify(() => api.requests.length === 2)
+        const pending = Object.keys(app.artistPrefetchPending)
+        verify(pending.length >= 2 && pending.length <= 20)
+        verify(pending.indexOf("artist 99") === -1, "An off-screen artist must not be queued")
+        const details = part(page, "artistDetails")
+        details.positionViewAtEnd()
+        tryVerify(() => Object.keys(app.artistPrefetchPending).indexOf("artist 99") !== -1)
+        compare(api.requests.length, 2, "Scrolling must not exceed store concurrency")
+    }
+
     function test_guest_credit_and_immediate_portrait_do_not_fetch() {
         const page = pageWith(["Sol", "Invitada", "Otra persona"], 960)
         const art = shell.localFolderPath(musicFolder) + "/Crédito #1 100%.png"

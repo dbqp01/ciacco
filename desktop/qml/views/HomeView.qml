@@ -465,6 +465,7 @@ Item {
                     context: HomeContext {
                         id: homeContext
                         objectName: "homeContext"
+                        photoViewport: scroller
                         width: parent ? parent.width : 0
                         store: root.store
                         compactTitle: root.compactTitle

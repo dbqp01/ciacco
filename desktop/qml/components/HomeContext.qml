@@ -9,6 +9,48 @@ Item {
     required property var store
     required property var compactTitle
     required property var artistLabel
+    property Flickable photoViewport: null
+    readonly property bool mayPrefetch: !!photoViewport && visible
+        && store.internetEnabled === true && store.settings?.downloadArtistInformation === true
+        && (store.section === undefined || store.section === "home")
+        && typeof store.prefetchArtistPhotos === "function"
+    property string photoWindow: ""
+    function schedulePhotos() {
+        if (mayPrefetch && photoTimer) photoTimer.restart();
+        else if (photoWindow) {
+            photoWindow = "";
+            store.prefetchArtistPhotos([]);
+        }
+    }
+    function submitVisiblePhotos() {
+        if (!mayPrefetch) return;
+        const names = [];
+        for (let i = 0; i < artistTiles.count; ++i) {
+            const tile = artistTiles.itemAt(i);
+            if (!tile?.visible || !tile.width || !tile.height) continue;
+            const pos = tile.mapToItem(photoViewport, 0, 0);
+            if (pos.y < photoViewport.height && pos.y + tile.height > 0
+                    && pos.x < photoViewport.width && pos.x + tile.width > 0)
+                names.push(tile.text);
+        }
+        const key = JSON.stringify(names);
+        if (key !== photoWindow && (names.length || photoWindow)) {
+            photoWindow = key;
+            store.prefetchArtistPhotos(names);
+        }
+    }
+    onMayPrefetchChanged: schedulePhotos()
+    onArtistsChanged: schedulePhotos()
+    onWidthChanged: schedulePhotos()
+    onYChanged: schedulePhotos()
+    Component.onCompleted: schedulePhotos()
+    Timer { id: photoTimer; interval: 180; onTriggered: root.submitVisiblePhotos() }
+    Connections {
+        target: root.photoViewport
+        function onContentYChanged() { root.schedulePhotos() }
+        function onContentHeightChanged() { root.schedulePhotos() }
+        function onHeightChanged() { root.schedulePhotos() }
+    }
     signal showArtists()
     readonly property var artists: store.homeArtists.slice(0, 4)
     readonly property var current: store.currentTrack
@@ -17,7 +59,7 @@ Item {
         return next > 0 ? store.queue.slice(next, next + 3) : [];
     }
 
-    // Opening the dashboard must not search online or start alignment.
+    // The lyric preview only reads local state; never fetch lyrics or start alignment here.
     // A response for the previous track must never label the new one.
     readonly property var lyrics: current && current.id > 0
         ? (store.lyricsTrackId === current.id ? store.lyricsData : store.lyricsCache[current.id]) : null
@@ -92,16 +134,11 @@ Item {
 
     component ContextRow: GestureButton {
         id: entry
-        textCue: !artist
         required property int index
         required property var modelData
-        property bool artist: false
-        readonly property string title: artist ? modelData.name : root.compactTitle(modelData)
-        readonly property var personInfo: artist ? root.store.artistInfoFor(modelData.name) : null
-        readonly property string imageSource: personInfo?.imagePath
-            ? root.store.fileUrl(personInfo.imagePath)
-            : (typeof root.store.coverUrlForTrack === "function"
-                ? root.store.coverUrlForTrack(modelData) : "")
+        readonly property string title: root.compactTitle(modelData)
+        readonly property string imageSource: typeof root.store.coverUrlForTrack === "function"
+            ? root.store.coverUrlForTrack(modelData) : ""
         width: parent.width
         height: 48
         hoverEnabled: true
@@ -131,11 +168,10 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 CoverArt {
                     anchors.fill: parent
-                    visible: !!entry.imageSource || !entry.artist
                     source: entry.imageSource
                     title: entry.title
                     masked: true
-                    radius: entry.artist ? 10 : 5
+                    radius: 5
                     scale: Theme.motion && entry.hovered ? 1.05 : 1
                     Behavior on scale {
                         NumberAnimation {
@@ -145,26 +181,12 @@ Item {
                         }
                     }
                 }
-                Rectangle {
-                    anchors.fill: parent
-                    visible: !entry.imageSource && entry.artist
-                    radius: 10
-                    color: Theme.accentSoft
-                    Text {
-                        anchors.centerIn: parent
-                        text: entry.title.slice(0, 1).toUpperCase()
-                        color: Theme.text
-                        font.family: Theme.font
-                        font.pixelSize: 13
-                        font.weight: 700
-                    }
-                }
             }
             Column {
                 anchors.left: portrait.right
                 anchors.leftMargin: 10
                 anchors.right: parent.right
-                anchors.rightMargin: entry.artist ? 32 : 8
+                anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 1
                 Text {
@@ -179,30 +201,12 @@ Item {
                 }
                 Text {
                     width: parent.width
-                    text: entry.artist ? entry.modelData.trackCount + (entry.modelData.trackCount === 1 ? qsTr(" canción") : qsTr(" canciones"))
-                                       : entry.modelData.artist || root.artistLabel(entry.modelData, true)
+                    text: entry.modelData.artist || root.artistLabel(entry.modelData, true)
                     font.pixelSize: 11
                     font.family: Theme.font
-                    font.features: entry.artist ? ({ "tnum": 1 }) : ({})
                     color: Theme.muted
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
-                }
-            }
-            AppIcon {
-                anchors.right: parent.right
-                anchors.rightMargin: 8
-                anchors.verticalCenter: parent.verticalCenter
-                visible: entry.artist
-                name: "chevron-right"
-                gesture: entry.gesture
-                width: 14
-                height: 14
-                opacity: entry.hovered ? 1 : 0.6
-                color: Theme.muted
-                transform: Translate {
-                    x: Theme.motion && entry.hovered ? 2 : 0
-                    Behavior on x { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
                 }
             }
         }
@@ -230,16 +234,66 @@ Item {
             Grid {
                 id: artistGrid
                 width: parent.width
-                columns: Math.max(1, Math.min(root.artists.length, Math.floor((width + 10) / 208)))
+                columns: Math.max(1, Math.min(root.artists.length, Math.floor((width + 10) / 110)))
                 columnSpacing: 10
                 rowSpacing: 4
                 Repeater {
+                    id: artistTiles
                     model: root.artists
-                    ContextRow {
-                        width: (artistGrid.width - (artistGrid.columns - 1) * artistGrid.columnSpacing) / artistGrid.columns
+                    GestureButton {
+                        id: tile
+                        required property int index
+                        required property var modelData
                         objectName: "homeArtist" + index
-                        artist: true
-                        onClicked: root.store.openArtist(modelData.name)
+                        text: modelData.name
+                        hoverEnabled: true
+                        padding: 0
+                        width: (artistGrid.width - (artistGrid.columns - 1) * artistGrid.columnSpacing) / artistGrid.columns
+                        height: face.width + 54
+                        onClicked: root.store.openArtist(text)
+                        background: Rectangle {
+                            radius: Theme.radiusSm
+                            color: tile.hovered ? Theme.hover : "transparent"
+                        }
+                        contentItem: Item {
+                            ArtistPortrait {
+                                id: face
+                                objectName: "homeArtistPortrait"
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                y: 4
+                                width: Math.max(1, Math.min(tile.width - 12, 94))
+                                height: width
+                                artist: tile.text
+                                store: root.store
+                                accent: Theme.accent
+                            }
+                            Column {
+                                y: face.y + face.height + 6
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                width: Math.max(1, parent.width - 8)
+                                spacing: 2
+                                Text {
+                                    font.family: Theme.font
+                                    textFormat: Text.PlainText
+                                    text: tile.text
+                                    width: parent.width
+                                    horizontalAlignment: Text.AlignHCenter
+                                    font.pixelSize: 13; font.weight: Font.DemiBold
+                                    color: Theme.text
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    font.family: Theme.font
+                                    textFormat: Text.PlainText
+                                    text: tile.modelData.trackCount === 1 ? qsTr("1 canción") : qsTr("%1 canciones").arg(tile.modelData.trackCount)
+                                    width: parent.width
+                                    horizontalAlignment: Text.AlignHCenter
+                                    font.pixelSize: 11
+                                    color: Theme.muted
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
                     }
                 }
             }

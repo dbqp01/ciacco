@@ -350,8 +350,57 @@ Item {
         // switch should reveal the portrait, without resetting a scrolled list.
         property bool showingHero: true
         onContentYChanged: {
+            schedulePortraitWindow();
             if (headerItem && headerItem.height === headerItem.lastHeight)
                 showingHero = atYBeginning;
+        }
+        // Inspect the instantiated rows, never the full library. Remote tiles have
+        // provider-scoped IDs and must not be matched to local names.
+        readonly property bool mayPrefetch: browsing && visible && root.visible
+            && root.store.section === "artists" && root.store.internetEnabled === true
+            && root.store.settings?.downloadArtistInformation === true
+            && typeof root.store.prefetchArtistPhotos === "function"
+        property string photoWindow: ""
+        function schedulePortraitWindow() {
+            if (mayPrefetch && portraitTimer) portraitTimer.restart();
+            else if (photoWindow) {
+                photoWindow = "";
+                root.store.prefetchArtistPhotos([]);
+            }
+        }
+        function submitPortraitWindow() {
+            if (!mayPrefetch) return;
+            const rows = [];
+            for (const child of contentItem.children) {
+                if (!child.portraitRow || !child.visible || child.height <= 0) continue;
+                const y = child.y - contentY;
+                if (y < height && y + child.height > 0) rows.push(child);
+            }
+            const names = [], seen = new Set();
+            for (const row of rows.sort((a, b) => a.index - b.index)) {
+                for (let col = 0; col < columns && names.length < 20; ++col) {
+                    const entry = root.artistEntries[row.offset + col];
+                    const key = entry?.name?.trim().toLowerCase();
+                    if (!key || entry.local === false || seen.has(key)) continue;
+                    names.push(entry.name);
+                    seen.add(key);
+                }
+                if (names.length >= 20) break;
+            }
+            const key = JSON.stringify(names);
+            if (photoWindow !== key && (names.length || photoWindow)) {
+                photoWindow = key;
+                root.store.prefetchArtistPhotos(names);
+            }
+        }
+        Timer { id: portraitTimer; interval: 180; onTriggered: details.submitPortraitWindow() }
+        onMayPrefetchChanged: schedulePortraitWindow()
+        onWidthChanged: schedulePortraitWindow()
+        onHeightChanged: schedulePortraitWindow()
+        Component.onCompleted: schedulePortraitWindow()
+        Connections {
+            target: root
+            function onArtistEntriesChanged() { details.schedulePortraitWindow() }
         }
         boundsBehavior: Flickable.StopAtBounds
         clip: true
@@ -678,7 +727,9 @@ Item {
             id: line
             required property int index
             readonly property var modelData: details.browsing ? null : root.songs.rows[index]
+            readonly property bool portraitRow: details.browsing
             readonly property int offset: index * details.columns
+            Component.onCompleted: if (portraitRow) details.schedulePortraitWindow()
             width: details.width
             readonly property bool songRow: !!modelData
             height: songRow ? (modelData.track ? 48 : 60) : Math.min(details.cardWidth, 168) + 64
