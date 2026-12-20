@@ -31,7 +31,9 @@ Window {
     readonly property bool canReturnToSearchResults: !!localSearchReturn && !app.searchOpen
         && (localSearchReturn.kind === "album"
             ? app.section === "library" && app.libraryTab === "albums" && app.selectedAlbumKey === localSearchReturn.key
-            : app.section === "artists" && app.selectedArtist === localSearchReturn.key)
+            : localSearchReturn.kind === "playlist"
+                ? app.section === "library" && app.libraryTab === "playlists" && app.selectedPlaylistPath === localSearchReturn.key
+                : app.section === "artists" && app.selectedArtist === localSearchReturn.key)
 
     onCanReturnToSearchResultsChanged: if (!canReturnToSearchResults && localSearchReturn?.entered)
         localSearchReturn = null
@@ -43,7 +45,12 @@ Window {
             location: collectionBeforeSearch, focus: focusBeforeSearch
         };
         if (kind === "album") app.openAlbum(key);
-        else app.openArtist(key);
+        else if (kind === "playlist") {
+            const playlist = app.localPlaylistForKey(key);
+            if (!playlist) return;
+            app.openPlaylist(playlist);
+        } else if (kind === "artist") app.openArtist(key);
+        else return;
         localSearchReturn = Object.assign(origin, { entered: true });
     }
 

@@ -935,6 +935,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     readonly property var searchTrackResults: searchTracksFor(trimmedQuery)
     readonly property var searchAlbumResults: searchAlbumsFor(trimmedQuery)
     readonly property var searchArtistResults: searchArtistsFor(trimmedQuery)
+    readonly property var searchPlaylistResults: searchPlaylistsFor(trimmedQuery)
     readonly property var searchCommandResults: {
         if (!commandQuery) {
             return [];
@@ -4925,6 +4926,26 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         return list.slice(0, 12);
     }
 
+    function localPlaylistForKey(key) {
+        if (!key) return null;
+        return customPlaylists.find(item => item.id === key)
+            || playlists.find(item => item.path === key) || null;
+    }
+
+    function searchPlaylistsFor(rawQuery) {
+        const text = String(rawQuery || "").trim();
+        if (!text || /^(>|(?:album|artist|genre):)/i.test(text)) return [];
+        const query = normalizeSearchText(text);
+        if (!query) return [];
+        // A saved list and a disk playlist may share a name; keep their own identity.
+        return customPlaylists.concat(playlists)
+            .filter(item => item && (item.id || item.path))
+            .map(item => ({ item: item, rank: searchFieldRank(normalizeSearchText(item.name), query) }))
+            .filter(hit => hit.rank < 99)
+            .sort((a, b) => a.rank - b.rank || a.item.name.localeCompare(b.item.name, "es", { sensitivity: "base" }))
+            .slice(0, 12).map(hit => hit.item);
+    }
+
     // ----- Unified search across local library and active integrations -----
     function unifiedTrackIsLossless(track) {
         if (!track) return false;
@@ -5129,7 +5150,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         const best = {};
 
         const storeCandidate = function (candidate) {
-            const key = unifiedCandidateKey(candidate);
+            const playlistId = kind === "playlist"
+                ? (candidate.local ? candidate.media.id || candidate.media.path : candidate.media.remoteId) : "";
+            const key = playlistId ? "playlist\x1f" + playlistId : unifiedCandidateKey(candidate);
             if (!key) return "";
             const slot = candidate.local
                 ? "l:" + key
@@ -5140,9 +5163,10 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             return slot;
         };
 
-        if (kind !== "playlist" && !providerFilter) {
+        if (!providerFilter) {
             const localList = kind === "track" ? searchTrackResults
-                : kind === "album" ? searchAlbumResults : searchArtistResults;
+                : kind === "album" ? searchAlbumResults
+                : kind === "artist" ? searchArtistResults : searchPlaylistResults;
             const localLimit = Math.min((localList || []).length, 12);
             for (let i = 0; i < localLimit; ++i) {
                 const item = localList[i];
