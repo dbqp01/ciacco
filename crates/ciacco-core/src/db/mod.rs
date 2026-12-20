@@ -82,6 +82,14 @@ pub struct PluginTrackMapRow {
     pub updated_at: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PluginTrackReaction {
+    Dislike = -1,
+    #[default]
+    None = 0,
+    Like = 1,
+}
+
 #[derive(Debug, Error)]
 pub enum DbError {
     #[error("SQLite error: {0}")]
@@ -1212,6 +1220,63 @@ impl Database {
         self.lock_conn()?
             .execute("DELETE FROM PluginState WHERE PluginID = ?1", params![id])?;
         Ok(())
+    }
+
+    pub fn set_plugin_track_reaction(
+        &self,
+        plugin_id: &str,
+        remote_id: &str,
+        reaction: PluginTrackReaction,
+    ) -> DbResult<bool> {
+        let conn = self.lock_conn()?;
+        let changed = if reaction == PluginTrackReaction::None {
+            conn.execute(
+                "DELETE FROM PluginTrackReaction WHERE PluginID = ?1 AND RemoteID = ?2",
+                params![plugin_id, remote_id],
+            )?
+        } else {
+            conn.execute(
+                "INSERT INTO PluginTrackReaction (PluginID, RemoteID, Reaction)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT (PluginID, RemoteID) DO UPDATE SET Reaction = excluded.Reaction
+                 WHERE PluginTrackReaction.Reaction <> excluded.Reaction",
+                params![plugin_id, remote_id, reaction as i32],
+            )?
+        };
+        Ok(changed > 0)
+    }
+
+    pub fn plugin_track_reactions(
+        &self,
+        plugin_id: &str,
+        remote_ids: &[&str],
+    ) -> DbResult<HashMap<String, PluginTrackReaction>> {
+        let mut reactions = HashMap::new();
+        if remote_ids.is_empty() {
+            return Ok(reactions);
+        }
+        let conn = self.lock_conn()?;
+        for ids in remote_ids.chunks(256) {
+            let placeholders = vec!["?"; ids.len()].join(",");
+            let sql = format!(
+                "SELECT RemoteID, Reaction FROM PluginTrackReaction
+                 WHERE PluginID = ? AND RemoteID IN ({placeholders})"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let values = std::iter::once(plugin_id).chain(ids.iter().copied());
+            for row in stmt.query_map(rusqlite::params_from_iter(values), |row| {
+                let reaction = if row.get::<_, i32>(1)? == 1 {
+                    PluginTrackReaction::Like
+                } else {
+                    PluginTrackReaction::Dislike
+                };
+                Ok((row.get(0)?, reaction))
+            })? {
+                let (id, reaction) = row?;
+                reactions.insert(id, reaction);
+            }
+        }
+        Ok(reactions)
     }
 
     pub fn get_plugin_track_map(&self, plugin_uri: &str) -> DbResult<Option<PluginTrackMapRow>> {

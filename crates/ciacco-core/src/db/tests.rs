@@ -11,7 +11,7 @@ use crate::db::schema::{
     compute_album_key, format_delimited, is_path_under_folder, parse_delimited, safe_path,
     CURRENT_SCHEMA_VERSION,
 };
-use crate::db::{Database, Indexer, PluginStateRow, PluginTrackMapRow};
+use crate::db::{Database, Indexer, PluginStateRow, PluginTrackMapRow, PluginTrackReaction};
 use crate::models::{
     AnalysisFeatures, AutoEqProfile, BloomIntensity, EqSettings, FilterKind, LocalSyncPlan,
     MultibandBandConfig, MultibandConfig, ParametricFilter, ReplayGainMode, SyncTrackStats,
@@ -52,6 +52,66 @@ fn recovery_preserves_valid_databases_on_schema_errors() {
     drop(Database::open_with_paths_recovering(&paths).unwrap());
     assert_eq!(fs::read(backup).unwrap(), b"not a database");
     fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn plugin_reactions_reopen_without_touching_existing_v7_data() {
+    use PluginTrackReaction::{Dislike, Like, None};
+
+    let root = unique_temp_dir("plugin-reactions");
+    let db = Database::open_at(root.clone()).unwrap();
+    {
+        let conn = db.lock_conn().unwrap();
+        conn.execute_batch(
+            "DROP TABLE PluginTrackReaction;
+             INSERT INTO PluginState (PluginID, ConfigJson) VALUES ('fixture', '{}');
+             PRAGMA user_version = 7;",
+        )
+        .unwrap();
+    }
+    drop(db);
+
+    let db = Database::open_at(root.clone()).unwrap();
+    assert!(db.get_plugin_state("fixture").unwrap().is_some());
+    assert!(db
+        .set_plugin_track_reaction("fixture", "Ab2", Like)
+        .unwrap());
+    assert!(!db
+        .set_plugin_track_reaction("fixture", "Ab2", Like)
+        .unwrap());
+    assert!(db
+        .set_plugin_track_reaction("fixture", "Ab2", Dislike)
+        .unwrap());
+    assert!(db
+        .set_plugin_track_reaction("fixture", "ab2", Like)
+        .unwrap());
+    assert!(db.set_plugin_track_reaction("other", "Ab2", Like).unwrap());
+    drop(db);
+    let db = Database::open_at(root.clone()).unwrap();
+    let mut ids = vec!["neutral"; 256];
+    ids.extend(["Ab2", "ab2"]);
+    let reactions = db.plugin_track_reactions("fixture", &ids).unwrap();
+    assert_eq!(reactions.len(), 2);
+    assert_eq!(reactions["Ab2"], Dislike);
+    assert_eq!(reactions["ab2"], Like);
+    assert!(db
+        .set_plugin_track_reaction("fixture", "Ab2", None)
+        .unwrap());
+    assert!(!db
+        .set_plugin_track_reaction("fixture", "Ab2", None)
+        .unwrap());
+    let reactions = db.plugin_track_reactions("other", &ids).unwrap();
+    assert_eq!(reactions["Ab2"], Like);
+    assert!(db
+        .plugin_track_reactions("fixture", &["Ab2"])
+        .unwrap()
+        .is_empty());
+    assert!(db
+        .get_plugin_track_map("plugin://fixture/ab2")
+        .unwrap()
+        .is_none());
+    drop(db);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

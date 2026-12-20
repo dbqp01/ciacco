@@ -270,6 +270,13 @@ CREATE TABLE IF NOT EXISTS PluginTrackMap (
 );
 
 CREATE INDEX IF NOT EXISTS idx_plugin_track_local ON PluginTrackMap (LocalTrackID);
+
+CREATE TABLE IF NOT EXISTS PluginTrackReaction (
+    PluginID TEXT COLLATE BINARY NOT NULL,
+    RemoteID TEXT COLLATE BINARY NOT NULL,
+    Reaction INTEGER NOT NULL CHECK (Reaction IN (-1, 1)),
+    PRIMARY KEY (PluginID, RemoteID)
+);
 "#;
 
 /// Trims whitespace and trailing path separators (`/` and `\`) while preserving
