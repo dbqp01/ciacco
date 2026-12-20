@@ -145,6 +145,9 @@ class NativeFixture(BaseHTTPRequestHandler):
                     items.append({"kind": "artist", **artist})
                 if kind in ("all", "main", "track"):
                     items.append({"kind": "track", **song})
+                    items.append({"kind": "track", "remoteId": artist["remoteId"] + "-noise",
+                                  "title": "Noche con Cuarteto de Nos", "artists": ["Otro Proyecto"],
+                                  "album": "No pertenece al artista", "durationMs": 8000})
                 self.result({"items": items})
                 return
             if self.server.unified and kind in ("all", "main"):
@@ -270,7 +273,8 @@ class NativeFixture(BaseHTTPRequestHandler):
             if self.gap_resolves <= 2:
                 self.result({}, 503)
                 return
-        if row not in ("first", "gap", "last", "radio-a", "radio-b", "related-a"):
+        artist_track = self.server.unified and row == self.cuarteto()[1]["remoteId"]
+        if not artist_track and row not in ("first", "gap", "last", "radio-a", "radio-b", "related-a"):
             self.result({}, 404)
             return
         if row == "last" and self.server.delay_last_ms:
