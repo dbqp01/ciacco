@@ -217,6 +217,38 @@ FolderCase {
         verify(!store.eqOpen)
     }
 
+    function test_dock_skips_tab_and_keeps_transport_shortcuts() {
+        const store = win.store
+        const dock = itemNamed("dock-center").parent
+        const surface = createTemporaryObject(neutral, win.contentItem)
+        surface.forceActiveFocus()
+        const start = win.activeFocusItem
+        for (const forward of [true, false]) {
+            const seen = new Set([start])
+            for (let candidate = start.nextItemInFocusChain(forward);
+                 candidate && !seen.has(candidate);
+                 candidate = candidate.nextItemInFocusChain(forward)) {
+                seen.add(candidate)
+                for (let ancestor = candidate; ancestor; ancestor = ancestor.parent)
+                    verify(ancestor !== dock, "Dock is reachable with Tab: " + candidate.objectName)
+            }
+        }
+
+        mouseClick(itemNamed("dockNext"))
+        tryCompare(store, "currentId", tracks[1].id)
+        store.pause()
+        tryCompare(store, "playing", false)
+        keyClick(Qt.Key_Space)
+        tryCompare(store, "playing", true)
+        keyClick(Qt.Key_Space)
+        tryCompare(store, "playing", false)
+        keyClick(Qt.Key_Left, Qt.ControlModifier)
+        tryCompare(store, "currentId", tracks[0].id)
+        keyClick(Qt.Key_Right, Qt.ControlModifier)
+        tryCompare(store, "currentId", tracks[1].id)
+        store.pause()
+    }
+
     function test_transport() {
         const store = win.store
         const volume = store.player.volume

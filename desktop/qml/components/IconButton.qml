@@ -31,6 +31,7 @@ Control {
     readonly property bool gestureMotion: Theme.motion && enabled && visible
     readonly property bool timerCanAnimate: motion === "timer" && gestureMotion
     property string pendingFavoriteKey: ""
+    property bool focusOnClick: true
     property bool pointerFocus: false
     property bool keyboardFocus: false
     readonly property bool showGlyphKeyFocus: activeFocus && !pointerFocus && (visualFocus || keyboardFocus)
@@ -649,7 +650,7 @@ Control {
         onPressed: pressedRevision = root.gestureRevision
         onClicked: {
             if (pressedRevision !== root.gestureRevision) return;
-            root.forceActiveFocus(Qt.MouseFocusReason);
+            if (root.focusOnClick) root.forceActiveFocus(Qt.MouseFocusReason);
             root.pointerFocus = true;
             root.keyboardFocus = false;
             root.triggerAction();

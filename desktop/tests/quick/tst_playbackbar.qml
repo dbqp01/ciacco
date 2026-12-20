@@ -75,7 +75,7 @@ FolderCase {
         const node = visibleItem(item => item.objectName === name, bar)
         verify(node && node.enabled && node.width > 0 && node.height > 0, name)
         compare(node.Accessible.role, Accessible.Button)
-        verify(node.activeFocusOnTab)
+        verify(!node.activeFocusOnTab)
         return node
     }
 
@@ -137,11 +137,10 @@ FolderCase {
         compare(first.mapToItem(bar, 0, 0).x, limits.x)
         compare(first.width, title.width)
         verify(link(bar, "dockArtist-2").mapToItem(bar, 0, 0).x >= limits.x + title.width)
-        title.forceActiveFocus(Qt.TabFocusReason)
         names.forEach((name, index) => {
             const artist = link(bar, "dockArtist-" + index)
             compare(artist.Accessible.name, name)
-            keyClick(Qt.Key_Tab)
+            artist.forceActiveFocus(Qt.OtherFocusReason)
             tryCompare(artist, "activeFocus", true)
             const pt = artist.mapToItem(bar, 0, 0)
             verify(pt.x >= limits.x - 1)
@@ -150,7 +149,7 @@ FolderCase {
             compare(bar.store.command, "artist:" + name)
             compare(bar.store.count, index + 1)
         })
-        keyClick(Qt.Key_Tab)
+        title.forceActiveFocus(Qt.OtherFocusReason)
         verify(!link(bar, "dockArtist-2").activeFocus)
         compare(first.mapToItem(bar, 0, 0).x, limits.x)
     }

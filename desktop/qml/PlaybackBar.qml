@@ -112,7 +112,19 @@ Item {
         }
     }
 
-    // Metadata links are keyboard targets; Space must not also toggle transport.
+    // The desktop transport uses playback shortcuts, not Tab traversal.
+    // Keep accessibility actions and pointer input without stealing focus.
+    component DockButton: IconButton {
+        activeFocusOnTab: false
+        focusOnClick: false
+    }
+
+    component DockSlider: SeekBar {
+        activeFocusOnTab: false
+        focusOnClick: false
+    }
+
+    // Metadata remains actionable by pointer and assistive technology.
     component DockLink: MouseArea {
     id: linkPointer
     property bool pointerFocus: false
@@ -128,7 +140,7 @@ Item {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        activeFocusOnTab: true
+        activeFocusOnTab: false
         Accessible.role: Accessible.Button
         Accessible.name: label
         Accessible.onPressAction: { linkScore.activate(); follow(); }
@@ -425,7 +437,7 @@ Item {
             }
         }
 
-        IconButton {
+        DockButton {
             id: heartButton
             objectName: "dock-love"
             visible: (root.store.currentTrack?.id || 0) > 0
@@ -466,7 +478,7 @@ Item {
             height: 40
             spacing: 14
 
-            IconButton {
+            DockButton {
                 icon: "shuffle"
                 objectName: "dockShuffle"
                 motion: "shuffle"
@@ -485,7 +497,7 @@ Item {
                 onClicked: root.store.toggleShuffle()
             }
 
-            IconButton {
+            DockButton {
                 icon: root.store.pluginPreviousPending ? "close" : "prev"
                 objectName: "dockPrevious"
                 motion: "nudge-left"
@@ -585,7 +597,7 @@ Item {
                     opacity: enabled ? 1 : 0.45
                     scale: !Theme.motion ? 1 : (playPointer.pressed ? 0.93 : (playPointer.containsMouse ? 1.06 : 1))
                     Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutBack } }
-                    activeFocusOnTab: true
+                    activeFocusOnTab: false
                     onActiveFocusChanged: if (!activeFocus) pointerFocus = false
                     Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
                     Accessible.role: Accessible.Button
@@ -623,8 +635,6 @@ Item {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
-                            playButton.pointerFocus = true;
-                            playButton.forceActiveFocus(Qt.MouseFocusReason);
                             playButton.activate();
                         }
                     }
@@ -635,7 +645,7 @@ Item {
                 }
             }
 
-            IconButton {
+            DockButton {
                 icon: root.store.pluginNextPending ? "close" : "next"
                 objectName: "dockNext"
                 motion: "nudge-right"
@@ -654,7 +664,7 @@ Item {
                 onClicked: root.store.next()
             }
 
-            IconButton {
+            DockButton {
                 icon: root.store.loopMode === "one" ? "repeat-one" : "repeat"
                 motion: "repeat"
                 objectName: "dockRepeat"
@@ -701,7 +711,7 @@ Item {
                 Behavior on color { ColorAnimation { duration: Theme.motion ? Theme.durFast : 0 } }
             }
 
-            SeekBar {
+            DockSlider {
                 id: seek
                 objectName: "dock-seek"
                 width: parent.width - 100
@@ -750,7 +760,7 @@ Item {
         readonly property real buttonWidth: Math.min(36, Math.max(24, Math.floor(budget) - 6))
         spacing: Math.min(6, Math.max(0, Math.floor(budget) - buttonWidth))
 
-        IconButton {
+        DockButton {
             id: sleepButton
             objectName: "dockSleep"
             icon: "timer"
@@ -807,7 +817,7 @@ Item {
             }
         }
 
-        IconButton {
+        DockButton {
             id: eqButton
             objectName: "dockEq"
             icon: "eq"
@@ -830,7 +840,7 @@ Item {
             }
         }
 
-        IconButton {
+        DockButton {
             id: queueButton
             objectName: "dockQueue"
             icon: "queue"
@@ -852,7 +862,7 @@ Item {
             }
         }
 
-        IconButton {
+        DockButton {
             icon: "moon"
             objectName: "dockAmbient"
             motion: "moon"
@@ -917,7 +927,7 @@ Item {
                 anchors.fill: parent
                 spacing: 6
 
-                IconButton {
+                DockButton {
                     objectName: "dock-mute"
                     enabled: !root.ambientVolumeLocked
                     Accessible.description: root.ambientVolumeLocked ? root.ambientVolumeHint : ""
@@ -935,7 +945,7 @@ Item {
                     onClicked: root.store.toggleMute()
                 }
 
-                SeekBar {
+                DockSlider {
                     id: volumeBar
                     objectName: "dock-volume"
                     enabled: !root.ambientVolumeLocked

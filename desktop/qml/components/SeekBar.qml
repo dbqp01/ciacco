@@ -26,6 +26,7 @@ Item {
     Accessible.onIncreaseAction: root.requestSeek(root.clamped + root.stepFraction)
     Accessible.onDecreaseAction: root.requestSeek(root.clamped - root.stepFraction)
 
+    property bool focusOnClick: true
     property bool pointerFocus: false
     readonly property bool showKeyFocus: activeFocus && !pointerFocus
     readonly property bool hovering: pointer.containsMouse
@@ -215,7 +216,7 @@ Item {
 
         onPressed: function (mouse) {
             root.pointerFocus = true;
-            root.forceActiveFocus(Qt.MouseFocusReason);
+            if (root.focusOnClick) root.forceActiveFocus(Qt.MouseFocusReason);
             root.lastContinuousFraction = -1;
             root.dragging = true;
             root.setPreview(mouse.x);
