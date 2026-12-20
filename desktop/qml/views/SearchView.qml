@@ -385,6 +385,12 @@ Item {
 
     // The result surface is shared: a thin source credit is enough to keep
     // two identical titles from different providers distinct.
+    // Shared measure leaves room for artwork, the full source credit and
+    // the open action. Use one column rather than squeezing two at 125% DPI.
+    readonly property int resultGap: 16
+    readonly property real remoteTileWidth: results.width >= 780
+        ? Math.floor((results.width - resultGap) / 2) : Math.max(0, results.width)
+
     component CatalogueEntry: PluginEntry {
         id: result
         required property var row
@@ -396,7 +402,7 @@ Item {
         busy: root.playbackBusy
         number: 0
         tile: kind !== "track"
-        width: tile ? Math.min(236, results.width) : results.width
+        width: tile ? root.remoteTileWidth : results.width
         sourceId: row.source?.id || ""
         providerLabel: row.providerLabel || row.source?.name || row.source?.id || ""
         badge: row.badge || row.qualityLabel || ""
@@ -448,7 +454,7 @@ Item {
         id: albumDelegate
         required property var row
         required property int index
-        width: row.local ? 138 : Math.min(236, results.width)
+        width: row.local ? 138 : root.remoteTileWidth
         height: row.local ? 192 : 70
         objectName: row.local ? "localSearchResult-album-" + albumDelegate.index : ""
 
@@ -504,7 +510,7 @@ Item {
         id: artistDelegate
         required property var row
         required property int index
-        width: row.local ? 180 : Math.min(236, results.width)
+        width: row.local ? 180 : root.remoteTileWidth
         height: row.local ? 52 : 70
         objectName: row.local
             ? "localSearchResult-artist-" + artistDelegate.index : ""
@@ -1314,7 +1320,7 @@ Item {
 
                 Flow {
                     width: parent.width
-                    spacing: 16
+                    spacing: root.resultGap
 
                     Repeater {
                         id: albumResults
@@ -1323,7 +1329,7 @@ Item {
                             id: albumResultSlot
                             required property var modelData
                             required property int index
-                            width: modelData.local ? 138 : Math.min(236, results.width)
+                            width: modelData.local ? 138 : root.remoteTileWidth
                             height: modelData.local ? 192 : 70
                             function focusFirst() { albumResult.focusFirst(); }
 
@@ -1354,7 +1360,7 @@ Item {
 
                 Flow {
                     width: parent.width
-                    spacing: 12
+                    spacing: root.resultGap
 
                     Repeater {
                         id: artistResults
@@ -1363,7 +1369,7 @@ Item {
                             id: artistResultSlot
                             required property var modelData
                             required property int index
-                            width: modelData.local ? 180 : Math.min(236, results.width)
+                            width: modelData.local ? 180 : root.remoteTileWidth
                             height: modelData.local ? 52 : 70
                             function focusFirst() { artistResult.focusFirst(); }
 
@@ -1390,14 +1396,14 @@ Item {
                 }
                 Flow {
                     width: parent.width
-                    spacing: 12
+                    spacing: root.resultGap
                     Repeater {
                         id: playlistResults
                         model: root.visiblePlaylists
                         Item {
                             id: playlistResultSlot
                             required property var modelData
-                            width: Math.min(236, results.width)
+                            width: root.remoteTileWidth
                             height: 70
                             readonly property alias action: playlistResult.action
 

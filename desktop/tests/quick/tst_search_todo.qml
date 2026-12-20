@@ -9,6 +9,8 @@ FolderCase {
     readonly property string first: "fixture-nube"
     readonly property string second: "fixture-rio"
 
+    FontMetrics { id: creditMetrics }
+
     Component {
         id: searchReplies
         SignalSpy { target: core; signalName: "pluginCatalogSearchFinished" }
@@ -79,7 +81,39 @@ FolderCase {
         verify(itemNamed("catalogResult-" + first + "-track-first"))
         compare(app.searchTrackResults.length, 1)
         verify(withText("Primer acorde"))
+        // Result provenance is part of the choice, not hover-only metadata.
+        // The same two authorised providers return identical collection names.
+        win.width = 1917
+        win.height = 1023
+        waitForPolish(win)
+        for (const id of [first, second]) {
+            for (const suffix of ["album-record", "artist-who", "playlist-list"]) {
+                const tile = itemNamed("catalogResult-" + id + "-" + suffix)
+                verify(tile && tile.action.enabled, id + "-" + suffix)
+                const label = visibleItem(item => item.text === tile.caption, tile)
+                verify(label && label.text.includes(tile.providerLabel), suffix)
+                verify(!label.truncated, label.text)
+                // Long source names in real catalogs must remain in the secondary line;
+                // measure a representative name in this actual rendered font and text box.
+                const credit = tile.caption.replace(tile.providerLabel, "YouTube Music Bridge")
+                creditMetrics.font = label.font
+                verify(label.width >= creditMetrics.advanceWidth(credit),
+                       "Truncated source credit: " + credit)
+            }
+        }
+        const album = id => itemNamed("catalogResult-" + id + "-album-record")
+        const wideTile = album(first)
+        fuzzyCompare(wideTile.mapToItem(win.contentItem, 0, 0).y,
+                     album(second).mapToItem(win.contentItem, 0, 0).y, 1)
         capture("todo-dos-proveedores-y-local")
+        // Just above the compact-rail breakpoint, the expanded rail leaves
+        // less room: remote tiles should wrap, not clip credits or actions.
+        win.width = 1001
+        waitForPolish(win)
+        tryVerify(() => album(second).mapToItem(win.contentItem, 0, 0).y
+                     >= wideTile.mapToItem(win.contentItem, 0, 0).y + wideTile.height)
+        win.width = 1917
+        waitForPolish(win)
 
         const replies = createTemporaryObject(searchReplies, null)
         verify(!!replies && replies.valid)
