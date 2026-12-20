@@ -56,14 +56,18 @@ Column {
     readonly property var recommendations: {
         if (!localVisible) return [];
         const preferences = new Map();
+        const feedback = store.localRecommendationExclusions || {};
+        const rejectedTracks = new Set(feedback.tracks || []);
+        const rejectedArtists = new Set(feedback.artists || []);
         for (const track of loved) {
             const key = primaryCredit(track).toLowerCase();
-            if (key) preferences.set(key, { liked: true, plays: 0 });
+            if (key && !rejectedTracks.has(track.path) && !rejectedArtists.has(key))
+                preferences.set(key, { liked: true, plays: 0 });
         }
         for (const track of ranked) {
-            if ((track.playCount || 0) < 2) continue;
+            if ((track.playCount || 0) < 2 || rejectedTracks.has(track.path)) continue;
             const key = primaryCredit(track).toLowerCase();
-            if (!key) continue;
+            if (!key || rejectedArtists.has(key)) continue;
             const previous = preferences.get(key);
             preferences.set(key, { liked: previous?.liked === true,
                 plays: Math.max(previous?.plays || 0, track.playCount) });

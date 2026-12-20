@@ -116,9 +116,14 @@ Control {
 
     onFocusReasonChanged: if (focusReason === Qt.TabFocusReason || focusReason === Qt.BacktabFocusReason)
         pointerFocus = false
-    onActiveFocusChanged: if (!activeFocus && focusReason !== Qt.PopupFocusReason) {
-        pointerFocus = false;
-        keyboardFocus = false;
+    onActiveFocusChanged: {
+        // Restoring the same focus reason does not emit focusReasonChanged.
+        if (activeFocus && (focusReason === Qt.TabFocusReason || focusReason === Qt.BacktabFocusReason)) {
+            pointerFocus = false;
+        } else if (!activeFocus && focusReason !== Qt.PopupFocusReason) {
+            pointerFocus = false;
+            keyboardFocus = false;
+        }
     }
 
     onFavoriteKeyChanged: if (motion === "heart") {

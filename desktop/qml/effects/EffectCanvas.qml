@@ -9,7 +9,9 @@ Item {
 
     required property var store
     property real intensity: 1.0
+    property Item displayedInkCover: null
     property vector2d inkReadingOrigin: Qt.vector2d(-1, -1)
+    property vector4d lavaSleeve: Qt.vector4d(0, 0, 0, 0)
     property bool synOn: true
     property string style: store ? (store.settings.bloomStyle || "bokeh") : "bokeh"
     property var meterSource: core
@@ -40,7 +42,7 @@ Item {
         id: sampleClock
         property var sample: ({})
         property string key: root.meterKey
-        interval: root.fullSurface ? 16 : 33
+        interval: root.fullSurface ? 22 : 33
         repeat: true
         running: key !== ""
         onKeyChanged: sample = ({})
@@ -63,7 +65,10 @@ Item {
         playing: !!root.store && root.store.playing
         lava: root.isLava
         rorschach: root.isRorschach
+        displayedInkCover: root.fullSurface && root.isRorschach && root.store?.settings.followAlbumCoverColor
+                           ? root.displayedInkCover : null
         inkReadingOrigin: root.inkReadingOrigin
+        lavaSleeve: root.lavaSleeve
         lite: !!root.store && root.store.settings.liteMode === true
         reduced: !Theme.motion || (!!root.store && root.store.settings.reducedMotion === true)
         subtle: !!root.store && root.store.settings.bloomIntensity === "subtle"

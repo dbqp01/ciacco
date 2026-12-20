@@ -10,66 +10,315 @@ Item {
     required property var store
     property string providerFilter: ""
     property var onlineContext: null
-    property var onlineReplies: ({})
     property int onlineVisibleCount: 3
     signal findOnline(string name)
     signal openArtistSource(var row)
+
     function sourceIdentity(row) {
         return JSON.stringify([row.providerId, row.media.remoteId || ""]);
     }
-    readonly property var onlineSources: store.internetEnabled === false ? []
-        : (onlineContext?.providers || []).filter(row =>
-            store.searchSources.some(source => source.id === row.providerId))
+
+    function creditKey(name) {
+        return String(name || "").trim().toLowerCase().normalize("NFC");
+    }
+    function candidateCreditKey(name) {
+        return creditKey(name).normalize("NFD").replace(/([a-z])[\u0300-\u036f]+/g, "$1").replace(/^(el|la|los|las) (?=\S+ \S)/, "");
+    }
+
+    readonly property var availableArtistSources: store.internetEnabled === false || providerFilter === "local" ? []
+        : (store.searchSources || []).filter(source => !source.sessionOnly
+            && source.capabilities?.includes("search")
+            && (!store.pluginAuthBusy || !store.pluginAuthBusy[source.id]))
+    readonly property var returnSources: availableArtistSources.length && artist
+        && typeof store.hasVerifiedLocalArtistLink === "function" ? (onlineContext?.providers || []).filter(row =>
+            availableArtistSources.some(source => source.id === row.providerId)
+            && store.hasVerifiedLocalArtistLink(row.providerId,
+                onlineContext?.details?.[sourceIdentity(row)]?.tracks, artist)) : []
+    function evidenceKey(value) {
+        // Ignore presentational Unicode formatting, including the word joiner
+        // YouTube Music adds to some titles. Keep punctuation and editions:
+        // PASARÁ and PASARÁ REMIX are two different titles.
+        return String(value || "").normalize("NFD").toLowerCase()
+            .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, "")
+            .replace(/([a-z])[\u0300-\u036f]+/g, "$1").replace(/\s+/g, " ").trim();
+    }
+    function evidenceCredits(credits, key) {
+        return !!key && Array.from(credits || []).some(credit => evidenceKey(credit) === key);
+    }
+    readonly property var releaseEvidence: {
+        const releases = Object.create(null);
+        const credit = evidenceKey(artist);
+        if (!visible || !credit || store.section !== "artists" || store.searchOpen) return releases;
+        for (const track of (store.tracks || [])) {
+            if (!evidenceCredits(track.albumArtists, credit) || !evidenceCredits(track.artists, credit)) continue;
+            const release = evidenceKey(track.albumTitle), song = evidenceKey(track.title);
+            if (release.length < 5 || song.length < 5) continue;
+            if (!releases[release]) releases[release] = new Set();
+            releases[release].add(song);
+        }
+        return releases;
+    }
+    readonly property var hybridSources: {
+        if (!visible || !artist || store.section !== "artists" || store.searchOpen
+                || typeof store.localArtistHasMappedSource !== "function") return [];
+        const available = availableArtistSources.filter(source =>
+            !returnSources.some(row => row.providerId === source.id));
+        const mapped = available.filter(source => store.localArtistHasMappedSource(source.id, artist));
+        if (mapped.length) return mapped.slice(0, 2);
+        // Only one opted-in catalogue when there is no exact download link.
+        // A second source is never queried solely because a name resembles it.
+        if (returnSources.length || Object.keys(releaseEvidence).length < 2
+                || typeof core.requestPluginArtistRelease !== "function") return [];
+        const source = available.find(row => row.id === "ytm-bridge") || available[0];
+        return source ? [source] : [];
+    }
+    readonly property string hybridKey: JSON.stringify([artist, hybridSources.map(source => {
+        const auth = store.pluginAuthStates?.[source.id];
+        return [source.id, auth?.state || "", auth?.authenticated === true,
+            store.localArtistHasMappedSource(source.id, artist)];
+    }), Object.keys(releaseEvidence).sort().map(key => [key, Array.from(releaseEvidence[key]).sort()])])
+    property var hybridRecords: ({})
+    onHybridKeyChanged: {
+        hybridRecords = {};
+        onlineVisibleCount = 3;
+        if (hybridSources.length) hybridDebounce.restart();
+        else hybridDebounce.stop();
+    }
+
+    Timer {
+        id: hybridDebounce
+        interval: 200
+        onTriggered: {
+            if (typeof core.searchPluginCatalog !== "function"
+                    || typeof core.requestPluginArtistLink !== "function") return;
+            for (const source of root.hybridSources) {
+                const token = core.searchPluginCatalog(source.id, root.artist, "artist", 0);
+                root.rememberHybrid(source.id, { origin: root.hybridKey, token,
+                    mode: root.store.localArtistHasMappedSource(source.id, root.artist) ? "download" : "releases",
+                    phase: token > 0 ? "search" : "failed" });
+            }
+        }
+    }
+    function rememberHybrid(pluginId, record) {
+        const copy = Object.assign({}, hybridRecords);
+        copy["@" + pluginId] = record;
+        hybridRecords = copy;
+    }
+    function activeHybrid(pluginId) {
+        const record = hybridRecords["@" + pluginId];
+        return record?.origin === hybridKey && hybridSources.some(source => source.id === pluginId)
+            ? record : null;
+    }
+    function artistTrackEvidence(tracks) {
+        return Array.from(tracks || []).filter(item => item?.remoteId && (!item.kind || item.kind === "track"));
+    }
+    function finishHybridCandidate(pluginId, record, artistId, detail, failed) {
+        const checks = record.checks.map(entry => entry.media.remoteId === artistId
+            ? Object.assign({}, entry, { done: true, failed, detail }) : entry);
+        if (checks.some(entry => !entry.done)) {
+            rememberHybrid(pluginId, Object.assign({}, record, { checks }));
+            return;
+        }
+        const matches = checks.filter(entry => entry.detail && (record.mode === "releases"
+            ? entry.detail.corroborated === true
+            : store.hasVerifiedLocalArtistLink(pluginId, entry.detail.tracks, artist)));
+        const winner = !checks.some(entry => entry.failed) && matches.length === 1 ? matches[0] : null;
+        rememberHybrid(pluginId, Object.assign({}, record, { checks, winner,
+            phase: winner ? "ready" : "unverified" }));
+    }
+    function probeHybridReleases(pluginId, record, entry, detail) {
+        const releases = new Map(), used = new Set();
+        const artistKey = evidenceKey(artist);
+        // The artist-scoped response names candidate releases. A title alone
+        // is not enough; independently check owned credits and tracks below.
+        const local = releaseEvidence;
+        const candidates = detail.albums.filter(album => album?.remoteId && local[evidenceKey(album.title)])
+            .sort((a, b) => local[evidenceKey(b.title)].size - local[evidenceKey(a.title)].size);
+        for (const album of candidates) {
+            const key = evidenceKey(album.title);
+            if (used.has(key) || releases.has(album.remoteId) || used.size >= 4) continue;
+            used.add(key);
+            releases.set(album.remoteId, { key, remoteId: album.remoteId });
+        }
+        if (releases.size < 2) {
+            finishHybridCandidate(pluginId, record, entry.media.remoteId, detail, false);
+            return;
+        }
+        const pending = Array.from(releases.values()).map(row => {
+            const token = core.requestPluginArtistRelease(pluginId, row.remoteId);
+            return Object.assign({}, row, { token, done: !(token > 0), failed: !(token > 0) });
+        });
+        if (pending.every(row => row.done)) {
+            finishHybridCandidate(pluginId, record, entry.media.remoteId, detail, true);
+            return;
+        }
+        const checks = record.checks.map(check => check.token === entry.token
+            ? Object.assign({}, check, { releaseChecks: pending, releaseDetail: detail, artistKey })
+            : check);
+        rememberHybrid(pluginId, Object.assign({}, record, { checks }));
+    }
+    Connections {
+        target: core
+        ignoreUnknownSignals: true
+        function onPluginCatalogSearchFinished(token, pluginId, payload, error) {
+            const record = root.activeHybrid(pluginId);
+            if (!record || record.phase !== "search" || record.token !== token) return;
+            const matches = new Map();
+            for (const media of (payload?.items || [])) {
+                if (media.kind === "artist" && media.remoteId
+                        && root.candidateCreditKey(media.name) === root.candidateCreditKey(root.artist))
+                    matches.set(media.remoteId, media);
+            }
+            if (error || !matches.size || matches.size > 2) {
+                root.rememberHybrid(pluginId, Object.assign({}, record, { phase: "unverified" }));
+                return;
+            }
+            const checks = Array.from(matches.values()).map(media => {
+                const token = core.requestPluginArtistLink(pluginId, media.remoteId);
+                return { media, token, done: !(token > 0), failed: !(token > 0) };
+            });
+            root.rememberHybrid(pluginId, Object.assign({}, record, { checks,
+                phase: checks.every(entry => entry.done) ? "unverified" : "check" }));
+        }
+
+        function onPluginArtistLinkFinished(token, pluginId, artistId, payload, error) {
+            const record = root.activeHybrid(pluginId);
+            if (!record || record.phase !== "check") return;
+            const entry = record.checks.find(item => !item.done && item.token === token
+                && item.media.remoteId === artistId);
+            if (!entry) return;
+            const same = !error && payload?.artist?.remoteId === artistId;
+            const detail = !same ? null : {
+                tracks: root.artistTrackEvidence(payload.tracks).slice(0, 120),
+                albums: Array.from(payload.albums || []).slice(0, 40),
+                artworkUrl: String(payload.artist?.artworkUrl || "")
+            };
+            if (record.mode === "releases") {
+                if (same) root.probeHybridReleases(pluginId, record, entry, detail);
+                else root.finishHybridCandidate(pluginId, record, artistId, null, true);
+                return;
+            }
+            // Only probe a published page as extra evidence for a singleton.
+            // Multiple namesakes must be disambiguated by their detail data.
+            if (same && record.checks.length === 1
+                    && !root.store.hasVerifiedLocalArtistLink(pluginId, detail.tracks, root.artist)
+                    && root.hybridSources.find(source => source.id === pluginId)?.capabilities?.includes("artist_tracks")
+                    && typeof core.requestPluginArtistTracks === "function") {
+                const pageToken = String(core.requestPluginArtistTracks(pluginId, artistId, 0) || "");
+                if (pageToken) {
+                    root.rememberHybrid(pluginId, Object.assign({}, record, {
+                        pageProbe: { token: pageToken, artistId, detail }, phase: "probe" }));
+                    return;
+                }
+            }
+            root.finishHybridCandidate(pluginId, record, artistId, detail, !same);
+        }
+
+        function onPluginArtistReleaseFinished(token, pluginId, albumId, result, error) {
+            const record = root.activeHybrid(pluginId);
+            if (!record || record.phase !== "check" || record.mode !== "releases") return;
+            const entry = record.checks.find(check => !check.done && check.releaseChecks?.some(row =>
+                !row.done && row.token === token && row.remoteId === albumId));
+            if (!entry) return;
+            const req = entry.releaseChecks.find(row => row.token === token);
+            const album = result?.album;
+            const evidence = root.releaseEvidence[req.key];
+            const sameAlbum = !error && album?.remoteId === albumId
+                && root.evidenceKey(album.title) === req.key && evidence;
+            const matched = !!sameAlbum && root.evidenceCredits(album.artists, entry.artistKey)
+                && root.artistTrackEvidence(result?.tracks).some(row =>
+                    evidence.has(root.evidenceKey(row.title))
+                    && root.evidenceCredits(row.artists, entry.artistKey));
+            const releaseChecks = entry.releaseChecks.map(row => row.token === token
+                ? Object.assign({}, row, { done: true, failed: !!error, matched }) : row);
+            const checks = record.checks.map(check => check.token === entry.token
+                ? Object.assign({}, entry, { releaseChecks }) : check);
+            const updated = Object.assign({}, record, { checks });
+            if (releaseChecks.some(row => !row.done)) {
+                root.rememberHybrid(pluginId, updated);
+                return;
+            }
+            const corroborated = releaseChecks.filter(row => row.matched).length >= 2;
+            root.finishHybridCandidate(pluginId, updated, entry.media.remoteId,
+                Object.assign({}, entry.releaseDetail, { corroborated }),
+                !corroborated && releaseChecks.some(row => row.failed));
+        }
+
+        function onPluginArtistTracksReady(token, pluginId, artistId, page, result, error) {
+            const record = root.activeHybrid(pluginId);
+            const probe = record?.pageProbe;
+            if (!probe || record.phase !== "probe" || page !== 0 || probe.token !== String(token)
+                    || probe.artistId !== artistId) return;
+            const verified = !error && root.store.hasVerifiedLocalArtistLink(pluginId, root.artistTrackEvidence(result?.tracks), root.artist);
+            const detail = verified ? Object.assign({}, probe.detail, {
+                tracks: probe.detail.tracks.concat(root.artistTrackEvidence(result.tracks).slice(0, 120)),
+                firstArtistPage: result
+            }) : null;
+            root.finishHybridCandidate(pluginId, record, artistId, detail, !!error);
+        }
+    }
+
+    readonly property var onlineSources: {
+        const rows = Array.from(returnSources);
+        for (const source of hybridSources) {
+            const winner = activeHybrid(source.id)?.winner;
+            if (winner) rows.push({ providerId: source.id, providerLabel: source.name || source.id,
+                source, media: winner.media, initialArtistPage: winner.detail.firstArtistPage });
+        }
+        return rows;
+    }
+    readonly property bool checkingArtistSources: hybridSources.some(source =>
+        ["search", "check", "probe"].includes(activeHybrid(source.id)?.phase))
+    readonly property bool unverifiedArtistSources: hybridSources.some(source =>
+        ["failed", "unverified"].includes(activeHybrid(source.id)?.phase))
     ArtistTrackPages {
         id: onlinePages
         providers: root.onlineSources
     }
-    onOnlineContextChanged: {
-        onlineReplies = {};
-        onlineVisibleCount = 3;
-        if (onlineContext) Qt.callLater(requestOnlineArtist);
-    }
-    function requestOnlineArtist() {
-        for (const row of onlineSources) {
-            if (row.media.remoteId && !onlineContext?.requested[sourceIdentity(row)])
-                core.openPluginArtist(row.providerId, row.media.remoteId);
-        }
-    }
-    function onlineCreditKey(value) {
-        return String(value || "").normalize("NFD").toLowerCase()
-            .replace(/([a-z])[\u0300-\u036f]+/g, "$1").trim();
-    }
-    Connections {
-        target: core
-        function onPluginArtistReady(pluginId, result) {
-            const row = root.onlineSources.find(candidate => candidate.providerId === pluginId
-                && candidate.media.remoteId === result.artist?.remoteId);
-            if (!row) return;
-            const replies = Object.assign({}, root.onlineReplies);
-            replies[root.sourceIdentity(row)] = Array.from(result.tracks || []).slice(0, 120);
-            root.onlineReplies = replies;
-        }
+    onOnlineContextChanged: onlineVisibleCount = 3
+    function verifiedArtistDetail(provider) {
+        return activeHybrid(provider.providerId)?.winner?.detail
+            || onlineContext?.details?.[sourceIdentity(provider)] || {};
     }
     readonly property var onlineSongs: {
         const rows = [], seen = new Set();
         for (const provider of onlineSources) {
-            const name = onlineCreditKey(provider.media.name || provider.media.title);
             const add = media => {
-                if (!media?.remoteId || !media.artists?.some(credit => onlineCreditKey(credit) === name)) return;
+                if (!media?.remoteId) return;
                 const key = JSON.stringify([provider.providerId, media.remoteId]);
                 if (seen.has(key)) return;
                 seen.add(key);
-                const local = store.localMatchForRemote(media);
-                if (local && onlineCreditKey(local.title) === onlineCreditKey(media.title)
-                        && (!media.album || !local.albumTitle
-                            || onlineCreditKey(local.albumTitle) === onlineCreditKey(media.album))) return;
+                const local = typeof store.downloadedPluginTrack === "function"
+                    ? store.downloadedPluginTrack(provider.providerId, media.remoteId) : null;
+                if (local && credited(local.artists, artist.toLowerCase())) return;
                 rows.push({ provider, media: Object.assign({}, media, { kind: "track" }) });
             };
-            for (const track of (onlineContext?.tracks || [])) {
-                if (track.providerId === provider.providerId) add(track.media);
-            }
-            for (const media of (onlineReplies[sourceIdentity(provider)] || [])) add(media);
+            for (const media of (verifiedArtistDetail(provider).tracks || [])) add(media);
             for (const media of (onlinePages.record(provider).tracks || [])) add(media);
+        }
+        return rows;
+    }
+    readonly property string verifiedArtistArtwork: {
+        for (const provider of onlineSources) {
+            const artwork = verifiedArtistDetail(provider).artworkUrl || "";
+            if (/^https?:\/\//i.test(artwork)) return artwork;
+        }
+        return "";
+    }
+    readonly property var recentOnlineAlbums: onlineAlbums.filter(row => Number(row.media.year) > 0)
+        .sort((left, right) => Number(right.media.year) - Number(left.media.year))
+    property bool sortOnlineAlbumsByYear: false
+    readonly property var onlineAlbums: {
+        const rows = [], seen = new Set();
+        for (const provider of onlineSources) {
+            for (const album of (verifiedArtistDetail(provider).albums || [])) {
+                if (!album?.remoteId) continue;
+                const key = JSON.stringify([provider.providerId, album.remoteId]);
+                if (seen.has(key)) continue;
+                seen.add(key);
+                rows.push({ providerId: provider.providerId, providerLabel: provider.providerLabel,
+                    source: provider.source, media: Object.assign({}, album, { kind: "album" }) });
+            }
         }
         return rows;
     }
@@ -77,10 +326,19 @@ Item {
         ? store.unifiedLibraryProviders() : []
     readonly property bool unified: (store.streamingSources || []).length > 0
         || providers.length > 1
-    readonly property var providerChoices: unified
-        ? [{ id: "", name: qsTr("Todo"), lossless: false }].concat(providers) : []
-    readonly property var artistEntries: typeof store.unifiedLibraryCollections === "function"
-        ? store.unifiedLibraryCollections("artist", providerFilter) : store.artists
+    readonly property string savedFilter: ":saved-artists"
+    readonly property var savedEntries: typeof store.savedArtistEntries === "function"
+        ? store.savedArtistEntries() : []
+    readonly property bool savedOnly: providerFilter === savedFilter
+    readonly property var providerChoices: {
+        const base = [{ id: "", name: qsTr("Todo"), lossless: false }];
+        if (savedEntries.length || savedOnly)
+            base.push({ id: savedFilter, name: qsTr("Guardados"), lossless: false });
+        return unified ? base.concat(providers) : base;
+    }
+    readonly property var artistEntries: savedOnly ? savedEntries
+        : typeof store.unifiedLibraryCollections === "function"
+            ? store.unifiedLibraryCollections("artist", providerFilter) : store.artists
 
     readonly property string artist: {
         const key = (store.selectedArtist || "").toLowerCase();
@@ -239,8 +497,38 @@ Item {
     }
 
     onArtistChanged: {
+        sortOnlineAlbumsByYear = false;
         albumKey = "";
         detailPane.item?.positionViewAtBeginning();
+        schedulePortraitWindow();
+    }
+
+    // The visible grid or the selected local artist owns the single window.
+    readonly property bool mayPrefetchPortraits: visible && store.section === "artists"
+        && store.internetEnabled === true && store.settings?.downloadArtistInformation === true
+        && typeof store.prefetchArtistPhotos === "function"
+    property string photoWindow: ""
+    function schedulePortraitWindow() {
+        if (mayPrefetchPortraits && portraitTimer) portraitTimer.restart();
+        else if (photoWindow) {
+            photoWindow = "";
+            store.prefetchArtistPhotos([]);
+        }
+    }
+    onMayPrefetchPortraitsChanged: schedulePortraitWindow()
+    onArtistEntriesChanged: schedulePortraitWindow()
+    Timer {
+        id: portraitTimer
+        interval: 180
+        onTriggered: {
+            if (!root.mayPrefetchPortraits) return;
+            const names = root.artist ? [root.artist] : (overviewPane.item?.visibleArtistNames() || []);
+            const key = JSON.stringify(names);
+            if (root.photoWindow !== key && (names.length || root.photoWindow)) {
+                root.photoWindow = key;
+                root.store.prefetchArtistPhotos(names);
+            }
+        }
     }
 
     function toggleAlbum(key) {
@@ -337,6 +625,7 @@ Item {
             Row {
                 anchors.centerIn: parent; spacing: 8
                 AppIcon {
+                    visible: !!control.glyph
                     name: control.glyph
                     gesture: control.gesture
                     width: control.main ? 18 : 17; height: width
@@ -377,6 +666,7 @@ Item {
     // songs. Replacing the overview's model destroyed ready image delegates
     // and flashed the initials on every return.
     Loader {
+        id: overviewPane
         anchors.left: directory.right; anchors.right: parent.right
         height: parent.height
         property bool visited: false
@@ -414,26 +704,13 @@ Item {
         // switch should reveal the portrait, without resetting a scrolled list.
         property bool showingHero: true
         onContentYChanged: {
-            schedulePortraitWindow();
+            if (browsing && visible) root.schedulePortraitWindow();
             if (headerItem && headerItem.height === headerItem.lastHeight)
                 showingHero = atYBeginning;
         }
         // Inspect the instantiated rows, never the full library. Remote tiles have
         // provider-scoped IDs and must not be matched to local names.
-        readonly property bool mayPrefetch: browsing && visible && root.visible
-            && root.store.section === "artists" && root.store.internetEnabled === true
-            && root.store.settings?.downloadArtistInformation === true
-            && typeof root.store.prefetchArtistPhotos === "function"
-        property string photoWindow: ""
-        function schedulePortraitWindow() {
-            if (mayPrefetch && portraitTimer) portraitTimer.restart();
-            else if (photoWindow) {
-                photoWindow = "";
-                root.store.prefetchArtistPhotos([]);
-            }
-        }
-        function submitPortraitWindow() {
-            if (!mayPrefetch) return;
+        function visibleArtistNames() {
             const rows = [];
             for (const child of contentItem.children) {
                 if (!child.portraitRow || !child.visible || child.height <= 0) continue;
@@ -451,21 +728,11 @@ Item {
                 }
                 if (names.length >= 20) break;
             }
-            const key = JSON.stringify(names);
-            if (photoWindow !== key && (names.length || photoWindow)) {
-                photoWindow = key;
-                root.store.prefetchArtistPhotos(names);
-            }
+            return names;
         }
-        Timer { id: portraitTimer; interval: 180; onTriggered: details.submitPortraitWindow() }
-        onMayPrefetchChanged: schedulePortraitWindow()
-        onWidthChanged: schedulePortraitWindow()
-        onHeightChanged: schedulePortraitWindow()
-        Component.onCompleted: schedulePortraitWindow()
-        Connections {
-            target: root
-            function onArtistEntriesChanged() { details.schedulePortraitWindow() }
-        }
+        onWidthChanged: if (browsing && visible) root.schedulePortraitWindow()
+        onHeightChanged: if (browsing && visible) root.schedulePortraitWindow()
+        Component.onCompleted: if (browsing) root.schedulePortraitWindow()
         boundsBehavior: Flickable.StopAtBounds
         clip: true
         bottomMargin: 24
@@ -590,6 +857,7 @@ Item {
                     }
                     objectName: "artistHeroPortrait"
                     hero: true
+                    verifiedProviderPhoto: root.verifiedArtistArtwork
                     libraryArtwork: root.libraryCovers.get(details.displayArtist.toLowerCase()) || ""
                     lift: portraitArrival.crest
                     store: root.store; artist: details.displayArtist; accent: root.accent
@@ -627,7 +895,8 @@ Item {
                         transform: Rise { id: titleRise; delay: 70 }
                         objectName: "artistHeroName"
                         width: parent.width
-                        text: details.displayArtist || qsTr("Todos los artistas")
+                        text: details.browsing && root.savedOnly
+                            ? qsTr("Artistas guardados") : details.displayArtist || qsTr("Todos los artistas")
                         height: Math.ceil(font.pixelSize * 1.02) * Math.max(1, lineCount)
                         wrapMode: Text.Wrap
                         maximumLineCount: 2
@@ -642,7 +911,8 @@ Item {
                         transform: Rise { id: summaryRise; delay: 110 }
                         objectName: "artistHeroSummary"
                         width: parent.width; height: 15 * Math.max(1, lineCount)
-                        text: (details.browsing ? root.librarySummary : root.summary).toUpperCase()
+                        text: (details.browsing ? (root.savedOnly
+                            ? qsTr("En este perfil") : root.librarySummary) : root.summary).toUpperCase()
                         font.pixelSize: 11; font.letterSpacing: 0.95; font.weight: Font.Bold
                         wrapMode: Text.WordWrap
                         color: Theme.accentWash(Theme.text, Theme.bg, .16, 1)
@@ -650,32 +920,77 @@ Item {
                     Item {
                         opacity: actionsRise.progress
                         transform: Rise { id: actionsRise; delay: 150 }
-                        visible: !details.browsing && root.primary.length > 0
+                        visible: !details.browsing && (root.primary.length > 0 || artistDislike.available)
                         width: parent.width; height: actions.implicitHeight + 6
                         Flow {
                             id: actions
                             width: parent.width; y: 6; spacing: 10
                             HeroAction {
                                 objectName: "artistPlay"
+                                visible: root.primary.length > 0
                                 text: qsTr("Reproducir"); glyph: "play"; main: true
                                 onClicked: root.store.playTracksList(root.primary, 0)
                             }
                             HeroAction {
                                 objectName: "artistShuffle"
+                                visible: root.primary.length > 0
                                 text: qsTr("Aleatorio"); glyph: "shuffle"
                                 onClicked: root.store.shuffleTracksList(root.primary)
                             }
                             HeroAction {
                                 objectName: "artistFindOnline"
-                                visible: !root.onlineContext && root.store.internetEnabled !== false
-                                    && (root.store.searchSources || []).length > 0
+                                visible: root.primary.length > 0 && root.onlineSources.length === 0
+                                    && root.store.internetEnabled !== false && root.availableArtistSources.length > 0
                                 text: qsTr("Buscar en fuentes"); glyph: "search"
                                 width: Math.min(actions.width, 174)
                                 onClicked: root.findOnline(root.artist)
                             }
+                            IconButton {
+                                objectName: "artistSave"
+                                visible: root.primary.length > 0 && !!root.artist
+                                    && typeof root.store.toggleSavedArtist === "function"
+                                buttonSize: 44; iconSize: 21; icon: "heart"; circular: true
+                                focusPolicy: Qt.NoFocus
+                                filledIcon: typeof root.store.artistIsSaved === "function"
+                                    && root.store.artistIsSaved(root.artist, "", "")
+                                baseColor: filledIcon ? Theme.love : Theme.textSecondary
+                                tooltip: filledIcon ? qsTr("Quitar de artistas guardados")
+                                                    : qsTr("Guardar artista")
+                                onClicked: root.store.toggleSavedArtist(root.artist, "", "")
+                            }
+                            HeroAction {
+                                id: artistDislike
+                                objectName: "artistDislike"
+                                readonly property string artistName: details.displayArtist
+                                readonly property bool available: !!artistName
+                                    && typeof root.store.isArtistDisliked === "function"
+                                    && typeof root.store.setArtistDisliked === "function"
+                                readonly property bool disliked: available
+                                    && root.store.isArtistDisliked(artistName, "", "")
+                                property string pressedArtist: ""
+                                visible: available
+                                text: qsTr("No me gusta")
+                                glyph: disliked ? "check" : ""
+                                focusPolicy: Qt.NoFocus
+                                activeFocusOnTab: false
+                                Accessible.checkable: true
+                                Accessible.checked: disliked
+                                Accessible.description: qsTr("Solo afecta a las próximas recomendaciones.")
+                                Accessible.onPressAction: changeDislike(artistName)
+                                ToolTip.visible: hovered
+                                ToolTip.text: disliked ? qsTr("Quitar «No me gusta»") : Accessible.description
+                                ToolTip.delay: 420
+                                function changeDislike(expected) {
+                                    if (visible && enabled && expected === artistName)
+                                        root.store.setArtistDisliked(artistName, "", "", !disliked);
+                                }
+                                onPressed: pressedArtist = artistName
+                                onClicked: changeDislike(pressedArtist)
+                            }
                             HeroAction {
                                 id: notes
                                 objectName: "artistNotes"
+                                visible: root.primary.length > 0
                                 text: compact ? "" : qsTr("Ver ficha"); glyph: "info"
                                 readonly property bool compact: actions.width < 430
                                 width: compact ? height : 132
@@ -707,7 +1022,7 @@ Item {
             }
             Flow {
                 objectName: "artistProviders"
-                visible: details.browsing && root.unified && root.providerChoices.length > 1
+                visible: details.browsing && root.providerChoices.length > 1
                 x: details.stacked ? 20 : 32
                 width: parent.width - x * 2
                 height: visible ? 32 : 0
@@ -720,7 +1035,8 @@ Item {
                         id: providerChip
                         required property var modelData
                         readonly property bool selected: root.providerFilter === modelData.id
-                        objectName: "artistProvider-" + (modelData.id || "all")
+                        objectName: modelData.id === root.savedFilter ? "artistProvider-saved"
+                            : "artistProvider-" + (modelData.id || "all")
                         text: (modelData.name || qsTr("Plugin")) + (modelData.lossless ? "  Lossless" : "")
                         height: 28
                         horizontalPadding: 11
@@ -745,7 +1061,77 @@ Item {
                 }
             }
             Item { width: 1; height: 8; visible: details.browsing }
+            LabelText {
+                objectName: "artistSavedEmpty"
+                visible: details.browsing && root.savedOnly && !root.savedEntries.length
+                x: details.stacked ? 20 : 32
+                width: parent.width - x * 2
+                height: implicitHeight + 18
+                wrapMode: Text.WordWrap
+                color: Theme.textSecondary
+                text: qsTr("Usa el corazón de una ficha para guardar el artista aquí.")
+            }
+            Flow {
+                objectName: "artistQuickSections"
+                visible: !details.browsing && !!details.displayArtist
+                x: details.stacked ? 20 : 32
+                width: parent.width - x * 2
+                height: implicitHeight
+                spacing: 8
+
+                ActionButton {
+                    objectName: "artistJumpLocalTracks"
+                    visible: root.songs.rows.length > 0
+                    text: qsTr("Canciones")
+                    small: true
+                    focusPolicy: Qt.NoFocus
+                    onClicked: details.positionViewAtIndex(0, ListView.Beginning)
+                }
+                ActionButton {
+                    objectName: "artistJumpLocalAlbums"
+                    visible: localAlbumsShelf.visible || guestAlbumsShelf.visible
+                    text: qsTr("Álbumes")
+                    small: true
+                    focusPolicy: Qt.NoFocus
+                    onClicked: {
+                        const shelf = localAlbumsShelf.visible ? localAlbumsShelf : guestAlbumsShelf;
+                        const y = shelf.mapToItem(details.contentItem, 0, 0).y;
+                        details.contentY = Math.max(details.originY,
+                            Math.min(details.originY + details.contentHeight - details.height, y));
+                    }
+                }
+                ActionButton {
+                    objectName: "artistJumpOnlineAlbums"
+                    visible: onlineAlbumsSection.visible
+                    text: qsTr("Álbumes en tus fuentes")
+                    small: true
+                    onClicked: details.contentY = Math.max(details.originY,
+                        Math.min(details.originY + details.contentHeight - details.height,
+                            onlineAlbumsSection.mapToItem(details.contentItem, 0, 0).y))
+                }
+                ActionButton {
+                    objectName: "artistJumpOnlineTracks"
+                    visible: onlineSongsSection.visible
+                    text: qsTr("Canciones en tus fuentes")
+                    small: true
+                    onClicked: details.contentY = Math.max(details.originY,
+                        Math.min(details.originY + details.contentHeight - details.height,
+                            onlineSongsSection.mapToItem(details.contentItem, 0, 0).y))
+                }
+                ActionButton {
+                    objectName: "artistJumpGuestTracks"
+                    visible: root.songs.main.length > 0 && root.songs.guest.length > 0
+                    text: qsTr("Colaboraciones")
+                    small: true
+                    focusPolicy: Qt.NoFocus
+                    onClicked: {
+                        const first = root.songs.rows.findIndex(row => row.featured && !row.track);
+                        if (first >= 0) details.positionViewAtIndex(first, ListView.Beginning);
+                    }
+                }
+            }
             ArtistShelf {
+                id: localAlbumsShelf
                 width: parent.width
                 store: root.store; artist: details.displayArtist
                 albums: details.browsing ? [] : root.albumGroups.main
@@ -753,14 +1139,83 @@ Item {
                 onToggle: key => root.toggleAlbum(key)
             }
             ArtistShelf {
+                id: guestAlbumsShelf
                 width: parent.width
                 store: root.store; artist: details.displayArtist
                 albums: details.browsing ? [] : root.albumGroups.guest; featured: true
                 selectedKey: root.albumKey; selection: directory.selected
                 onToggle: key => root.toggleAlbum(key)
             }
+            LabelText {
+                objectName: "artistOnlineLinkStatus"
+                x: details.stacked ? 20 : 32
+                width: parent.width - x * 2; height: visible ? implicitHeight + 8 : 0
+                visible: !details.browsing && !root.filteredAlbum
+                    && (root.checkingArtistSources || root.unverifiedArtistSources)
+                text: root.checkingArtistSources ? qsTr("Comprobando grabaciones en tus fuentes…")
+                    : qsTr("No se pudo verificar otra ficha. Puedes buscarla en su fuente sin mezclar artistas.")
+                wrapMode: Text.WordWrap
+                color: Theme.textSecondary
+                font.pixelSize: 13
+            }
+            Column {
+                objectName: "artistOnlineAlbums"
+                id: onlineAlbumsSection
+                x: details.stacked ? 20 : 32
+                width: parent.width - x * 2
+                spacing: 6
+                visible: !details.browsing && !root.filteredAlbum && root.onlineAlbums.length > 0
+
+                LabelText {
+                    width: parent.width; height: 38
+                    text: qsTr("Álbumes de tus fuentes")
+                    font.pixelSize: 20; font.bold: true
+                }
+                Flow {
+                    width: parent.width
+                    spacing: 8
+                    ActionButton {
+                        objectName: "artistOnlineRecentAlbums"
+                        visible: root.recentOnlineAlbums.length > 0
+                        text: root.sortOnlineAlbumsByYear ? qsTr("Ver todos los álbumes") : qsTr("Más recientes")
+                        small: true
+                        onClicked: root.sortOnlineAlbumsByYear = !root.sortOnlineAlbumsByYear
+                    }
+                    LabelText {
+                        text: root.sortOnlineAlbumsByYear ? qsTr("Solo fechas conocidas · orden por año")
+                            : qsTr("Selección disponible en la fuente")
+                        color: Theme.textSecondary
+                        font.pixelSize: 12
+                    }
+                }
+                ListView {
+                    width: parent.width
+                    height: 76
+                    orientation: ListView.Horizontal
+                    spacing: 10
+                    clip: true
+                    model: parent.visible
+                        ? (root.sortOnlineAlbumsByYear ? root.recentOnlineAlbums : root.onlineAlbums) : []
+                    ScrollBar.horizontal: ScrollBar {}
+                    delegate: PluginEntry {
+                        required property var modelData
+                        objectName: "artistOnlineAlbum-" + modelData.providerId + "-" + modelData.media.remoteId
+                        width: Math.min(270, ListView.view.width)
+                        store: root.store
+                        sourceId: modelData.providerId
+                        providerLabel: modelData.providerLabel
+                        media: modelData.media
+                        kind: "album"
+                        busy: false
+                        tile: true; number: 0
+                        capabilities: modelData.source.capabilities || []
+                        onActivated: root.openArtistSource(modelData)
+                    }
+                }
+            }
             Column {
                 objectName: "artistOnlineSongs"
+                id: onlineSongsSection
                 x: details.stacked ? 20 : 32
                 width: parent.width - x * 2
                 spacing: 6
@@ -770,6 +1225,20 @@ Item {
                     width: parent.width; height: 38
                     text: qsTr("Canciones de tus fuentes")
                     font.pixelSize: 20; font.bold: true
+                }
+                LabelText {
+                    objectName: "artistOnlinePartial"
+                    width: parent.width
+                    height: visible ? implicitHeight + 6 : 0
+                    visible: root.onlineSources.some(source => {
+                        const page = onlinePages.record(source);
+                        return page.coverage !== "published" || page.incomplete
+                            || page.failed || Number.isInteger(page.next);
+                    })
+                    text: qsTr("Selección parcial del catálogo. La disponibilidad depende de cada fuente.")
+                    color: Theme.textSecondary
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
                 }
                 Repeater {
                     model: parent.visible ? root.onlineSongs.slice(0, root.onlineVisibleCount) : []
@@ -868,7 +1337,7 @@ Item {
             readonly property var modelData: details.browsing ? null : root.songs.rows[index]
             readonly property bool portraitRow: details.browsing
             readonly property int offset: index * details.columns
-            Component.onCompleted: if (portraitRow) details.schedulePortraitWindow()
+            Component.onCompleted: if (portraitRow && details.visible) root.schedulePortraitWindow()
             width: details.width
             readonly property bool songRow: !!modelData
             height: songRow ? (modelData.track ? 48 : 60) : Math.min(details.cardWidth, 168) + 64
@@ -887,6 +1356,10 @@ Item {
                         text: entry?.name || ""
                         onClicked: {
                             if (!entry) return;
+                            if (entry.savedReference && typeof root.store.openSavedArtist === "function") {
+                                root.store.openSavedArtist(entry.savedReference);
+                                return;
+                            }
                             if (entry.local === false && entry.source?.id
                                     && typeof root.store.openPluginHomeDetail === "function")
                                 root.store.openPluginHomeDetail(entry.source.id, entry);
@@ -942,6 +1415,19 @@ Item {
                                 horizontalAlignment: Text.AlignHCenter
                                 font.pixelSize: 12; color: directory.muted
                             }
+                            IconButton {
+                                objectName: "artistSavedRemove-" + (line.offset + tile.index)
+                                visible: !!tile.entry?.savedReference
+                                anchors.top: parent.top; anchors.right: parent.right
+                                focusPolicy: Qt.NoFocus
+                                buttonSize: 30; iconSize: 14; icon: "heart"; circular: true
+                                filledIcon: true; baseColor: Theme.love
+                                tooltip: qsTr("Quitar de artistas guardados")
+                                onClicked: {
+                                    const ref = tile.entry.savedReference;
+                                    root.store.toggleSavedArtist(ref.name, ref.providerId, ref.remoteId);
+                                }
+                            }
                         }
                     }
                 }
@@ -958,7 +1444,12 @@ Item {
                     track: line.modelData?.track
                     index: line.modelData?.position ?? 0
                     externalPlayback: true
-                    onPlayRequested: root.store.playTracksList(line.modelData.list, index)
+                    onPlayRequested: replaceQueue => {
+                        if (!replaceQueue && typeof root.store.playLocalRow === "function")
+                            root.store.playLocalRow(line.modelData.list, index);
+                        else
+                            root.store.playTracksList(line.modelData.list, index);
+                    }
                     onActiveFocusChanged: if (activeFocus) details.positionViewAtIndex(line.index, ListView.Contain)
                 }
             }

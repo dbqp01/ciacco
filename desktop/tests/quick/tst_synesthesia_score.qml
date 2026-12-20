@@ -167,6 +167,38 @@ TestCase {
         verify(s.frame.lenses[1][2]>baseline*1.08)
     }
 
+    function test_small_accent_on_black_sleeve() {
+        function sample(bg, accents) {
+            const pixels = []
+            for (let i = 0; i < 1000; ++i) {
+                if (i < accents) pixels.push(255, 94, 63, 255)
+                else pixels.push(bg, bg, bg, 255)
+            }
+            return Syn.coverPalette(pixels, false)
+        }
+        const dark = sample(5, 32)
+        verify(dark[0].s > .8 && dark[0].h < 20)
+        compare(sample(250, 32)[0].s, 0)
+        compare(sample(0, 0)[0].s, 0)
+    }
+
+    function test_ink_multicolour_print_keeps_separated_pigments() {
+        const pixels = [];
+        const swatches = [[255,193,7],[21,191,222],[224,22,172],[247,247,247]];
+        for (const rgb of swatches) {
+            for (let i=0;i<150;++i) pixels.push(rgb[0],rgb[1],rgb[2],255);
+        }
+        const palette = Syn.coverPalette(pixels,false);
+        const colors = Syn.inkAtmosphere(palette,false);
+        verify(colors[0][1] - colors[0][0] > .31 && colors[0][2] - colors[0][0] > .42);
+        verify(colors[3][0] - colors[3][1] > .50 && colors[3][2] - colors[3][1] > .35);
+        verify(colors[2][0] > colors[2][1] && colors[2][1] > colors[2][2] + .46);
+        const green = [{h:156,s:.83,l:.41,w:.70},{h:49,s:.70,l:.48,w:.21},{h:210,s:.37,l:.43,w:.09}];
+        compare(Syn.inkPrintRoles(green),null);
+        compare(Syn.inkAtmosphere(green,false)[0],Syn.hslToRgb01(156,.83,.41));
+        compare(Syn.inkPrintRoles(Syn.neutralPalette(false)),null);
+    }
+
     function test_ink_sleeve_keeps_cool_atmosphere_over_ochre() {
         const colors=Syn.inkAtmosphere([{h:58,s:.91,l:.75,w:.51},
               {h:9,s:.94,l:.37,w:.28},{h:273,s:.56,l:.15,w:.21}],false)
@@ -184,6 +216,67 @@ TestCase {
         for (const i of [0,1,2,4,5])
             for (let j = 0; j < 4; ++j)
                 verify(Math.abs(s.frame.lenses[i][j] - a[i][j]) < .012)
+    }
+
+    function test_wallpaper_ink_flows_and_releases_events() {
+        const s = Syn.createScene(Syn.neutralPalette(false), () => .5)
+        const mode = { immersive:true, playing:true, rorschach:true, useGpu:true }
+        s.begin(0, mode)
+        play(s, centre, 0, 10)
+        const f = s.frame
+        const phase = f.inkMotion.phase
+        verify(f.orbs.some(o => o.kind === "sustained"))
+        verify(!f.orbs.some(o => o.kind === "kick"))
+        play(s, { low:.13, mid:.08, high:.06, kick:.92, transient:.8 }, 10, 11)
+        const burst = f.orbs.find(o => o.kind === "kick")
+        verify(!!burst && Math.abs(burst.x - .5) < .3)
+        verify(f.orbs.some(o => o.band === 2 && o.kind === "spark"))
+        verify(f.inkMotion.phase - phase > .017 * 1.5)
+        const radius = burst.radius
+        play(s, centre, 11, 22)
+        verify(burst.radius > radius && burst.alpha > 0)
+        play(s, centre, 22, 120)
+        verify(!f.orbs.includes(burst))
+        const end = f.inkMotion.phase
+        s.begin(2040, Object.assign({}, mode, { playing:false }))
+        s.still(tuning)
+        verify(f.orbs.every(o => o.kind === "ambient"))
+        verify(!s.advance(3000, hit, tuning))
+        compare(f.inkMotion.phase, end)
+    }
+
+    function test_ink_accents_are_seeded_bounded_and_never_repeat_on_held_audio() {
+        const score = { energy: .4 };
+        const active = { low: .12, mid: .07, high: .04, transient: .85 };
+        const drive = random => {
+            const director = Syn.createInkAccents(random)
+            const tick = (count, packet, onset=0) => {
+                for(let i=0;i<count;++i) director.step(.017,packet,score,onset)
+            }
+            tick(50, {})
+            tick(1,active,.8)
+            const first = director.accent.kind
+            verify(first >= 0)
+            compare(director.accent.amount,0)
+            tick(9,active)
+            verify(director.accent.amount > .85 && director.accent.amount <= 1)
+            const lens = [.23,.68,.1,.14]
+            Syn.applyInkAccent(lens,director.accent,4)
+            verify(Math.abs(lens[0]-.23) > .015)
+            tick(400,active)
+            compare(director.accent.kind,first)
+            compare(director.accent.amount,0)
+            tick(1,{mid:.07})
+            tick(1,active,.8)
+            verify(director.accent.kind !== first)
+            director.reset()
+            tick(400,{low:.004})
+            compare(director.accent.kind,-1)
+            compare(director.accent.amount,0)
+            return first
+        }
+        compare(drive(() => .08),0)
+        compare(drive(() => .50),1)
     }
 
     function test_ink_retains_stage_at_rest() {

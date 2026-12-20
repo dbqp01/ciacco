@@ -346,6 +346,7 @@ FolderCase {
         compare(first.title, "Amanecer")
         compare(second.title, "Umbral")
         const queue = [first.id, second.id].join(",")
+        const continuedQueue = [first.id, second.id, first.id].join(",")
         compare(store.queue.length, 0)
         const initialRow = itemNamed("libraryTrack-0")
         initialRow.forceActiveFocus(Qt.TabFocusReason)
@@ -363,11 +364,13 @@ FolderCase {
 
         mouseClick(itemNamed("libraryTrack-1"), 160, 24)
         tryCompare(store, "currentId", second.id)
-        compare(store.queue.map(t => t.trackId).join(","), queue)
+        // A last-row choice keeps the two programmed IDs and can recycle an
+        // earlier local track only after the original context is exhausted.
+        compare(store.queue.map(t => t.trackId).join(","), continuedQueue)
         itemNamed("libraryTrack-0").forceActiveFocus(Qt.TabFocusReason)
         keyClick(Qt.Key_Return)
         tryCompare(store, "currentId", first.id)
-        compare(store.queue.map(t => t.trackId).join(","), queue)
+        compare(store.queue.map(t => t.trackId).join(","), continuedQueue)
 
         // Space on a focused track plays that row; it must not trigger the
         // window-wide shortcut to pause or resume a different track.
@@ -375,7 +378,7 @@ FolderCase {
         compare(win.activeFocusItem, itemNamed("libraryTrack-1"))
         keyClick(Qt.Key_Space)
         tryCompare(store, "currentId", second.id, 1500)
-        compare(store.queue.map(t => t.trackId).join(","), queue)
+        compare(store.queue.map(t => t.trackId).join(","), continuedQueue)
         verify(store.playing)
 
         const list = itemNamed("libraryTrack-1").parent
@@ -410,7 +413,7 @@ FolderCase {
         mouseClick(choice)
         tryCompare(picker, "visible", false, 1000)
         compare(core.playlistEntries(target).map(t => t.id).join(","), queue)
-        compare(store.queue.map(t => t.trackId).join(","), queue)
+        compare(store.queue.map(t => t.trackId).join(","), continuedQueue)
         compare(store.currentId, second.id)
 
         const page = itemNamed("tracksView")
@@ -509,6 +512,27 @@ FolderCase {
         compare(store.currentId, second.id)
         compare(store.trackSort, "title")
         compare(store.sortAscending, true)
+
+        // Clicking the only filtered row is not the same as playing the
+        // one-song collection above. It continues from the local library.
+        store.queueClear()
+        mouseClick(itemNamed("songFilterButton"))
+        const soloFilter = itemNamed("songFilter")
+        tryCompare(soloFilter, "activeFocus", true)
+        soloFilter.text = "um"
+        tryCompare(page, "query", "um")
+        tryVerify(() => page.songs.length === 1)
+        tryVerify(() => itemNamed("libraryTrack-0")?.track?.id === second.id)
+        const solo = itemNamed("libraryTrack-0")
+        mouseClick(solo, 160, 24)
+        tryCompare(store, "currentId", second.id)
+        tryVerify(() => store.queue.length > 1)
+        const nextId = store.queue[store.currentQueueIndex + 1].trackId
+        verify(nextId > 0 && nextId !== second.id)
+        store.next()
+        tryCompare(store, "currentId", nextId)
+        soloFilter.forceActiveFocus()
+        keyClick(Qt.Key_Escape)
 
         // Filtering songs must not replace or reserve the global search.
         for (const key of [Qt.Key_K, Qt.Key_F]) {

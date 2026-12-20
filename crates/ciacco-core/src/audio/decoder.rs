@@ -328,14 +328,26 @@ impl SymphoniaDecoder {
         }
     }
 
+    pub(super) fn needs_network_packet(&self) -> bool {
+        self.prefetched_samples.is_empty() && is_http_url(&self.path)
+    }
+
+    pub(super) fn buffer_packet(&mut self) -> AudioResult<bool> {
+        if !self.prefetched_samples.is_empty() {
+            return Ok(true);
+        }
+        let mut samples = std::mem::take(&mut self.prefetched_samples);
+        let decoded = self.decode_next(&mut samples)?;
+        self.prefetched_samples = samples;
+        Ok(decoded)
+    }
+
     pub(crate) fn prefetch_audio_packet(&mut self) -> AudioResult<()> {
-        let mut samples = Vec::new();
-        if !self.decode_next(&mut samples)? || samples.is_empty() {
+        if !self.buffer_packet()? || self.prefetched_samples.is_empty() {
             return Err(AudioError::Message(
                 "La fuente no contiene audio reproducible".into(),
             ));
         }
-        self.prefetched_samples = samples;
         Ok(())
     }
 

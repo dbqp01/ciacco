@@ -84,6 +84,7 @@ public:
     Q_INVOKABLE bool command(const QVariantMap &command);
     Q_INVOKABLE bool patchSettings(const QVariantMap &patch);
     Q_INVOKABLE bool replaceSettings(const QVariantMap &settings);
+    Q_INVOKABLE bool toggleSavedArtist(const QString &name, const QString &provider, const QString &remoteId);
     Q_INVOKABLE void refreshAll();
     Q_INVOKABLE QVariantMap sampleVisualMeters(qint64 expectedTrackId) const;
 
@@ -106,6 +107,9 @@ public:
     Q_INVOKABLE bool saveTrackEqOverride(qint64 trackId, const QVariantMap &eq);
     Q_INVOKABLE bool deleteTrackEqOverride(qint64 trackId);
     Q_INVOKABLE bool playTracks(const QVariantList &trackIds, int startIndex);
+    Q_INVOKABLE bool playLocalStation(qint64 trackId, const QVariantList &candidates);
+    Q_INVOKABLE bool playLocalContext(const QVariantList &trackIds, int startIndex,
+                                      const QVariantList &candidates);
     Q_INVOKABLE bool enqueueTracks(const QVariantList &trackIds);
     Q_INVOKABLE bool playPath(const QString &path);
     Q_INVOKABLE bool openPaths(const QStringList &paths);
@@ -119,6 +123,10 @@ public:
     Q_INVOKABLE bool createPlaylist(const QString &name, const QVariantList &trackIds);
     Q_INVOKABLE QVariantMap createPlaylistRecord(const QString &name, const QVariantList &trackIds);
     Q_INVOKABLE bool addPlaylistTrack(const QString &playlistPath, qint64 trackId);
+    Q_INVOKABLE QVariantMap localRecommendationExclusions();
+    Q_INVOKABLE bool recommendationExcluded(const QString &kind, const QString &provider, const QString &target);
+    Q_INVOKABLE bool setRecommendationExclusion(const QString &kind, const QString &provider, const QString &target,
+                                                 const QString &credit, bool excluded);
     Q_INVOKABLE QString pluginTrackReaction(const QString &pluginId, const QString &remoteId);
     Q_INVOKABLE bool setPluginTrackReaction(const QString &pluginId, const QString &remoteId,
                                           const QString &reaction);
@@ -188,6 +196,8 @@ public:
     Q_INVOKABLE QString requestPluginUserLibrary(const QString &pluginId, const QString &kind, qint64 page);
     Q_INVOKABLE int requestPluginLyrics(const QString &pluginId, const QString &remoteId);
     Q_INVOKABLE int openPluginArtist(const QString &pluginId, const QString &remoteId);
+    Q_INVOKABLE int requestPluginArtistLink(const QString &pluginId, const QString &remoteId);
+    Q_INVOKABLE int requestPluginArtistRelease(const QString &pluginId, const QString &remoteId);
     Q_INVOKABLE QString requestPluginArtistTracks(const QString &pluginId, const QString &artistId, qint64 page);
     Q_INVOKABLE int openPluginDetail(const QString &pluginId, const QString &kind, const QString &remoteId);
     Q_INVOKABLE bool playPluginTrack(const QString &pluginId,
@@ -276,6 +286,10 @@ signals:
     void pluginArtistTracksReady(const QString &requestId, const QString &pluginId, const QString &artistId,
                                  qint64 page, const QVariantMap &result, const QString &error);
     void pluginArtistReady(const QString &pluginId, const QVariantMap &result);
+    void pluginArtistLinkFinished(int requestId, const QString &pluginId, const QString &artistId,
+                                  const QVariantMap &result, const QString &error);
+    void pluginArtistReleaseFinished(int requestId, const QString &pluginId, const QString &albumId,
+                                     const QVariantMap &result, const QString &error);
     void pluginArtistFailed(const QString &pluginId, const QString &error);
     void pluginDetailReady(const QString &pluginId, const QString &kind, const QString &remoteId, const QVariantMap &result);
     void pluginDetailFailed(const QString &pluginId, const QString &kind, const QString &remoteId, const QString &error);

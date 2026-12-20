@@ -121,6 +121,59 @@ FolderCase {
         capture(name)
     }
 
+    function test_local_song_keeps_desktop_hero_while_typing() {
+        typeQuery("amane")
+        verifyTop("track", "Amanecer", true)
+        const firstHeight = itemNamed("SearchTopResult").height
+        catalogReady(primary, peer)
+        verifyTop("track", "Amanecer", true)
+        tryVerify(() => !!itemNamed("catalogResult-" + primary + "-album-prefix-album-primary"))
+
+        // Complete the next letter without resetting the field or switching scope.
+        keyClick("c")
+        tryCompare(app, "trimmedQuery", "amanec")
+        verifyTop("track", "Amanecer", true)
+        catalogReady(primary, peer)
+        verifyTop("track", "Amanecer", true)
+        compare(itemNamed("SearchTopResult").height, firstHeight)
+        tryVerify(() => !!itemNamed("catalogResult-" + primary + "-album-prefix-album-primary"))
+        tryVerify(() => !!itemNamed("catalogResult-" + peer + "-album-prefix-album-peer"))
+
+        // An exact remote song must not be displaced by a partial local title.
+        keyClick("e")
+        tryCompare(app, "trimmedQuery", "amanece")
+        catalogReady(primary, peer)
+        tryVerify(() => !!itemNamed("catalogResult-" + primary + "-track-prefix-exact-song"))
+        verify(itemNamed("SearchTopResult")?.row?.media.title !== "Amanecer")
+    }
+
+    function test_z_unique_local_title_fragment_filters_weak_provider_hits() {
+        if (!app.tracks.some(track => track.title === "Patio de papel")) {
+            const folder = fixture.createCuartetoSearchFixture()
+            verify(folder && app.addFolder(folder))
+            tryVerify(() => app.tracks.some(track => track.title === "Patio de papel"), 15000)
+        }
+        typeQuery("patio de p")
+        verifyTop("track", "Patio de papel", true)
+        const cardHeight = itemNamed("SearchTopResult").height
+        for (const query of ["patio de p", "patio de pa"]) {
+            if (app.trimmedQuery !== query) keyClick("a")
+            tryCompare(app, "trimmedQuery", query)
+            catalogReady(primary, peer)
+            verifyTop("track", "Patio de papel", true)
+            compare(itemNamed("SearchTopResult").height, cardHeight)
+            tryVerify(() => !!itemNamed("catalogResult-" + primary + "-track-phrase-related"))
+            for (const [kind, id] of [["track", "phrase-track"], ["album", "phrase-album"],
+                                      ["artist", "phrase-artist"]]) {
+                verify(!itemNamed("catalogResult-" + primary + "-" + kind + "-" + id + "-primary"),
+                    "Single-keyword provider hit should not distract from the identified local track")
+            }
+        }
+        // Explicit source browsing remains an escape hatch for provider results.
+        click("pluginSelect-" + primary)
+        tryVerify(() => !!itemNamed("catalogResult-" + primary + "-track-phrase-track-primary"))
+    }
+
     function test_ambiguous_queries_keep_varied_results() {
         typeQuery("Primer")
         catalogReady(primary, peer)
@@ -130,7 +183,9 @@ FolderCase {
             const name = "catalogResult-" + primary + "-" + kind + "-" + ref
             tryVerify(() => !!itemNamed(name)?.action.enabled, 5000, name)
         }
-        verify(!itemNamed("SearchTopResult"), "A broad query should not pick a source and media type for the user")
+        const hero = itemNamed("SearchTopResult")
+        verify(!!hero && hero.height >= 172, "Even a broad query has a full-size result")
+        verify(insideResults(hero))
         verify(insideResults(itemNamed("catalogResult-" + primary + "-track-first")))
         verify(["album-record", "artist-who", "playlist-list"].some(suffix =>
             insideResults(itemNamed("catalogResult-" + primary + "-" + suffix))),
@@ -138,16 +193,27 @@ FolderCase {
 
         typeQuery("Primer pulso")
         catalogReady(primary, peer)
-        verify(!itemNamed("SearchTopResult"), "Two equally named provider tracks must remain separate choices")
+        verifyTop("track", "Primer pulso", false)
+        const winner = itemNamed("SearchTopResult").row.providerId
+        const other = winner === primary ? peer : primary
+        tryVerify(() => !!itemNamed("catalogResult-" + other + "-track-first")?.action.enabled)
+        verify(itemNamed("catalogResult-" + winner + "-track-first").action === itemNamed("SearchTopAction"),
+               "The winning row appears only as the hero")
 
-        // A unique exact match stops being unique if it could mean a song or a list.
+        // An exact song/list tie still has a large card and keeps the other action.
         const amanecer = app.tracks.find(track => track.title === "Amanecer")
         verify(!!amanecer && app.createPlaylistWithTracks("Amanecer", [amanecer]))
         click("searchLibraryScope")
         typeQuery("Amanecer")
         tryVerify(() => app.unifiedSearchResults("playlist", "").some(row => row.local && row.media.name === "Amanecer"))
         tryVerify(() => !!itemNamed("localSearchResult-track-" + amanecer.id))
-        verify(!itemNamed("SearchTopResult"), "An exact cross-type tie is ambiguous")
+        verifyTop("track", "Amanecer", true)
+        const temporary = app.customPlaylists.find(list => list.name === "Amanecer")
+        tryVerify(() => !!itemNamed("localSearchResult-playlist-" + temporary.id))
+        verify(!!temporary && app.deletePlaylist(temporary))
+        tryVerify(() => !app.customPlaylists.some(list => list.name === "Amanecer"))
+        typeQuery("zz result that does not exist")
+        verify(!itemNamed("SearchTopResult"), "A zero-result search must not show a card")
     }
 
     function test_more_lists_keeps_type_and_scroll_on_return() {
@@ -170,6 +236,10 @@ FolderCase {
         const name = "localSearchResult-playlist-" + lastId
         tryVerify(() => !!itemNamed(name))
         const last = itemNamed(name)
+        // The last delegate may exist before Flow positions it in its row.
+        tryVerify(() => last.parent.y > 0
+            && last.mapToItem(view.contentItem, 0, 0).y + last.height <= view.contentHeight)
+        waitForPolish(view)
         const offset = Math.max(0, Math.min(
             last.mapToItem(view.contentItem, 0, 0).y - 20, view.contentHeight - view.height))
         verify(offset > 0)
@@ -214,7 +284,14 @@ FolderCase {
             verify(!!visibleItem(item => item.objectName === "localSearchResult-track-" + song.id, tracks),
                    "Expected the credited local song " + song.title)
         verify(!itemNamed(firstArtist) && !itemNamed(secondArtist), "Overview shows exactly one artist origin")
-        tryVerify(() => !!itemNamed(secondTrack) && !!withText("Nubes de tinta"))
+        verify(!itemNamed(secondTrack) && !withText("Nubes de tinta"),
+               "A display-name match cannot link either provider artist to the local artist")
+        const recording = app.catalogRecord(primary).items.find(item => item.remoteId === "cuarteto-nube-track")
+        verify(!!recording)
+        app.downloadPluginTrack(primary, recording)
+        tryVerify(() => !!app.downloadedPluginTrack(primary, recording.remoteId), 20000,
+                  "The fixture must persist a real exact provider-to-local recording association")
+        verify(!itemNamed(secondTrack), "The same-name peer still has no verified association")
         verify(!withText(noise) && !itemNamed("catalogResult-" + primary + "-track-cuarteto-nube-local-copy"))
         tryVerify(() => !!itemNamed("searchMoreArtistTracks"), 8000,
                   "The artist endpoint supplies a track missing from ordinary search")
@@ -279,8 +356,11 @@ FolderCase {
         tryCompare(app, "searchOpen", false)
         tryCompare(app, "selectedArtist", artist)
         tryVerify(() => !!itemNamed("artistOnlineSongs"))
-        tryVerify(() => !!itemNamed("artistOnlineTrack-" + primary + "-cuarteto-nube-track"))
+        tryVerify(() => !!itemNamed("artistOnlineTrack-" + primary + "-cuarteto-nube-detail-only"))
+        verify(!itemNamed("artistOnlineTrack-" + primary + "-cuarteto-nube-track"),
+               "Do not duplicate the linked local recording")
         verify(!itemNamed("artistOnlineTrack-" + primary + "-cuarteto-nube-local-copy"))
+        tryVerify(() => !!itemNamed("artistOnlineAlbum-" + primary + "-record"))
         tryVerify(() => !!itemNamed("artistOnlineNextPage-" + primary))
         shot("ficha-artista-fuentes")
         click("windowCornerBack")
@@ -292,6 +372,20 @@ FolderCase {
         tryVerify(() => app.pluginDetail?.remoteId === "cuarteto-nube")
         tryCompare(app, "pluginDetailLoading", false, 8000)
         verify(app.pluginDetail.tracks.some(track => track.title === "Solo en la ficha"))
+        click("pluginArtistSave")
+        tryVerify(() => app.artistIsSaved(artist, primary, "cuarteto-nube"))
+        verify(!app.artistIsSaved(artist, "", "") && !app.artistIsSaved(artist, peer, "cuarteto-rio"))
+        tryVerify(() => app.savedArtistEntries().some(entry => !entry.local
+            && entry.source.id === primary && entry.remoteId === "cuarteto-nube"))
+        click("pluginArtistSave")
+        tryVerify(() => !app.artistIsSaved(artist, primary, "cuarteto-nube"))
+        click("pluginArtistAlbums")
+        tryVerify(() => itemNamed("pluginEntry-0-0")?.media?.remoteId === "record")
+        mouseClick(itemNamed("pluginEntry-0-0"))
+        tryVerify(() => app.pluginDetail?.kind === "album" && app.pluginDetail?.remoteId === "record"
+                        && !app.pluginDetailLoading && app.pluginDetail.tracks.length > 0, 8000)
+        click("pluginDetailBack")
+        tryVerify(() => app.pluginDetail?.kind === "artist", 8000)
         click("pluginDetailBack")
         tryVerify(() => itemNamed("catalogAllSources")?.selected)
 
@@ -299,7 +393,7 @@ FolderCase {
         click("pluginKind-artist")
         tryVerify(() => itemNamed("pluginKind-artist")?.selected)
         tryVerify(() => !!itemNamed(firstArtist)?.action.enabled && !!itemNamed(secondArtist)?.action.enabled)
-        verify(!itemNamed("SearchTopResult"))
+        tryVerify(() => itemNamed("SearchTopResult")?.row?.kind === "artist")
         click("pluginKind-")
         click("pluginSelect-" + peer)
         catalogReady(peer)
@@ -325,6 +419,17 @@ FolderCase {
         mouseClick(providerSong)
         tryVerify(() => app.playing && app.currentTrack?.path === "plugin://fixture-rio/cuarteto-rio-track", 8000)
         app.pause()
+        click("dockArtist-0")
+        tryVerify(() => app.searchOpen && app.pluginSearchPluginId === peer
+                        && app.pluginSearchKind === "artist" && app.pluginSearchQuery === artist, 8000)
+        tryVerify(() => itemNamed("pluginEntry-0-0")?.media?.remoteId === "cuarteto-rio", 8000)
+        mouseClick(itemNamed("pluginEntry-0-0"))
+        tryVerify(() => app.pluginDetail?.kind === "artist" && app.pluginDetail?.remoteId === "cuarteto-rio"
+                        && !app.pluginDetailLoading && app.pluginDetail.tracks.length > 0, 8000)
+        click("pluginDetailBack")
+        // Return to combined Search before entering the strictly private scope.
+        app.closeSearch()
+        win.focusSearch()
 
         providerReplies.clear()
         click("searchLibraryScope")
@@ -340,11 +445,14 @@ FolderCase {
         compare(Object.keys(app.catalogSearchRequests).length, 0)
         verify(!app.catalogDebouncePending)
 
-        // A true cross-type exact match (the artist and a saved list) is still ambiguous.
+        // A display winner must not hide the other cross-type exact match.
         verify(app.createPlaylistWithTracks(artist, [songs[0]]))
         typeQuery("el cuarteto de nos")
         tryVerify(() => app.searchPlaylistResults.some(list => list.name === artist))
-        verify(!itemNamed("SearchTopResult"))
+        verifyTop("artist", artist, true)
+        const sameNameList = app.searchPlaylistResults.find(list => list.name === artist)
+        tryVerify(() => !!itemNamed("localSearchResult-playlist-" + sameNameList.id))
+        verify(!itemNamed("searchArtistCatalog-" + primary), "Ambiguity should not enable artist-only mode")
     }
 
     function test_private_track_artist_and_playlist_open_from_top() {
@@ -435,7 +543,7 @@ FolderCase {
 
         click("pluginKind-playlist")
         tryVerify(() => itemNamed("pluginKind-playlist")?.selected)
-        verify(!itemNamed("SearchTopResult"))
+        verifyTop("playlist", "Primera lista", false)
         const resultName = "catalogResult-" + primary + "-playlist-list"
         tryVerify(() => {
             const action = itemNamed(resultName)?.action

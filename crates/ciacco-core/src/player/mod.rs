@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::audio::{sanitize_volume, AudioEngine, HttpStreamOptions, PreparedPlayback};
+use crate::audio::{
+    sanitize_volume, AudioEngine, HttpStreamOptions, PreparedPlayback, TransportEnd,
+};
 use crate::contracts::{
     AppPaths, CoreError, CoreEvent, CoreResult, EventSink, LoopMode, PlayerCommand, PlayerSnapshot,
     QueueItem, SettingsPatch, SleepTimerMode,
@@ -40,11 +42,23 @@ const AUTO_RADIO_MIN_REMAINING: usize = 8;
 const AUTO_RADIO_MAX_PAGES: u32 = 3;
 const AUTO_RADIO_RETRY: Duration = Duration::from_secs(45);
 const AUTO_RADIO_RECENT_ROWS: usize = 128;
+pub const LOCAL_STATION_LIMIT: usize = 16;
+const LOCAL_STATION_TARGET: usize = 4;
 
 fn queue_entry_id() -> String {
     let nonce = QUEUE_ENTRY_NONCE.get_or_init(entropy_seed);
     let sequence = QUEUE_ENTRY_COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("{nonce:016x}{sequence:016x}")
+}
+
+fn artist_credit_excluded<'a>(
+    credits: impl IntoIterator<Item = &'a str>,
+    excluded: &HashSet<String>,
+) -> bool {
+    !excluded.is_empty()
+        && credits
+            .into_iter()
+            .any(|credit| excluded.contains(&credit.trim().to_lowercase()))
 }
 
 fn queue_item(track: &Track) -> QueueItem {
@@ -352,6 +366,42 @@ impl PlayerState {
         self.queue_index.and_then(|idx| self.queue.get(idx))
     }
 
+    fn install_queue_rows(&mut self, mut rows: Vec<QueueItem>, index: usize) {
+        self.original_queue = if self.shuffle {
+            rows.clone()
+        } else {
+            Vec::new()
+        };
+        self.queue_index = if self.shuffle && rows.len() > 1 {
+            shuffle_preserving_current(&mut rows, Some(index), entropy_seed())
+        } else {
+            Some(index)
+        };
+        self.queue = rows;
+    }
+
+    fn matching_local_context_index(&self, tracks: &[Track], start_index: usize) -> Option<usize> {
+        let programmed = if self.shuffle {
+            &self.original_queue
+        } else {
+            &self.queue
+        };
+        if programmed.len() < tracks.len()
+            || !programmed.iter().zip(tracks).all(|(row, track)| {
+                !self.radio.entries.contains(&row.entry_id)
+                    && row.track_id == track.id
+                    && queue_path_key(&row.path) == queue_path_key(&track.path)
+            })
+            || programmed[tracks.len()..]
+                .iter()
+                .any(|row| !self.radio.entries.contains(&row.entry_id))
+        {
+            return None;
+        }
+        let entry = &programmed[start_index].entry_id;
+        self.queue.iter().position(|row| &row.entry_id == entry)
+    }
+
     fn allows_plugin_queue_extension(&self) -> bool {
         self.playing
             && !self.paused
@@ -542,6 +592,8 @@ struct QueueRadio {
     // chosen albums or playlists with Repeat All still loop as requested.
     solo: bool,
     cursor: Option<RadioCursor>,
+    local_pool: Vec<Track>,
+    local_contextual: bool,
     entries: HashSet<String>,
     suppressed_entry: Option<String>,
 }
@@ -967,10 +1019,10 @@ impl Player {
             });
 
         let weak = Arc::downgrade(&inner);
-        audio.set_transport_eof_callback(Arc::new(move |epoch| {
+        audio.set_transport_eof_callback(Arc::new(move |epoch, end| {
             if let Some(inner) = weak.upgrade() {
                 let player = Self { inner };
-                if let Err(err) = player.handle_engine_eof(epoch) {
+                if let Err(err) = player.handle_engine_eof(epoch, end) {
                     log::warn!("[Player] EOF advance failed: {err}");
                 }
             }
@@ -1176,6 +1228,102 @@ impl Player {
     pub fn play_queue(&self, tracks: Vec<Track>, start_index: usize) -> CoreResult<PlayerSnapshot> {
         let _transport = self.lock_transport();
         self.replace_queue(tracks, start_index)
+    }
+
+    /// A row chosen on its own can start a local station without replacing
+    /// an existing queue. Collection playback uses the separate play_queue route.
+    pub fn play_local_station(&self, track: Track, pool: Vec<Track>) -> CoreResult<PlayerSnapshot> {
+        self.play_local_station_from_row(vec![track], 0, pool)
+    }
+
+    /// A track row from a browsed local context preserves that program and only
+    /// extends after its last manual successor. It is distinct from Play All.
+    pub fn play_local_station_from_row(
+        &self,
+        tracks: Vec<Track>,
+        start_index: usize,
+        mut pool: Vec<Track>,
+    ) -> CoreResult<PlayerSnapshot> {
+        let is_local = |t: &Track| t.id > 0 && !t.path.is_empty() && !t.path.contains("://");
+        let Some(track) = tracks.get(start_index).cloned() else {
+            return Err(CoreError::InvalidArgument(
+                "La pista seleccionada ya no existe".into(),
+            ));
+        };
+        if tracks.len() > MAX_STORED_QUEUE
+            || pool.len() >= LOCAL_STATION_LIMIT
+            || tracks.iter().any(|item| !is_local(item))
+        {
+            return Err(CoreError::InvalidArgument("Cola local no válida".into()));
+        }
+        let contextual = tracks.len() > 1;
+        let mut seen = HashSet::from([queue_path_key(&track.path)]);
+        pool.retain(|candidate| {
+            is_local(candidate) && seen.insert(queue_path_key(&candidate.path))
+        });
+        // Backfill a truly exhausted small library without placing the current
+        // occurrence or anything already upcoming in the automatic tail.
+        pool.push(track.clone());
+
+        let _transport = self.lock_transport();
+        {
+            let mut state = self.lock_state();
+            let from = state.queue_index.map_or(0, |index| index + 1);
+            let manual_tail = state.queue[from..]
+                .iter()
+                .any(|row| !state.radio.entries.contains(&row.entry_id));
+            let matching_context = contextual
+                .then(|| state.matching_local_context_index(&tracks, start_index))
+                .flatten();
+            if let Some(index) = matching_context {
+                state.queue_index = Some(index);
+            } else if contextual && !manual_tail {
+                state.install_queue_rows(tracks.iter().map(queue_item).collect(), start_index);
+                state.radio = QueueRadio::default();
+            } else {
+                let current = state.queue_index.zip(state.current_item());
+                let same_path =
+                    |row: &QueueItem| queue_path_key(&row.path) == queue_path_key(&track.path);
+                let index = if let Some((index, _)) = current.filter(|(_, row)| same_path(row)) {
+                    index
+                } else if state.queue.get(from).is_some_and(|row| {
+                    same_path(row) && !state.radio.entries.contains(&row.entry_id)
+                }) {
+                    // This row is already next; choosing it does not jump
+                    // over or duplicate any of the user's programmed songs.
+                    from
+                } else {
+                    if state.queue.len() >= MAX_STORED_QUEUE {
+                        return Err(CoreError::Conflict("La cola está llena".into()));
+                    }
+                    let item = queue_item(&track);
+                    if state.shuffle {
+                        let original_index = current
+                            .and_then(|(_, row)| {
+                                state
+                                    .original_queue
+                                    .iter()
+                                    .position(|item| item.entry_id == row.entry_id)
+                            })
+                            .map_or(0, |index| index + 1);
+                        state.original_queue.insert(original_index, item.clone());
+                    }
+                    state.queue.insert(from, item);
+                    from
+                };
+                state.queue_index = Some(index);
+            }
+            if let Some(entry_id) = state.current_item().map(|item| item.entry_id.clone()) {
+                state.radio.entries.remove(&entry_id);
+            }
+            state.radio.cursor = None;
+            state.radio.suppressed_entry = None;
+            state.radio.solo = !contextual;
+            state.radio.local_contextual = contextual;
+            state.radio.local_pool = pool;
+            state.reset_selection(false);
+        }
+        self.start_track(track, 0)
     }
 
     pub fn begin_plugin_play(&self, track: Track) -> CoreResult<PluginPlayRequest> {
@@ -1556,6 +1704,7 @@ impl Player {
                     let item = *item;
                     state.radio.solo |= state.queue.is_empty();
                     state.radio.cursor = None;
+                    state.radio.local_pool.clear();
                     let index = state.queue_index.map_or(0, |index| index + 1);
                     if state.shuffle {
                         let anchor = state.current_item().map(|item| item.entry_id.clone());
@@ -1630,7 +1779,7 @@ impl Player {
             advance.previous.track_id,
             advance.count_as_play,
         );
-        self.failed_plugin_transition(index, item)
+        self.failed_transition(index, item, true)
     }
 
     fn replace_queue(&self, tracks: Vec<Track>, start_index: usize) -> CoreResult<PlayerSnapshot> {
@@ -1643,19 +1792,8 @@ impl Player {
 
         {
             let mut guard = self.lock_state();
-            guard.original_queue = if guard.shuffle {
-                items.clone()
-            } else {
-                Vec::new()
-            };
             guard.radio = QueueRadio::default();
-            guard.queue = items;
-            if guard.shuffle && guard.queue.len() > 1 {
-                guard.queue_index =
-                    shuffle_preserving_current(&mut guard.queue, Some(start), entropy_seed());
-            } else {
-                guard.queue_index = Some(start);
-            }
+            guard.install_queue_rows(items, start);
             guard.reset_selection(false);
         }
 
@@ -1879,15 +2017,10 @@ impl Player {
         };
         if unchanged {
             if let Some(row) = &current {
+                self.persist_session_with_prune(true)?;
                 self.lock_state().radio.suppressed_entry = Some(row.entry_id.clone());
                 self.invalidate_queue_extension();
-            }
-            if current
-                .as_ref()
-                .is_some_and(|row| is_session_only_uri(&row.path, &self.session_only_sources()))
-            {
-                // The user explicitly cleared the queue. Do not resurrect a
-                // former durable selection when only a live stream remains.
+            } else {
                 self.remove_saved_session()?;
             }
             return Ok((self.snapshot(), current.into_iter().collect()));
@@ -1913,6 +2046,12 @@ impl Player {
                 .map(|snapshot| (snapshot, Vec::new()));
         };
 
+        // Commit the projected queue first, so an I/O error leaves the old
+        // queue visible and the same action can be retried.
+        if let Err(error) = self.persist_session_with_prune(true) {
+            self.refresh_preload();
+            return Err(error);
+        }
         {
             let mut state = self.lock_state();
             state.radio = QueueRadio {
@@ -1929,11 +2068,11 @@ impl Player {
         }
         // Repeat modes may now preload the retained song, never a removed row.
         self.refresh_preload();
-        self.persist_session_after_prune()?;
         Ok((self.emit_snapshot(), vec![current]))
     }
 
     fn clear_queue_locked(&self) -> CoreResult<PlayerSnapshot> {
+        self.remove_saved_session()?;
         {
             let mut guard = self.lock_state();
             guard.radio = QueueRadio::default();
@@ -1942,9 +2081,7 @@ impl Player {
             guard.queue_index = None;
             guard.reset_selection(false);
         }
-        let snapshot = self.finish_stop()?;
-        self.remove_saved_session()?;
-        Ok(snapshot)
+        self.finish_stop()
     }
 
     fn remove_saved_session(&self) -> CoreResult<()> {
@@ -2154,15 +2291,33 @@ impl Player {
 
     /// Handles natural EOF from the engine or a simulated EOF in headless tests.
     pub fn handle_eof(&self) -> CoreResult<PlayerSnapshot> {
-        self.handle_engine_eof(self.inner.audio.transport_epoch())
+        self.handle_engine_eof(self.inner.audio.transport_epoch(), TransportEnd::Eof)
     }
 
-    fn handle_engine_eof(&self, epoch: u64) -> CoreResult<PlayerSnapshot> {
+    fn handle_engine_eof(&self, epoch: u64, end: TransportEnd) -> CoreResult<PlayerSnapshot> {
         let _transport = self.lock_transport();
         // The engine dispatches EOF on another thread. A replacement or a stop
         // may have completed between enqueueing the notice and acquiring us.
         if epoch != self.inner.audio.transport_epoch() {
             return Ok(self.snapshot());
+        }
+        if end == TransportEnd::DecodeError {
+            let mut state = self.lock_state();
+            let Some((index, item)) = state.queue_index.zip(state.current_item().cloned()) else {
+                return Ok(state.snapshot_with_position(None));
+            };
+            if !state.playing || state.paused {
+                return Ok(state.snapshot_with_position(None));
+            }
+            if state.sleep_timer_mode == SleepTimerMode::EndOfTrack {
+                state.cancel_sleep_watcher();
+                state.sleep_timer_mode = SleepTimerMode::Off;
+                drop(state);
+                return self.stop();
+            }
+            drop(state);
+            // Do not credit an interrupted listen or loop over a broken list.
+            return self.failed_transition(index, item, false);
         }
         self.advance_next(false)
     }
@@ -2386,17 +2541,16 @@ impl Player {
         if let Ok(snapshot) = self.try_play_index(index) {
             return Ok(snapshot);
         }
-        self.failed_plugin_transition(index, item)
+        self.failed_transition(index, item, true)
     }
 
-    fn failed_plugin_transition(
+    fn failed_transition(
         &self,
         index: usize,
         item: QueueItem,
+        allow_wrap: bool,
     ) -> CoreResult<PlayerSnapshot> {
-        let Some((plugin_id, _)) = crate::plugins::parse_plugin_uri(&item.path) else {
-            return self.stop();
-        };
+        let plugin_id = crate::plugins::parse_plugin_uri(&item.path).map_or("", |(id, _)| id);
         // One network attempt per transition. Do not stall the player while
         // probing a long provider list during an outage. If the immediate
         // next row is local, it can still play; otherwise expose the failed
@@ -2405,7 +2559,7 @@ impl Player {
             let state = self.lock_state();
             let next = if index + 1 < state.queue.len() {
                 Some(index + 1)
-            } else if state.loop_mode == LoopMode::All && state.queue.len() > 1 {
+            } else if allow_wrap && state.loop_mode == LoopMode::All && state.queue.len() > 1 {
                 Some(0)
             } else {
                 None
@@ -2782,6 +2936,7 @@ impl Player {
     }
 
     fn refresh_preload(&self) {
+        self.fill_local_station();
         let cfg = self.inner.settings.get();
         let (next_item, remote_next_item) = {
             let guard = self.lock_state();
@@ -2826,6 +2981,79 @@ impl Player {
         };
         self.schedule_plugin_prefetch(if prefetch_worthy { remote_next } else { None });
         self.schedule_queue_extension();
+    }
+
+    // Runs on serialized player control, not the audio callback. The native
+    // host already supplied the small pool; no filesystem or network probing.
+    fn fill_local_station(&self) {
+        if self.lock_state().radio.local_pool.len() < 2 {
+            return;
+        }
+        // Don't hold the player state while looking up preferences in SQLite.
+        let Ok((excluded_tracks, excluded_artists)) = self.inner.db.recommendation_exclusions("")
+        else {
+            return;
+        };
+        let mut state = self.lock_state();
+        let Some((index, current)) = state.queue_index.zip(state.current_item()) else {
+            return;
+        };
+        if state.radio.local_pool.len() < 2
+            || current.track_id <= 0
+            || parse_plugin_uri(&current.path).is_some()
+            || !state.allows_plugin_queue_extension()
+        {
+            return;
+        }
+        let upcoming = &state.queue[index + 1..];
+        if state.radio.local_contextual
+            && upcoming
+                .iter()
+                .any(|row| !state.radio.entries.contains(&row.entry_id))
+        {
+            return;
+        }
+        let budget = LOCAL_STATION_TARGET
+            .saturating_sub(upcoming.len())
+            .min(state.radio_capacity(index));
+        if budget == 0 {
+            return;
+        }
+        let excluded: HashSet<_> = state.queue[index..]
+            .iter()
+            .map(|item| queue_path_key(&item.path))
+            .collect();
+        let mut recency = HashMap::new();
+        for (offset, item) in state.queue[..index]
+            .iter()
+            .rev()
+            .take(AUTO_RADIO_RECENT_ROWS)
+            .enumerate()
+        {
+            recency.entry(item.track_id).or_insert(offset);
+        }
+        let mut eligible: Vec<_> = state
+            .radio
+            .local_pool
+            .iter()
+            .filter(|track| {
+                !excluded.contains(&queue_path_key(&track.path))
+                    && !excluded_tracks.contains(&track.path)
+                    && !artist_credit_excluded(
+                        track.artists.iter().map(String::as_str),
+                        &excluded_artists,
+                    )
+            })
+            .collect();
+        // Stable sort: unseen first in the host's affinity order, then the
+        // least recently played. Never put the current row in its own tail.
+        eligible.sort_by_key(|track| {
+            std::cmp::Reverse(recency.get(&track.id).copied().unwrap_or(usize::MAX))
+        });
+        let items: Vec<_> = eligible.into_iter().take(budget).map(queue_item).collect();
+        if !items.is_empty() {
+            state.append_radio(items);
+        }
     }
 
     fn schedule_plugin_prefetch(&self, uri: Option<String>) {
@@ -3025,6 +3253,35 @@ impl Player {
         });
     }
 
+    pub fn set_recommendation_exclusion(
+        &self,
+        kind: &str,
+        provider: &str,
+        target: &str,
+        credit: &str,
+        excluded: bool,
+    ) -> CoreResult<()> {
+        self.inner
+            .db
+            .set_recommendation_exclusion(kind, provider, target, credit, excluded)?;
+        if !provider.is_empty() {
+            self.invalidate_queue_extension();
+            // Pending rows carry flattened labels, not structured credits.
+            // Re-read from the provider on a preference change instead of guessing
+            // which commas are separators (the queue still deduplicates tracks).
+            let mut state = self.lock_state();
+            if state
+                .radio
+                .cursor
+                .as_ref()
+                .is_some_and(|cursor| cursor.plugin_id == provider)
+            {
+                state.radio.cursor = None;
+            }
+        }
+        Ok(())
+    }
+
     pub fn set_plugin_track_reaction(
         &self,
         plugin_id: &str,
@@ -3121,6 +3378,12 @@ impl Player {
         // Snapshot only the comparison inputs. Unicode folding and the
         // recording index are CPU work, not part of the queue lock.
         let mut batch = RadioBatch::new(queue_keys, capacity);
+        let Ok((_, excluded_artists)) = self.inner.db.recommendation_exclusions(&cursor.plugin_id)
+        else {
+            return;
+        };
+        // Track metadata from this provider carries credits, not channel IDs.
+        // Restrict matching to complete credits within this exact provider.
         let Ok(pending) = self.rank_radio_candidates(
             &cursor.plugin_id,
             cursor.pending.drain(..).collect(),
@@ -3151,11 +3414,20 @@ impl Player {
             match plugins.get_radio(&cursor.plugin_id, "track", &cursor.remote_id, page) {
                 Ok(result) => {
                     cursor.next_page = result.next_page.filter(|next| *next > page);
-                    let Ok(rows) =
-                        self.rank_radio_candidates(&cursor.plugin_id, result.tracks, |track| {
-                            Some(track.remote_id.trim())
-                        })
-                    else {
+                    let Ok(rows) = self.rank_radio_candidates(
+                        &cursor.plugin_id,
+                        result
+                            .tracks
+                            .into_iter()
+                            .filter(|track| {
+                                !artist_credit_excluded(
+                                    track.artists.iter().map(String::as_str),
+                                    &excluded_artists,
+                                )
+                            })
+                            .collect(),
+                        |track| Some(track.remote_id.trim()),
+                    ) else {
                         return;
                     };
                     let mut rows = rows
@@ -3179,11 +3451,20 @@ impl Player {
                 return;
             }
             if let Ok(related) = plugins.get_related(&cursor.plugin_id, &cursor.remote_id) {
-                let Ok(rows) =
-                    self.rank_radio_candidates(&cursor.plugin_id, related.tracks, |track| {
-                        Some(track.remote_id.trim())
-                    })
-                else {
+                let Ok(rows) = self.rank_radio_candidates(
+                    &cursor.plugin_id,
+                    related
+                        .tracks
+                        .into_iter()
+                        .filter(|track| {
+                            !artist_credit_excluded(
+                                track.artists.iter().map(String::as_str),
+                                &excluded_artists,
+                            )
+                        })
+                        .collect(),
+                    |track| Some(track.remote_id.trim()),
+                ) else {
                     return;
                 };
                 batch.extend(
@@ -3381,11 +3662,9 @@ impl Player {
     }
 
     fn persist_session(&self) {
-        let _ = self.persist_session_with_prune(false);
-    }
-
-    fn persist_session_after_prune(&self) -> CoreResult<()> {
-        self.persist_session_with_prune(true)
+        if let Err(error) = self.persist_session_with_prune(false) {
+            log::warn!("[Player] Could not save session: {error}");
+        }
     }
 
     fn session_only_sources(&self) -> HashSet<String> {
@@ -3397,7 +3676,7 @@ impl Player {
             .map_or_else(HashSet::new, |manager| manager.session_only_sources())
     }
 
-    fn persist_session_with_prune(&self, remove_if_only_live: bool) -> CoreResult<()> {
+    fn persist_session_with_prune(&self, only_current: bool) -> CoreResult<()> {
         // While playing, the engine owns the position; the cached one is only
         // updated on transport commands and would resume a long track at 0:00.
         let live_pos = self.live_audio_position();
@@ -3410,7 +3689,13 @@ impl Player {
             let Some(current) = guard.queue.get(idx) else {
                 return Ok(());
             };
-            let (rows, selected, same_selection) = if session_only.is_empty() {
+            let (rows, selected, same_selection) = if only_current {
+                if is_session_only_uri(&current.path, &session_only) {
+                    drop(guard);
+                    return self.remove_saved_session();
+                }
+                (vec![current.clone()], 0, true)
+            } else if session_only.is_empty() {
                 let win = queue_window(&guard.queue, idx, MAX_STORED_QUEUE);
                 (win.items, win.index, true)
             } else {
@@ -3423,10 +3708,6 @@ impl Player {
                     .filter(|(_, row)| !is_session_only_uri(&row.path, &session_only))
                     .collect();
                 if durable.is_empty() {
-                    drop(guard);
-                    if remove_if_only_live {
-                        self.remove_saved_session()?;
-                    }
                     return Ok(());
                 }
                 let chosen = durable
@@ -3470,18 +3751,17 @@ impl Player {
 
         let path = self.inner.paths.session_path();
         if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent)?;
         }
         let seq = SESSION_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let tmp = path.with_file_name(format!(".v5-session.{}.{seq}.tmp", std::process::id()));
-        if let Ok(json) = serde_json::to_vec(&payload) {
-            if fs::write(&tmp, json).is_ok() {
-                if fs::rename(&tmp, &path).is_err() {
-                    let _ = fs::remove_file(&tmp);
-                }
-            } else {
-                let _ = fs::remove_file(&tmp);
-            }
+        let json = serde_json::to_vec(&payload)
+            .map_err(|e| CoreError::Internal(format!("No se pudo serializar la sesión: {e}")))?;
+        if let Err(error) = fs::write(&tmp, json).and_then(|()| fs::rename(&tmp, &path)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(CoreError::Internal(format!(
+                "No se pudo guardar la cola: {error}"
+            )));
         }
         Ok(())
     }
@@ -3687,6 +3967,151 @@ mod tests {
     }
 
     #[test]
+    fn local_station_preserves_manual_tail_and_refills_without_a_provider() {
+        let env = setup_env("local-station");
+        let tracks = insert_db_tracks(&env, 4);
+        env.player
+            .play_queue(vec![tracks[0].clone(), tracks[1].clone()], 0)
+            .unwrap();
+        let manual = env.player.queue()[1].clone();
+        env.player
+            .play_local_station(
+                tracks[2].clone(),
+                vec![tracks[1].clone(), tracks[3].clone(), tracks[3].clone()],
+            )
+            .unwrap();
+        let queue = env.player.queue();
+        assert_eq!(queue[1].track_id, tracks[2].id);
+        assert_eq!(queue[2], manual);
+        assert_eq!(queue[3].track_id, tracks[3].id);
+        for _ in 0..8 {
+            let before = env.player.snapshot();
+            let snapshot = env.player.handle_eof().unwrap();
+            assert!(snapshot.playing);
+            assert_ne!(before.track_id, snapshot.track_id);
+            let queue = env.player.queue();
+            let tail = &queue[snapshot.queue_index..];
+            assert_eq!(
+                tail.iter()
+                    .map(|row| row.track_id)
+                    .collect::<HashSet<_>>()
+                    .len(),
+                tail.len()
+            );
+            assert!(tail.len() >= 2);
+        }
+        env.player.clear_queue_except_current().unwrap();
+        assert_eq!(env.player.queue().len(), 1);
+        assert!(!env.player.handle_eof().unwrap().playing);
+    }
+
+    #[test]
+    fn local_station_respects_deliberate_single_track_and_repeat_one() {
+        let env = setup_env("local-station-repeat");
+        let tracks = insert_db_tracks(&env, 2);
+        env.player.play_queue(vec![tracks[0].clone()], 0).unwrap();
+        assert_eq!(env.player.queue().len(), 1);
+        env.player
+            .dispatch(PlayerCommand::SetLoop {
+                mode: LoopMode::One,
+            })
+            .unwrap();
+        env.player
+            .play_local_station(tracks[0].clone(), vec![tracks[1].clone()])
+            .unwrap();
+        assert_eq!(env.player.queue().len(), 1);
+        env.player
+            .dispatch(PlayerCommand::SetLoop {
+                mode: LoopMode::Off,
+            })
+            .unwrap();
+        assert_eq!(env.player.queue().len(), 2);
+    }
+
+    #[test]
+    fn local_context_waits_for_the_manual_tail_then_reuses_a_small_library() {
+        let env = setup_env("local-context-tail");
+        let tracks = insert_db_tracks(&env, 2);
+        env.player
+            .play_local_station_from_row(tracks.clone(), 0, tracks.clone())
+            .unwrap();
+        let queued = env.player.queue();
+        assert_eq!(queued.len(), 2);
+        assert_eq!(queued[1].track_id, tracks[1].id);
+
+        env.player
+            .play_local_station_from_row(tracks.clone(), 1, tracks.clone())
+            .unwrap();
+        let extended = env.player.queue();
+        assert_eq!(extended[..2], queued);
+        assert_eq!(env.player.snapshot().queue_index, 1);
+        assert_eq!(extended.len(), 3);
+        assert_eq!(extended[2].track_id, tracks[0].id);
+        assert_ne!(extended[2].entry_id, extended[0].entry_id);
+        assert_eq!(
+            env.player.handle_eof().unwrap().track_id,
+            Some(tracks[0].id)
+        );
+    }
+
+    #[test]
+    fn local_context_choice_leaves_a_different_manual_tail_in_place() {
+        let env = setup_env("local-context-manual");
+        let tracks = insert_db_tracks(&env, 4);
+        env.player.play_queue(tracks[..2].to_vec(), 0).unwrap();
+        let manual = env.player.queue()[1].clone();
+        env.player
+            .play_local_station_from_row(tracks[2..].to_vec(), 1, tracks.clone())
+            .unwrap();
+        let extended = env.player.queue();
+        assert_eq!(
+            extended.len(),
+            3,
+            "do not add recommendations before the manual tail plays"
+        );
+        assert_eq!(extended[1].track_id, tracks[3].id);
+        assert_eq!(extended[2], manual);
+        let next = env.player.handle_eof().unwrap();
+        assert_eq!(next.track_id, Some(tracks[1].id));
+        assert!(env.player.queue().len() > 3);
+    }
+
+    #[test]
+    fn local_context_repeat_all_and_sleep_preserve_the_program() {
+        let env = setup_env("local-context-blocked");
+        let tracks = insert_db_tracks(&env, 2);
+        env.player
+            .dispatch(PlayerCommand::SetLoop {
+                mode: LoopMode::All,
+            })
+            .unwrap();
+        env.player
+            .play_local_station_from_row(tracks.clone(), 1, tracks.clone())
+            .unwrap();
+        assert_eq!(env.player.queue().len(), 2);
+        assert_eq!(
+            env.player.handle_eof().unwrap().track_id,
+            Some(tracks[0].id)
+        );
+
+        env.player
+            .dispatch(PlayerCommand::SetSleepTimer {
+                mode: SleepTimerMode::EndOfTrack,
+            })
+            .unwrap();
+        env.player
+            .dispatch(PlayerCommand::SetLoop {
+                mode: LoopMode::Off,
+            })
+            .unwrap();
+        env.player
+            .play_local_station_from_row(tracks.clone(), 1, tracks)
+            .unwrap();
+        assert_eq!(env.player.queue().len(), 2);
+        assert!(!env.player.handle_eof().unwrap().playing);
+    }
+
+    #[test]
     fn late_eof_after_clear_does_not_lock_the_player() {
         let env = setup_env("late-eof");
         env.player.play_queue(insert_db_tracks(&env, 1), 0).unwrap();
@@ -3715,7 +4140,10 @@ mod tests {
         let previous = env.audio.transport_epoch();
         env.player.play_queue_index(1).unwrap();
         let count = env.sink.playback_events().len();
-        let result = env.player.handle_engine_eof(previous).unwrap();
+        let result = env
+            .player
+            .handle_engine_eof(previous, TransportEnd::Eof)
+            .unwrap();
         assert_eq!(result.queue_index, 1);
         assert!(result.playing);
         assert_eq!(env.sink.playback_events().len(), count);
@@ -3827,7 +4255,10 @@ mod tests {
 
         // A normal EOF remains valid after a queue edit. It ends playback
         // without promoting the discarded next row or clearing the selection.
-        let ended = env.player.handle_engine_eof(epoch).unwrap();
+        let ended = env
+            .player
+            .handle_engine_eof(epoch, TransportEnd::Eof)
+            .unwrap();
         assert!(!ended.playing && !ended.paused);
         assert_eq!(ended.track_id, Some(tracks[0].id));
         assert_eq!(env.player.queue(), queue);
@@ -3933,6 +4364,34 @@ mod tests {
         let (empty, queue) = env.player.clear_queue_except_current().unwrap();
         assert!(queue.is_empty() && empty.track_id.is_none() && !empty.playing);
         assert!(!env.paths.session_path().exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_session_keeps_queue_intact_and_allows_retry() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let env = setup_env("queue-locked-session");
+        env.player.play_queue(insert_db_tracks(&env, 2), 1).unwrap();
+        env.player.dispatch(PlayerCommand::Pause).unwrap();
+        let before = env.player.queue();
+        let saved = fs::read(env.paths.session_path()).unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(env.paths.session_path())
+            .unwrap();
+        assert!(env.player.clear_queue_except_current().is_err());
+        assert!(env.player.clear_queue().is_err());
+        assert_eq!(env.player.queue(), before);
+        assert_eq!(fs::read(env.paths.session_path()).unwrap(), saved);
+        drop(lock);
+        let (_, queue) = env.player.clear_queue_except_current().unwrap();
+        assert_eq!(queue, before[1..]);
+        let restored: PersistedSession =
+            serde_json::from_slice(&fs::read(env.paths.session_path()).unwrap()).unwrap();
+        assert_eq!(restored.queue, queue);
+        assert_eq!(restored.queue_index, 0);
     }
 
     #[test]
@@ -4496,6 +4955,31 @@ mod tests {
             .unwrap();
         assert_eq!(snapshot.queue_index, 0);
         assert_eq!(env.player.queue(), expected);
+    }
+
+    #[test]
+    fn decoder_failure_does_not_credit_a_play_or_loop_over_broken_audio() {
+        let env = setup_env("decode-error");
+        let tracks = insert_db_tracks(&env, 2);
+        env.player.play_queue(tracks.clone(), 0).unwrap();
+        env.player
+            .dispatch(PlayerCommand::SetLoop {
+                mode: LoopMode::All,
+            })
+            .unwrap();
+        let failed = || {
+            env.player
+                .handle_engine_eof(env.audio.transport_epoch(), TransportEnd::DecodeError)
+                .unwrap()
+        };
+        let next = failed();
+        assert!(next.playing);
+        assert_eq!(next.track_id, Some(tracks[1].id));
+        assert!(!failed().playing);
+        for track in tracks {
+            let stored = env.db.get_track_by_id(track.id).unwrap().unwrap();
+            assert_eq!((stored.play_count, stored.skip_count), (0, 0));
+        }
     }
 
     #[test]

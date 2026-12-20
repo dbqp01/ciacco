@@ -14,6 +14,7 @@ Item {
         })
         readonly property var second: ({
             id: 2, title: "Luz de puerto", artists: ["Norte de papel"], albumKey: "b", albumTitle: "Cenit",
+            path: "D:/fixture/Luz de puerto.flac",
             durationMs: 193000, love: 1
         })
         property bool empty: false
@@ -22,13 +23,15 @@ Item {
         readonly property int trackCount: empty ? 0 : 2
         readonly property var tracks: empty ? [] : [first, second]
         property var suggestedAlbums: []
+        property var localRecommendationExclusions: ({})
         readonly property var albums: empty ? [] : [
             { albumKey: "a", title: "A solas", artists: first.artists },
             { albumKey: "b", title: "Cenit", artists: second.artists }
         ].concat(suggestedAlbums)
         readonly property var artists: empty ? [] : [{ name: "Dársena", trackCount: 2 }]
         readonly property var homeAlbums: albums
-        readonly property var homeArtists: artists
+        property bool noHomeArtists: false
+        readonly property var homeArtists: noHomeArtists ? [] : artists
         readonly property var recentTracks: cold || empty ? [] : history
         readonly property var recentlyAdded: empty ? [] : [second, first]
         readonly property var recentAlbums: albums
@@ -94,7 +97,6 @@ Item {
         function shuffleAll() { action = "shuffle"; }
         function toggleLove(track) { action = "love:" + track.id; }
         function openNowPlaying() { action = "player"; }
-        function openNowPlayingLyrics() { action = "lyrics-player"; }
         function seekFraction(value) { action = "seek"; }
     }
 
@@ -117,6 +119,8 @@ Item {
             fixture.suggestedAlbums = [];
             fixture.firstPlays = 0;
             fixture.queueOpen = false;
+            fixture.currentQueueIndex = 0;
+            fixture.noHomeArtists = false;
             fixture.positionMs = 5000;
             fixture.lyricsTrackId = -1;
             fixture.lyricsCache = ({});
@@ -443,6 +447,16 @@ Item {
             expect("Recommendation0", "album:new-favorite");
             reveal("Recommendation1");
             expect("Recommendation1", "album:new-most-played");
+
+            fixture.localRecommendationExclusions = { artists: [fixture.second.artists[0].toLowerCase()] };
+            tryVerify(() => !findChild(view, "homeRecommendation1"));
+            compare(target("Recommendation0").modelData.credit, fixture.first.artists[0]);
+            fixture.localRecommendationExclusions = { tracks: [fixture.second.path] };
+            tryVerify(() => !findChild(view, "homeRecommendation1"));
+            compare(target("Recommendation0").modelData.credit, fixture.first.artists[0]);
+            fixture.localRecommendationExclusions = {};
+            tryVerify(() => !!findChild(view, "homeRecommendation1"));
+            compare(target("Recommendation0").modelData.credit, fixture.second.artists[0]);
         }
 
         function test_ranked_loved_and_menu_use_their_own_context() {
@@ -472,37 +486,47 @@ Item {
             expect("RemoveLove0", "love:2");
         }
 
-        function test_preview_follows_half_seconds_and_rejects_stale_lyrics() {
+        function test_home_omits_lyrics_and_reflows_artists_and_queue() {
             fixture.lyricsTrackId = fixture.first.id;
             fixture.lyricsData = {
                 isSynced: true,
-                lines: Array.from({length: 10}, (_, i) => ({ timeMs: 250 + i * 1000, text: "Verso " + i }))
+                lines: [{ timeMs: 250, text: "Letra disponible en En reproducción" }]
             };
-            fixture.positionMs = 4300;
-            wait(60);
+            fixture.lyricsCache = ({ 2: { text: "Letra plana guardada", isSynced: false } });
+
             const context = target("Context");
-            compare(context.active, 3);
-            compare(context.preview.length, 5);
-            compare(context.preview[0], "Verso 2");
-            fixture.positionMs = 4500;
-            compare(context.active, 4);
-            compare(context.preview[0], "Verso 3");
-            reveal("Lyrics");
-            expect("Lyrics", "lyrics-player");
-            fixture.currentTrack = fixture.second;
-            wait(40);
-            verify(!findChild(view, "homeLyrics").visible);
+            const artistHeading = target("AllArtists").parent;
+            const queueHeading = target("AllQueue").parent;
+            compare(findChild(view, "homeLyrics"), null);
+            compare(findChild(view, "homeVerse0"), null);
+            tryVerify(() => {
+                const artist = artistHeading.mapToItem(context, 0, 0);
+                const queue = queueHeading.mapToItem(context, 0, 0);
+                return queue.y === artist.y && queue.x >= artist.x + artistHeading.width
+                    && Math.abs(queue.x + queueHeading.width - context.width) < 1;
+            });
+
             reveal("Queued0");
             expect("Queued0", "queue:1");
             mouseClick(reveal("AllQueue"));
             verify(fixture.queueOpen);
-            fixture.lyricsCache = ({ 2: { text: "Primera\n\nSegunda", isSynced: false } });
-            wait(50);
-            compare(context.preview, ["Primera", "Segunda"]);
-            verify(findChild(view, "homeQueued0").visible);
             reveal("Artist0");
             expect("Artist0", "artist:Dársena");
             expect("AllArtists", "artists");
+
+            fixture.currentTrack = fixture.second;
+            fixture.currentQueueIndex = fixture.queue.length - 1;
+            tryCompare(artistHeading, "width", context.width);
+            verify(!queueHeading.visible);
+            compare(findChild(view, "homeLyrics"), null);
+
+            fixture.currentQueueIndex = 0;
+            fixture.noHomeArtists = true;
+            tryCompare(queueHeading, "width", context.width);
+            verify(!artistHeading.visible);
+
+            fixture.currentQueueIndex = fixture.queue.length - 1;
+            tryCompare(context, "visible", false);
         }
 
         function test_history_expands_and_collapses_without_losing_playback_order() {

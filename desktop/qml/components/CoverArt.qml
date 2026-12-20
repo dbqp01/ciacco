@@ -14,6 +14,8 @@ Item {
     // Opt in only for a focal cover, not every recycled grid or list cell.
     property bool animateReveal: false
     property color fallbackColor: Theme.coverBg
+    // Only the decoded sleeve, without initials, hover chrome or playback overlays.
+    readonly property Item paletteImage: visible && cover.status === Image.Ready ? cover : null
     readonly property real coverDpr: Math.max(1, Screen.devicePixelRatio || 1)
     // Allow the cover's existing hover/pulse expansion without undersampling.
     readonly property size decodeTarget: Qt.size(Theme.rasterPixels(width, coverDpr, 1.06),

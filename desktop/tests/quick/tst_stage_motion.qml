@@ -201,6 +201,8 @@ FolderCase {
         const ring = findChild(opener, "glyphKeyFocus")
         const drawer = findChild(win.contentItem, "queueDrawer")
         verify(!!opener && !!ring && !!drawer)
+        opener.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(opener, "activeFocus", true)
         mouseClick(opener)
         tryCompare(win.store, "queueOpen", true)
         tryCompare(drawer, "slide", 0)

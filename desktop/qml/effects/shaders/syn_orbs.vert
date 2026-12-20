@@ -17,6 +17,11 @@ layout(std140, binding = 0) uniform buf {
     vec4 uOrbPos[28];
     vec4 uOrbCol[28];
     vec4 uOrbMeta[28];
+    vec4 uInkBase;  // RGB, gain (zero for bokeh)
+    vec4 uInkEdge;  // RGB, morph time
+    vec4 uInkBands; // low, mid, high, air
+    vec4 uInkView;  // lyric origin, stereo width, opening
+    vec4 uInkPlate[7];
 };
 
 void main() {

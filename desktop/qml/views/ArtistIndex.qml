@@ -107,6 +107,10 @@ Rectangle {
             root.choose("");
             return;
         }
+        if (entry.savedReference && typeof root.store.openSavedArtist === "function") {
+            root.store.openSavedArtist(entry.savedReference);
+            return;
+        }
         if (entry.local === false && entry.source?.id
                 && typeof root.store.openPluginHomeDetail === "function") {
             root.store.openPluginHomeDetail(entry.source.id, entry);
@@ -271,7 +275,7 @@ Rectangle {
                 visible: !!row.record && !row.record.heading
                 anchors.fill: parent
                 text: row.artist || qsTr("Todos los artistas")
-                current: root.artist === row.artist
+                current: row.entry?.local !== false && root.artist === row.artist
                 Accessible.name: text
                 onClicked: {
                     if (!row.artist) root.choose("");

@@ -391,7 +391,7 @@ async fn ambiguous_missing_truncated_and_collaboration_never_pick_a_person() {
         json!({"count":0,"artists":[]}),
     ] {
         let mock = Mock::new(vec![body]).await;
-        let (profile, _) = mock.sources().resolve("Rupatrupa").await.unwrap();
+        let (profile, _, _) = mock.sources().resolve("Rupatrupa").await.unwrap();
         assert!(
             profile.url.is_empty()
                 && profile.musicbrainz_id.is_empty()
@@ -411,7 +411,7 @@ async fn verified_article_and_photo_include_attribution_and_license() {
         commons(),
     ])
     .await;
-    let (profile, complete) = mock.sources().resolve("Rupatrupa").await.unwrap();
+    let (profile, complete, _) = mock.sources().resolve("Rupatrupa").await.unwrap();
     assert!(complete);
     let value = serde_json::to_value(profile).unwrap();
     assert_eq!(value["musicbrainzId"], RUPA);
@@ -446,7 +446,7 @@ async fn wrong_sitelink_or_entity_and_no_author_drop_the_section() {
         image,
     ])
     .await;
-    let (profile, _) = mock.sources().resolve("Rupatrupa").await.unwrap();
+    let (profile, _, _) = mock.sources().resolve("Rupatrupa").await.unwrap();
     assert!(
         profile.biography.is_empty()
             && profile.image_credit.is_empty()
@@ -506,7 +506,7 @@ async fn inconsistent_p434_and_multiple_wikidata_subjects_keep_only_musicbrainz(
         .push(second);
     for body in [wrong, duplicate] {
         let mock = Mock::new(vec![search(), details(), body]).await;
-        let (info, _) = mock.sources().resolve("Rupatrupa").await.unwrap();
+        let (info, _, _) = mock.sources().resolve("Rupatrupa").await.unwrap();
         assert_eq!(mock.count(), 3);
         assert_eq!(info.musicbrainz_id, RUPA);
         assert!(info.biography.is_empty() && info.image_url.is_empty());
@@ -525,12 +525,12 @@ async fn deezer_needs_a_linked_id_and_a_matching_name_then_only_related_are_simi
         json!({"id":37,"name":"Otra persona"}),
     ])
     .await;
-    let (blank, _) = denied.sources().resolve("Rupatrupa").await.unwrap();
+    let (blank, _, _) = denied.sources().resolve("Rupatrupa").await.unwrap();
     assert!(blank.similar_artists.is_empty());
     assert_eq!(denied.count(), 4);
     let mock=Mock::new(vec![search(),item,no_wiki,json!({"id":37,"name":"Rupatrupa","picture_big":"https://cdn-images.dzcdn.net/images/artist//600.jpg"}),
         json!({"data":[{"name":"Rupatrupa","id":37},{"name":"Banda similar","id":38,"picture":"https://local.invalid/photo.jpg"}]})]).await;
-    let (profile, complete) = mock.sources().resolve("Rupatrupa").await.unwrap();
+    let (profile, complete, _) = mock.sources().resolve("Rupatrupa").await.unwrap();
     assert!(complete && profile.image_url.is_empty());
     assert_eq!(profile.similar_artists.len(), 1);
     assert_eq!(profile.similar_artists[0].name, "Banda similar");
@@ -540,6 +540,77 @@ async fn deezer_needs_a_linked_id_and_a_matching_name_then_only_related_are_simi
         profile.collaborators[0].name
     );
     assert_eq!(mock.count(), 5);
+}
+
+#[tokio::test]
+async fn failed_commons_image_falls_back_only_to_verified_deezer_portrait() {
+    const PHOTO: &str =
+        "https://cdn-images.dzcdn.net/images/artist/0123456789abcdef0123456789abcdef/500x500.jpg";
+    for (id, name, expected) in [
+        (37, "Rupatrupa", true),
+        (37, "Otro artista", false),
+        (38, "Rupatrupa", false),
+    ] {
+        let mut item = details();
+        item["relations"] = json!([{"url":{"resource":"https://www.deezer.com/artist/37"}}]);
+        let mock = Mock::new(vec![
+            search(),
+            item,
+            wd(),
+            article("Banda de prueba", "Q987654"),
+            commons(),
+            json!({"id":id,"name":name,"picture_big":PHOTO}),
+            json!({"data":[]}),
+        ])
+        .await;
+        let (mut profile, complete, alternate) = mock.sources().resolve("Rupatrupa").await.unwrap();
+        assert!(complete && !profile.image_credit.is_empty());
+        assert_eq!(alternate, if expected { PHOTO } else { "" });
+        let primary = profile.image_url.clone();
+        let mut called = Vec::new();
+        choose_cached_portrait(&mut profile, alternate.clone(), |url| {
+            called.push(url.clone());
+            std::future::ready(if url == PHOTO {
+                "portrait.jpg".into()
+            } else {
+                "".into()
+            })
+        })
+        .await;
+        if expected {
+            assert_eq!(called, [primary, PHOTO.into()]);
+            assert_eq!(profile.image_url, PHOTO);
+            assert_eq!(profile.image_path, "portrait.jpg");
+            assert!(
+                profile.image_source.is_empty()
+                    && profile.image_credit.is_empty()
+                    && profile.image_license.is_empty()
+                    && profile.image_license_url.is_empty()
+            );
+        } else {
+            assert_eq!(called, [primary]);
+            assert!(profile.image_path.is_empty() && !profile.image_credit.is_empty());
+        }
+        assert_eq!(profile.musicbrainz_id, RUPA);
+    }
+}
+
+#[tokio::test]
+async fn successful_commons_portrait_keeps_its_credits_without_downloading_the_alternate() {
+    let mut info = ArtistInfo {
+        image_url: "commons".into(),
+        image_credit: "author".into(),
+        image_license: "CC BY-SA".into(),
+        ..Default::default()
+    };
+    choose_cached_portrait(&mut info, "alternate".into(), |url| {
+        assert_eq!(url, "commons");
+        std::future::ready("commons.jpg".into())
+    })
+    .await;
+    assert_eq!(info.image_path, "commons.jpg");
+    assert_eq!(info.image_credit, "author");
+    assert_eq!(info.image_license, "CC BY-SA");
 }
 
 #[tokio::test]

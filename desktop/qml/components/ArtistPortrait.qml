@@ -14,6 +14,8 @@ Item {
     property bool hero: false
     property bool sleeve: false
     property bool localPhoto: true
+    // Set only by a view holding the exact, corroborated provider profile.
+    property string verifiedProviderPhoto: ""
     // The sleeve is a separate illustration, never a substitute imagePath.
     // It can represent a credited guest, not just the owner of a record.
     property string libraryArtwork: ""
@@ -34,11 +36,14 @@ Item {
         // Native cache paths can contain a literal # or % in the profile name.
         return String(path).startsWith("file:") ? url : encodeURI(url).replace(/#/g, "%23").replace(/\?/g, "%3F");
     }
-    readonly property string photo: {
+    readonly property string cachedPhoto: {
         const data = localPhoto && artist && store ? store.artistInfoFor(artist) : null;
-        if (!data?.name || data.name.toLowerCase() !== artist.toLowerCase()) return "";
+        if (!data?.name || data.name.trim().toLowerCase() !== artist.trim().toLowerCase()) return "";
         return fileSource(data?.imagePath);
     }
+    readonly property string photo: cachedPhoto
+        || (localPhoto && store?.internetEnabled !== false && /^https?:\/\//i.test(verifiedProviderPhoto)
+            ? verifiedProviderPhoto : "")
     readonly property bool hasPhoto: picture.item?.ready === true
     readonly property bool hasSleeve: record.item?.loaded === true
     Accessible.description: hasSleeve ? qsTr("Portada de una canción acreditada, no un retrato") : ""

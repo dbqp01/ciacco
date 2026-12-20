@@ -417,7 +417,11 @@ Item {
                                         if (activeFocus) artistLine.focusedCredit = credit;
                                         else if (artistLine.focusedCredit === credit) artistLine.focusedCredit = null;
                                     }
-                                    onFollow: if (enabled) root.store.openArtist(credit.modelData)
+                                    onFollow: if (enabled) {
+                                        if (typeof root.store.openArtistForTrack === "function")
+                                            root.store.openArtistForTrack(root.store.currentTrack, credit.modelData);
+                                        else root.store.openArtist(credit.modelData);
+                                    }
                                 }
 
                                 ToolTip.visible: (truncated || credits.x + credit.x < 0

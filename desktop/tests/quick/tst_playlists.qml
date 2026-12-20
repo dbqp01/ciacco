@@ -29,6 +29,7 @@ FolderCase {
             store: QtObject {
                 property var player: ({trackId:-1})
                 property bool playing: false
+                property bool internetEnabled: false
                 property var tracks: [
                     {id:1,path:"D:\\Discos\\Canción.wav", title:"Canción", artists:["Agua"], albumTitle:"Norte", trackNumber:9},
                     {id:2,path:"D:\\Discos\\Sur.wav", title:"Sur", artists:["Lluvia"]},
@@ -48,6 +49,11 @@ FolderCase {
                 property int start: -1
                 property int plays: 0
                 function formatTime(ms) { return "0:00" }
+                function playlistTrackPlayable(track) { return track?.id > 0 }
+                function playPlaylistEntries(context, at, shuffle) {
+                    if (shuffle) shuffleTracksList(context)
+                    else playTracksList(context, at)
+                }
                 function openPlaylist(item) {
                     selectedPlaylistPath = item.id || item.path
                     playlistTracks = item.path ? [tracks[3], tracks[1], tracks[3], tracks[2]] : []

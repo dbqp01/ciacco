@@ -408,14 +408,16 @@ void CoreBridge::pollFast()
     }
 
     // Draw the latest authoritative snapshot after notifications. Between
-    // notifications a stopped player does not need ten JSON round trips per
-    // second; keep a one-second reconciliation for sleep timers and recovery.
-    // Active transport stays at 100 ms for the lyric and seek clocks.
+    // notifications a stopped player does not need ten full player-snapshot
+    // round trips per second; refreshPlayer() runs on playbackChanged or 1 s
+    // reconciliation, while refreshProgress() stays at 10 Hz for seek/lyrics.
     bool queueNeedsRefresh = playbackChanged;
     const bool advancing = m_player.value(QStringLiteral("playing")).toBool()
                            && !m_player.value(QStringLiteral("paused")).toBool();
-    if (playbackChanged || advancing || m_tick % 10 == 0) {
+    if (playbackChanged || m_tick % 10 == 0) {
         queueNeedsRefresh |= refreshPlayer(QueueRefresh::Deferred);
+    }
+    if (playbackChanged || advancing || m_tick % 10 == 0) {
         refreshProgress();
     }
     if (playbackChanged) {
@@ -442,16 +444,16 @@ void CoreBridge::pollFast()
     }
 
     ++m_tick;
-    if (m_libraryWatchPrepared && m_tick % 5 == 0) {
+    if (m_libraryWatchPrepared && m_tick % 20 == 0) {
         refreshLibraryWatchStatus();
     }
-    if (m_tick % 10 == 0) {
+    if (!m_jobs.isEmpty() ? (m_tick % 10 == 0) : (m_tick % 30 == 0)) {
         refreshJobs();
     }
-    if (m_tick % 20 == 0) {
+    if (m_tick % 50 == 0) {
         refreshSyncStatus();
     }
-    if (m_tick % 20 == 0 && !m_plugins.isEmpty()) {
+    if (m_tick % 50 == 0 && !m_plugins.isEmpty()) {
         refreshPlugins();
     }
     if (m_tick % 150 == 0
@@ -651,12 +653,22 @@ void CoreBridge::handleResponse(qint64 requestId,
             emit pluginArtistTracksReady(QString::number(requestId), pending.subject, pending.collectionKind,
                                          pending.collectionPage, data.toObject().toVariantMap(), error);
     } else if (kind == QStringLiteral("plugin_artist")) {
+        if (pending.kind == QStringLiteral("plugin_artist_link")) {
+            emit pluginArtistLinkFinished(int(requestId), pending.subject, pending.collectionKind,
+                                           data.toObject().toVariantMap(), error);
+            return;
+        }
         if (!error.isEmpty()) {
             emit pluginArtistFailed(pending.subject, error);
         } else {
             emit pluginArtistReady(pending.subject, data.toObject().toVariantMap());
         }
     } else if (kind == QStringLiteral("plugin_detail")) {
+        if (pending.kind == QStringLiteral("plugin_artist_release")) {
+            emit pluginArtistReleaseFinished(int(requestId), pending.subject, pending.collectionKind,
+                                              data.toObject().toVariantMap(), error);
+            return;
+        }
         const QStringList parts = pending.subject.split(QChar(0x1f), Qt::KeepEmptyParts);
         const QString pluginId = parts.value(0);
         const QString detailKind = parts.value(1);
@@ -788,6 +800,21 @@ bool CoreBridge::patchSettings(const QVariantMap &patch)
     if (!applyEnvelope(raw, &data, &error, true)) {
         return false;
     }
+    applySettingsPayload(data);
+    return true;
+}
+
+bool CoreBridge::toggleSavedArtist(const QString &name, const QString &provider, const QString &remoteId)
+{
+    if (!m_ready)
+        return false;
+    const QByteArray nameUtf8 = name.toUtf8(), providerUtf8 = provider.toUtf8(), idUtf8 = remoteId.toUtf8();
+    const QString raw = rustString(toggle_saved_artist_json(
+        **m_core->core, rustStr(nameUtf8), rustStr(providerUtf8), rustStr(idUtf8)));
+    QJsonValue data;
+    QString error;
+    if (!applyEnvelope(raw, &data, &error, true))
+        return false;
     applySettingsPayload(data);
     return true;
 }
@@ -1130,6 +1157,28 @@ bool CoreBridge::playTracks(const QVariantList &trackIds, int startIndex)
     return true;
 }
 
+bool CoreBridge::playLocalStation(qint64 trackId, const QVariantList &candidates)
+{
+    if (!m_ready || trackId <= 0)
+        return false;
+    const QByteArray ids = idsJson(candidates).toUtf8();
+    const QString raw = rustString(
+        play_local_station_json(**m_core->core, trackId, rustStr(ids)));
+    return applyUnifiedPlaybackResult(raw, true);
+}
+
+bool CoreBridge::playLocalContext(const QVariantList &trackIds, int startIndex,
+                                  const QVariantList &candidates)
+{
+    if (!m_ready || startIndex < 0)
+        return false;
+    const QByteArray context = idsJson(trackIds).toUtf8();
+    const QByteArray pool = idsJson(candidates).toUtf8();
+    const QString raw = rustString(
+        play_local_context_json(**m_core->core, rustStr(context), size_t(startIndex), rustStr(pool)));
+    return applyUnifiedPlaybackResult(raw, true);
+}
+
 bool CoreBridge::enqueueTracks(const QVariantList &trackIds)
 {
     if (!m_ready) {
@@ -1316,6 +1365,41 @@ bool CoreBridge::addPlaylistTrack(const QString &playlistPath, qint64 trackId)
     }
     applyLibraryPayload(data);
     return data.toObject().value(QStringLiteral("added")).toBool();
+}
+
+QVariantMap CoreBridge::localRecommendationExclusions()
+{
+    if (!m_ready)
+        return {};
+    const QString raw = rustString(local_recommendation_exclusions_json(**m_core->core));
+    QJsonValue data;
+    QString error;
+    return applyEnvelope(raw, &data, &error, false) ? data.toObject().toVariantMap() : QVariantMap{};
+}
+
+bool CoreBridge::recommendationExcluded(const QString &kind, const QString &provider, const QString &target)
+{
+    if (!m_ready)
+        return false;
+    const QByteArray k = kind.toUtf8(), p = provider.toUtf8(), t = target.toUtf8();
+    const QString raw = rustString(recommendation_excluded_json(
+        **m_core->core, rustStr(k), rustStr(p), rustStr(t)));
+    QJsonValue data;
+    QString error;
+    return applyEnvelope(raw, &data, &error, false) && data.toBool();
+}
+
+bool CoreBridge::setRecommendationExclusion(const QString &kind, const QString &provider, const QString &target,
+                                            const QString &credit, bool excluded)
+{
+    if (!m_ready)
+        return false;
+    const QByteArray k = kind.toUtf8(), p = provider.toUtf8(), t = target.toUtf8(), c = credit.toUtf8();
+    const QString raw = rustString(set_recommendation_exclusion_json(
+        **m_core->core, rustStr(k), rustStr(p), rustStr(t), rustStr(c), excluded));
+    QJsonValue data;
+    QString error;
+    return applyEnvelope(raw, &data, &error, false);
 }
 
 QString CoreBridge::pluginTrackReaction(const QString &pluginId, const QString &remoteId)
@@ -1654,8 +1738,8 @@ int CoreBridge::requestArtistInfo(const QString &artist, int refreshDays)
     const QString raw = rustString(
         artist_info_request(**m_core->core, rustStr(artistUtf8), refreshDays));
     QJsonValue data;
-    QString error;
-    if (!applyEnvelope(raw, &data, &error, true)) {
+    // The artist pane owns feedback, including a failure to start the lookup.
+    if (!applyEnvelope(raw, &data, nullptr, false)) {
         return -1;
     }
     const qint64 requestId = qint64(data.toObject().value(QStringLiteral("requestId")).toDouble());
@@ -2353,6 +2437,35 @@ int CoreBridge::openPluginArtist(const QString &pluginId, const QString &remoteI
     const QString raw = rustString(plugin_artist_request(
         **m_core->core, rustStr(idUtf8), rustStr(remoteUtf8)));
     return trackAsyncRequest(raw, QStringLiteral("plugin_artist"), pluginId);
+}
+
+int CoreBridge::requestPluginArtistLink(const QString &pluginId, const QString &remoteId)
+{
+    if (!m_ready || pluginId.isEmpty() || remoteId.isEmpty())
+        return -1;
+    const QByteArray idUtf8 = pluginId.toUtf8();
+    const QByteArray remoteUtf8 = remoteId.toUtf8();
+    const QString raw = rustString(plugin_artist_request(
+        **m_core->core, rustStr(idUtf8), rustStr(remoteUtf8)));
+    const int request = trackAsyncRequest(raw, QStringLiteral("plugin_artist_link"), pluginId);
+    if (request > 0)
+        m_pending[request].collectionKind = remoteId;
+    return request;
+}
+
+int CoreBridge::requestPluginArtistRelease(const QString &pluginId, const QString &remoteId)
+{
+    if (!m_ready || pluginId.isEmpty() || remoteId.isEmpty())
+        return -1;
+    const QByteArray idUtf8 = pluginId.toUtf8();
+    const QByteArray remoteUtf8 = remoteId.toUtf8();
+    const QByteArray kindUtf8 = QByteArrayLiteral("album");
+    const QString raw = rustString(plugin_detail_request(
+        **m_core->core, rustStr(idUtf8), rustStr(kindUtf8), rustStr(remoteUtf8)));
+    const int request = trackAsyncRequest(raw, QStringLiteral("plugin_artist_release"), pluginId);
+    if (request > 0)
+        m_pending[request].collectionKind = remoteId;
+    return request;
 }
 
 int CoreBridge::openPluginDetail(const QString &pluginId, const QString &kind, const QString &remoteId)

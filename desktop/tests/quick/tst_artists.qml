@@ -42,6 +42,26 @@ FolderCase {
                 property var requests: []
                 property var plays: []
                 property var commands: []
+                property var preferenceWrites: []
+                readonly property var recommendationExclusions: new Map()
+                function recommendationExcluded(kind, provider, target) {
+                    return recommendationExclusions.get(JSON.stringify([kind, provider, target])) === true
+                }
+                function setRecommendationExclusion(kind, provider, target, credit, excluded) {
+                    const key = JSON.stringify([kind, provider, target])
+                    recommendationExclusions.set(key, excluded)
+                    preferenceWrites = preferenceWrites.concat([{kind, provider, target, credit, excluded}])
+                    return true
+                }
+                function toggleSavedArtist(name, providerId, remoteId) {
+                    const rows = Array.from(settings.savedArtists || [])
+                    const index = rows.findIndex(row => row.providerId === providerId
+                        && (providerId ? row.remoteId === remoteId : row.name === name))
+                    if (index < 0) rows.push({name, providerId, remoteId})
+                    else rows.splice(index, 1)
+                    settings = Object.assign({}, settings, {savedArtists: rows})
+                    return true
+                }
                 function requestLyrics(trackId, force) { return trackId }
                 function playTracks(ids, index) { plays = plays.concat([{ids, index}]) }
                 function command(action) { commands = commands.concat([action]) }
@@ -200,6 +220,95 @@ FolderCase {
         return page
     }
 
+    Component {
+        id: remoteProfile
+        PluginBrowser {
+            store: offline.createObject(this)
+            source: ({id: store.pluginSearchPluginId})
+            capabilities: ["search"]
+            busy: false
+            z: 90
+            x: 216; y: Theme.titlebarHeight
+            width: 1184; height: 560
+        }
+    }
+
+    function test_local_artist_dislike_is_independent_of_save_and_play() {
+        const page = pageWith(["Sol", "Luna"])
+        const app = page.store
+        const tile = visibleItem(i => i.objectName.startsWith("artistTile-") && i.text === "Sol", page)
+        verify(tile)
+        mouseClick(tile)
+        tryCompare(page, "artist", "Sol")
+        const dislike = part(page, "artistDislike")
+        const save = part(page, "artistSave")
+        const play = part(page, "artistPlay")
+        compare(dislike.text, "No me gusta")
+        compare(dislike.activeFocusOnTab, false)
+        compare(dislike.focusPolicy, Qt.NoFocus)
+        compare(dislike.disliked, false)
+        verify(waitForRendering(save))
+        mouseClick(save)
+        tryCompare(save, "filledIcon", true)
+        mouseClick(dislike)
+        tryCompare(dislike, "disliked", true)
+        compare(app.core.preferenceWrites[0],
+                {kind: "artist", provider: "", target: "Sol", credit: "Sol", excluded: true})
+        verify(save.filledIcon && play.enabled)
+        verify(!app.isArtistDisliked("Luna", "", "") && !app.isArtistDisliked("Sol", "one", "Ab2"))
+        mouseClick(dislike)
+        tryCompare(dislike, "disliked", false)
+        verify(save.filledIcon)
+        compare(app.core.preferenceWrites.length, 2)
+        compare(app.core.preferenceWrites[1].excluded, false)
+    }
+
+    function test_remote_artist_dislike_preserves_provider_and_case() {
+        const page = createTemporaryObject(remoteProfile, win.contentItem)
+        verify(page)
+        const app = page.store
+        const show = (provider, remoteId, kind = "artist") => {
+            app.pluginSearchPluginId = provider
+            app.pluginDetail = {kind, requestKind: kind, remoteId, title: "Sol", tracks: [], albums: []}
+        }
+        show("one", "Ab2")
+        app.pluginDetailLoading = true
+        verify(!visibleItem(i => i.objectName === "pluginArtistDislike", page))
+        app.pluginDetailLoading = false
+        tryVerify(() => !!visibleItem(i => i.objectName === "pluginArtistDislike", page))
+        const dislike = part(page, "pluginArtistDislike")
+        const save = part(page, "pluginArtistSave")
+        compare(dislike.activeFocusOnTab, false)
+        compare(dislike.focusPolicy, Qt.NoFocus)
+        verify(waitForRendering(save))
+        mouseClick(save)
+        tryCompare(save, "saved", true)
+        mouseClick(dislike)
+        tryCompare(dislike, "disliked", true)
+        compare(app.core.preferenceWrites[0],
+                {kind: "artist", provider: "one", target: "Ab2", credit: "Sol", excluded: true})
+        verify(save.saved && !app.isArtistDisliked("Sol", "", ""))
+
+        show("two", "Ab2")
+        tryCompare(dislike, "disliked", false)
+        show("one", "ab2")
+        tryCompare(dislike, "disliked", false)
+        mousePress(dislike)
+        show("two", "Ab2")
+        mouseRelease(dislike)
+        compare(app.core.preferenceWrites.length, 1)
+
+        show("one", "Ab2")
+        tryCompare(dislike, "disliked", true)
+        mouseClick(dislike)
+        tryCompare(dislike, "disliked", false)
+        verify(save.saved)
+        compare(app.core.preferenceWrites.length, 2)
+        compare(app.core.preferenceWrites[1].excluded, false)
+        show("one", "Ab2", "album")
+        verify(!dislike.visible)
+    }
+
     function test_artist_library_uses_indexed_identity_not_the_search_key() {
         const page = pageWith(["Sol", "Sól", "山海"])
         const app = page.store
@@ -233,6 +342,61 @@ FolderCase {
         }
     }
 
+    function test_selected_local_artist_loads_only_its_verified_portrait() {
+        const page = pageWith(["Sol", "Luna", "Mar"])
+        const app = page.store, api = app.core
+        const path = shell.localFolderPath(emptyFolder) + "/Retrato seleccionado.png"
+        saveSyntheticCover(path)
+        verify(!app.selectedArtist)
+        api.settings = Object.assign({}, api.settings, {downloadArtistInformation: true})
+        app.openArtist("Luna")
+        tryCompare(page, "artist", "Luna")
+        tryVerify(() => api.requests.length === 1)
+        compare(api.requests[0].name, "Luna")
+        compare(api.requests[0].days, -1)
+
+        // A late lookup for a different credit must never fill this portrait.
+        api.artistInfoReady("Sol", {name: "Sol", imagePath: path})
+        const face = part(page, "artistHeroPortrait")
+        compare(face.photo, "")
+        api.artistInfoReady("Luna", {name: " Luna ", imagePath: path})
+        tryCompare(face, "hasPhoto", true)
+        compare(api.requests.length, 1)
+
+        app.openArtist("Sol")
+        tryCompare(part(page, "artistHeroPortrait"), "hasPhoto", true)
+        app.openArtist("Luna")
+        tryCompare(part(page, "artistHeroPortrait"), "hasPhoto", true)
+        wait(240) // The selected-artist debounce must not refetch a cached photo.
+        compare(api.requests.length, 1)
+
+        api.settings = Object.assign({}, api.settings, {downloadArtistInformation: false})
+        app.openArtist("Mar")
+        wait(240)
+        compare(api.requests.length, 1)
+        compare(part(page, "artistHeroPortrait").photo, "")
+    }
+
+    function test_portrait_miss_does_not_turn_a_biography_into_a_permanent_hit() {
+        const app = createTemporaryObject(offline, null)
+        verify(app)
+        const api = app.core
+        api.settings = Object.assign({}, api.settings, {downloadArtistInformation: true})
+        app.prefetchArtistPhotos(["Luna"])
+        compare(api.requests.length, 1)
+        api.artistInfoReady("Luna", {name: "Luna", biography: "Ficha sin retrato"})
+        compare(app.artistInfoFor("Luna").biography, "Ficha sin retrato")
+
+        app.prefetchArtistPhotos(["Luna"])
+        compare(api.requests.length, 1)
+        app.artistPrefetchFailed = {luna: Date.now() - 1}
+        app.prefetchArtistPhotos(["Luna", " LUNA "])
+        compare(api.requests.length, 2)
+        api.artistInfoReady("Luna", {name: "Luna", imagePath: "C:/retratos/luna.png"})
+        app.prefetchArtistPhotos(["Luna"])
+        compare(api.requests.length, 2)
+    }
+
     function test_visible_artist_grid_submits_a_bounded_window() {
         const names = Array.from({length: 100}, (_, i) => "Artist " + i.toString().padStart(2, "0"))
         const page = pageWith(names)
@@ -257,7 +421,7 @@ FolderCase {
         saveSyntheticCover(shell.localFolderPath(musicFolder) + "/Disco Sol.png")
         const app = page.store
         const api = app.core
-        api.settings = Object.assign({}, api.settings, {downloadArtistInformation: true})
+        api.settings = Object.assign({}, api.settings, {downloadArtistInformation: false})
         api.library = {
             artists: [{name: "Sol", albumCount: 1, trackCount: 2},
                       {name: "Invitada", albumCount: 1, trackCount: 1},
@@ -291,7 +455,7 @@ FolderCase {
         compare(face.libraryArtwork, art)
         tryCompare(face, "hasSleeve", true)
         verify(!visibleItem(i => i.objectName === "artistPortraitInitial", face))
-        wait(320) // Past the old viewport prefetch timer.
+        wait(320) // Past the portrait prefetch timer.
         compare(api.requests.length, 0)
         app.openArtist("Sol")
         compare(part(page, "artistHeroPortrait").libraryArtwork, ownArt)
@@ -557,6 +721,53 @@ FolderCase {
     Component {
         id: playbackPane
         NowPlayingView { z: 520; anchors.fill: parent }
+    }
+
+    function test_optional_biography_failure_is_not_a_toast_data() {
+        return [{tag: "open"}, {tag: "library"}]
+    }
+
+    function test_optional_biography_failure_is_not_a_toast(row) {
+        const app = createTemporaryObject(offline, null)
+        const api = app.core
+        api.settings = Object.assign({}, api.settings, {liteMode: true,
+            downloadArtistInformation: true, downloadLyricsOnline: false})
+        api.library = {artists: [{name: "Sol", albumCount: 0, trackCount: 1}],
+            tracks: [{id: 1, artists: ["Sol"], path: "sol.wav", title: "Pista", durationMs: 60000}]}
+        api.player = {trackId: 1}
+        app.openNowPlaying()
+        const now = createTemporaryObject(playbackPane, win.contentItem, {store: app})
+        now.openArtistTab()
+        const bio = part(now, "nowArtistBiography")
+        const toasts = []
+        app.toastRequested.connect(message => toasts.push(message))
+        compare(app.artistInfoLoading, "Sol")
+        verify(bio.text.startsWith("Buscando"))
+        compare(api.requests.length, 1)
+        if (row.tag === "library") {
+            app.go("songs")
+            compare(app.nowPlayingOpen, false)
+            now.visible = false
+        }
+        api.artistInfoFailed("Sol", "Inesperado: Aún no se puede verificar el artista.")
+        compare(app.artistInfoLoading, "")
+        compare(toasts.length, 0)
+        if (row.tag === "library") {
+            app.openNowPlaying()
+            now.visible = true
+        }
+        compare(bio.text, "Sin biografía verificada")
+        app.loadArtistInfo("Sol", true)
+        compare(api.requests.length, 2)
+        verify(bio.text.startsWith("Buscando"))
+        const id = "a4452210-ef49-42ad-adeb-ace32d164400"
+        api.artistInfoReady("Sol", {name: "Sol", musicbrainzId: id,
+            url: "https://musicbrainz.org/artist/" + id, biography: "Ficha sintética",
+            biographySource: "https://es.wikipedia.org/wiki/Prueba"})
+        compare(bio.text, "Ficha sintética")
+        compare(toasts.length, 0)
+        now.destroy()
+        wait(0)
     }
 
     function test_switch_structured_credits_and_return_to_lead() {
@@ -1023,7 +1234,11 @@ FolderCase {
         second.forceActiveFocus(Qt.TabFocusReason)
         keyClick(Qt.Key_Space)
         tryCompare(store, "currentId", tracks[1].id)
-        compare(store.queue.map(t => t.trackId).join(","), tracks.map(t => t.id).join(","))
+        // Clicking the last row keeps the album prefix and supplies a new
+        // occurrence of the other local track. Play Album above stays explicit.
+        compare(store.queue.slice(0, 2).map(t => t.trackId).join(","), tracks.map(t => t.id).join(","))
+        compare(store.queue[store.currentQueueIndex + 1].trackId, tracks[0].id)
+        verify(store.queue[store.currentQueueIndex + 1].entryId !== store.queue[0].entryId)
         mouseClick(second, 55, 20, Qt.RightButton)
         const menu = findChild(second, "artistTrackMenu")
         verify(menu)
@@ -1041,9 +1256,26 @@ FolderCase {
         tryVerify(() => itemNamed("artistHeroName") !== null)
         compare(itemNamed("artistHeroName").text, "Darsena")
         compare(itemNamed("artistsView").albumKey, "")
+        tryVerify(() => itemNamed("artistSave")?.enabled)
+        mouseClick(itemNamed("artistSave"))
+        tryVerify(() => store.artistIsSaved("Darsena", "", ""))
+        tryVerify(() => itemNamed("artistSave").filledIcon)
+        compare(store.currentId, tracks[1].id)
         mouseClick(itemNamed("artistAll"))
         tryCompare(store, "selectedArtist", "")
-        tryVerify(() => itemNamed("artistTile-0") !== null)
+        tryVerify(() => itemNamed("artistProvider-saved")?.visible)
+        const savedChip = itemNamed("artistProvider-saved")
+        waitForPolish(win)
+        mouseClick(savedChip, savedChip.width / 2, savedChip.height / 2)
+        tryVerify(() => itemNamed("artistsView")?.savedOnly)
+        tryVerify(() => itemNamed("artistTile-0")?.text === "Darsena")
+        mouseClick(itemNamed("artistTile-0"), 60, 70)
+        tryCompare(store, "selectedArtist", "Darsena")
+        tryVerify(() => itemNamed("artistSave")?.filledIcon)
+        const removeHeart = itemNamed("artistSave")
+        waitForPolish(win)
+        mouseClick(removeHeart, removeHeart.width / 2, removeHeart.height / 2)
+        tryVerify(() => !store.artistIsSaved("Darsena", "", ""))
         compare(store.currentId, tracks[1].id)
     }
 }

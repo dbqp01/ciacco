@@ -145,6 +145,12 @@ mod ffi {
         fn visual_meters(core: &DesktopCore) -> VisualMeters;
         fn patch_settings_json(core: &DesktopCore, patch_json: &str) -> String;
         fn replace_settings_json(core: &DesktopCore, settings_json: &str) -> String;
+        fn toggle_saved_artist_json(
+            core: &DesktopCore,
+            name: &str,
+            provider: &str,
+            remote_id: &str,
+        ) -> String;
         fn settings_json(core: &DesktopCore) -> String;
         fn jam_available(core: &DesktopCore) -> bool;
         fn jam_host_json(core: &DesktopCore, action: &str, body: &str) -> String;
@@ -163,6 +169,17 @@ mod ffi {
         fn save_track_eq_override_json(core: &DesktopCore, track_id: i64, eq_json: &str) -> String;
         fn delete_track_eq_override_json(core: &DesktopCore, track_id: i64) -> String;
         fn play_tracks_json(core: &DesktopCore, ids_json: &str, start_index: usize) -> String;
+        fn play_local_station_json(
+            core: &DesktopCore,
+            track_id: i64,
+            candidates_json: &str,
+        ) -> String;
+        fn play_local_context_json(
+            core: &DesktopCore,
+            ids_json: &str,
+            start_index: usize,
+            candidates_json: &str,
+        ) -> String;
         fn enqueue_tracks_json(core: &DesktopCore, ids_json: &str) -> String;
         fn queue_play_index_json(core: &DesktopCore, index: usize) -> String;
         fn queue_remove_json(core: &DesktopCore, index: usize) -> String;
@@ -233,6 +250,21 @@ mod ffi {
         fn sync_status_json(core: &DesktopCore) -> String;
         fn create_playlist_json(core: &DesktopCore, name: &str, ids_json: &str) -> String;
         fn save_queue_playlist_json(core: &DesktopCore, name: &str) -> String;
+        fn local_recommendation_exclusions_json(core: &DesktopCore) -> String;
+        fn recommendation_excluded_json(
+            core: &DesktopCore,
+            kind: &str,
+            provider: &str,
+            target: &str,
+        ) -> String;
+        fn set_recommendation_exclusion_json(
+            core: &DesktopCore,
+            kind: &str,
+            provider: &str,
+            target: &str,
+            credit: &str,
+            excluded: bool,
+        ) -> String;
         fn plugin_track_reaction_json(
             core: &DesktopCore,
             plugin_id: &str,
@@ -624,6 +656,23 @@ pub fn patch_settings_json(core: &DesktopCore, patch_json: &str) -> String {
             }
             ok_json(updated)
         }
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn toggle_saved_artist_json(
+    core: &DesktopCore,
+    name: &str,
+    provider: &str,
+    remote_id: &str,
+) -> String {
+    let artist = ciacco_core::models::SavedArtist {
+        name: name.into(),
+        provider_id: provider.into(),
+        remote_id: remote_id.into(),
+    };
+    match core.inner.settings.toggle_saved_artist(artist) {
+        Ok(updated) => ok_json(updated),
         Err(err) => err_json(err),
     }
 }
@@ -1227,13 +1276,13 @@ fn tracks_for_ids(core: &DesktopCore, ids: &[i64]) -> Vec<Track> {
         .collect()
 }
 
-pub fn play_tracks_json(core: &DesktopCore, ids_json: &str, start_index: usize) -> String {
-    let ids = match ids_from_json(ids_json) {
-        Ok(ids) => ids,
-        Err(err) => return err_json(err),
-    };
+fn resolve_playing_rows(
+    core: &DesktopCore,
+    ids: Vec<i64>,
+    start_index: usize,
+) -> Result<(Vec<Track>, usize), String> {
     if start_index >= ids.len() {
-        return err_json("La posición seleccionada no existe");
+        return Err("La posición seleccionada no existe".into());
     }
     let mut tracks = Vec::with_capacity(ids.len());
     let mut resolved_index = None;
@@ -1246,16 +1295,77 @@ pub fn play_tracks_json(core: &DesktopCore, ids_json: &str, start_index: usize) 
                 tracks.push(track);
             }
             Ok(None) if index == start_index => {
-                return err_json("La pista seleccionada ya no existe")
+                return Err("La pista seleccionada ya no existe".into())
             }
             Ok(None) => {}
-            Err(err) => return err_json(err),
+            Err(err) => return Err(err.to_string()),
         }
     }
-    let Some(resolved_index) = resolved_index else {
-        return err_json("La pista seleccionada ya no existe");
+    let index = resolved_index.ok_or_else(|| "La pista seleccionada ya no existe".to_string())?;
+    Ok((tracks, index))
+}
+
+pub fn play_tracks_json(core: &DesktopCore, ids_json: &str, start_index: usize) -> String {
+    let (tracks, index) = match ids_from_json(ids_json)
+        .and_then(|ids| resolve_playing_rows(core, ids, start_index))
+    {
+        Ok(result) => result,
+        Err(err) => return err_json(err),
     };
-    match core.inner.player.play_queue(tracks, resolved_index) {
+    match core.inner.player.play_queue(tracks, index) {
+        Ok(snapshot) => ok_json(snapshot),
+        Err(err) => err_json(err),
+    }
+}
+
+fn local_station_candidates(
+    core: &DesktopCore,
+    candidates_json: &str,
+) -> Result<Vec<Track>, String> {
+    let ids = ids_from_json(candidates_json)?;
+    if ids.len() >= ciacco_core::player::LOCAL_STATION_LIMIT {
+        return Err("Demasiadas pistas para la cola local".into());
+    }
+    Ok(tracks_for_ids(core, &ids))
+}
+
+pub fn play_local_station_json(core: &DesktopCore, track_id: i64, candidates_json: &str) -> String {
+    let candidates = match local_station_candidates(core, candidates_json) {
+        Ok(tracks) => tracks,
+        Err(err) => return err_json(err),
+    };
+    let track = match core.inner.db.get_track_by_id(track_id) {
+        Ok(Some(track)) => track,
+        Ok(None) => return err_json("La pista seleccionada ya no existe"),
+        Err(err) => return err_json(err),
+    };
+    match core.inner.player.play_local_station(track, candidates) {
+        Ok(snapshot) => ok_json(snapshot),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn play_local_context_json(
+    core: &DesktopCore,
+    ids_json: &str,
+    start_index: usize,
+    candidates_json: &str,
+) -> String {
+    let (tracks, index) = match ids_from_json(ids_json)
+        .and_then(|ids| resolve_playing_rows(core, ids, start_index))
+    {
+        Ok(result) => result,
+        Err(err) => return err_json(err),
+    };
+    let candidates = match local_station_candidates(core, candidates_json) {
+        Ok(tracks) => tracks,
+        Err(err) => return err_json(err),
+    };
+    match core
+        .inner
+        .player
+        .play_local_station_from_row(tracks, index, candidates)
+    {
         Ok(snapshot) => ok_json(snapshot),
         Err(err) => err_json(err),
     }
@@ -2791,6 +2901,73 @@ fn validate_plugin_reaction_reference(
         return Err("Esta fuente no admite reacciones locales.");
     }
     Ok(())
+}
+
+fn recommendation_target(kind: &str, provider: &str, target: &str) -> Option<String> {
+    if target.trim().is_empty() || target.len() > 32768 || provider.len() > 256 {
+        return None;
+    }
+    match kind {
+        "track" if provider.is_empty() && !target.contains("://") => Some(target.to_owned()),
+        "artist" if provider.is_empty() => Some(target.trim().to_lowercase()),
+        "artist" => Some(target.to_owned()),
+        _ => None,
+    }
+}
+
+pub fn local_recommendation_exclusions_json(core: &DesktopCore) -> String {
+    match core.inner.db.recommendation_exclusions("") {
+        Ok((tracks, artists)) => {
+            ok_json(serde_json::json!({ "tracks": tracks, "artists": artists }))
+        }
+        Err(_) => err_json("No se pudieron leer las preferencias."),
+    }
+}
+
+pub fn recommendation_excluded_json(
+    core: &DesktopCore,
+    kind: &str,
+    provider: &str,
+    target: &str,
+) -> String {
+    let Some(target) = recommendation_target(kind, provider, target) else {
+        return err_json("Preferencia no válida.");
+    };
+    match core
+        .inner
+        .db
+        .recommendation_excluded(kind, provider, &target)
+    {
+        Ok(value) => ok_json(value),
+        Err(_) => err_json("No se pudo leer la preferencia."),
+    }
+}
+
+pub fn set_recommendation_exclusion_json(
+    core: &DesktopCore,
+    kind: &str,
+    provider: &str,
+    target: &str,
+    credit: &str,
+    excluded: bool,
+) -> String {
+    let Some(target) = recommendation_target(kind, provider, target) else {
+        return err_json("Preferencia no válida.");
+    };
+    let credit = credit.trim().to_lowercase();
+    if kind == "artist"
+        && (credit.is_empty() || credit.len() > 4096 || (provider.is_empty() && target != credit))
+    {
+        return err_json("Crédito no válido.");
+    }
+    match core
+        .inner
+        .player
+        .set_recommendation_exclusion(kind, provider, &target, &credit, excluded)
+    {
+        Ok(()) => ok_json(serde_json::Value::Null),
+        Err(_) => err_json("No se pudo guardar la preferencia."),
+    }
 }
 
 pub fn plugin_track_reaction_json(core: &DesktopCore, plugin_id: &str, remote_id: &str) -> String {

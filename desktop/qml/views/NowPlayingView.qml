@@ -28,6 +28,8 @@ Item {
                                           && (flight.running || (arrival > 0 && arrival < 1))
     readonly property real contentReveal: Math.min(1, Math.max(0, (arrival - 0.40) / 0.60))
     readonly property bool sceneOpen: visible && store.nowPlayingOpen === true && !!track
+    readonly property bool blackStage: Theme.dark && store.settings.bloomIntensity !== "off"
+                                       && (backdrop.isLava || backdrop.isRorschach)
 
     // Only the artwork crosses the window. The page itself never scales,
     // so a lyrics line retains its baseline and controls keep their bounds.
@@ -175,6 +177,11 @@ Item {
     }
     // A queue description is free text, not a list of identities. Only the
     // indexed track has structured credits; never split a name on punctuation.
+    function followArtistCredit(name) {
+        if (typeof store.openArtistForTrack === "function") store.openArtistForTrack(store.currentTrack, name);
+        else store.openArtist(name);
+    }
+
     readonly property var artistCredits: {
         if (tab !== 2 || temporarySource || !(track?.id > 0) || !(track.artists?.length > 1)) return [];
         const indexed = store.tracks?.find(row => row.id === track.id);
@@ -219,14 +226,14 @@ Item {
         }
         Rectangle {
             anchors.fill: parent
-            color: Theme.bg
+            color: root.blackStage ? "black" : Theme.bg
         }
 
         // Palette ambient wash: gives both themes a colored base even before the
         // artwork loads or when the library has no covers.
         RadialWash {
             anchors.fill: parent
-            visible: !root.store.settings.liteMode
+            visible: !root.blackStage && !root.store.settings.liteMode
             tintA: Theme.dark
                    ? Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g, Theme.ambientColor.b,
                              Theme.hasAmbientColor ? 0.55 : 0.24)
@@ -235,7 +242,7 @@ Item {
             tintB: Theme.dark
                    ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.hasAmbientColor ? 0.28 : 0.12)
                    : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.hasAmbientColor ? 0.22 : 0.10)
-            tintC: Theme.dark ? Qt.rgba(1, 1, 1, 0.035) : Qt.rgba(1, 1, 1, 0.7)
+            tintC: Theme.dark ? "transparent" : Qt.rgba(1, 1, 1, 0.7)
             spotA: [0.2, 0.2, 0.75, 0.9]
             spotB: [0.86, 0.78, 0.64, 0.8]
             spotC: [0.52, 0.42, 0.5, 0.5]
@@ -250,7 +257,8 @@ Item {
             sourceSize: Qt.size(144, 144)
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
-            source: root.visible && !root.store.settings.liteMode ? root.coverSource : ""
+            source: root.visible && !root.blackStage && !root.store.settings.liteMode ? root.coverSource : ""
+            visible: !root.blackStage
             opacity: status === Image.Ready
                      ? (root.tab === 0 && lyricView.hasText && lyricView.motion && !lyricView.highContrast
                         ? (Theme.dark ? 0.86 : 0.72) : (Theme.dark ? 0.80 : 0.60)) : 0
@@ -264,6 +272,7 @@ Item {
 
         // 4.6.2 layered scrim: vertical wash plus edge vignette in both themes.
         Rectangle {
+            visible: !root.blackStage
             anchors.fill: parent
             gradient: Gradient {
                 GradientStop { position: 0.0; color: Theme.npScrimTop }
@@ -273,6 +282,7 @@ Item {
             }
         }
         Rectangle {
+            visible: !root.blackStage
             anchors.fill: parent
             gradient: Gradient {
                 orientation: Gradient.Horizontal
@@ -284,13 +294,21 @@ Item {
         }
 
         EffectCanvas {
+            id: backdrop
             anchors.fill: parent
             store: root.store
             intensity: 0.82
+            displayedInkCover: isRorschach && root.sceneOpen && !root.coverInFlight && !root.track?.artworkId
+                               ? cover.paletteImage : null
             inkReadingOrigin: root.tab === 0 && lyricView.visible && lyricView.hasText
                               ? Qt.vector2d((body.x + pane.x + lyricView.x) / Math.max(1, width),
                                             (body.y + pane.y + tabs.height) / Math.max(1, height))
                               : Qt.vector2d(-1, -1)
+            lavaSleeve: isLava && !!root.track && root.coverSource !== ""
+                ? Qt.vector4d((body.x + hero.x + heroInner.x + coverSeat.x + stage.x - hero.contentX) / Math.max(1, width),
+                              (body.y + hero.y + heroInner.y + coverSeat.y - hero.contentY) / Math.max(1, height),
+                              stage.width / Math.max(1, width), stage.height / Math.max(1, height))
+                : Qt.vector4d(0, 0, 0, 0)
             synOn: root.visible
         }
 
@@ -333,7 +351,7 @@ Item {
         required property string identity
         required property bool selected
         required property color neutralInk
-        property bool thumbsDown: false
+        property bool exclusion: false
         property string pressedIdentity: ""
         signal chosen(string expectedIdentity)
 
@@ -343,7 +361,7 @@ Item {
         hoverEnabled: true
         focusPolicy: Qt.NoFocus
         activeFocusOnTab: false
-        readonly property color ink: button.selected ? Theme.accentInk : button.neutralInk
+        readonly property color ink: button.selected ? (button.exclusion ? Theme.accentInk : Theme.love) : button.neutralInk
         readonly property string hint: button.selected ? qsTr("Quitar: %1").arg(label) : label
 
         Accessible.role: Accessible.Button
@@ -370,16 +388,17 @@ Item {
                 height: 24
                 anchors.centerIn: parent
                 scale: 0.81
-                rotation: button.thumbsDown ? 180 : 0
                 preferredRendererType: Shape.CurveRenderer
                 ShapePath {
                     strokeColor: button.ink
-                    fillColor: button.selected ? button.ink : "transparent"
+                    fillColor: button.selected && !button.exclusion ? button.ink : "transparent"
                     strokeWidth: 1.8
                     capStyle: ShapePath.RoundCap
                     joinStyle: ShapePath.RoundJoin
                     PathSvg {
-                        path: "M8 10h-3.5Q3 10 3 11.5v7Q3 20 4.5 20H8z M8 10l3.4-4.6L12 3q3.2 0 2.8 3.3L14 9h5q2.4 0 1.9 2.4l-1.2 6.7q-.4 1.9-2.4 1.9H8z"
+                        path: button.exclusion
+                            ? "M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0 M8 12h8"
+                            : "M12 20C10 19 4 15 4 10C4 5 9.75 3.6 12 7.6C14.25 3.6 20 5 20 10C20 15 14 19 12 20Z"
                     }
                 }
             }
@@ -494,7 +513,7 @@ Item {
                         y: stage.y + stage.height - stage.height * 0.08
                         width: stage.width * 1.16
                         height: stage.height * 0.3
-                        visible: !!root.track && !root.store.settings.liteMode
+                        visible: !!root.track && !root.blackStage && !root.store.settings.liteMode
                         opacity: root.contentReveal * (root.store.playing ? 1 : 0.55)
                         tintA: Theme.dark
                                ? Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g, Theme.ambientColor.b, 0.42)
@@ -659,7 +678,7 @@ Item {
                         id: details
                         transform: Translate { x: root.songDirection * 10 * trackMotion.remaining }
                         opacity: 1 - .23 * trackMotion.remaining
-                        width: Math.max(0, parent.width - love.width - 10)
+                        width: Math.max(0, parent.width)
                         spacing: 6
                         Text {
                             id: trackTitle
@@ -730,7 +749,7 @@ Item {
                                     color: Theme.text
                                     opacity: 0.82
                                     text: modelData + (index + 1 < artists.count ? "," : "")
-                                    onActivated: if (navigable) root.store.openArtist(modelData)
+                                    onActivated: if (navigable) root.followArtistCredit(modelData)
                                 }
                             }
                             GestureButton {
@@ -776,7 +795,7 @@ Item {
                                             required property string modelData
                                             text: modelData
                                             enabled: !root.temporarySource
-                                            onTriggered: root.store.openArtist(modelData)
+                                            onTriggered: root.followArtistCredit(modelData)
                                         }
                                     }
                                 }
@@ -836,35 +855,24 @@ Item {
                             elide: Text.ElideRight
                         }
                     }
-                    IconButton {
-                        id: love
-                        HoverHandler { id: loveHover }
-                        objectName: "nowLove"
-                        visible: (root.track?.id || 0) > 0
-                        anchors.right: parent.right
-                        buttonSize: 48
-                        iconSize: 22
-                        icon: "heart"
-                        circular: true
-                        motion: "heart"
-                        favoriteKey: root.track?.id > 0 ? String(root.track.id) : ""
-                        filledIcon: !!root.track && root.track.love > 0
-                        tooltip: filledIcon ? qsTr("Quitar de Me gusta") : qsTr("Me gusta")
-                        baseColor: filledIcon ? Theme.love : root.secondary
-                        onClicked: if (root.track) root.store.toggleLove(root.track)
-                    }
                     Item {
                         id: reactions
                         objectName: "nowTrackReactions"
-                        width: likeButton.width + dislikeButton.width + 8
+                        width: (local ? love.width : likeButton.width) + (dislikeButton.visible ? dislikeButton.width : 0) + 8
                         height: likeButton.height + 4
                         x: Math.max(0, Math.min(parent.width - width,
                             trackTitle.lineCount > 1 ? parent.width : Math.ceil(trackTitle.contentWidth) + 14))
                         y: Math.max(0, (trackTitle.lineHeight - height) / 2)
+                        readonly property bool local: (root.track?.id || 0) > 0 && root.sceneOpen
+                        readonly property bool localPreference: local
+                            && typeof root.store.isLocalTrackDisliked === "function"
+                            && typeof root.store.setLocalTrackDisliked === "function"
+                        readonly property bool localDisliked: localPreference && root.store.isLocalTrackDisliked(root.track)
                         readonly property var reference: root.track?.id === 0
                             && typeof root.store.pluginReferenceForPath === "function"
                             ? root.store.pluginReferenceForPath(root.track.path) : null
-                        readonly property string identity: reference && root.sceneOpen
+                        readonly property string identity: local ? ("local:" + root.track.path)
+                            : reference && root.sceneOpen
                             && typeof root.store.canReactToPluginTrack === "function"
                             && root.store.canReactToPluginTrack(reference.pluginId)
                             ? root.track.path : ""
@@ -874,11 +882,16 @@ Item {
                         enabled: visible && root.contentReveal > 0.5
                         HoverHandler { id: reactionHover; enabled: reactions.enabled }
 
-                        onIdentityChanged: reaction = identity
+                        onIdentityChanged: reaction = identity && reference
                             ? root.store.pluginTrackReaction(reference.pluginId, reference.remoteId) : ""
 
                         function choose(value, expectedIdentity) {
-                            if (!enabled || expectedIdentity !== identity || !reference) return;
+                            if (!enabled || expectedIdentity !== identity) return;
+                            if (localPreference && value === "dislike") {
+                                root.store.setLocalTrackDisliked(root.track, !localDisliked);
+                                return;
+                            }
+                            if (!reference) return;
                             const { pluginId, remoteId } = reference;
                             const current = root.store.pluginTrackReaction(pluginId, remoteId);
                             if (expectedIdentity !== identity) return;
@@ -897,8 +910,30 @@ Item {
                             border.color: Theme.glassBorderStrong
                         }
 
+                        IconButton {
+                            id: love
+                            HoverHandler { id: loveHover }
+                            objectName: "nowLove"
+                            visible: reactions.local
+                            anchors.left: parent.left
+                            anchors.leftMargin: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            focusOnClick: false
+                            activeFocusOnTab: false
+                            buttonSize: 36
+                            iconSize: 22
+                            icon: "heart"
+                            circular: true
+                            motion: "heart"
+                            favoriteKey: root.track?.id > 0 ? String(root.track.id) : ""
+                            filledIcon: !!root.track && root.track.love > 0
+                            tooltip: filledIcon ? qsTr("Quitar de Me gusta") : qsTr("Me gusta")
+                            baseColor: filledIcon ? Theme.love : root.secondary
+                            onClicked: if (root.track) root.store.toggleLove(root.track)
+                        }
                         ReactionButton {
                             id: likeButton
+                            visible: !reactions.local
                             objectName: "nowPluginLike"
                             anchors.left: parent.left
                             anchors.leftMargin: 4
@@ -918,8 +953,9 @@ Item {
                             identity: reactions.identity
                             neutralInk: root.secondary
                             label: qsTr("No me gusta")
-                            selected: reactions.reaction === "dislike"
-                            thumbsDown: true
+                            visible: !reactions.local || reactions.localPreference
+                            selected: reactions.local ? reactions.localDisliked : reactions.reaction === "dislike"
+                            exclusion: true
                             onChosen: key => reactions.choose("dislike", key)
                         }
                     }
@@ -1760,7 +1796,7 @@ Item {
                         }
                         restricted: root.temporarySource
                         info: root.artistInfo
-                        onChoose: name => root.store.openArtist(name)
+                        onChoose: name => root.followArtistCredit(name)
                         onArtistChanged: artistTab.contentY = artistTab.originY
                     }
 

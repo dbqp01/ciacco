@@ -254,6 +254,8 @@ FolderCase {
             press("queueClose")
             tryCompare(drawer, "visible", false)
             tryCompare(drawer, "slide", 36)
+            itemNamed("dockQueue").forceActiveFocus(Qt.TabFocusReason)
+            tryCompare(itemNamed("dockQueue"), "activeFocus", true)
             press("dockQueue")
             tryCompare(drawer, "slide", 0)
             tryCompare(drawer, "opacity", 1)

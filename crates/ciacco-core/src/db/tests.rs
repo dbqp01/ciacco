@@ -55,6 +55,43 @@ fn recovery_preserves_valid_databases_on_schema_errors() {
 }
 
 #[test]
+fn recommendation_exclusions_persist_without_crossing_source_or_kind() {
+    let root = unique_temp_dir("recommendation-exclusion");
+    let db = Database::open_at(root.clone()).unwrap();
+    db.set_recommendation_exclusion("track", "", "C:/Library/Track.flac", "", true)
+        .unwrap();
+    db.set_recommendation_exclusion("artist", "", "same credit", "same credit", true)
+        .unwrap();
+    db.set_recommendation_exclusion("artist", "source", "ArtistAb", "same credit", true)
+        .unwrap();
+    drop(db);
+
+    let db = Database::open_at(root.clone()).unwrap();
+    let (tracks, artists) = db.recommendation_exclusions("").unwrap();
+    assert!(tracks.contains("C:/Library/Track.flac"));
+    assert!(artists.contains("same credit"));
+    assert!(db
+        .recommendation_excluded("artist", "source", "ArtistAb")
+        .unwrap());
+    assert!(!db
+        .recommendation_excluded("artist", "source", "artistab")
+        .unwrap());
+    assert!(!db
+        .recommendation_excluded("artist", "peer", "ArtistAb")
+        .unwrap());
+    db.set_recommendation_exclusion("artist", "source", "ArtistAb", "same credit", false)
+        .unwrap();
+    assert!(db.recommendation_exclusions("source").unwrap().1.is_empty());
+    assert!(db
+        .recommendation_exclusions("")
+        .unwrap()
+        .1
+        .contains("same credit"));
+    drop(db);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn plugin_reactions_reopen_without_touching_existing_v7_data() {
     use PluginTrackReaction::{Dislike, Like, None};
 

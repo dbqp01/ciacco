@@ -85,8 +85,10 @@ FolderCase {
                "Both same-album history entries are fully actionable without scrolling")
         compare(itemNamed("homeScroll").contentY, 0)
         const expected = app.recentTracks[0].id
+        compare(row.track.id, expected)
         mouseClick(row)
-        tryVerify(() => app.currentId === expected && app.playing)
+        tryCompare(app, "currentId", expected)
+        tryCompare(app, "playing", true)
         app.pause()
     }
 }

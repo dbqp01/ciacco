@@ -715,6 +715,30 @@ async fn localhost_e2e_sync_range_resume_cancellation_and_incremental_prune() {
 
     server.stop().await;
 
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        // An inaccessible file must never be advertised as a deletion.
+        for path in [
+            &track2,
+            &track1.with_extension("lrc"),
+            &pc_custom_pl.join("Workout.m3u8"),
+        ] {
+            let lock = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(path)
+                .unwrap();
+            assert!(build_sync_manifest(&pc_db, SyncProfile::Original, None).is_err());
+            drop(lock);
+        }
+        let (retry, _) = build_sync_manifest(&pc_db, SyncProfile::Original, None).unwrap();
+        assert_eq!(retry.tracks.len(), 2);
+        assert_eq!(retry.lyrics.len(), 1);
+        assert_eq!(retry.playlists.len(), 1);
+    }
+
     fs::remove_file(&track2).unwrap();
     let server2 = start_sync_server_on(&pc_db, SyncProfile::Original, "127.0.0.1:0")
         .await

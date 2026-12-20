@@ -49,6 +49,7 @@ FolderCase {
                 readonly property string pluginSearchPluginId: activeSource?.id || ""
                 function clearSourceResults() { activeSource = null }
                 property var pluginSearchResults: [{ kind: "track", remoteId: "x", title: "Nube" }]
+                function canSaveRemotePlaylistTrack(id) { return false }
                 property int plays: 0
                 function playPluginTrack(id, item) {
                     ++plays
@@ -64,7 +65,7 @@ FolderCase {
     function test_cancel_return_focus_and_context() {
         const view = createTemporaryObject(catalog, win.contentItem)
         verify(view !== null)
-        const play = () => visibleItem(item => item.tooltip === "Reproducir Nube", view)
+        const play = () => visibleItem(item => item.tooltip === "Reproducir ahora: Nube", view)
         tryVerify(() => play() !== null)
         const original = play()
         const cancel = findChild(view, "cancel-plugin-play")
@@ -101,7 +102,7 @@ FolderCase {
 
     function test_commit_wins_wait_for_completion() {
         const view = createTemporaryObject(catalog, win.contentItem)
-        const play = () => visibleItem(item => item.tooltip === "Reproducir Nube", view)
+        const play = () => visibleItem(item => item.tooltip === "Reproducir ahora: Nube", view)
         tryVerify(() => play() !== null)
         const cancel = findChild(view, "cancel-plugin-play")
         mouseClick(play())

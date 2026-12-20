@@ -463,7 +463,12 @@ Item {
                         track: trackDelegate.modelData
                         index: trackDelegate.index
                         externalPlayback: true
-                        onPlayRequested: root.store.playTracksList(root.favoriteContext, trackDelegate.index)
+                        onPlayRequested: replaceQueue => {
+                            if (!replaceQueue && typeof root.store.playLocalRow === "function")
+                                root.store.playLocalRow(root.favoriteContext, trackDelegate.index);
+                            else
+                                root.store.playTracksList(root.favoriteContext, trackDelegate.index);
+                        }
                         showAlbum: true
                     }
                 }

@@ -63,13 +63,11 @@ Item {
         function sleepMinutes(minutes) { setSleep({ kind: "minutes", minutes }); }
     }
 
-    function tabTo(test, button) {
-        // Leave the current control first; forcing active focus on an item
-        // that already owns focus does not replay a Tab focus event.
-        for (let i = 0; i < 24; ++i) {
-            test.keyClick(Qt.Key_Tab);
-            if (button.activeFocus) break;
-        }
+    function restoreKeyboardFocus(test, button) {
+        // The dock skips Tab traversal but can receive restored keyboard focus.
+        scene.forceActiveFocus(Qt.OtherFocusReason);
+        test.tryCompare(scene, "activeFocus", true);
+        button.forceActiveFocus(Qt.TabFocusReason);
         test.tryCompare(button, "activeFocus", true);
     }
 
@@ -264,7 +262,7 @@ Item {
             tryVerify(() => hint.color.a === 0);
             verify(!findChild(target.button, "glyphKeyFocus").visible);
             compare(target.button.active, true);
-            scene.tabTo(qa, target.button);
+            scene.restoreKeyboardFocus(qa, target.button);
             tryVerify(() => findChild(target.button, "glyphKeyFocus").visible);
         }
 
@@ -367,6 +365,7 @@ Item {
 
         function init() {
             savedMotion = Theme.motion;
+            Theme.motion = false;
             scene.full = false;
             model.queueOpen = false;
             model.playing = false;
@@ -405,7 +404,7 @@ Item {
             compare(glyph.offsetY, 0);
             mouseMove(findChild(dock, "dock-play"));
             tryVerify(() => hint.color.a === 0);
-            scene.tabTo(transport, button);
+            scene.restoreKeyboardFocus(transport, button);
             tryCompare(keyFocus, "visible", true);
             Theme.motion = false;
             keyClick(Qt.Key_Space);
@@ -417,6 +416,8 @@ Item {
         function test_queue_release_tracks_panel_not_button() {
             Theme.motion = true;
             const button = findChild(dock, "dockQueue");
+            mouseMove(scene, scene.width / 2, 2);
+            tryVerify(() => !button.hovering);
             mouseMove(button, button.width / 2, button.height / 2);
             tryCompare(button.gesture, "action", "hover");
             mouseClick(button);

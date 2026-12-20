@@ -12,7 +12,14 @@ Item {
         : providers.filter(row => row.media.remoteId
             && row.source?.capabilities?.includes("artist_tracks"))
     readonly property string identities: paged.map(identity).join("\\n")
-    onIdentitiesChanged: if (identities) start.restart()
+    onIdentitiesChanged: {
+        const keys = new Set(paged.map(identity));
+        const retained = Object.assign({}, records);
+        for (const key of Object.keys(retained)) if (!keys.has(key)) delete retained[key];
+        records = retained;
+        if (identities) start.restart();
+        else start.stop();
+    }
 
     function identity(row) {
         return JSON.stringify([row.providerId, row.media.remoteId]);
@@ -36,16 +43,30 @@ Item {
         const current = record(row);
         fetch(row, current.failed ? current.page : current.next);
     }
+    function acceptPage(row, current, page, result) {
+        const tracks = (page ? (current.tracks || []) : []).slice();
+        const seen = new Set(tracks.map(item => item.remoteId));
+        for (const item of (result?.tracks || [])) {
+            if (tracks.length >= 4000) break;
+            if (!item?.remoteId || seen.has(item.remoteId)) continue;
+            seen.add(item.remoteId);
+            tracks.push(item);
+        }
+        const next = tracks.length < 4000 && Number.isInteger(result?.nextPage)
+            && result.nextPage > page ? result.nextPage : null;
+        save(identity(row), { tracks, next, loading: false, failed: false, page,
+            coverage: result?.coverage || "", incomplete: result?.incomplete === true });
+    }
     Timer {
         id: start
         interval: 240
         onTriggered: {
-            const keys = new Set(root.paged.map(root.identity));
-            const retained = Object.assign({}, root.records);
-            for (const key of Object.keys(retained)) if (!keys.has(key)) delete retained[key];
-            root.records = retained;
-            for (const row of root.paged) if (!root.record(row).token && !root.record(row).tracks
-                    && !root.record(row).failed) root.fetch(row, 0);
+            for (const row of root.paged) {
+                const current = root.record(row);
+                if (current.token || current.tracks || current.failed) continue;
+                if (row.initialArtistPage) root.acceptPage(row, current, 0, row.initialArtistPage);
+                else root.fetch(row, 0);
+            }
         }
     }
     Connections {
@@ -60,17 +81,7 @@ Item {
                 root.save(root.identity(row), Object.assign({}, current, { loading: false, failed: true }));
                 return;
             }
-            const tracks = (page ? (current.tracks || []) : []).slice();
-            const seen = new Set(tracks.map(item => item.remoteId));
-            for (const item of (result?.tracks || [])) {
-                if (tracks.length >= 4000) break;
-                if (!item?.remoteId || seen.has(item.remoteId)) continue;
-                seen.add(item.remoteId);
-                tracks.push(item);
-            }
-            const next = tracks.length < 4000 && Number.isInteger(result?.nextPage)
-                && result.nextPage > page ? result.nextPage : null;
-            root.save(root.identity(row), { tracks, next, loading: false, failed: false, page });
+            root.acceptPage(row, current, page, result);
         }
     }
 }

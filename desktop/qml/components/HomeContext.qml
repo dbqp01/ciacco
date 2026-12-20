@@ -53,34 +53,12 @@ Item {
     }
     signal showArtists()
     readonly property var artists: store.homeArtists.slice(0, 4)
-    readonly property var current: store.currentTrack
     readonly property var upcoming: {
         const next = store.currentQueueIndex + 1;
         return next > 0 ? store.queue.slice(next, next + 3) : [];
     }
 
-    // The lyric preview only reads local state; never fetch lyrics or start alignment here.
-    // A response for the previous track must never label the new one.
-    readonly property var lyrics: current && current.id > 0
-        ? (store.lyricsTrackId === current.id ? store.lyricsData : store.lyricsCache[current.id]) : null
-    readonly property bool timed: !!lyrics?.isSynced && !!lyrics?.lines?.length
-    readonly property int halfSecond: timed ? Math.floor(store.positionMs / 500) * 500 : 0
-    readonly property int active: {
-        if (!timed) return 0;
-        const lines = lyrics.lines;
-        let lo = 0, hi = lines.length;
-        while (lo < hi) {
-            const mid = (lo + hi) >> 1;
-            if (lines[mid].timeMs <= halfSecond) lo = mid + 1;
-            else hi = mid;
-        }
-        return Math.max(0, lo - 1);
-    }
-    readonly property int start: timed ? Math.max(0, Math.min(active - 1, lyrics.lines.length - 5)) : 0
-    readonly property var preview: timed
-        ? lyrics.lines.slice(start, start + 5).map(line => line.text || "♪")
-        : (lyrics?.text || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(0, 5)
-    readonly property int groupCount: Number(artists.length > 0) + Number(preview.length > 0) + Number(upcoming.length > 0)
+    readonly property int groupCount: Number(artists.length > 0) + Number(upcoming.length > 0)
     visible: groupCount > 0
     height: column.implicitHeight
 
@@ -293,79 +271,6 @@ Item {
                                     elide: Text.ElideRight
                                 }
                             }
-                        }
-                    }
-                }
-            }
-        }
-        GestureButton {
-            id: card
-            textCue: false
-            objectName: "homeLyrics"
-            property bool pointerFocus: false
-            readonly property bool keyboardCue: visualFocus && !pointerFocus
-            PointHandler { onActiveChanged: if (active) card.pointerFocus = true }
-            onActiveFocusChanged: if (!activeFocus) pointerFocus = false
-            Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
-            Keys.onShortcutOverride: event => {
-                if (event.key === Qt.Key_Space && !card.pointerFocus) event.accepted = true;
-            }
-            width: column.groupWidth
-            height: details.implicitHeight + 30
-            visible: root.preview.length > 0
-            text: qsTr("Abrir letra en reproducción actual")
-            padding: 15
-            hoverEnabled: true
-            Keys.onReturnPressed: clicked()
-            onClicked: root.store.openNowPlayingLyrics()
-            background: Rectangle {
-                radius: Theme.radiusSm
-                color: card.hovered ? Theme.hover : Theme.glassCard
-                border.width: card.keyboardCue ? 2 : 1
-                border.color: card.keyboardCue ? Theme.focusRing : Theme.glassBorder
-            }
-            contentItem: Column {
-                id: details
-                spacing: 12
-                Row {
-                    width: parent.width
-                    spacing: 8
-                    AppIcon {
-                        name: "lyrics"
-                        gesture: card.gesture
-                        width: 16
-                        height: 16
-                        color: Theme.textSecondary
-                    }
-                    Text {
-                        text: qsTr("Seguir la letra")
-                        font.family: Theme.font
-                        font.pixelSize: 14
-                        font.weight: 600
-                        color: Theme.text
-                    }
-                }
-                Column {
-                    width: parent.width
-                    spacing: 5
-                    Repeater {
-                        model: root.preview
-                        Text {
-                            required property int index
-                            required property string modelData
-                            objectName: "homeVerse" + index
-                            width: parent.width
-                            text: modelData
-                            textFormat: Text.PlainText
-                            font.family: Theme.font
-                            font.pixelSize: 13
-                            font.weight: 600
-                            color: Theme.text
-                            lineHeightMode: Text.FixedHeight
-                            lineHeight: 18.5
-                            wrapMode: Text.Wrap
-                            opacity: index + root.start === root.active ? 1 : 0.68
-                            Behavior on opacity { NumberAnimation { duration: Theme.motion ? Theme.durMed : 0 } }
                         }
                     }
                 }

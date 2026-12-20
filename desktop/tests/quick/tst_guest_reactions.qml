@@ -105,6 +105,22 @@ FolderCase {
         tryVerify(() => app.playing && app.currentTrack?.path.endsWith("/reaction-seed"), 8000);
         tryVerify(() => app.queue.some(row => row.path.endsWith("/reaction-reject")), 8000);
         compare(pathTail(), ["reaction-seed", "reaction-neutral", "reaction-reject"]);
+
+        verify(app.setArtistDisliked("Artista de prueba", source, "ArtistAb", true));
+        try {
+            verify(app.isArtistDisliked("Artista de prueba", source, "ArtistAb"));
+            verify(!app.isArtistDisliked("Artista de prueba", source, "artistab"));
+            verify(!app.isArtistDisliked("Artista de prueba", "", ""));
+            compare(pathTail(), ["reaction-seed", "reaction-neutral", "reaction-reject"]);
+            app.queueClear();
+            tryCompare(app, "queue", []);
+            search("Semilla de reacciones");
+            clickName("SearchTopAction");
+            tryVerify(() => app.queue.some(row => row.path.endsWith("/reaction-reject")), 8000);
+            compare(pathTail(), ["reaction-seed", "reaction-reject"]);
+        } finally {
+            verify(app.setArtistDisliked("Artista de prueba", source, "ArtistAb", false));
+        }
         compare(app.trackCount, 0);
     }
 }

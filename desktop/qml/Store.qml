@@ -344,6 +344,7 @@ Item {
     // ----- Artist info / AutoEQ / similar -----
     property var artistInfoCache: ({})
     property string artistInfoLoading: ""
+    property string artistInfoUnavailable: ""
     property var artistPrefetchQueue: []
     property int artistPrefetchActive: 0
     property var artistPrefetchPending: ({})
@@ -1261,15 +1262,17 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         }
 
         function onArtistInfoReady(artist, info) {
-            const key = artist.toLowerCase();
+            const key = artist.trim().toLowerCase();
             const next = Object.assign({}, store.artistInfoCache);
             const useful = info?.musicbrainzId || info?.biography || info?.bio || info?.imagePath;
             if (useful) {
+                if (store.artistInfoUnavailable === key) store.artistInfoUnavailable = "";
                 delete next[key];
                 next[key] = info;
                 store.artistInfoCache = store.capCacheMap(next, 80);
-            } else if (store.internetEnabled) {
-                // No identity from this lookup is not a permanent session result.
+            }
+            if (store.internetEnabled && !store.usableArtistPortrait(key, info)) {
+                // A usable profile is not proof that its portrait was available.
                 const failed = Object.assign({}, store.artistPrefetchFailed);
                 failed[key] = Date.now() + 30000;
                 store.artistPrefetchFailed = failed;
@@ -1281,7 +1284,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         }
 
         function onArtistInfoFailed(artist, error) {
-            const key = artist.toLowerCase();
+            const key = artist.trim().toLowerCase();
             const background = !!store.artistPrefetchPending[key];
             if (background) {
                 const failed = Object.assign({}, store.artistPrefetchFailed);
@@ -1289,11 +1292,11 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 store.artistPrefetchFailed = failed;
             }
             store.finishArtistPrefetch(artist);
-            if (store.artistInfoLoading.toLowerCase() === key) {
+            // Biography is optional. A late failure may arrive after the listener
+            // returned to the library, so keep the outcome in the artist pane.
+            if (key && store.artistInfoLoading.toLowerCase() === key) {
+                store.artistInfoUnavailable = key;
                 store.artistInfoLoading = "";
-                store.showToast(error);
-            } else if (!background) {
-                store.showToast(error);
             }
         }
 
@@ -1691,6 +1694,12 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
 
         function onPluginQueuePlaybackWarning(entryId, pluginId, title, skipped) {
             const row = Array.from(store.queue || []).find(item => item.entryId === entryId);
+            if (row && !pluginId && !store.pluginReferenceForPath(row.path)) {
+                store.showToast(skipped
+                    ? qsTr("No se pudo leer «%1». Se pasó a la siguiente canción.").arg(title)
+                    : qsTr("No se pudo leer «%1». Comprueba el archivo.").arg(title));
+                return;
+            }
             const ref = store.pluginReferenceForPath(row?.path);
             if (!row || !ref || ref.pluginId !== pluginId) return;
             const message = skipped
@@ -1858,11 +1867,13 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
 
     // ----- Navigation -----
     function go(target) {
-        previousSection = section;
-        section = target;
-        searchOpen = false;
-        nowPlayingOpen = false;
-        similarOpen = false;
+        if (section !== target) {
+            previousSection = section;
+            section = target;
+        }
+        if (searchOpen) searchOpen = false;
+        if (nowPlayingOpen) nowPlayingOpen = false;
+        if (similarOpen) similarOpen = false;
     }
 
     function openPluginSource(pluginId, searchOnly = false) {
@@ -1978,15 +1989,15 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     function setLibraryTab(tab) {
-        selectedFolderPath = "";
-        libraryTab = tab;
-        selectedAlbumKey = "";
-        selectedPlaylistPath = "";
-        selectedPlaylistName = "";
-        playlistTracks = [];
-        section = "library";
-        nowPlayingOpen = false;
-        searchOpen = false;
+        if (selectedFolderPath !== "") selectedFolderPath = "";
+        if (libraryTab !== tab) libraryTab = tab;
+        if (selectedAlbumKey !== "") selectedAlbumKey = "";
+        if (selectedPlaylistPath !== "") selectedPlaylistPath = "";
+        if (selectedPlaylistName !== "") selectedPlaylistName = "";
+        if (playlistTracks.length > 0) playlistTracks = [];
+        if (section !== "library") section = "library";
+        if (nowPlayingOpen) nowPlayingOpen = false;
+        if (searchOpen) searchOpen = false;
     }
 
     // ----- Playback commands -----
@@ -1994,7 +2005,49 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         if (!track) {
             return;
         }
-        core.playTracks([track.id], 0);
+        if (!(track.id > 0) || typeof core.playLocalStation !== "function") {
+            core.playTracks([track.id], 0);
+            return;
+        }
+        core.playLocalStation(track.id, localStationCandidates(track));
+    }
+
+    function localStationCandidates(track) {
+        // Build a small, local-only pool from the existing library snapshot.
+        // Exact credits first, then neutral library fallback. No audio model
+        // or plugin lookup is triggered by this row action.
+        const normalizeCredit = name => String(name).trim().toLowerCase();
+        const names = new Set((track.artists || []).map(normalizeCredit));
+        names.delete("");
+        const excludedPaths = new Set(localRecommendationExclusions.tracks || []);
+        const excludedCredits = new Set(localRecommendationExclusions.artists || []);
+        // Filter before taking the first 15 so an excluded favorite artist
+        // cannot starve the pool while other playable music exists.
+        const pools = [[], [], [], []];
+        const limit = 15;
+        for (const item of tracks) {
+            if (!(item.id > 0) || item.id === track.id || !item.path
+                    || String(item.path).includes("://") || excludedPaths.has(item.path)) continue;
+            const credits = (item.artists || []).map(normalizeCredit);
+            if (credits.some(name => excludedCredits.has(name))) continue;
+            const pool = pools[(credits.some(name => names.has(name)) ? 0 : 2) + (item.love > 0 ? 0 : 1)];
+            if (pool.length < limit) pool.push(item.id);
+            if (pools[0].length === limit) break;
+        }
+        return pools[0].concat(pools[1], pools[2], pools[3]).slice(0, limit);
+    }
+
+    function playLocalRow(list, index) {
+        const track = list?.[index];
+        if (list?.length === 1 && track?.id > 0) {
+            playTrack(track);
+        } else if (track?.id > 0 && list.length <= 4000
+                   && typeof core.playLocalContext === "function"
+                   && list.every(row => row?.id > 0 && !String(row.path || "").includes("://"))) {
+            core.playLocalContext(list.map(row => row.id), index, localStationCandidates(track));
+        } else {
+            playTracksList(list, index);
+        }
     }
 
     function playTracksList(list, startIndex) {
@@ -2555,6 +2608,93 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         if (typeof core.setLibraryWatchPreference !== "function")
             return {ok: false, code: "worker_unavailable"};
         return core.setLibraryWatchPreference(enabled);
+    }
+
+    property int recommendationPreferenceRevision: 0
+    readonly property var localRecommendationExclusions: {
+        const revision = recommendationPreferenceRevision;
+        return isReady && typeof core.localRecommendationExclusions === "function"
+            ? core.localRecommendationExclusions() : {};
+    }
+
+    function isArtistDisliked(name, providerId, remoteId) {
+        const revision = recommendationPreferenceRevision;
+        const provider = String(providerId || "");
+        const target = String((provider ? remoteId : name) || "");
+        return !!target && typeof core.recommendationExcluded === "function"
+            && core.recommendationExcluded("artist", provider, target);
+    }
+
+    function setArtistDisliked(name, providerId, remoteId, disliked) {
+        const provider = String(providerId || "");
+        return saveRecommendationExclusion("artist", provider, String((provider ? remoteId : name) || ""),
+                                           String(name || ""), disliked);
+    }
+
+    function isLocalTrackDisliked(track) {
+        const revision = recommendationPreferenceRevision;
+        return (track?.id || 0) > 0 && !!track.path && typeof core.recommendationExcluded === "function"
+            && core.recommendationExcluded("track", "", track.path);
+    }
+
+    function setLocalTrackDisliked(track, disliked) {
+        return (track?.id || 0) > 0 && !!track.path
+            && saveRecommendationExclusion("track", "", track.path, "", disliked);
+    }
+
+    function saveRecommendationExclusion(kind, provider, target, credit, excluded) {
+        if (!target || typeof core.setRecommendationExclusion !== "function"
+            || !core.setRecommendationExclusion(kind, provider, target, credit, excluded)) {
+            showToast(qsTr("No se pudo guardar la preferencia."));
+            return false;
+        }
+        ++recommendationPreferenceRevision;
+        return true;
+    }
+
+    readonly property var savedArtists: Array.from(settings.savedArtists || [])
+
+    function artistIsSaved(name, providerId, remoteId) {
+        const provider = String(providerId || "");
+        const id = String(remoteId || "");
+        const localName = String(name || "").trim().toLowerCase();
+        return savedArtists.some(item => String(item.providerId || "") === provider
+            && (provider ? !!id && item.remoteId === id : item.name.toLowerCase() === localName));
+    }
+
+    function toggleSavedArtist(name, providerId, remoteId) {
+        return typeof core.toggleSavedArtist === "function"
+            && core.toggleSavedArtist(String(name || ""), String(providerId || ""), String(remoteId || ""));
+    }
+
+    function savedArtistEntries() {
+        return savedArtists.map(ref => {
+            const provider = String(ref.providerId || "");
+            if (!provider) {
+                const local = artists.find(a => a.name.toLowerCase() === ref.name.toLowerCase());
+                return Object.assign({}, local || {name: ref.name, trackCount: 0},
+                                     {local: true, savedReference: ref});
+            }
+            const source = searchSources.find(item => item.id === provider);
+            return {kind: "artist", local: false, name: ref.name, remoteId: ref.remoteId,
+                    source: source || {id: provider}, savedReference: ref,
+                    _metaLabel: source?.name || qsTr("Fuente no disponible")};
+        });
+    }
+
+    function openSavedArtist(ref) {
+        if (!ref?.name) return;
+        if (!ref.providerId) {
+            const local = artists.find(item => item.name.toLowerCase() === ref.name.toLowerCase());
+            if (local) openArtist(local.name);
+            else showToast(qsTr("Este artista ya no está en tu biblioteca."));
+            return;
+        }
+        if (internetEnabled && searchSources.some(item => item.id === ref.providerId)
+                && preparePluginSource(ref.providerId))
+            openPluginArtist(ref.providerId, ref.remoteId, ref.name);
+        else
+            showToast(qsTr("Activa la fuente para abrir este artista."));
     }
 
     function setSetting(key, value) {
@@ -3465,11 +3605,65 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         openPluginRadio(ref.pluginId, "track", ref.remoteId, currentTrack.title || "");
     }
 
+    function searchArtistInPlugin(pluginId, name) {
+        const title = String(name || "").trim();
+        if (!title || !preparePluginSource(pluginId)) return false;
+        searchQuery = title;
+        return searchPlugin(pluginId, title, "artist", 0);
+    }
+
+    function openArtistForTrack(track, name, providerId) {
+        const title = String(name || "").trim();
+        if (!title || track?.sessionOnly === true) return false;
+        const ref = pluginReferenceForPath(track?.path);
+        const id = ref?.pluginId || providerId || "";
+        if (!id) {
+            openArtist(title);
+            return true;
+        }
+        // A display credit alone must not resolve to a local namesake or to
+        // an arbitrary provider result. A source can supply typed credits;
+        // otherwise show that source's candidates for explicit selection.
+        const media = track?._remote || track;
+        const remoteId = ref?.remoteId || media?.remoteId || "";
+        const proven = new Set();
+        for (const credit of (media?.artistCredits || [])) {
+            if (credit?.name === title && typeof credit.remoteId === "string" && credit.remoteId)
+                proven.add(credit.remoteId);
+        }
+        const detail = pluginDetail;
+        if (pluginSearchPluginId === id && detail?.kind === "artist" && !detail.loading
+                && detail.title === title && detail.remoteId && remoteId
+                && detail.tracks?.some(row => row.remoteId === remoteId))
+            proven.add(detail.remoteId);
+        if (proven.size !== 1) return searchArtistInPlugin(id, title);
+        const artistId = proven.values().next().value;
+        if (!preparePluginSource(id)) return false;
+        return openPluginDetail(id, "artist", artistId, title);
+    }
+
     function openPluginArtistSearchForCurrentTrack() {
-        const ref = pluginReferenceForPath(currentTrack?.path);
-        const name = currentTrack?.artists?.[0] || "";
-        if (!ref || !name || !preparePluginSource(ref.pluginId)) return;
-        searchPlugin(ref.pluginId, name, "artist", 0);
+        return openArtistForTrack(currentTrack, currentTrack?.artists?.[0] || "");
+    }
+
+    function localArtistHasMappedSource(pluginId, localName) {
+        const prefix = "plugin://" + pluginId + "/";
+        const name = String(localName || "").trim().toLowerCase();
+        return !!name && Object.keys(library.savedPluginTracks || {}).some(uri =>
+            uri.startsWith(prefix) && Array.from(trackById[library.savedPluginTracks[uri]]?.artists || [])
+                .some(artist => String(artist).trim().toLowerCase() === name));
+    }
+
+    // The downloaded URI is a durable, explicit mapping, unlike a title
+    // similarity hit. Only a recording credited to this local artist can
+    // link the provider artist whose exact detail contains that recording.
+    function hasVerifiedLocalArtistLink(pluginId, recordings, localName) {
+        if (!pluginId || !localName) return false;
+        const name = String(localName).trim().toLowerCase();
+        return Array.from(recordings || []).some(media => {
+            const local = media?.remoteId ? downloadedPluginTrack(pluginId, media.remoteId) : null;
+            return !!local && Array.from(local.artists || []).some(credit => String(credit).trim().toLowerCase() === name);
+        });
     }
 
     function pluginReferenceForPath(path) {
@@ -4657,8 +4851,8 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
 
     // ----- Artist info / AutoEQ -----
     function loadArtistInfo(name, force) {
-        // Visiting an artist is not permission to fetch their profile.
-        // Keep cached entries available; only an explicit refresh opts in.
+        // A visit can only fetch profiles if automatic artist info is enabled.
+        name = String(name || "").trim();
         const manual = force === true;
         if (manual && !internetEnabled) {
             showToast(qsTr("Activa Internet para actualizar la ficha del artista."));
@@ -4674,12 +4868,18 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         artistInfoLoading = name;
         const requestId = core.requestArtistInfo(name, manual ? 0 : -1);
         if (requestId < 0) {
+            artistInfoUnavailable = key;
             artistInfoLoading = "";
         }
     }
 
     function artistInfoFor(name) {
-        return name ? (artistInfoCache[name.toLowerCase()] || null) : null;
+        return name ? (artistInfoCache[name.trim().toLowerCase()] || null) : null;
+    }
+
+    function usableArtistPortrait(key, info) {
+        return String(info?.name || "").trim().toLowerCase() === key
+            && /^file:\/\/\/(?!\/)/i.test(fileUrl(info?.imagePath));
     }
 
     // Portraits for the artists on screen, two at a time. Each call replaces
@@ -4694,7 +4894,8 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         for (const raw of names || []) {
             const name = String(raw || "").trim();
             const key = name.toLowerCase();
-            if (!key || artistInfoCache[key] || pending[key] || artistPrefetchFailed[key] > Date.now()) {
+            if (!key || usableArtistPortrait(key, artistInfoCache[key])
+                || pending[key] || artistPrefetchFailed[key] > Date.now()) {
                 continue;
             }
             pending[key] = true;
@@ -5202,6 +5403,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         const item = candidate?.media || {};
         const kind = candidate?.kind || "";
         if (kind === "artist") {
+            if (!candidate.local)
+                return candidate.providerId && item.remoteId
+                    ? "artist-remote\x1f" + JSON.stringify([candidate.providerId, item.remoteId]) : "";
             const name = normalizeSearchText(item.name || item.title);
             return name ? "artist\x1f" + name : "";
         }
@@ -5682,7 +5886,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             // forgiving search key. Punctuation and non-Latin names are real
             // artist credits and must not disappear or inherit another's art.
             const name = kind === "artist" ? String(candidate.media?.name || candidate.media?.title || "") : "";
-            let key = kind === "artist"
+            let key = kind === "artist" && candidate.local
                 ? (name.trim() ? "artist\x1f" + name.toLowerCase() : "")
                 : unifiedCandidateKey(candidate);
             if (!key) return;

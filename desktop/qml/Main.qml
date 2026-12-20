@@ -918,12 +918,8 @@ Window {
             onlineContext: win.canReturnToSearchResults && win.localSearchReturn?.kind === "artist"
                 ? win.localSearchReturn.state.artistOnline ?? null : null
             onFindOnline: name => {
-                win.focusSearch();
-                Qt.callLater(() => {
-                    if (!app.searchOpen) return;
-                    viewLoader.item?.choose("", false);
-                    app.searchQuery = name;
-                });
+                const provider = app.searchSources.find(source => source.id === "ytm-bridge") || app.searchSources[0];
+                if (provider) app.searchArtistInPlugin(provider.id, name);
             }
             onOpenArtistSource: row => {
                 win.artistSourceDetour = win.canReturnToSearchResults;
@@ -932,7 +928,9 @@ Window {
                     return;
                 }
                 app.pluginDetailFromHome = true;
-                app.openPluginArtist(row.providerId, row.media.remoteId, row.media.name);
+                if (row.media.kind === "album")
+                    app.openPluginAlbum(row.providerId, row.media.remoteId, row.media.title);
+                else app.openPluginArtist(row.providerId, row.media.remoteId, row.media.name);
             }
         }
     }

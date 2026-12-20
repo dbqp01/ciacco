@@ -15,7 +15,7 @@ namespace {
 // Match the std140 blocks in the vertex and fragment shader packages.
 static_assert(offsetof(SynesthesiaPass::UniformData, uOrbPos) == 96);
 static_assert(sizeof(SynesthesiaPass::UniformData) ==
-              96 + 3 * SynesthesiaPass::kMaxOrbs * 4 * sizeof(float));
+              96 + (3 * SynesthesiaPass::kMaxOrbs + 11) * 4 * sizeof(float));
 
 class SynesthesiaShader final : public QSGMaterialShader {
 public:
@@ -89,7 +89,7 @@ SynesthesiaPass::SynesthesiaPass(QQuickItem *parent)
     setFlag(ItemHasContents, true);
 }
 
-void SynesthesiaPass::syncFrame(const QVariantMap &frame, qreal aspect)
+void SynesthesiaPass::syncFrame(const QVariantMap &frame, qreal aspect, QVector2D reading)
 {
     m_data.uTime = frame.value(QStringLiteral("time")).toFloat();
     m_data.uAspect = std::max(0.5f, float(aspect));
@@ -97,6 +97,34 @@ void SynesthesiaPass::syncFrame(const QVariantMap &frame, qreal aspect)
     m_data.uOrganic = frame.value(QStringLiteral("organic"), 0.65).toFloat();
     m_data.uTimbre = frame.value(QStringLiteral("timbre"), 0.25).toFloat();
     m_data.uPower = frame.value(QStringLiteral("power"), 1.05).toFloat();
+
+    m_data.uInkBase[3] = 0;
+    if (frame.value(QStringLiteral("rorschach")).toBool()) {
+        const auto colors = frame.value(QStringLiteral("auroraCur")).toList();
+        const auto base = colors.value(0).toList();
+        const auto edge = colors.value(3).toList();
+        for (int i = 0; i < 3; ++i) {
+            m_data.uInkBase[i] = base.value(i).toFloat();
+            m_data.uInkEdge[i] = edge.value(i).toFloat();
+        }
+        const auto motion = frame.value(QStringLiteral("inkMotion")).toMap();
+        const auto score = frame.value(QStringLiteral("score")).toMap();
+        m_data.uInkBase[3] = frame.value(QStringLiteral("auroraOpacity")).toFloat();
+        m_data.uInkEdge[3] = motion.value(QStringLiteral("phase")).toFloat();
+        m_data.uInkBands = {frame.value(QStringLiteral("low")).toFloat(),
+                            frame.value(QStringLiteral("mid")).toFloat(),
+                            frame.value(QStringLiteral("high")).toFloat(),
+                            motion.value(QStringLiteral("grain")).toFloat()};
+        m_data.uInkView = {reading.x(), reading.y(), score.value(QStringLiteral("width")).toFloat(),
+                           motion.value(QStringLiteral("breadth")).toFloat()};
+        auto plate = frame.value(QStringLiteral("lenses")).toList();
+        plate.append(frame.value(QStringLiteral("inkSlit")));
+        for (int i = 0; i < 7; ++i) {
+            const auto lens = plate.value(i).toList();
+            for (int j = 0; j < 4; ++j)
+                m_data.uInkPlate[4 * i + j] = lens.value(j).toFloat();
+        }
+    }
 
     const float ambientGain = frame.value(QStringLiteral("ambientGain"), 1.0).toFloat();
     const QVariantList orbs = frame.value(QStringLiteral("orbs")).toList();

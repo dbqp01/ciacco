@@ -235,9 +235,9 @@ pub fn build_sync_manifest(
                 continue;
             }
 
-            let Ok(metadata) = fs::metadata(path) else {
-                continue;
-            };
+            // Absence from a published manifest authorizes deletion on the mirror.
+            let metadata = fs::metadata(path)
+                .map_err(|e| format!("Failed inspecting sync track {}: {e}", path.display()))?;
             let size = metadata.len();
             let mtime = metadata
                 .modified()
@@ -245,13 +245,7 @@ pub fn build_sync_manifest(
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
-            let sha256_partial = match compute_partial_sha256(path) {
-                Ok(h) => h,
-                Err(err) => {
-                    log::warn!("[SyncManifest] Skipping {}: {err}", path.display());
-                    continue;
-                }
-            };
+            let sha256_partial = compute_partial_sha256(path)?;
 
             let serve_rel_path = match profile {
                 SyncProfile::Original => {
@@ -302,7 +296,7 @@ pub fn build_sync_manifest(
             );
 
             if let Some((lyric_entry, lyric_item)) =
-                lyrics_entry_for_track(path, &serve_rel_path, &mut used_lyric_paths)
+                lyrics_entry_for_track(path, &serve_rel_path, &mut used_lyric_paths)?
             {
                 serve_map.insert(lyric_item.serve_rel_path.clone(), lyric_item);
                 lyrics.push(lyric_entry);
@@ -364,28 +358,39 @@ fn lyrics_entry_for_track(
     audio_path: &Path,
     track_serve_rel_path: &str,
     used: &mut HashSet<String>,
-) -> Option<(SyncLyricsEntry, ManifestServeItem)> {
+) -> Result<Option<(SyncLyricsEntry, ManifestServeItem)>, String> {
     let lrc_path = audio_path.with_extension("lrc");
-    let meta = fs::symlink_metadata(&lrc_path).ok()?;
+    let meta = match fs::symlink_metadata(&lrc_path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(format!(
+                "Failed inspecting lyrics {}: {e}",
+                lrc_path.display()
+            ))
+        }
+    };
     if !meta.file_type().is_file() {
-        return None;
+        return Ok(None);
     }
     let size = meta.len();
     if size == 0 || size > MAX_LRC_BYTES {
-        return None;
+        return Ok(None);
     }
-    let serve_rel_path = lyric_serve_rel_path(track_serve_rel_path)?;
+    let Some(serve_rel_path) = lyric_serve_rel_path(track_serve_rel_path) else {
+        return Ok(None);
+    };
     if !used.insert(serve_rel_path.clone()) {
-        return None;
+        return Ok(None);
     }
-    let sha256 = compute_full_sha256(&lrc_path).ok()?;
+    let sha256 = compute_full_sha256(&lrc_path)?;
     let mtime = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    Some((
+    Ok(Some((
         SyncLyricsEntry {
             track_serve_rel_path: track_serve_rel_path.to_string(),
             serve_rel_path: serve_rel_path.clone(),
@@ -401,7 +406,7 @@ fn lyrics_entry_for_track(
             mime_type: "text/plain; charset=utf-8".to_string(),
             kind: ManifestServeKind::Lyrics,
         },
-    ))
+    )))
 }
 
 /// `<dir>/<stem>.<audio ext>` -> `<dir>/<stem>.lrc` on the wire (`/` separators).
@@ -530,23 +535,22 @@ fn collect_normalized_playlists(
     custom_dir: &Path,
     safe_to_serve_rel: &HashMap<String, String>,
 ) -> Result<Vec<SyncPlaylistEntry>, String> {
-    if !custom_dir.is_dir() {
-        return Ok(Vec::new());
-    }
-
-    let entries = fs::read_dir(custom_dir).map_err(|e| {
-        format!(
-            "Failed reading custom playlists dir {}: {e}",
-            custom_dir.display()
-        )
-    })?;
+    let entries = match fs::read_dir(custom_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(format!(
+                "Failed reading custom playlists dir {}: {e}",
+                custom_dir.display()
+            ))
+        }
+    };
     let mut out = Vec::new();
 
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
+    for entry in entries {
+        let path = entry
+            .map_err(|e| format!("Failed listing playlists: {e}"))?
+            .path();
         let is_m3u = path
             .extension()
             .and_then(|e| e.to_str())
@@ -554,9 +558,14 @@ fn collect_normalized_playlists(
         if !is_m3u {
             continue;
         }
-        let Ok(bytes) = fs::read(&path) else {
+        if !fs::metadata(&path)
+            .map_err(|e| format!("Failed inspecting playlist {}: {e}", path.display()))?
+            .is_file()
+        {
             continue;
-        };
+        }
+        let bytes = fs::read(&path)
+            .map_err(|e| format!("Failed reading playlist {}: {e}", path.display()))?;
         let raw = String::from_utf8_lossy(&bytes);
         let normalized = normalize_playlist_content(&raw, custom_dir, safe_to_serve_rel);
         let name = path

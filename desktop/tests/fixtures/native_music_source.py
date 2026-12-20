@@ -50,11 +50,22 @@ class NativeFixture(BaseHTTPRequestHandler):
         # but each detail is only served by its own stable identity.
         artist_id = "cuarteto-rio" if self.server.fail_home_second else "cuarteto-nube"
         title = "Marea de vidrio" if self.server.fail_home_second else "Nubes de tinta"
-        artist = {"remoteId": artist_id, "name": "El Cuarteto de Nos"}
+        artist = {"remoteId": artist_id, "name": "El Cuartéto de Nos" if self.server.artist_release_proof
+                  else "El Cuarteto de Nos"}
         song = {"remoteId": artist_id + "-track", "title": title, "artists": [artist["name"]],
                 "album": "Edición en directo", "durationMs": 8000,
                 "artworkUrl": f"{self.origin()}/art.svg"}
         return artist, song
+
+    def artist_release_evidence(self):
+        return [
+            ({"remoteId": "artist-proof-a", "title": "Cuaderno norte", "year": 2025,
+              "artists": ["El Cuartéto de Nos"]},
+             {"remoteId": "proof-song-a", "title": "\u2060Patio de papel", "artists": ["El Cuartéto de Nos"]}),
+            ({"remoteId": "artist-proof-b", "title": "Cuaderno sur", "year": 2024,
+              "artists": ["El Cuartéto de Nos"]},
+             {"remoteId": "proof-song-b", "title": "Circuito abierto", "artists": ["El Cuartéto de Nos"]})
+        ]
 
     def send(self, status, content, mime="application/json", headers=()):
         self.send_response(status)
@@ -100,6 +111,12 @@ class NativeFixture(BaseHTTPRequestHandler):
                     "artists":[], "album":"", "durationMs":4000,
                     "artworkUrl": f"{self.origin()}/art.svg"}] if self.server.unified else [])
             ]}]})
+        elif self.server.artist_release_proof and path.startswith("/v1/albums/artist-proof-"):
+            for album, track in self.artist_release_evidence():
+                if path == "/v1/albums/" + album["remoteId"]:
+                    self.result({"album": album, "tracks": [track]})
+                    return
+            self.result({}, 404)
         elif path == "/v1/albums/record":
             self.result({"album":{"remoteId":"record", "title":"Fixture album"}, "tracks":self.tracks()})
         elif self.server.unified and path == "/v1/artists/who":
@@ -120,6 +137,10 @@ class NativeFixture(BaseHTTPRequestHandler):
                 track = {**song, "remoteId": "cuarteto-nube-pagina-" + page, "title": "Publicado " + page}
                 self.result({"tracks": [song, track], "nextPage": 1 if page == "0" else None,
                              "coverage": "published", "incomplete": False})
+        elif self.server.artist_release_proof and path == "/v1/artists/cuarteto-homonym":
+            self.result({"artist": {"remoteId": "cuarteto-homonym", "name": "El Cuartéto de Nos"},
+                         "tracks": [{"remoteId": "different-artist", "title": "Proyecto distinto"}],
+                         "albums": [self.artist_release_evidence()[0][0]]})
         elif self.server.unified and path.startswith("/v1/artists/cuarteto-"):
             artist, song = self.cuarteto()
             if path == "/v1/artists/" + artist["remoteId"]:
@@ -127,7 +148,12 @@ class NativeFixture(BaseHTTPRequestHandler):
                 if not self.server.fail_home_second:
                     tracks.append({**song, "remoteId": "cuarteto-nube-detail-only",
                                    "title": "Solo en la ficha"})
-                self.result({"artist": artist, "tracks": tracks})
+                self.result({"artist": {**artist, "artworkUrl": f"{self.origin()}/art.svg"},
+                             "tracks": tracks, "albums":
+                    [album for album, _ in self.artist_release_evidence()] if self.server.artist_release_proof else [
+                    {"remoteId": "record", "title": "Edición en directo", "artists": [artist["name"]], "year": 2025,
+                     "artworkUrl": f"{self.origin()}/art.svg"}
+                ]})
             else:
                 self.result({}, 404)
         elif path == "/v1/albums/saved":
@@ -168,11 +194,39 @@ class NativeFixture(BaseHTTPRequestHandler):
             if self.server.delay_catalog_ms:
                 time.sleep(self.server.delay_catalog_ms / 1000)
             kind = parse_qs(urlsplit(self.path).query).get("kind", ["track"])[0]
+            if self.server.unified and query.casefold() in ("amane", "amanec", "amanece"):
+                items = []
+                suffix = "peer" if self.server.fail_home_second else "primary"
+                if kind in ("all", "main", "album") and (suffix == "primary" or query.casefold() != "amane"):
+                    items.append({"kind": "album", "remoteId": "prefix-album-" + suffix,
+                                  "title": query.title(), "artists": ["Otro Proyecto"]})
+                if kind in ("all", "main", "track") and query.casefold() == "amanece" and suffix == "primary":
+                    items.append({"kind": "track", "remoteId": "prefix-exact-song",
+                                  "title": query.title(), "artists": ["Otro Proyecto"], "durationMs": 8000})
+                self.result({"items": items})
+                return
+            if self.server.unified and query.casefold() in ("patio de p", "patio de pa"):
+                suffix = "peer" if self.server.fail_home_second else "primary"
+                items = [
+                    {"kind": "track", "remoteId": "phrase-track-" + suffix,
+                     "title": "Patio soleado", "artists": ["Otro Proyecto"], "durationMs": 8000},
+                    {"kind": "album", "remoteId": "phrase-album-" + suffix,
+                     "title": "Un patio nuevo", "artists": ["Otro Proyecto"]},
+                    {"kind": "artist", "remoteId": "phrase-artist-" + suffix,
+                     "title": "Patio", "name": "Patio"},
+                ]
+                if suffix == "primary":
+                    items.append({"kind": "track", "remoteId": "phrase-related",
+                                  "title": "Patio de papel (En vivo)", "durationMs": 8000})
+                self.result({"items": [item for item in items if kind in ("all", "main", item["kind"])]})
+                return
             if self.server.unified and query.lower().removeprefix("el ") == "cuarteto de nos":
                 artist, song = self.cuarteto()
                 items = []
                 if kind in ("all", "main", "artist"):
                     items.append({"kind": "artist", **artist})
+                    if self.server.artist_release_proof:
+                        items.append({"kind": "artist", "remoteId": "cuarteto-homonym", "name": artist["name"]})
                 if kind in ("all", "main", "track"):
                     items.append({"kind": "track", **song})
                     items.append({"kind": "track", **song, "remoteId": artist["remoteId"] + "-local-copy",
@@ -227,7 +281,7 @@ class NativeFixture(BaseHTTPRequestHandler):
             seed = path.rsplit("/", 1)[-1]
             if seed in ("reaction-seed", "reaction-reject"):
                 self.result({"tracks": [
-                    {"remoteId": "reaction-neutral", "title": "Pista neutral", "durationMs": 180000},
+                    {"remoteId": "reaction-neutral", "title": "Pista neutral", "artists": ["Artista de prueba"], "durationMs": 180000},
                     {"remoteId": "reaction-reject", "title": "Pista no recomendada", "durationMs": 180000},
                     {"remoteId": "reaction-like", "title": "Pista preferida", "durationMs": 180000},
                 ]})
@@ -378,6 +432,7 @@ if __name__ == "__main__":
     parser.add_argument("--ready-file", type=Path, required=True)
     parser.add_argument("--delay-last-ms", default=0, type=int)
     parser.add_argument("--unified", action="store_true")
+    parser.add_argument("--artist-release-proof", action="store_true")
     parser.add_argument("--delay-catalog-ms", default=0, type=int)
     parser.add_argument("--fail-home-second", action="store_true")
     parser.add_argument("--refused-port-file", type=Path)
@@ -394,6 +449,7 @@ if __name__ == "__main__":
         fixture.delay_last_ms = args.delay_last_ms
         fixture.delay_catalog_ms = args.delay_catalog_ms
         fixture.unified = args.unified
+        fixture.artist_release_proof = args.artist_release_proof
         fixture.fail_home_second = args.fail_home_second
         fixture.account = args.account
         fixture.account_real_timeout = args.account_real_timeout

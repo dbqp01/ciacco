@@ -601,7 +601,7 @@ fn build_header_map(headers: &[(String, String)]) -> AudioResult<HeaderMap> {
     Ok(map)
 }
 
-fn media_runtime() -> AudioResult<&'static tokio::runtime::Runtime> {
+pub(super) fn media_runtime() -> AudioResult<&'static tokio::runtime::Runtime> {
     let res = MEDIA_RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)

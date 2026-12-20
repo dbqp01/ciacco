@@ -47,7 +47,9 @@ Column {
     readonly property color accent: Theme.foregroundOn(Theme.accent, surfaces, 3, Theme.text)
     readonly property bool allowed: !restricted && !!artist && !!store
     readonly property bool offline: store.internetEnabled === false
-    readonly property bool loading: allowed && store.artistInfoLoading?.toLowerCase() === artist.toLowerCase()
+    readonly property string artistKey: artist.trim().toLowerCase()
+    readonly property bool loading: allowed && store.artistInfoLoading?.toLowerCase() === artistKey
+    readonly property bool unavailable: allowed && store.artistInfoUnavailable === artistKey
     property bool manualRefresh: false
     onLoadingChanged: if (!loading) manualRefresh = false
     onArtistChanged: manualRefresh = false
@@ -501,7 +503,7 @@ Column {
                 text: root.restricted ? qsTr("Para este plugin, Ciacco no consulta biografías en otros servicios.")
                       : root.biography || (root.loading ? qsTr("Buscando información del artista…")
                         : !root.artist ? qsTr("Esta pista no tiene un artista acreditado.")
-                        : root.record ? qsTr("Sin biografía verificada")
+                        : root.record || root.unavailable ? qsTr("Sin biografía verificada")
                         : root.offline ? qsTr("Ficha local. Ciacco está sin acceso a Internet.")
                         : root.local ? qsTr("Ficha local · Sin biografía verificada")
                         : qsTr("Pulsa Actualizar para buscar una biografía y un retrato."))

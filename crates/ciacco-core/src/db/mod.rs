@@ -1222,6 +1222,73 @@ impl Database {
         Ok(())
     }
 
+    pub fn set_recommendation_exclusion(
+        &self,
+        kind: &str,
+        provider: &str,
+        target: &str,
+        credit: &str,
+        excluded: bool,
+    ) -> DbResult<()> {
+        let conn = self.lock_conn()?;
+        if excluded {
+            conn.execute(
+                "INSERT INTO RecommendationExclusion (Kind, Provider, Target, Credit)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (Kind, Provider, Target) DO UPDATE SET Credit = excluded.Credit",
+                params![kind, provider, target, credit],
+            )?;
+        } else {
+            conn.execute(
+                "DELETE FROM RecommendationExclusion WHERE Kind = ?1 AND Provider = ?2 AND Target = ?3",
+                params![kind, provider, target],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn recommendation_excluded(
+        &self,
+        kind: &str,
+        provider: &str,
+        target: &str,
+    ) -> DbResult<bool> {
+        Ok(self.lock_conn()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM RecommendationExclusion
+                           WHERE Kind = ?1 AND Provider = ?2 AND Target = ?3)",
+            params![kind, provider, target],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Only the matching data for a source; source and target remain case-sensitive.
+    pub fn recommendation_exclusions(
+        &self,
+        provider: &str,
+    ) -> DbResult<(HashSet<String>, HashSet<String>)> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT Kind, Target, Credit FROM RecommendationExclusion WHERE Provider = ?1",
+        )?;
+        let rows = stmt.query_map([provider], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let (mut tracks, mut artists) = (HashSet::new(), HashSet::new());
+        for row in rows {
+            let (kind, target, credit) = row?;
+            if kind == "track" {
+                tracks.insert(target);
+            } else {
+                artists.insert(credit);
+            }
+        }
+        Ok((tracks, artists))
+    }
+
     pub fn set_plugin_track_reaction(
         &self,
         plugin_id: &str,

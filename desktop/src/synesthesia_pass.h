@@ -2,6 +2,7 @@
 
 #include <QQuickItem>
 #include <QVariantMap>
+#include <QVector2D>
 #include <array>
 
 // Native Qt 6 RHI Pass 1 for Synesthesia: packs up to 28 pelusas directly into
@@ -25,11 +26,16 @@ public:
         std::array<float, kMaxOrbs * 4> uOrbPos = {};
         std::array<float, kMaxOrbs * 4> uOrbCol = {};
         std::array<float, kMaxOrbs * 4> uOrbMeta = {};
+        std::array<float, 4> uInkBase = {};  // RGB, gain (zero for bokeh)
+        std::array<float, 4> uInkEdge = {};  // RGB, morph time
+        std::array<float, 4> uInkBands = {};
+        std::array<float, 4> uInkView = {};
+        std::array<float, 7 * 4> uInkPlate = {}; // six lobes and a cutout
     };
 
     explicit SynesthesiaPass(QQuickItem *parent = nullptr);
 
-    Q_INVOKABLE void syncFrame(const QVariantMap &frame, qreal aspect);
+    Q_INVOKABLE void syncFrame(const QVariantMap &frame, qreal aspect, QVector2D reading);
 
 protected:
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) override;

@@ -116,7 +116,7 @@ impl<'a> Sources<'a> {
 
     /// None = transport/protocol failure. An empty ID is an inconclusive
     /// search. Neither is evidence for caching a blank profile for a month.
-    pub async fn resolve(&self, name: &str) -> Option<(ArtistInfo, bool)> {
+    pub async fn resolve(&self, name: &str) -> Option<(ArtistInfo, bool, String)> {
         let mut info = ArtistInfo {
             name: name.to_owned(),
             ..Default::default()
@@ -129,7 +129,7 @@ impl<'a> Sources<'a> {
         let hits = search["artists"].as_array()?;
         // Refuse incomplete results: the missing page might contain a homonym.
         if search["count"].as_u64()? != hits.len() as u64 {
-            return Some((info, true));
+            return Some((info, true, String::new()));
         }
         let Some(id) = unique(
             hits.iter()
@@ -137,7 +137,7 @@ impl<'a> Sources<'a> {
                 .map(|hit| field(hit, "id")),
         )
         .filter(|id| mbid(id)) else {
-            return Some((info, true));
+            return Some((info, true, String::new()));
         };
         let details = self
             .json(
@@ -149,19 +149,29 @@ impl<'a> Sources<'a> {
             )
             .await?;
         if field(&details, "id") != id || !named(&details, name) {
-            return Some((info, true));
+            return Some((info, true, String::new()));
         }
         fill_profile(&mut info, &details);
         // Optional providers may be unavailable. Keep the verified profile
         // usable but never replace a good disk entry with a transient failure.
+        let mut alternate = String::new();
         let complete = matches!(
-            tokio::time::timeout(Duration::from_secs(8), self.enrich(&mut info, &details)).await,
+            tokio::time::timeout(
+                Duration::from_secs(8),
+                self.enrich(&mut info, &details, &mut alternate)
+            )
+            .await,
             Ok(Some(()))
         );
-        Some((info, complete))
+        Some((info, complete, alternate))
     }
 
-    async fn enrich(&self, info: &mut ArtistInfo, details: &Value) -> Option<()> {
+    async fn enrich(
+        &self,
+        info: &mut ArtistInfo,
+        details: &Value,
+        alternate: &mut String,
+    ) -> Option<()> {
         let id = field(details, "id");
         let wd = self.wikidata(id).await;
         let linked = wd.as_ref().and_then(|body| entity(body, id));
@@ -189,7 +199,7 @@ impl<'a> Sources<'a> {
             }
         }
         if let Some(id) = deezer {
-            complete &= self.deezer(info, id, artist).await.is_some();
+            complete &= self.deezer(info, id, artist, alternate).await.is_some();
         }
         complete.then_some(())
     }
@@ -334,13 +344,21 @@ impl<'a> Sources<'a> {
 
     /// Never query Deezer by display name. Both a linked numerical ID and
     /// corroborating artist name are required, including for recommendations.
-    async fn deezer(&self, info: &mut ArtistInfo, id: u64, artist: &str) -> Option<()> {
+    async fn deezer(
+        &self,
+        info: &mut ArtistInfo,
+        id: u64,
+        artist: &str,
+        alternate: &mut String,
+    ) -> Option<()> {
         let profile = self.json(&format!("{DZ}/{id}"), &[]).await?;
         if profile["id"].as_u64()? != id || !same_name(field(&profile, "name"), artist) {
             return Some(());
         }
         if info.image_url.is_empty() {
             info.image_url = picture(&profile).to_owned();
+        } else {
+            *alternate = picture(&profile).to_owned();
         }
         let related = self
             .json(&format!("{DZ}/{id}/related"), &[("limit", "6")])

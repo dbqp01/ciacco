@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::audio::eq::normalize_eq_settings;
 use crate::audio::sanitize_volume;
 use crate::contracts::{AppPaths, CoreError, CoreEvent, CoreResult, EventSink, SettingsPatch};
-use crate::models::{AppSettings, EqSettings};
+use crate::models::{AppSettings, EqSettings, SavedArtist};
 use crate::network::InternetAccess;
 
 static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -16,6 +16,7 @@ const MAX_CROSSFADE_SECONDS: u32 = 10;
 const MAX_CONTROLS: usize = 32;
 const MAX_CONTROL_ID_LEN: usize = 64;
 const MAX_PLUGIN_REGISTRIES: usize = 16;
+const MAX_SAVED_ARTISTS: usize = 256;
 
 pub struct SettingsStore {
     paths: AppPaths,
@@ -62,6 +63,8 @@ impl SettingsStore {
             let mut guard = self.lock_settings();
             // Only the explicit desktop control may grant or revoke background watching.
             next.library_auto_watch = guard.library_auto_watch;
+            // Bookmarks are changed only by the dedicated local action.
+            next.saved_artists = guard.saved_artists.clone();
             write_settings_atomic(&self.paths.settings_path(), &next)?;
             self.internet.set_enabled(next.internet_enabled);
             *guard = next.clone();
@@ -79,6 +82,28 @@ impl SettingsStore {
             sanitize_app_settings(&mut next);
             write_settings_atomic(&self.paths.settings_path(), &next)?;
             self.internet.set_enabled(next.internet_enabled);
+            *guard = next.clone();
+            next
+        };
+        self.sink.emit(CoreEvent::SettingsChanged);
+        Ok(updated)
+    }
+
+    pub fn toggle_saved_artist(&self, bookmark: SavedArtist) -> CoreResult<AppSettings> {
+        let bookmark = normalize_saved_artist(bookmark)
+            .ok_or_else(|| CoreError::InvalidArgument("Artista no válido".into()))?;
+        let updated = {
+            let mut guard = self.lock_settings();
+            let mut next = guard.clone();
+            if let Some(index) = next.saved_artists.iter().position(|item| same_saved_artist(item, &bookmark)) {
+                next.saved_artists.remove(index);
+            } else {
+                if next.saved_artists.len() >= MAX_SAVED_ARTISTS {
+                    return Err(CoreError::Conflict("La lista de artistas guardados está llena".into()));
+                }
+                next.saved_artists.push(bookmark);
+            }
+            write_settings_atomic(&self.paths.settings_path(), &next)?;
             *guard = next.clone();
             next
         };
@@ -198,9 +223,46 @@ fn sanitize_app_settings(settings: &mut AppSettings) {
         sanitize_controls_layout(std::mem::take(&mut settings.controls_layout));
     settings.plugin_registries =
         sanitize_plugin_registries(std::mem::take(&mut settings.plugin_registries));
+    let mut saved = Vec::new();
+    for artist in std::mem::take(&mut settings.saved_artists).into_iter().filter_map(normalize_saved_artist) {
+        if !saved.iter().any(|prior| same_saved_artist(prior, &artist)) {
+            saved.push(artist);
+        }
+        if saved.len() >= MAX_SAVED_ARTISTS {
+            break;
+        }
+    }
+    settings.saved_artists = saved;
     normalize_eq_settings(&mut settings.equalizer);
     for profile in settings.eq_profiles_by_device.values_mut() {
         normalize_eq_settings(profile);
+    }
+}
+
+fn normalize_saved_artist(mut artist: SavedArtist) -> Option<SavedArtist> {
+    artist.name = artist.name.trim().to_owned();
+    if artist.name.is_empty() || artist.name.len() > 480 || artist.name.chars().any(char::is_control) {
+        return None;
+    }
+    if artist.provider_id.is_empty() && artist.remote_id.is_empty() {
+        return Some(artist);
+    }
+    if crate::plugins::validate_plugin_id(&artist.provider_id).is_err()
+        || artist.remote_id.is_empty()
+        || artist.remote_id.len() > 256
+        || artist.remote_id.chars().any(char::is_whitespace)
+        || artist.remote_id.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(artist)
+}
+
+fn same_saved_artist(a: &SavedArtist, b: &SavedArtist) -> bool {
+    a.provider_id == b.provider_id && if a.provider_id.is_empty() {
+        a.name.to_lowercase() == b.name.to_lowercase()
+    } else {
+        a.remote_id == b.remote_id
     }
 }
 
@@ -477,6 +539,34 @@ mod tests {
                 self.count.fetch_add(1, Ordering::Relaxed);
             }
         }
+    }
+
+    #[test]
+    fn saved_artists_persist_and_do_not_merge_local_or_provider_namesakes() {
+        let temp = TempDir::new("saved-artists");
+        let paths = temp.paths();
+        let store = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink));
+        let bookmark = |name: &str, provider: &str, id: &str| SavedArtist {
+            name: name.into(),
+            provider_id: provider.into(),
+            remote_id: id.into(),
+        };
+        let local = bookmark(" Testa da Cherry ", "", "");
+        let online = bookmark("Testa da Cherry", "ytm-bridge", "Ab");
+        let namesake = bookmark("Testa da Cherry", "ytm-bridge", "ab");
+        for row in [local, online.clone(), namesake.clone()] {
+            store.toggle_saved_artist(row).unwrap();
+        }
+        assert!(store.toggle_saved_artist(bookmark("Nombre", "", "id")).is_err());
+        // Updating appearance from an older/full settings payload cannot unset bookmarks.
+        store.replace(AppSettings::default()).unwrap();
+        let reopened = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink));
+        assert_eq!(reopened.get().saved_artists.len(), 3);
+        assert_eq!(reopened.get().saved_artists[0].name, "Testa da Cherry");
+        reopened.toggle_saved_artist(bookmark("testa da cherry", "", "")).unwrap();
+        assert_eq!(reopened.get().saved_artists, [online.clone(), namesake.clone()]);
+        reopened.toggle_saved_artist(bookmark("Otro nombre", "ytm-bridge", "Ab")).unwrap();
+        assert_eq!(reopened.get().saved_artists, [namesake]);
     }
 
     #[test]

@@ -33,7 +33,28 @@ ListView {
     readonly property string problem: detail ? store.pluginDetailError || ""
         : discovery ? homeState.error || "" : submitted ? store.pluginSearchError || "" : ""
     readonly property bool album: detail?.kind === "album"
-    readonly property var tracks: detail?.tracks || []
+    readonly property bool artist: detail?.kind === "artist"
+    property string artistSection: "songs"
+    readonly property string artistIdentity: artist ? JSON.stringify([sourceId, detail.remoteId]) : ""
+    onArtistIdentityChanged: artistSection = "songs"
+    readonly property var artistProvider: artist && visible && sourceId && detail?.remoteId && !loading && !problem
+        ? ({providerId: sourceId, media: {remoteId: detail.remoteId}, source: {capabilities: capabilities}}) : null
+    ArtistTrackPages {
+        id: artistPages
+        providers: browser.artistProvider ? [browser.artistProvider] : []
+    }
+    readonly property var artistPage: artistProvider ? artistPages.record(artistProvider) : ({})
+    readonly property var tracks: {
+        const primary = Array.from(detail?.tracks || []);
+        if (!artist || !artistPage.tracks?.length) return primary;
+        const seen = new Set(primary.map(row => row.remoteId));
+        for (const row of artistPage.tracks) {
+            if (!row?.remoteId || seen.has(row.remoteId) || primary.length >= 4000) continue;
+            seen.add(row.remoteId);
+            primary.push(row);
+        }
+        return primary;
+    }
     readonly property int playingIndex: {
         if (!detail || !sourceId || playingRef?.pluginId !== sourceId) return -1;
         const index = store.currentQueueIndex;
@@ -89,11 +110,14 @@ ListView {
             }
         }
         if (detail) {
-            const groupTitle = detail.kind === "artist" ? qsTr("Canciones populares")
+            const groupTitle = artist && artistPage.coverage !== "published" ? qsTr("Canciones populares")
                 : detail.kind === "radio" ? qsTr("En la radio") : qsTr("Canciones");
-            group(tracks, groupTitle, "track", false, true);
-            group(detail.otherVersions, qsTr("Otras versiones"), "track", false, false);
-            group(detail.albums, qsTr("Álbumes"), "album", true, false);
+            if (!artist || artistSection === "songs") {
+                group(tracks, groupTitle, "track", false, true);
+                group(detail.otherVersions, qsTr("Otras versiones"), "track", false, false);
+            }
+            if (!artist || artistSection === "albums")
+                group(detail.albums, qsTr("Álbumes"), "album", true, false);
             group(detail.playlists, qsTr("Listas"), "playlist", true, false);
             group(detail.artists, qsTr("Artistas"), "artist", true, false);
             group(detail.similarArtists, qsTr("Artistas similares"), "artist", true, false);
@@ -365,7 +389,7 @@ ListView {
                         ActionButton {
                             id: playAll
                             objectName: "pluginPlayCollection"
-                            visible: browser.canPlay
+                            visible: browser.canPlay && (!browser.artist || browser.artistSection === "songs")
                             enabled: !browser.busy
                             icon: "play"
                             text: qsTr("Reproducir")
@@ -387,6 +411,74 @@ ListView {
                             small: jacket.slim
                             onClicked: browser.store.savePluginAlbum(
                                 browser.sourceId, browser.detail.remoteId, browser.detail.title || "")
+                        }
+                        ActionButton {
+                            objectName: "pluginArtistSave"
+                            visible: browser.artist && !!browser.detail.remoteId && !browser.loading && !browser.problem
+                                && typeof browser.store.toggleSavedArtist === "function"
+                                && typeof browser.store.artistIsSaved === "function"
+                            readonly property bool saved: visible && browser.store.artistIsSaved(
+                                browser.detail.title, browser.sourceId, browser.detail.remoteId)
+                            icon: "heart"
+                            text: saved ? qsTr("Guardado") : qsTr("Guardar artista")
+                            small: jacket.slim
+                            onClicked: browser.store.toggleSavedArtist(
+                                browser.detail.title, browser.sourceId, browser.detail.remoteId)
+                        }
+                        GestureButton {
+                            id: artistDislike
+                            objectName: "pluginArtistDislike"
+                            readonly property bool disliked: visible && browser.store.isArtistDisliked(
+                                browser.detail.title, browser.sourceId, browser.detail.remoteId)
+                            property string pressedIdentity: ""
+                            visible: browser.artist && !!browser.detail.remoteId && !browser.loading && !browser.problem
+                                && browser.sourceId === browser.store.pluginSearchPluginId
+                                && typeof browser.store.setArtistDisliked === "function"
+                                && typeof browser.store.isArtistDisliked === "function"
+                            text: qsTr("No me gusta")
+                            height: jacket.slim ? 28 : 35
+                            horizontalPadding: jacket.slim ? 8 : 12
+                            focusPolicy: Qt.NoFocus
+                            activeFocusOnTab: false
+                            Accessible.name: text
+                            Accessible.checkable: true
+                            Accessible.checked: disliked
+                            Accessible.description: qsTr("Solo afecta a las próximas recomendaciones.")
+                            Accessible.onPressAction: changeDislike(browser.artistIdentity)
+                            ToolTip.visible: hovered
+                            ToolTip.text: disliked ? qsTr("Quitar «No me gusta»") : Accessible.description
+                            ToolTip.delay: 420
+                            function changeDislike(expected) {
+                                if (visible && enabled && expected === browser.artistIdentity)
+                                    browser.store.setArtistDisliked(browser.detail.title,
+                                        browser.sourceId, browser.detail.remoteId, !disliked);
+                            }
+                            onPressed: pressedIdentity = browser.artistIdentity
+                            onClicked: changeDislike(pressedIdentity)
+                            contentItem: Row {
+                                spacing: 6
+                                AppIcon {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 13; height: width
+                                    name: "check"
+                                    opacity: artistDislike.disliked ? 1 : 0
+                                }
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: artistDislike.text
+                                    font.family: Theme.font
+                                    font.pixelSize: jacket.slim ? 12 : 13
+                                    font.weight: 600
+                                    color: Theme.text
+                                }
+                            }
+                            background: Rectangle {
+                                radius: Theme.radiusSm
+                                color: artistDislike.disliked ? Theme.accentSoft
+                                    : artistDislike.hovered ? Theme.glassCardHover : Theme.glassCard
+                                border.width: 1
+                                border.color: Theme.glassBorderStrong
+                            }
                         }
                         ActionButton {
                             objectName: "pluginDetailLyrics"
@@ -426,6 +518,39 @@ ListView {
                         }
                     }
                 }
+            }
+            Flow {
+                width: parent.width
+                spacing: 8
+                visible: browser.artist && !browser.loading && !browser.problem
+                ActionButton {
+                    objectName: "pluginArtistSongs"
+                    text: qsTr("Canciones")
+                    primary: browser.artistSection === "songs"
+                    small: true
+                    onClicked: browser.artistSection = "songs"
+                }
+                ActionButton {
+                    objectName: "pluginArtistAlbums"
+                    text: browser.detail?.albums?.length > 0
+                        ? qsTr("Álbumes · %1").arg(browser.detail.albums.length) : qsTr("Álbumes")
+                    primary: browser.artistSection === "albums"
+                    small: true
+                    onClicked: browser.artistSection = "albums"
+                }
+            }
+            Text {
+                width: parent.width
+                visible: browser.artist && !browser.loading && !browser.problem
+                    && (browser.artistSection === "albums" ? !browser.detail?.albums?.length
+                        : !browser.tracks.length && !browser.artistPage.loading && !browser.artistPage.failed)
+                text: browser.artistSection === "albums" ? qsTr("La fuente no devolvió álbumes de este artista.")
+                    : qsTr("La fuente no devolvió canciones de este artista.")
+                textFormat: Text.PlainText
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 13
+                wrapMode: Text.Wrap
             }
             Text {
                 width: Math.min(parent.width, 710)
@@ -533,7 +658,7 @@ ListView {
         Item { width: 1; height: 5 }
         Notice {
             objectName: "pluginFeedback"
-            visible: browser.loading || browser.count === 0 || !!browser.problem && !browser.discovery
+            visible: browser.loading || (browser.count === 0 && !browser.artist) || !!browser.problem && !browser.discovery
             label: {
                 if (browser.loading) return browser.detail ? qsTr("Abriendo…") : qsTr("Cargando…");
                 if (browser.problem) return browser.problem;
@@ -545,6 +670,17 @@ ListView {
             action: browser.loading || browser.discovery ? "" : browser.problem ? qsTr("Reintentar")
                 : browser.discovery ? qsTr("Actualizar") : ""
             onTap: browser.retry()
+        }
+        ActionButton {
+            objectName: "pluginArtistTrackNext"
+            visible: browser.artist && browser.artistSection === "songs" && !!browser.artistProvider
+                && (browser.artistPage.loading || browser.artistPage.failed
+                    || Number.isInteger(browser.artistPage.next))
+            enabled: !browser.artistPage.loading
+            text: browser.artistPage.loading ? qsTr("Cargando canciones…")
+                : browser.artistPage.failed ? qsTr("Reintentar canciones") : qsTr("Cargar más canciones")
+            small: true
+            onClicked: artistPages.more(browser.artistProvider)
         }
         ActionButton {
             objectName: "pluginNextPage"

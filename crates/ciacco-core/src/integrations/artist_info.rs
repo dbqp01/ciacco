@@ -489,6 +489,31 @@ pub async fn get_artist_info(
     .await
 }
 
+// The second candidate comes from the same identity-verified provider flow
+// as the primary. Keep Wikimedia attribution only for the image it describes.
+async fn choose_cached_portrait<F, Future>(info: &mut ArtistInfo, alternate: String, mut fetch: F)
+where
+    F: FnMut(String) -> Future,
+    Future: std::future::Future<Output = String>,
+{
+    if info.image_url.is_empty() {
+        return;
+    }
+    info.image_path = fetch(info.image_url.clone()).await;
+    if !info.image_path.is_empty() || alternate.is_empty() {
+        return;
+    }
+    let path = fetch(alternate.clone()).await;
+    if !path.is_empty() {
+        info.image_url = alternate;
+        info.image_path = path;
+        info.image_source.clear();
+        info.image_credit.clear();
+        info.image_license.clear();
+        info.image_license_url.clear();
+    }
+}
+
 async fn lookup(
     sources: &identity::Sources<'_>,
     cache: &ArtistInfoCache,
@@ -558,8 +583,9 @@ async fn lookup(
         return Ok(info);
     }
 
-    let resolved = tokio::time::timeout(Duration::from_secs(20), sources.resolve(name)).await;
-    let Ok(Some((mut info, complete))) = resolved else {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let resolved = tokio::time::timeout_at(deadline, sources.resolve(name)).await;
+    let Ok(Some((mut info, complete, alternate))) = resolved else {
         // Network failures are not evidence that an artist does not exist.
         return stale.ok_or_else(|| {
             crate::integrations::IntegrationsError::Message(
@@ -581,11 +607,15 @@ async fn lookup(
             return Ok(previous);
         }
     }
-    if !info.image_url.is_empty() {
-        info.image_path =
-            cache_artist_image(sources.http, cache.image_dir(), &info.image_url).await;
-    }
-    if complete {
+    let portrait_finished = tokio::time::timeout_at(
+        deadline,
+        choose_cached_portrait(&mut info, alternate, |url| async move {
+            cache_artist_image(sources.http, cache.image_dir(), &url).await
+        }),
+    )
+    .await
+    .is_ok();
+    if complete && portrait_finished {
         let writer = cache.clone();
         let value = info.clone();
         let _ = tokio::task::spawn_blocking(move || writer.insert(&key, value, now)).await;

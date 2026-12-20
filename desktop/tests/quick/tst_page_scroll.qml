@@ -46,6 +46,7 @@ FolderCase {
             tryVerify(() => app.favoriteTracks.length === 6)
         }
         if (d.tab === "sources") {
+            win.height = 400
             // The main grid fits the viewport. Only read the long details.
             app.bundledPlugins = [{
                 id: "wheel-fixture", name: "Plugin de prueba",
@@ -63,6 +64,8 @@ FolderCase {
             const details = itemNamed("sourceDetails-wheel-fixture")
             verify(waitForRendering(details))
             mouseClick(details)
+            tryVerify(() => !!itemNamed("sourceTechnical-wheel-fixture"))
+            mouseClick(itemNamed("sourceTechnical-wheel-fixture"))
         }
         const id = ({sources:"sourcesScroll",home:"homeScroll",settings:"settingsContent"})[d.tab]
         tryVerify(() => !!itemNamed(id), 2000, "Missing scroll surface: " + id)

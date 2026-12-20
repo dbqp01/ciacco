@@ -69,23 +69,31 @@ Item {
         + unifiedArtists.length + unifiedPlaylists.length > 0
 
     function kindAllowed(kind) { return !kindFilter || kindFilter === kind; }
-    readonly property bool overview: !remote && !kindFilter && !localFilter && !store.commandQuery
+    readonly property bool hasRankedSearch: !remote && !localFilter && !store.commandQuery
         && !!store.trimmedQuery
-    readonly property var rankedMatches: overview
-        ? rankMatches(store.trimmedQuery, [unifiedArtists, unifiedTracks, unifiedAlbums, unifiedPlaylists])
+    readonly property bool overview: hasRankedSearch && !kindFilter
+    readonly property var rankedGroups: [unifiedTracks, unifiedArtists, unifiedAlbums, unifiedPlaylists]
+        .filter((rows, i) => kindAllowed(["track", "artist", "album", "playlist"][i]))
+    readonly property var rankedMatches: hasRankedSearch ? rankMatches(store.trimmedQuery, rankedGroups)
         : ({ top: null, choices: [] })
     readonly property var topRow: rankedMatches.top
-    readonly property var priorityMatches: rankedMatches.choices
-    readonly property var artistFocus: topRow?.kind === "artist" ? topRow : null
+        || (hasRankedSearch ? bestVisibleMatch(store.trimmedQuery, rankedGroups) : null)
+    readonly property var priorityMatches: (overview ? rankedMatches.choices : []).filter(row => row !== topRow)
+    // A display winner in a tie is not a verified artist intent.
+    readonly property var artistFocus: overview && rankedMatches.top?.kind === "artist" ? rankedMatches.top : null
     readonly property var artistLocalTracks: artistFocus?.local ? creditedLocalTracks(artistFocus) : []
     property int artistPageSize: 6
     onArtistFocusChanged: if (!artistFocus) artistPageSize = 6
+    readonly property var artistCandidates: pluginDetail ? [] : candidateArtistProviders(artistFocus)
     readonly property var artistProviders: matchedArtistProviders(artistFocus)
-    function matchedArtistProviders(artist) {
+    function candidateArtistProviders(artist) {
         if (!artist || libraryOnly || !combined || !online) return [];
+        if (!artist.local) return [artist];
         const key = withoutArtistArticle(titleKey(artistName(artist)));
         return services.map(source => {
-            if (providerFilter && source.id !== providerFilter) return null;
+            if ((providerFilter && source.id !== providerFilter)
+                    || typeof store.localArtistHasMappedSource !== "function"
+                    || !store.localArtistHasMappedSource(source.id, artistName(artist))) return null;
             // Inspect the raw catalogue response before unified search collapses
             // same-name results. Two IDs from one provider are ambiguous.
             const found = new Map();
@@ -96,22 +104,29 @@ Item {
             }
             if (found.size !== 1) return null;
             const media = found.values().next().value;
-            if (!artist.local && (source.id !== artist.providerId || media.remoteId !== artist.media.remoteId)) return null;
             return store.unifiedRemoteCandidate("artist", source, media, 0);
         }).filter(Boolean);
+    }
+
+    function matchedArtistProviders(artist) {
+        const candidates = candidateArtistProviders(artist);
+        if (!artist?.local) return candidates;
+        return candidates.filter(row => typeof store.hasVerifiedLocalArtistLink === "function"
+            && store.hasVerifiedLocalArtistLink(row.providerId,
+                artistDetails[artistIdentity(row)]?.tracks, artistName(artist)));
     }
     readonly property var localArtistRows: artistLocalTracks.map((track, i) =>
         store.unifiedLocalCandidate("track", track, i, []))
     ArtistTrackPages {
         id: artistPages
-        providers: root.artistProviders
+        providers: root.pluginDetail ? [] : root.artistProviders
     }
     property var artistDetails: ({})
     property var requestedArtistDetails: ({})
     function artistIdentity(row) {
         return JSON.stringify([row.providerId, row.media.remoteId || ""]);
     }
-    readonly property string artistDetailKeys: artistProviders.map(artistIdentity).join("\n")
+    readonly property string artistDetailKeys: artistCandidates.map(artistIdentity).join("\n")
     onArtistDetailKeysChanged: {
         if (artistDetailKeys) artistDetailsDelay.restart();
         else artistDetailsDelay.stop();
@@ -121,7 +136,7 @@ Item {
         interval: 220
         onTriggered: {
             const asked = Object.assign({}, root.requestedArtistDetails);
-            for (const row of root.artistProviders) {
+            for (const row of root.artistCandidates) {
                 const key = root.artistIdentity(row);
                 if (asked[key] || !row.media.remoteId || !root.usableCapabilities(row.source).includes("search"))
                     continue;
@@ -135,44 +150,37 @@ Item {
         function onPluginArtistReady(pluginId, result) {
             // Background artist requests are separate from opening a detail page.
             // Never apply a late response to another query, identity or scope.
-            const row = root.artistProviders.find(candidate => candidate.providerId === pluginId
+            const row = root.artistCandidates.find(candidate => candidate.providerId === pluginId
                 && candidate.media.remoteId === result.artist?.remoteId);
             if (!row || !root.requestedArtistDetails[root.artistIdentity(row)]) return;
             const details = Object.assign({}, root.artistDetails);
-            details[root.artistIdentity(row)] = Array.from(result.tracks || []).slice(0, 120);
+            details[root.artistIdentity(row)] = {
+                tracks: Array.from(result.tracks || []).slice(0, 120),
+                albums: Array.from(result.albums || []).slice(0, 40)
+            };
             root.artistDetails = details;
         }
     }
     readonly property var remoteArtistRows: {
         if (!artistProviders.length) return [];
-        const credits = Object.create(null);
-        for (const provider of artistProviders)
-            credits[provider.providerId] = titleKey(artistName(provider));
         const localIds = new Set(artistLocalTracks.map(track => track.id));
         const known = new Set();
         const matches = [];
-        const add = (row, local) => {
-            if (row.local || !row.media?.remoteId
-                    || !Object.prototype.hasOwnProperty.call(credits, row.providerId)
-                    || !hasArtistCredit(row.media, credits[row.providerId])) return;
-            // Suppress a known local copy, never a distinct edition.
-            if (local && localIds.has(local.id) && titleKey(local.title) === titleKey(row.media.title)
-                    && (!row.media.album || !local.albumTitle
-                        || titleKey(row.media.album) === titleKey(local.albumTitle))) return;
-            const id = JSON.stringify([row.providerId, row.media.remoteId]);
-            if (known.has(id)) return;
-            known.add(id);
-            matches.push(row);
-        };
-        for (const row of unifiedTracks) add(row, row.localMatch);
         for (const provider of artistProviders) {
-            const songs = (artistDetails[artistIdentity(provider)] || [])
+            // Only the exact artist endpoint and its pages supply this group.
+            // Catalogue search keywords aren't evidence of an artist credit.
+            const songs = (artistDetails[artistIdentity(provider)]?.tracks || [])
                 .concat(artistPages.record(provider).tracks || []);
             for (const track of songs) {
                 if (!track?.remoteId) continue;
-                const media = Object.assign({}, track, { kind: "track" });
-                add(store.unifiedRemoteCandidate("track", provider.source, media, matches.length),
-                    artistLocalTracks.length ? store.localMatchForRemote(media) : null);
+                const id = JSON.stringify([provider.providerId, track.remoteId]);
+                if (known.has(id)) continue;
+                known.add(id);
+                const saved = typeof store.downloadedPluginTrack === "function"
+                    ? store.downloadedPluginTrack(provider.providerId, track.remoteId) : null;
+                if (saved && localIds.has(saved.id)) continue;
+                matches.push(store.unifiedRemoteCandidate("track", provider.source,
+                    Object.assign({}, track, { kind: "track" }), matches.length));
             }
         }
         return matches;
@@ -230,15 +238,19 @@ Item {
         // Provider-scoped unified rows already exclude the library and peers.
         // Todo uses the same provider order as the scope chips (not quality).
         for (const source of services) {
-            const candidate = remote.find(row => row.providerId === source.id);
-            if (candidate) return candidate;
+            const candidates = remote.filter(row => row.providerId === source.id);
+            if (candidates.length > 1) return null;
+            if (candidates.length === 1) return candidates[0];
         }
         return remote[0] || local || null;
     }
     function rankMatches(text, groups) {
         const query = titleKey(text);
         if (!query) return { top: null, choices: [] };
-        const exact = [], artistPrefixes = [];
+        const exact = [], artistPrefixes = [], localTitlePrefixes = [], localTitleFragments = [];
+        // A narrowed single-word query can already identify a saved song
+        // before its title is complete. Never infer this for short queries.
+        const strongLocalWord = !query.includes(" ") && Array.from(query).length >= 5;
         let prefix = null, prefixCount = 0;
         const words = query.split(" ").length;
         const artistQuery = withoutArtistArticle(query);
@@ -247,6 +259,14 @@ Item {
                 const artist = row.kind === "artist";
                 const name = titleKey(artist ? artistName(row) : (row.media?.title || row.media?.name));
                 const canonicalArtistName = artist ? withoutArtistArticle(name) : "";
+                if (strongLocalWord && row.local && (name.startsWith(query)
+                        || (artist && canonicalArtistName.startsWith(artistQuery))))
+                    localTitlePrefixes.push(row);
+                // A phrase with two or more leading words can identify a
+                // downloaded song even while its last word is still being typed.
+                if (words >= 3 && query.length >= 8 && row.local && name.startsWith(query)
+                        && name.length > query.length && name[query.length] !== " ")
+                    localTitleFragments.push(row);
                 if (name === query || (artist && canonicalArtistName === artistQuery)) {
                     exact.push(row);
                 } else if (words >= 2 && (name.startsWith(query + " ")
@@ -263,24 +283,62 @@ Item {
         }
         // A single artist for this view isn't an identity merge: the complete
         // groups and provider scopes still expose every origin independently.
+        // In Todo/Library, narrow local song intent beats a same-word
+        // online album/list collision, not an exact song, artist or local result.
+        // Other types stay in their own groups; no stale result is carried over.
+        if (localTitlePrefixes.length === 1 && localTitlePrefixes[0].kind === "track"
+                && !exact.some(row => row.local || row.kind === "track" || row.kind === "artist"))
+            return { top: localTitlePrefixes[0], choices: [] };
         if (exact.length === 1) return { top: exact[0], choices: [] };
         if (exact.length > 1) {
             const artists = exact.filter(row => row.kind === "artist");
             if (artists.length) {
                 const artist = preferredArtist(artists);
                 const others = exact.filter(row => row.kind !== "artist");
+                if (!artist) return { top: null, choices: artists.concat(others) };
                 return others.length ? { top: null, choices: [artist].concat(others) }
                     : { top: artist, choices: [] };
             }
             return { top: null, choices: [] };
         }
+        if (localTitleFragments.length === 1 && localTitleFragments[0].kind === "track")
+            return { top: localTitleFragments[0], choices: [], narrowedTitle: query };
         return prefixCount === 1 ? { top: prefix, choices: [] }
             : { top: null, choices: artistPrefixes };
     }
+    function bestVisibleMatch(text, groups) {
+        const query = titleKey(text);
+        const artistQuery = withoutArtistArticle(query);
+        const words = query.split(" ").filter(Boolean);
+        let best = null, bestScore = -1;
+        for (const rows of groups) {
+            for (const row of rows) {
+                const artist = row.kind === "artist";
+                const normalized = titleKey(artist ? artistName(row) : row.media?.title || row.media?.name);
+                const name = artist ? withoutArtistArticle(normalized) : normalized;
+                const needle = artist ? artistQuery : query;
+                const titleScore = !needle ? 0 : name === needle ? 4 : name.startsWith(needle) ? 3
+                    : (" " + name).includes(" " + needle) ? 2
+                    : words.length && words.every(word => (" " + name).includes(" " + word)) ? 1 : 0;
+                // Prefer library on equal relevance; otherwise keep the existing result order.
+                const score = titleScore * 2 + Number(row.local === true);
+                if (score > bestScore) {
+                    best = row;
+                    bestScore = score;
+                }
+            }
+        }
+        return best;
+    }
     function previewRows(kind, rows, limit) {
         if (!kindAllowed(kind)) return [];
-        if (!overview) return rows;
-        return rows.filter(row => row !== topRow && !priorityMatches.includes(row)).slice(0, limit);
+        if (!overview) return rows.filter(row => row !== topRow);
+        // Keep weak keyword hits in explicit type/source scopes. In Todo,
+        // once a local title is identified, preview only related online titles.
+        const needle = !providerFilter && !libraryOnly ? rankedMatches.narrowedTitle : "";
+        return rows.filter(row => row !== topRow && !priorityMatches.includes(row)
+            && (!needle || row.local || ((" " + titleKey(row.media?.title || row.media?.name))
+                .includes(" " + needle)))).slice(0, limit);
     }
     function hasMore(kind, rows, shown) {
         return overview && rows.length > shown.length + (topRow?.kind === kind ? 1 : 0)
@@ -377,7 +435,8 @@ Item {
                 query: store.searchQuery, provider: providerFilter, libraryOnly: libraryOnly,
                 kind: kindFilter, y: scroller.contentY,
                 artistOnline: providers.length ? { providers,
-                    tracks: sameArtist ? remoteArtistRows : [], requested: requestedArtistDetails } : null
+                    tracks: sameArtist ? remoteArtistRows : [], details: artistDetails,
+                    requested: requestedArtistDetails } : null
             });
         } else if (kind === "album") store.openAlbum(key);
         else if (kind === "artist") store.openArtist(key);
@@ -387,14 +446,14 @@ Item {
         }
     }
 
-    function fromUnified(row, item, kind, origin) {
+    function fromUnified(row, item, kind, origin, replaceQueue = false) {
         if (!row) return;
         if (kind === "track" && !artistFocus && row.localMatch && row.preferLocalMatch !== false) {
             const matchedTrack = row.localMatch;
             const matchedList = store.searchTrackResults || [];
             const matchedIndex = matchedList.findIndex(track => track.id === matchedTrack.id);
-            store.playTracksList(matchedIndex >= 0 ? matchedList : [matchedTrack],
-                Math.max(0, matchedIndex));
+            playLocalSearchRow(matchedIndex >= 0 ? matchedList : [matchedTrack],
+                Math.max(0, matchedIndex), replaceQueue);
             return;
         }
         if (row.local) {
@@ -402,7 +461,7 @@ Item {
                 const localTrack = row.track || row.media;
                 const list = artistFocus ? artistLocalTracks : (store.searchTrackResults || []);
                 const index = list.findIndex(track => track.id === localTrack.id);
-                store.playTracksList(index >= 0 ? list : [localTrack], Math.max(0, index));
+                playLocalSearchRow(index >= 0 ? list : [localTrack], Math.max(0, index), replaceQueue);
             } else if (kind === "album") {
                 openLocalDetail("album", row.media.albumKey);
             } else if (kind === "artist") {
@@ -413,6 +472,13 @@ Item {
             return;
         }
         fromCombined({ source: row.source, media: row.media }, item, kind, origin);
+    }
+
+    function playLocalSearchRow(list, index, replaceQueue) {
+        if (!replaceQueue && typeof store.playLocalRow === "function")
+            store.playLocalRow(list, index);
+        else
+            store.playTracksList(list, index);
     }
 
     function unifiedMeta(row) {
@@ -730,7 +796,7 @@ Item {
             showAlbum: true
             externalPlayback: true
             metaLabel: root.unifiedMeta(trackDelegate.row)
-            onPlayRequested: root.fromUnified(trackDelegate.row, track, "track", null)
+            onPlayRequested: replaceQueue => root.fromUnified(trackDelegate.row, track, "track", null, replaceQueue)
         }
         CatalogueEntry {
             id: remoteRow
@@ -1865,6 +1931,16 @@ Item {
                             store: root.store
                             pluginId: topResult.row?.providerId || ""
                             remoteId: topResult.media?.remoteId || ""
+                        }
+                        ActionButton {
+                            objectName: "searchTopTrackArtist"
+                            visible: topResult.kind === "track" && !topResult.local
+                                && !!topResult.media.artists?.length && topResult.caps.includes("search")
+                                && typeof root.store.openArtistForTrack === "function"
+                            icon: "artists"
+                            text: qsTr("Ver artista")
+                            onClicked: root.store.openArtistForTrack(topResult.media,
+                                topResult.media.artists[0], topResult.row.providerId)
                         }
                         PlaylistSaveControl {
                             objectName: "searchTopSavePlaylist"

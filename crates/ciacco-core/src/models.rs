@@ -639,6 +639,16 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedArtist {
+    pub name: String,
+    #[serde(default)]
+    pub provider_id: String,
+    #[serde(default)]
+    pub remote_id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
@@ -726,6 +736,9 @@ pub struct AppSettings {
     /// Last time Inicio suggested exploring Plugins (Unix epoch milliseconds).
     #[serde(default)]
     pub plugin_nudge_last_shown_ms: u64,
+    /// Per-profile bookmarks, separate from provider accounts and track votes.
+    #[serde(default)]
+    pub saved_artists: Vec<SavedArtist>,
 }
 
 impl AppSettings {
@@ -806,6 +819,7 @@ impl Default for AppSettings {
             plugin_catalogue_online: true,
             plugin_registries: Vec::new(),
             plugin_nudge_last_shown_ms: 0,
+            saved_artists: Vec::new(),
         }
     }
 }

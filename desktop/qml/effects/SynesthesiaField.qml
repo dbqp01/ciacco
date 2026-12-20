@@ -16,7 +16,9 @@ Item {
     required property bool reduced
     required property bool lava
     property bool rorschach: false
+    property Item displayedInkCover: null
     property vector2d inkReadingOrigin: Qt.vector2d(-1, -1)
+    property vector4d lavaSleeve: Qt.vector4d(0, 0, 0, 0)
     required property string entryKey
     required property string coverPath
     property var tuning: ({ kickBoost: 1, flowSpeed: 1, vibrance: 1, separation: 0.85 })
@@ -28,17 +30,31 @@ Item {
     readonly property string modeKey: [presenting, focused, playing, immersive, subtle, lite, reduced, lava, rorschach, light, useGpu].join("/")
     readonly property bool sceneEnabled: presenting && visible
     readonly property bool animating: clock.running
+    readonly property bool wantClock: field.moving && field.playing && field.sceneEnabled
+                                    && field.focused && !field.reduced && !field.lite
+    property real clockMs: 0
     readonly property string artworkUrl: sceneEnabled && !lite && coverPath ? localArtwork(coverPath) : ""
-    readonly property bool coverReady: sampledCover !== "" && sampledCover === artworkUrl
+    readonly property string renderedInkKey: sceneEnabled && !lite && rorschach && !artworkUrl
+        && displayedInkCover?.visible && displayedInkCover.status === Image.Ready
+        ? String(displayedInkCover.source) : ""
+    readonly property string coverKey: artworkUrl || (renderedInkKey ? "shown:" + entryKey + "/" + renderedInkKey : "")
+    readonly property bool coverReady: sampledCover !== "" && sampledCover === coverKey
     property string loadingCover: ""
-    readonly property int bufferWidth: immersive ? 360 : 240
-    readonly property int bufferHeight: immersive ? 210 : 140
-    readonly property bool ink: lava || rorschach
+    property string loadingCoverKey: ""
+    property var retainedGrab: null
+    property int coverGeneration: 0
+    property string attemptedInkKey: ""
+    readonly property int bufferWidth: immersive ? 256 : 160
+    readonly property int bufferHeight: immersive ? 144 : 90
+    readonly property real aspect: width / Math.max(1, height)
     readonly property bool useGpu: !lite
                                    && GraphicsInfo.api !== GraphicsInfo.Software
                                    && GraphicsInfo.api !== GraphicsInfo.Unknown
-    readonly property bool inkVisible: useGpu && sceneEnabled && ink
-    readonly property bool bokehVisible: useGpu && sceneEnabled && !ink
+    readonly property bool inkVisible: useGpu && sceneEnabled && rorschach
+    readonly property bool lavaVisible: useGpu && sceneEnabled && lava && !rorschach
+    readonly property bool bokehVisible: useGpu && sceneEnabled && !lava && !rorschach
+    onBokehVisibleChanged: if (bokehVisible) { fboA.scheduleUpdate(); fboB.scheduleUpdate(); }
+    onLavaVisibleChanged: if (lavaVisible) fluidSource.scheduleUpdate()
     property real blurPxX: 0
     property real blurPxY: 0
     property real shaderTime: 0
@@ -74,20 +90,41 @@ Item {
         if (!moving || reduced || lite) recompose.start();
     }
 
+    function releaseCoverLoad() {
+        const path = loadingCover;
+        loadingCover = loadingCoverKey = "";
+        if (path) sampler.unloadImage(path);
+        retainedGrab = null;
+    }
+
+    function loadCover(path, key, grab) {
+        retainedGrab = grab;
+        loadingCoverKey = key;
+        loadingCover = path;
+        if (grab) sampler.loadImage(path);  // The Qt in-memory image is already 44 × 44.
+        else sampler.loadImage(path, Qt.size(44, 44));
+        if (sampler.isImageLoaded(path)) sampler.requestPaint();
+    }
+
+    function captureInkCover(key) {
+        const image = displayedInkCover;
+        if (!image || attemptedInkKey === key || image.width <= 0 || image.height <= 0) return;
+        attemptedInkKey = key;
+        const generation = coverGeneration;
+        // The remote URL is only an identity. Capture the ready texture once;
+        // never hand a provider's URL to Canvas or write its pixels to disk.
+        image.grabToImage(result => {
+            if (!field || !field.parent || coverGeneration !== generation || coverKey !== key
+                || image !== displayedInkCover || !result?.url) return;
+            loadCover(String(result.url), key, result);
+        }, Qt.size(44, 44));
+    }
+
     function refreshCover() {
-        if (loadingCover && loadingCover !== artworkUrl) {
-            sampler.unloadImage(loadingCover);
-            loadingCover = "";
-        }
         if (!scene || !sceneEnabled) return;
-        if (lite || !sampler.available) {
-            usePalette();
-            return;
-        }
-        if (artworkUrl && !coverReady && !loadingCover) {
-            loadingCover = artworkUrl;
-            sampler.loadImage(loadingCover, Qt.size(44, 44));
-            if (sampler.isImageLoaded(loadingCover)) sampler.requestPaint();
+        if (!lite && sampler.available && coverKey && !coverReady && !loadingCover) {
+            if (artworkUrl) loadCover(artworkUrl, coverKey, null);
+            else if (renderedInkKey) captureInkCover(coverKey);
         }
         usePalette();
     }
@@ -95,11 +132,15 @@ Item {
     function pushGpuFrame() {
         if (!useGpu || !scene || scene.frame.light === undefined) return;
         const f = scene.frame;
-        if (ink) {
-            const s = f.score;
+        if (f.rorschach) {
+            gpuPass1.syncFrame(f, aspect, inkReadingOrigin);
+            fboA.scheduleUpdate();
+            return;
+        }
+        if (f.lava) {
+            const s = f.lavaMotion;
             const colors = f.auroraCur;
-            fluid.uInk = f.rorschach ? (field.light ? 2 : 1) : 0;
-            fluid.uPhase = f.rorschach ? f.inkMotion.phase : s.phase;
+            fluid.uPhase = s.phase;
             fluid.uGain = f.auroraOpacity;
             fluid.uBody = Qt.vector4d(s.pulse, s.lift, s.phrase, s.air);
             fluid.uSpace = Qt.vector4d(s.width, s.pan, s.tone, s.energy);
@@ -113,10 +154,7 @@ Item {
             fluid.uLens3 = vector(f.lenses[3]);
             fluid.uLens4 = vector(f.lenses[4]);
             fluid.uLens5 = vector(f.lenses[5]);
-            if (f.rorschach) {
-                fluid.uSlit = vector(f.inkSlit);
-                fluid.uInkGrain = f.inkMotion.grain;
-            }
+            fluidSource.scheduleUpdate();
             return;
         }
         const dynBokeh = (f.optBlur || 1.9) * (1.0 + (f.bassDuck || 0) * 0.14);
@@ -126,7 +164,9 @@ Item {
         shaderCeiling = f.ceiling || 0.92;
         shaderVibrance = f.vibrance || 1.0;
         shaderOpacityScale = f.opacityScale || 1.0;
-        gpuPass1.syncFrame(f, field.width / Math.max(1, field.height));
+        gpuPass1.syncFrame(f, aspect, inkReadingOrigin);
+        fboA.scheduleUpdate();
+        fboB.scheduleUpdate();
     }
 
     function pigment(c) { return Qt.rgba(c[0], c[1], c[2], 1); }
@@ -139,11 +179,11 @@ Item {
         }
         if (lite) {
             moving = false;
-            if (rorschach) { scene.begin(clock.elapsedMs, field); scene.still(tuning); }
+            if (rorschach || lava) { scene.begin(field.clockMs, field); scene.still(tuning); }
             surface.requestPaint();
             return;
         }
-        scene.begin(clock.elapsedMs, field);
+        scene.begin(field.clockMs, field);
         if (reduced || !playing || !Syn.audible(levels)) {
             moving = false;
             scene.still(tuning);
@@ -151,8 +191,8 @@ Item {
             else surface.requestPaint();
         } else {
             moving = true;
-            lastSound = clock.elapsedMs;
-            paintStep(clock.elapsedMs);
+            lastSound = field.clockMs;
+            paintStep(field.clockMs);
         }
     }
 
@@ -172,7 +212,18 @@ Item {
         return false;
     }
 
-    onInkReadingOriginChanged: if (rorschach && !useGpu) surface.requestPaint()
+    onInkReadingOriginChanged: {
+        if (lavaVisible && !animating) fluidSource.scheduleUpdate();
+        if (!rorschach) return;
+        if (!useGpu) surface.requestPaint();
+        else if (inkVisible && !animating) pushGpuFrame();
+    }
+    onLavaSleeveChanged: {
+        if (!lava || animating || !sceneEnabled) return;
+        if (lavaVisible) fluidSource.scheduleUpdate();
+        else if (!useGpu) surface.requestPaint();
+    }
+    onAspectChanged: if (inkVisible && !animating) pushGpuFrame()
 
     Component.onCompleted: {
         scene = Syn.createScene(instrumentPalette());
@@ -198,7 +249,12 @@ Item {
         if (!moving && sceneEnabled && focused && playing && !reduced && !lite && Syn.audible(levels))
             recompose.start();
     }
-    onArtworkUrlChanged: refresh.start()
+    onCoverKeyChanged: {
+        ++coverGeneration;
+        attemptedInkKey = "";
+        releaseCoverLoad();
+        refresh.start();
+    }
     onLightChanged: refresh.start()
     onSceneEnabledChanged: {
         if (!sceneEnabled) {
@@ -218,19 +274,24 @@ Item {
     onHighColorChanged: refresh.start()
     onTuningChanged: if (!moving) recompose.start()
 
-    FrameAnimation {
+    Timer {
         id: clock
-        // Frame time is monotonic and keeps sub-ms precision at high refresh.
-        property real elapsedMs: 0
-        running: field.moving && field.playing && field.sceneEnabled && field.focused && !field.reduced && !field.lite
+        // ~45 fps in Now Playing and ~30 fps in shell eliminates 144 Hz GUI/DWM churn.
+        interval: field.immersive ? 22 : 33
+        repeat: true
+        running: field.wantClock
+        property double lastTick: 0
+        onRunningChanged: if (running) lastTick = Date.now()
         onTriggered: {
-            elapsedMs += frameTime * 1000;
-            field.paintStep(elapsedMs);
+            const now = Date.now();
+            const dt = lastTick > 0 ? Math.max(1, Math.min(80, now - lastTick)) : interval;
+            lastTick = now;
+            field.clockMs += dt;
+            field.paintStep(field.clockMs);
         }
     }
 
-    // Qt's Software backend can return transparent pixels for drawImage(Image)
-    // even at Image.Ready. Decode one small, local URL and release it after sampling.
+    // Only local files and Qt's temporary ItemGrabResult URLs reach this Canvas.
     Canvas {
         id: sampler
         width: 44
@@ -240,32 +301,28 @@ Item {
         onAvailableChanged: if (available) refresh.start()
         onImageLoaded: {
             const path = field.loadingCover;
-            if (!path || path !== field.artworkUrl) return;
+            if (!path || field.loadingCoverKey !== field.coverKey) return;
             if (isImageLoaded(path)) requestPaint();
-            else if (isImageError(path)) {
-                unloadImage(path);
-                field.loadingCover = "";
-            }
+            else if (isImageError(path)) field.releaseCoverLoad();
         }
         onPaint: {
             const path = field.loadingCover;
-            if (!path || path !== field.artworkUrl || !isImageLoaded(path)) return;
+            const key = field.loadingCoverKey;
+            if (!path || key !== field.coverKey || !isImageLoaded(path)) return;
             const ctx = getContext("2d");
             ctx.clearRect(0, 0, width, height);
             ctx.drawImage(path, 0, 0, width, height);
             const pixels = ctx.getImageData(0, 0, width, height).data;
             const result = Syn.coverPalette(pixels, field.light);
-            unloadImage(path);
-            field.loadingCover = "";
-            if (path !== field.artworkUrl) return;
+            field.releaseCoverLoad();
+            if (key !== field.coverKey) return;
             field.colors = result;
-            field.sampledCover = path;
+            field.sampledCover = key;
             field.usePalette();
         }
     }
 
-    // Native Qt 6 RHI 3-pass optical bokeh pipeline (D3D11/Vulkan/Metal/GL):
-    // Pass 1 (SynesthesiaPass) -> fboA -> Pass 2 (13-tap H blur) -> fboB -> Pass 3 (13-tap V + Reinhard + dither).
+    // Ink uses the same events but displays the first pass without bokeh blur.
     SynesthesiaPass {
         id: gpuPass1
         width: field.bufferWidth
@@ -275,12 +332,14 @@ Item {
 
     ShaderEffectSource {
         id: fboA
-        sourceItem: field.bokehVisible ? gpuPass1 : null
-        textureSize: Qt.size(field.bufferWidth, field.bufferHeight)
+        anchors.fill: parent
+        sourceItem: field.bokehVisible || field.inkVisible ? gpuPass1 : null
+        textureSize: field.inkVisible ? (field.immersive ? Qt.size(768, 432) : Qt.size(320, 180))
+                                      : Qt.size(field.bufferWidth, field.bufferHeight)
         hideSource: true
-        live: field.bokehVisible
+        live: false
         smooth: true
-        visible: false
+        visible: field.inkVisible
     }
 
     ShaderEffect {
@@ -298,7 +357,7 @@ Item {
         sourceItem: field.bokehVisible ? gpuPass2 : null
         textureSize: Qt.size(field.bufferWidth, field.bufferHeight)
         hideSource: true
-        live: field.bokehVisible
+        live: false
         smooth: true
         visible: false
     }
@@ -316,14 +375,12 @@ Item {
         fragmentShader: "shaders/syn_comp.frag.qsb"
     }
 
-    // A single low-resolution pass for liquid or folded pigment. No Canvas
-    // upload, no bokeh passes, and no additional clock while the score sleeps.
+    // Lava keeps its low-resolution lens field.
     ShaderEffect {
         id: fluid
         visible: false
         width: field.bufferWidth
         height: field.bufferHeight
-        property real uInk: 0
         property real uPhase: 0
         property real uGain: 0
         property vector4d uBody
@@ -338,18 +395,18 @@ Item {
         property vector4d uLens3
         property vector4d uLens4
         property vector4d uLens5
-        property vector4d uSlit
-        property real uInkGrain: 0
-        property vector2d uInkReading: field.inkReadingOrigin
+        property vector2d uReading: field.inkReadingOrigin
+        property vector4d uSleeve: field.lavaSleeve
         fragmentShader: "shaders/syn_ink.frag.qsb"
     }
     ShaderEffectSource {
+        id: fluidSource
         anchors.fill: parent
-        visible: field.inkVisible
-        sourceItem: field.inkVisible ? fluid : null
+        visible: field.lavaVisible
+        sourceItem: field.lavaVisible ? fluid : null
         textureSize: Qt.size(field.bufferWidth, field.bufferHeight)
         hideSource: true
-        live: field.inkVisible
+        live: false
         smooth: true
     }
 
@@ -369,12 +426,12 @@ Item {
                                                 : (field.immersive ? 0.56 : 0.34))
         onAvailableChanged: if (available) recompose.start()
         onPaint: {
-            if (!field.sceneEnabled || !field.scene) return;
+            if (field.useGpu || !field.sceneEnabled || !field.scene) return;
             const ctx = getContext("2d");
-            if (field.lite && !field.rorschach) {
+            if (field.lite && !field.rorschach && !field.lava) {
                 Syn.paintWash(ctx, width, height, field.lowColor, field.midColor, field.highColor);
             } else if (field.scene.frame.light !== undefined) {
-                Syn.paint(ctx, width, height, field.scene.frame, field.inkReadingOrigin);
+                Syn.paint(ctx, width, height, field.scene.frame, field.inkReadingOrigin, field.lavaSleeve);
             }
         }
     }

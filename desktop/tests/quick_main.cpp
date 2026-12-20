@@ -167,9 +167,9 @@ public:
     Q_INVOKABLE QUrl createCuartetoSearchFixture() const
     {
         if (createAlbumFixture(false, "Patio de papel", "El Cuarteto de Nos", "Cuaderno norte",
-                               "Vuelta lenta", QStringLiteral("artist-search/disc-a")).isEmpty()
+                               "Vuelta lenta", QStringLiteral("artist-search/disc-a"), true).isEmpty()
             || createAlbumFixture(false, "Circuito abierto", "El Cuarteto de Nos", "Cuaderno sur",
-                                  "Doble reflejo", QStringLiteral("artist-search/disc-b")).isEmpty())
+                                  "Doble reflejo", QStringLiteral("artist-search/disc-b"), true).isEmpty())
             return {};
         const QDir root(m_profiles.filePath(QString::number(m_run)));
         // Real folder artwork exercises the native index, the file URL and
@@ -323,15 +323,17 @@ public:
     }
 
     // Two distinct manifests, both confined to ephemeral loopback test servers.
-    Q_INVOKABLE QString createUnifiedLibraryFixture(bool peer, bool regression = false) const
+    Q_INVOKABLE QString createUnifiedLibraryFixture(bool peer, bool regression = false, bool releaseProof = false) const
     {
         bool ok = false;
         const int port = qEnvironmentVariableIntValue(regression ? "CIACCO_TEST_DOWNLOAD_REGRESSION_PORT"
+            : releaseProof ? "CIACCO_TEST_ARTIST_RELEASE_PROOF_PORT"
             : peer ? "CIACCO_TEST_UNIFIED_PEER_PORT" : "CIACCO_TEST_UNIFIED_PRIMARY_PORT", &ok);
         if (!m_profiles.isValid() || m_run < 1 || !ok || port < 1 || port > 65535)
             return {};
         const QDir dir(m_profiles.filePath(QString::number(m_run)
-                         + (peer ? QStringLiteral("/unified-peer") : QStringLiteral("/unified-source"))));
+                         + (peer ? QStringLiteral("/unified-peer") : releaseProof ? QStringLiteral("/unified-proof")
+                                  : QStringLiteral("/unified-source"))));
         if (!dir.mkpath(QStringLiteral(".")))
             return {};
         const QJsonObject spec {
@@ -528,7 +530,8 @@ private:
     // Opt into mixed tags in a separate directory, never on the shared WAV.
     QUrl createAlbumFixture(bool withGenres, const QByteArray &firstTitle = "Umbral",
                             const QByteArray &artist = "Darsena", const QByteArray &release = "Par de estudio",
-                            const QByteArray &secondTitle = "Amanecer", const QString &fixtureDirectory = {}) const
+                            const QByteArray &secondTitle = "Amanecer", const QString &fixtureDirectory = {},
+                            bool withAlbumArtist = false) const
     {
         if (!m_profiles.isValid() || m_run < 1)
             return {};
@@ -542,6 +545,24 @@ private:
         const QByteArray pcm = source.readAll();
         if (!pcm.startsWith("RIFF") || pcm.size() < 44)
             return {};
+
+        QByteArray id3;
+        if (withAlbumArtist) {
+            // RIFF INFO has no album-artist field; store the three relevant
+            // credits in the ID3v2 tag so the normal library scan sees them.
+            const auto frame = [](const char *name, const QByteArray &value) {
+                QByteArray result(name, 4);
+                const int size = value.size() + 1;
+                result.append(char((size >> 24) & 255)).append(char((size >> 16) & 255))
+                      .append(char((size >> 8) & 255)).append(char(size & 255));
+                result.append(QByteArray(3, '\0')).append(value);
+                return result;
+            };
+            const QByteArray fixed = frame("TPE1", artist) + frame("TPE2", artist) + frame("TALB", release);
+            id3 = QByteArray("ID3\3\0\0", 6);
+            // The title frame differs by track and is appended below.
+            id3.append(fixed);
+        }
 
         for (int track : {1, 2}) {
             QByteArray info;
@@ -570,11 +591,32 @@ private:
             QDataStream out(&file);
             out.setByteOrder(QDataStream::LittleEndian);
             out.writeRawData("RIFF", 4);
-            out << quint32(pcm.size() + info.size()); // LIST header offsets the 8-byte RIFF header.
+            QByteArray id3Chunk;
+            if (withAlbumArtist) {
+                const QByteArray title = track == 1 ? firstTitle : secondTitle;
+                QByteArray body = id3.mid(6) + QByteArray("TIT2", 4);
+                const int frameSize = title.size() + 1;
+                body.append(char((frameSize >> 24) & 255)).append(char((frameSize >> 16) & 255))
+                    .append(char((frameSize >> 8) & 255)).append(char(frameSize & 255))
+                    .append(QByteArray(3, '\0')).append(title);
+                id3Chunk = id3.left(6);
+                for (int shift : {21, 14, 7, 0})
+                    id3Chunk.append(char((body.size() >> shift) & 127));
+                id3Chunk.append(body);
+            }
+            const int tagChunkSize = id3Chunk.isEmpty() ? 0 : 8 + id3Chunk.size() + (id3Chunk.size() % 2);
+            out << quint32(pcm.size() + info.size() + tagChunkSize); // LIST header offsets the RIFF header.
             out.writeRawData(pcm.constData() + 8, pcm.size() - 8);
             out.writeRawData("LIST", 4);
             out << quint32(info.size());
             out.writeRawData(info.constData(), info.size());
+            if (!id3Chunk.isEmpty()) {
+                out.writeRawData("id3 ", 4);
+                out << quint32(id3Chunk.size());
+                out.writeRawData(id3Chunk.constData(), id3Chunk.size());
+                if (id3Chunk.size() % 2)
+                    out.writeRawData("\0", 1);
+            }
             if (out.status() != QDataStream::Ok || !file.flush())
                 return {};
         }

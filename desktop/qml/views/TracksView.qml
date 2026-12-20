@@ -60,9 +60,14 @@ Item {
         return !!track && String(track.path || "").startsWith("plugin://");
     }
 
-    function playFrom(index) {
+    function playFrom(index, replaceQueue = false) {
         const track = root.songs[index];
         if (!track) return;
+        if (!replaceQueue && !root.isRemoteTrack(track) && typeof root.store.playLocalRow === "function"
+                && root.songs.every(row => !root.isRemoteTrack(row))) {
+            root.store.playLocalRow(root.songs, index);
+            return;
+        }
         if (root.store && typeof root.store.playUnifiedTracks === "function") {
             root.store.playUnifiedTracks(root.songs, index);
             return;
@@ -627,7 +632,7 @@ Item {
                 metaLabel: root.unified && !root.providerFilter && remoteTrack ? (track?._providerLabel || "") : ""
                 currentBackground: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, Theme.light ? 0.09 : 0.11)
                 externalPlayback: true
-                onPlayRequested: root.playFrom(line.index)
+                onPlayRequested: replaceQueue => root.playFrom(line.index, replaceQueue)
             }
         }
     }

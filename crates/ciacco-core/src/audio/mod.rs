@@ -44,12 +44,18 @@ const DEFAULT_SAMPLE_RATE: u32 = 48_000;
 const DEFAULT_CHANNELS: usize = 2;
 const DEFAULT_VOLUME: f32 = 0.75;
 
-type EofCallback = Arc<dyn Fn(u64) + Send + Sync>;
-type EofNotice = (EofCallback, u64, bool);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TransportEnd {
+    Eof,
+    DecodeError,
+}
+
+type EofCallback = Arc<dyn Fn(u64, TransportEnd) + Send + Sync>;
+type EofNotice = (EofCallback, u64, bool, TransportEnd);
 type OutputDeviceCallback = Arc<dyn Fn(Option<String>) + Send + Sync>;
 
-fn dispatch_eof_notice(shared: &SharedAudio, (callback, epoch, promotion): EofNotice) {
-    callback(epoch);
+fn dispatch_eof_notice(shared: &SharedAudio, (callback, epoch, promotion, end): EofNotice) {
+    callback(epoch, end);
     if promotion {
         shared.promotion_notices.fetch_sub(1, Ordering::AcqRel);
     }
@@ -743,7 +749,11 @@ impl AudioEngine {
 
     /// Registers a callback for a natural EOF or a gapless promotion.
     pub fn set_eof_callback(&self, cb: Arc<dyn Fn() + Send + Sync>) {
-        self.set_transport_eof_callback(Arc::new(move |_| cb()));
+        self.set_transport_eof_callback(Arc::new(move |_, end| {
+            if end == TransportEnd::Eof {
+                cb();
+            }
+        }));
     }
 
     pub(crate) fn transport_epoch(&self) -> u64 {
@@ -1639,6 +1649,7 @@ struct ActiveCrossfade {
     next_resampled_buf: Vec<f32>,
     next_offset: usize,
     next_eof: bool,
+    next_failed: bool,
     fade_frames_total: u64,
     fade_frames_done: u64,
     next_frames_consumed: u64,
@@ -1668,6 +1679,7 @@ impl ActiveCrossfade {
             next_resampled_buf: Vec::with_capacity(4096),
             next_offset: 0,
             next_eof: false,
+            next_failed: false,
             fade_frames_total: fade_frames_total.max(1),
             fade_frames_done: 0,
             next_frames_consumed: 0,
@@ -1725,6 +1737,7 @@ impl ActiveCrossfade {
                 }
                 Err(_) => {
                     self.next_eof = true;
+                    self.next_failed = true;
                 }
             }
         }
@@ -1800,6 +1813,7 @@ struct WorkerContext {
     /// reopening the stream on every settings patch.
     requested_device: Option<String>,
     decoder: Option<SymphoniaDecoder>,
+    pending_read: Option<Receiver<(SymphoniaDecoder, AudioResult<bool>)>>,
     preloaded: Option<(SymphoniaDecoder, Track)>,
     active_crossfade: Option<ActiveCrossfade>,
     pending_gapless_track: Option<Track>,
@@ -1813,6 +1827,7 @@ struct WorkerContext {
     decoded_frames_in_track: u64,
     current_track_duration_ms: u64,
     decoder_eof: bool,
+    decoder_failed: bool,
     replay_gain: ReplayGainValues,
     replay_gain_mode: ReplayGainMode,
     ring_may_hold_previous_track: bool,
@@ -1829,22 +1844,23 @@ impl WorkerContext {
             .emit(CoreEvent::PlaybackChanged(to_player_snapshot(state)));
     }
 
+    #[cfg(test)]
     fn notify_eof(&self) {
-        self.send_eof_notice(false);
+        self.send_eof_notice(false, TransportEnd::Eof);
     }
 
     fn notify_promotion(&self) {
-        self.send_eof_notice(true);
+        self.send_eof_notice(true, TransportEnd::Eof);
     }
 
-    fn send_eof_notice(&self, promotion: bool) {
+    fn send_eof_notice(&self, promotion: bool, end: TransportEnd) {
         let cb = self.eof_callback.lock().ok().and_then(|g| g.clone());
         if let Some(cb) = cb {
             let epoch = self.shared.transport_epoch.load(Ordering::Acquire);
             if promotion {
                 self.shared.promotion_notices.fetch_add(1, Ordering::AcqRel);
             }
-            if self.eof_tx.send((cb, epoch, promotion)).is_err() && promotion {
+            if self.eof_tx.send((cb, epoch, promotion, end)).is_err() && promotion {
                 self.shared.promotion_notices.fetch_sub(1, Ordering::AcqRel);
             }
         }
@@ -2054,9 +2070,11 @@ impl WorkerContext {
         self.decoded_frames_in_track = 0;
         self.current_track_duration_ms = track.duration_ms;
         self.decoder_eof = false;
+        self.decoder_failed = false;
 
         self.resampler
             .reconfigure(dec.sample_rate(), dec.channels());
+        self.pending_read = None;
         self.decoder = Some(dec);
         self.replay_gain = ReplayGainValues::from_track(&track);
 
@@ -2130,7 +2148,7 @@ impl WorkerContext {
                 .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
             let changed = guard.current_track.is_some();
             if changed {
-                if self.decoder.is_some() {
+                if self.decoder.is_some() || self.pending_read.is_some() {
                     self.fade_output_in();
                     guard.is_playing = true;
                     guard.is_paused = false;
@@ -2162,7 +2180,9 @@ impl WorkerContext {
         self.decoded_frames_in_track = 0;
         self.current_track_duration_ms = 0;
         self.decoder = None;
+        self.pending_read = None;
         self.decoder_eof = false;
+        self.decoder_failed = false;
         self.replay_gain = ReplayGainValues::default();
 
         let state = {
@@ -2188,6 +2208,11 @@ impl WorkerContext {
     }
 
     fn handle_seek(&mut self, position_ms: u64) -> AudioResult<PlaybackState> {
+        if self.pending_read.is_some() && !self.receive_network_packet()? {
+            return Err(AudioError::Message(
+                "La fuente aún está cargando audio. Vuelve a intentar el salto.".into(),
+            ));
+        }
         let target_ms = {
             let guard = self
                 .state
@@ -2226,6 +2251,7 @@ impl WorkerContext {
                     self.replay_gain = ReplayGainValues::from_track(&track);
                     self.current_track_duration_ms = track.duration_ms;
                     self.decoder_eof = false;
+                    self.decoder_failed = false;
                     reached
                 }
                 Err(err) => {
@@ -2248,6 +2274,7 @@ impl WorkerContext {
                 }
             };
             self.decoder_eof = false;
+            self.decoder_failed = false;
             seeked
         } else {
             target_ms
@@ -2524,6 +2551,7 @@ impl WorkerContext {
         self.decoder = Some(cf.next_decoder);
         self.resampler = cf.next_resampler;
         self.decoder_eof = cf.next_eof;
+        self.decoder_failed = cf.next_failed;
         self.replay_gain = cf.next_replay_gain;
         self.current_track_duration_ms = cf.next_track.duration_ms;
         self.written_frames_in_track = start_frames.saturating_sub(old_pending_frames);
@@ -2601,6 +2629,51 @@ impl WorkerContext {
         self.replay_gain_mode = mode;
     }
 
+    // Only the current stream owns this receiver. Stop and replacement drop it,
+    // so an old read can never put samples into the new stream.
+    fn receive_network_packet(&mut self) -> AudioResult<bool> {
+        let Some(rx) = &self.pending_read else {
+            return Ok(true);
+        };
+        match rx.recv_timeout(Duration::from_millis(2)) {
+            Ok((decoder, result)) => {
+                self.pending_read = None;
+                self.decoder = Some(decoder);
+                result.map(|_| true)
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(false),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                self.pending_read = None;
+                Err(AudioError::Message("HTTP decoder stopped".into()))
+            }
+        }
+    }
+
+    fn read_packet(&mut self) -> AudioResult<Option<bool>> {
+        if self
+            .decoder
+            .as_ref()
+            .is_some_and(SymphoniaDecoder::needs_network_packet)
+        {
+            let runtime = http_source::media_runtime()?;
+            let mut decoder = self.decoder.take().expect("checked above");
+            let (tx, rx) = mpsc::sync_channel(1);
+            self.pending_read = Some(rx);
+            runtime.spawn_blocking(move || {
+                let result = decoder.buffer_packet();
+                let _ = tx.send((decoder, result));
+            });
+        }
+        if !self.receive_network_packet()? {
+            return Ok(None);
+        }
+        let Some(decoder) = self.decoder.as_mut() else {
+            return Ok(None);
+        };
+        self.raw_buf.clear();
+        decoder.decode_next(&mut self.raw_buf).map(Some)
+    }
+
     fn pump_decoder_once(&mut self) -> bool {
         if self.pending_offset < self.pending_samples.len() {
             let ch = self.output_channels.max(1);
@@ -2623,24 +2696,26 @@ impl WorkerContext {
         }
 
         if self.decoder_eof {
-            if let Some(mut cf) = self.active_crossfade.take() {
-                let ch = self.output_channels.max(1);
-                let remaining = cf
-                    .fade_frames_total
-                    .saturating_sub(cf.fade_frames_done)
-                    .min(1024) as usize;
-                if remaining > 0 {
-                    self.resampled_buf.clear();
-                    self.resampled_buf.resize(remaining * ch, 0.0);
-                    cf.mix_in_place(&mut self.resampled_buf, ch, self.replay_gain_mode);
-                    self.push_resampled_to_ring();
+            if !self.decoder_failed {
+                if let Some(mut cf) = self.active_crossfade.take() {
+                    let ch = self.output_channels.max(1);
+                    let remaining = cf
+                        .fade_frames_total
+                        .saturating_sub(cf.fade_frames_done)
+                        .min(1024) as usize;
+                    if remaining > 0 {
+                        self.resampled_buf.clear();
+                        self.resampled_buf.resize(remaining * ch, 0.0);
+                        cf.mix_in_place(&mut self.resampled_buf, ch, self.replay_gain_mode);
+                        self.push_resampled_to_ring();
+                    }
+                    if cf.is_complete() || cf.next_eof {
+                        self.promote_crossfade_track(cf);
+                    } else {
+                        self.active_crossfade = Some(cf);
+                    }
+                    return true;
                 }
-                if cf.is_complete() || cf.next_eof {
-                    self.promote_crossfade_track(cf);
-                } else {
-                    self.active_crossfade = Some(cf);
-                }
-                return true;
             }
 
             if self.shared.pcm_ring.available_read() == 0
@@ -2654,27 +2729,32 @@ impl WorkerContext {
                 let snapshot = self.state.lock().ok().map(|mut guard| {
                     guard.is_playing = false;
                     guard.is_paused = false;
-                    guard.position_ms = guard.duration_ms;
+                    if !self.decoder_failed {
+                        guard.position_ms = guard.duration_ms;
+                    }
                     guard.clone()
                 });
                 self.pause_output_stream();
                 self.decoder = None;
+                let end = if self.decoder_failed {
+                    TransportEnd::DecodeError
+                } else {
+                    TransportEnd::Eof
+                };
                 self.decoder_eof = false;
+                self.decoder_failed = false;
                 if let Some(st) = snapshot {
                     self.emit_playback_changed(&st);
                 }
-                self.notify_eof();
+                self.send_eof_notice(false, end);
             }
             return false;
         }
 
-        let Some(dec) = self.decoder.as_mut() else {
-            return false;
-        };
-
-        self.raw_buf.clear();
-        match dec.decode_next(&mut self.raw_buf) {
-            Ok(true) => {
+        match self.read_packet() {
+            Ok(None) => false,
+            Ok(Some(true)) => {
+                let dec = self.decoder.as_ref().expect("decoded packet");
                 let (dec_rate, dec_channels) = (dec.sample_rate(), dec.channels());
                 self.resampled_buf.clear();
                 if dec_rate != self.resampler.src_rate()
@@ -2759,7 +2839,7 @@ impl WorkerContext {
                 }
                 true
             }
-            Ok(false) => {
+            Ok(Some(false)) => {
                 self.resampled_buf.clear();
                 self.resampler.finish(&mut self.resampled_buf);
                 if !self.resampled_buf.is_empty() {
@@ -2794,6 +2874,7 @@ impl WorkerContext {
                         .reconfigure(next_dec.sample_rate(), next_dec.channels());
                     self.decoder = Some(next_dec);
                     self.decoder_eof = false;
+                    self.decoder_failed = false;
                     self.replay_gain = ReplayGainValues::from_track(&next_track);
                     self.written_frames_in_track = 0;
                     self.decoded_frames_in_track = 0;
@@ -2833,7 +2914,9 @@ impl WorkerContext {
             }
             Err(err) => {
                 log::error!("[AudioEngine] Decode failure: {}", err);
+                self.active_crossfade = None;
                 self.decoder_eof = true;
+                self.decoder_failed = true;
                 false
             }
         }
@@ -2902,6 +2985,7 @@ fn run_audio_worker(
         preferred_device: None,
         requested_device: None,
         decoder: None,
+        pending_read: None,
         preloaded: None,
         active_crossfade: None,
         pending_gapless_track: None,
@@ -2920,6 +3004,7 @@ fn run_audio_worker(
         decoded_frames_in_track: 0,
         current_track_duration_ms: 0,
         decoder_eof: false,
+        decoder_failed: false,
         replay_gain: ReplayGainValues::default(),
         replay_gain_mode: ReplayGainMode::Off,
         ring_may_hold_previous_track: false,
@@ -3131,6 +3216,7 @@ mod tests {
             preferred_device: None,
             requested_device: None,
             decoder: None,
+            pending_read: None,
             preloaded: None,
             active_crossfade: None,
             pending_gapless_track: None,
@@ -3144,11 +3230,76 @@ mod tests {
             decoded_frames_in_track: 0,
             current_track_duration_ms: 0,
             decoder_eof: false,
+            decoder_failed: false,
             replay_gain: ReplayGainValues::default(),
             replay_gain_mode: ReplayGainMode::Off,
             ring_may_hold_previous_track: false,
             frames_since_track_boundary: 0,
         }
+    }
+
+    #[test]
+    fn stalled_http_packet_does_not_block_pause_or_survive_stop() {
+        use std::io::Read;
+        use std::net::TcpListener;
+        let wav = write_test_wav("stalled-http", 44_100, 2, 2.0, 440.0);
+        let bytes = fs::read(&wav).unwrap();
+        fs::remove_file(wav).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/audio.wav", listener.local_addr().unwrap());
+        let (release, wait) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            assert!(socket.read(&mut request).unwrap() > 0);
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()).unwrap();
+            socket.write_all(&bytes[..65536]).unwrap();
+            // No more data until the worker has processed Stop.
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        let mut ctx = test_worker_context();
+        ctx.decoder = Some(SymphoniaDecoder::open(&url).unwrap());
+        ctx.state.lock().unwrap().current_track = Some(Track {
+            path: url,
+            ..Default::default()
+        });
+        ctx.shared.is_playing.store(true, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            assert!(Instant::now() < deadline);
+            ctx.pump_decoder_once();
+            if ctx.pending_read.is_some() && ctx.written_frames_in_track > 0 {
+                break;
+            }
+        }
+        assert!(ctx.handle_pause().unwrap().is_paused);
+        assert!(ctx.handle_resume().unwrap().is_playing);
+        ctx.handle_stop().unwrap();
+        assert!(ctx.pending_read.is_none());
+        release.send(()).unwrap();
+        server.join().unwrap();
+        assert!(!ctx.pump_decoder_once());
+        assert!(ctx.decoder.is_none());
+    }
+
+    #[test]
+    fn decoder_failure_is_dispatched_once_with_epoch() {
+        let mut ctx = test_worker_context();
+        let (eof_tx, eof_rx) = mpsc::channel();
+        ctx.eof_tx = eof_tx;
+        let (tx, rx) = mpsc::channel();
+        *ctx.eof_callback.lock().unwrap() = Some(Arc::new(move |epoch, end| {
+            tx.send((epoch, end)).unwrap();
+        }));
+        ctx.shared.is_playing.store(true, Ordering::Release);
+        ctx.decoder_eof = true;
+        ctx.decoder_failed = true;
+        ctx.pump_decoder_once();
+        let notice = eof_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        dispatch_eof_notice(&ctx.shared, notice);
+        assert_eq!(rx.recv().unwrap().1, TransportEnd::DecodeError);
+        ctx.pump_decoder_once();
+        assert!(eof_rx.try_recv().is_err());
     }
 
     #[test]
@@ -4839,7 +4990,7 @@ mod tests {
         let mut ctx = test_worker_context();
         let (eof_tx, eof_rx) = mpsc::channel();
         ctx.eof_tx = eof_tx;
-        *ctx.eof_callback.lock().expect("eof slot") = Some(Arc::new(|_| {}));
+        *ctx.eof_callback.lock().expect("eof slot") = Some(Arc::new(|_, _| {}));
 
         let wav = write_test_wav("gapless_boundary_notify", 48_000, 2, 0.1, 440.0);
         ctx.pending_gapless_track = Some(preload_track(&wav));
@@ -4866,7 +5017,7 @@ mod tests {
         let mut ctx = test_worker_context();
         let (eof_tx, eof_rx) = mpsc::channel();
         ctx.eof_tx = eof_tx;
-        *ctx.eof_callback.lock().unwrap() = Some(Arc::new(|_| {}));
+        *ctx.eof_callback.lock().unwrap() = Some(Arc::new(|_, _| {}));
         let wav_a = write_test_wav("queue_gate_a", 48_000, 2, 0.05, 440.0);
         let wav_b = write_test_wav("queue_gate_b", 48_000, 2, 0.2, 660.0);
         let a = preload_track(&wav_a);
@@ -5006,7 +5157,7 @@ mod tests {
         let mut ctx = test_worker_context();
         let (eof_tx, eof_rx) = mpsc::channel();
         ctx.eof_tx = eof_tx;
-        *ctx.eof_callback.lock().expect("eof slot") = Some(Arc::new(|_| {}));
+        *ctx.eof_callback.lock().expect("eof slot") = Some(Arc::new(|_, _| {}));
 
         let wav_a = write_test_wav("headless_gapless_a", 48_000, 2, 0.05, 440.0);
         let wav_b = write_test_wav("headless_gapless_b", 48_000, 2, 0.2, 660.0);

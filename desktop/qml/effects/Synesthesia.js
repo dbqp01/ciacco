@@ -167,6 +167,7 @@ function coverPalette(data, light) {
     }));
     let colorfulPixels = 0;
     let opaquePixels = 0;
+    let darkPixels = 0;
 
     for (let i = 0; i < data.length; i += 4) {
         if (data[i + 3] < 128) continue;
@@ -175,6 +176,7 @@ function coverPalette(data, light) {
         const g = data[i + 1];
         const b = data[i + 2];
         const [h, s, l] = rgbToHsl(r, g, b);
+        if (l < .14) darkPixels++;
         // Absolute sRGB chroma: HSL saturation is inflated near white, so pale
         // paper/cream casts would otherwise pass as “colorful”.
         const spread = (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
@@ -191,8 +193,10 @@ function coverPalette(data, light) {
         bucket.lSum += l * weight;
     }
 
-    // A tiny saturated logo must not paint a whole white cover.
-    if (colorfulPixels < 20 || colorfulPixels * 100 < opaquePixels * 6) {
+    // Small accents on black sleeves carry their colour. On white sleeves
+    // keep the stricter threshold so a tiny logo cannot tint the whole scene.
+    const minimum = darkPixels > opaquePixels * .65 ? 2 : 6;
+    if (colorfulPixels < 20 || colorfulPixels * 100 < opaquePixels * minimum) {
         return neutralPalette(light);
     }
 
@@ -263,15 +267,47 @@ function buildAuroraColors(pal, isLight) {
     ];
 }
 
-// Yellow/red highlights in a dark sleeve can outweigh its real atmosphere
-// in palette extraction. Warmth may accent the ink, not colour its whole body.
+// A colorful print with three substantial pigments is not a dark violet
+// sleeve with a few warm highlights. Keep its inks separate so they do not
+// average to slate. Everything else keeps the existing palette treatment.
+function inkPrintRoles(pal) {
+    function strongest(low, high) {
+        return pal.reduce((best,c) => c.h>=low && c.h<high && c.s>=.68
+            && c.w>=.115 && (!best || c.w>best.w) ? c : best, null);
+    }
+    const cyan=strongest(172,218), pink=strongest(273,340), amber=strongest(32,79);
+    if (!cyan || !pink || !amber || cyan.w+pink.w+amber.w<.54) return null;
+    return [cyan,pink,amber];
+}
+
 function inkAtmosphere(pal,light) {
+    const print = inkPrintRoles(pal);
+    if (print) {
+        const [cyan,pink,amber] = print;
+        // Cyan shadows, magenta ridges, briefly lit warm details.
+        // Respect the existing renderer's contrast ceiling under lyrics.
+        return [hslToRgb01(cyan.h, .83, light ? .40 : .34),
+                hslToRgb01(pink.h, .81, light ? .51 : .43),
+                hslToRgb01(amber.h, .76, light ? .53 : .44),
+                hslToRgb01(pink.h, .86, light ? .57 : .51)];
+    }
+    // Yellow/red highlights in a dark sleeve should not colour its whole body.
     const chosen=pal.filter(c=>c.s>.17);
     const warm=c=>c.h<83 || c.h>345;
     const violet=chosen.filter(c=>c.h>=228&&c.h<=325)
                        .sort((a,b)=>(a.l+.18*(1-a.w))-(b.l+.18*(1-b.w)))[0];
     const clash=violet && chosen.some(c=>c.h>=36&&c.h<83) && chosen.some(c=>c.h<28||c.h>345);
-    if (!clash && !(violet && chosen[0] && warm(chosen[0]))) return buildAuroraColors(pal,light);
+    if (!clash && !(violet && chosen[0] && warm(chosen[0]))) {
+        // The wallpaper tints its treble colour for the wet rim. A fourth
+        // unrelated swatch would disconnect the highlights from the artwork.
+        const colors = buildAuroraColors(pal,light);
+        const base = pal[0], edge = pal[Math.min(2, pal.length - 1)];
+        colors[0] = hslToRgb01(base.h, base.s, base.l);
+        colors[3] = edge.s < .06 ? hslToRgb01(edge.h, edge.s, edge.l)
+            : hslToRgb01(edge.h + 24, Math.min(.92, Math.max(.42, edge.s * 1.18)),
+                         Math.min(.64, Math.max(.36, edge.l * 1.14)));
+        return colors;
+    }
     const h=Math.max(250,Math.min(303,violet.h));
     const body=[[h,.37,.285],[h+12,.49,.43],[h-19,.34,.46],[h+25,.43,.52]];
     return body.map((c,i)=> {
@@ -282,8 +318,7 @@ function inkAtmosphere(pal,light) {
     });
 }
 
-// Six analytic lenses, in normalised viewport coordinates. The QSB dissolves
-// their edges into a single fluid. Software paints the same landmarks directly.
+// Six analytic lenses give Lava its bulbs and ink its changing silhouette.
 // In Rorschach x is the distance to the fold; each lens is stamped twice.
 // Original analytic reinterpretations I–X, not artwork copies. Reference:
 // Smithsonian NMAH 694556; Commons File:Rorschach inkblots.jpg (1921).
@@ -382,9 +417,13 @@ function createInkDynamics() {
     const motion = { breadth:0, weight:0, phase:0, grain:0 };
     let floor=0, airFloor=0, fast=0, heard=0;
     function reset() { Object.assign(motion,{breadth:0,weight:0,phase:0,grain:0}); floor=airFloor=fast=heard=0; }
-    function step(dt,p,s) {
+    function step(dt,p,s,speed=1) {
         const mid=unit(p.mid), treble=unit(p.high), side=unit(p.sideLevel);
         const transient=unit(p.transient);
+        // The texture detector's quiet threshold is not silence. Keep
+        // the contour flowing on audible passages without triggering a pose.
+        if (audible(p))
+            motion.phase+=dt*speed*(.75+.65*unit(p.low)+.45*mid+1.4*unit(s.pulse));
         if (mid+treble+side<.009 && unit(p.low)<.009) {
             motion.breadth=follow(motion.breadth,0,dt,.3,.95);
             return;
@@ -404,15 +443,76 @@ function createInkDynamics() {
         airFloor=follow(airFloor,treble,dt,1.30,.75);
         const air=unit((treble-airFloor)*7.5+.27*s.air);
         motion.grain=follow(motion.grain,air*support,dt,.075,.40);
-        motion.phase+=dt*(.11+.34*support+.55*motion.breadth+.46*motion.grain);
     }
     return { motion, step, reset };
+}
+
+// Short, seeded gestures ride on top of the shape director. They never write
+// a palette or pick a new pose, and a held packet cannot keep triggering them.
+function createInkAccents(random) {
+    const accent = { kind: -1, amount: 0, direction: 1 };
+    const smooth = x => x*x*(3-2*x);
+    let age, span, strength, cooldown, lastTransient;
+    function reset() {
+        accent.kind = -1; accent.amount = 0; accent.direction = 1;
+        age = span = strength = lastTransient = 0;
+        cooldown = .65;
+    }
+    function step(dt, packet, score, onset) {
+        age += dt;
+        cooldown = Math.max(0, cooldown - dt);
+        const transient = unit(packet.transient);
+        const spectralEdge = transient > .39 && transient - lastTransient > .11
+            && Math.max(unit(packet.mid),unit(packet.high)) > .032;
+        lastTransient = transient;
+        if (cooldown === 0 && score.energy > .085 && (onset > .34 || spectralEdge)) {
+            accent.kind = accent.kind < 0 ? Math.min(2,Math.floor(random()*3))
+                : (accent.kind + 1 + Math.min(1,Math.floor(random()*2))) % 3;
+            accent.direction = random() < .5 ? -1 : 1;
+            span = .80 + .48*random();
+            strength = .78 + .22*unit(Math.max(onset,transient));
+            cooldown = 3.2 + 3.2*random();
+            age = 0;
+        }
+        const attack = smooth(unit(age/.15));
+        const release = smooth(unit((age-.15)/Math.max(.1,span-.15)));
+        accent.amount = strength * attack * (1-release);
+    }
+    reset();
+    return { accent, step, reset };
+}
+
+function applyInkAccent(lens, accent, rank) {
+    const a = accent.amount * accent.direction;
+    if (a === 0) return;
+    const y = lens[1] - .5;
+    if (accent.kind === 0) {
+        // Split a crest and its roots in opposing directions around the fold.
+        lens[0] *= 1 + a*.88*y;
+        lens[1] += a*(lens[0]-.15)*.46;
+        lens[2] *= 1 + a*.24*y;
+    } else if (accent.kind === 1) {
+        // An elastic opening or inward pinch; never a luminance impulse.
+        const wing = .55 + .45*Math.min(1,lens[0]*4);
+        lens[0] *= 1 + a*.39*wing;
+        lens[1] = .5+y*(1-a*.27);
+        lens[2] *= 1 + a*.19*wing;
+        lens[3] *= 1 - a*.14;
+    } else {
+        // Let alternating lobes swell while their neighbours recede.
+        const ripple = Math.sin(rank*1.65 + y*4.1)*a;
+        lens[0] *= 1 + .27*ripple;
+        lens[1] += .052*ripple;
+        lens[2] *= 1 + .33*ripple;
+        lens[3] *= 1 - .23*ripple;
+    }
 }
 
 function inkFamilyCount() { return inkPoses.length; }
 
 function arrangeLenses(f) {
-    const a = f.lenses, s = f.score, t = s.phase;
+    const a = f.lenses, s = f.rorschach ? f.score : f.lavaMotion;
+    const t = s.phase;
     if (f.rorschach) {
         const cue = f.inkCue;
         const p = cue.progress;
@@ -439,31 +539,37 @@ function arrangeLenses(f) {
         a[5][2] += .062 * s.width;
         // Room opens across the whole print as orchestration opens, even
         // when the bass is unchanged. Negative space opens along with it.
+        // Breathe around the existing fold even when the musical texture
+        // holds one pose. This changes geometry only, not the ink palette.
+        const breathX = .088 * Math.sin(m.phase * .88);
+        const breathY = .057 * Math.sin(m.phase * .71);
         for(let i=0;i<6;++i) {
-            a[i][0] *= 1 + .22*m.breadth;
-            a[i][1] = .5+(a[i][1]-.5)*(1+.135*m.breadth);
+            a[i][0] *= 1 + .22*m.breadth + breathX;
+            a[i][1] = .5+(a[i][1]-.5)*(1+.135*m.breadth+breathY);
             a[i][2] *= 1+.28*m.breadth;
             a[i][3] *= 1+.19*m.breadth;
+            applyInkAccent(a[i], f.inkAccent, i);
         }
-        f.inkSlit[0] *= 1 + .22*m.breadth;
-        f.inkSlit[1] = .5+(f.inkSlit[1]-.5)*(1+.135*m.breadth);
+        f.inkSlit[0] *= 1 + .22*m.breadth + breathX;
+        f.inkSlit[1] = .5+(f.inkSlit[1]-.5)*(1+.135*m.breadth+breathY);
         f.inkSlit[2] *= 1+.15*m.breadth;
         f.inkSlit[3] *= 1+.10*m.breadth;
+        applyInkAccent(f.inkSlit, f.inkAccent, -1);
     } else {
         // Phased closed paths, all starting in a reservoir. The same bulbs
         // ascend, cool, and return. The implicit field welds nearby edges.
         const lean = s.pan * .103;
-        a[0] = [.50 + .11 * Math.sin(t * .6), 1.12 - .091 * s.lift, .79, .29 + .068 * s.pulse];
+        a[0] = [.50 + .11 * Math.sin(t * .6), 1.12 - .091 * s.lift, .59, .20 + .046 * s.pulse];
         for (let i = 1; i < 5; ++i) {
             const p = t * (.91 - i * .105) + (i-1)*1.54;
             const warm = .5 - .5*Math.cos(p);
             const centre = [.18,.38,.63,.83][i-1];
             a[i] = [centre + .105*Math.sin(p) + (i === 1 ? lean : lean * .43),
                     1.04 - warm * (.90 + .23 * s.lift),
-                    .112 + .070 * warm + .044 * s.lift,
-                    .17 + .100 * warm + .075 * s.lift];
+                    .069 + .043 * warm + .024 * s.lift,
+                    .11 + .073 * warm + .043 * s.lift];
         }
-        a[5] = [.59 + .23 * Math.sin(t * .39) + lean, -.14 + .11 * s.air, .70, .27 + .046 * s.air];
+        a[5] = [.59 + .23 * Math.sin(t * .39) + lean, -.14 + .11 * s.air, .46, .175 + .038 * s.air];
     }
 }
 
@@ -475,12 +581,17 @@ function createScene(palette, randomSource) {
     const score = conductor.score;
     const inkCycle = createInkCycle();
     const inkDynamics = createInkDynamics();
-    const frame = { orbs, score, lenses: [], settled: true, inkCue: inkCycle.cue, inkMotion: inkDynamics.motion };
+    const inkAccents = createInkAccents(random);
+    // Keep convection separate from the shared audio score: quiet music
+    // still moves, and a pause or a new track does not teleport the bulbs.
+    const lavaMotion = createScore(); lavaMotion.phase = .82;
+    const frame = { orbs, score, lenses: [], settled: true, inkCue: inkCycle.cue, inkMotion: inkDynamics.motion, inkAccent: inkAccents.accent, lavaMotion };
     let phraseOrb = null;
     let reflectionOrb = null;
     let lastGlintHigh = 0, glintCooldown = 0;
     let auroraCur = buildAuroraColors(palette, false);
     let auroraTarget = auroraCur;
+    let inkPrint = inkPrintRoles(palette);
     let paletteVersion = 0;
     let seenPaletteVersion = 0;
     let lastReducedPaletteVersion = -1;
@@ -489,6 +600,7 @@ function createScene(palette, randomSource) {
     let isLight = false;
     let userSubtle = false;
     let style = "bokeh";
+    let fluidInk = false;
     let frameInterval = 0;
     let lastTs = 0;
     const bandCeiling = [0.1, 0.09, 0.06];
@@ -517,16 +629,21 @@ function createScene(palette, randomSource) {
 
     function pickSynestheticColor(pal, band, toneShift) {
         let base;
-        if (band === 0) {
+        if (style === "rorschach" && inkPrint) {
+            // Do not spread the three hues together on each event; let their
+            // opacity and the shape do the variation instead.
+            base = inkPrint[band];
+            toneShift *= .25;
+        } else if (band === 0) {
             base = pal[0];
         } else if (band === 1) {
             base = pal[Math.min(1, pal.length - 1)];
-            if (pal.length > 2 && random() < 0.45) {
+            if (!fluidInk && pal.length > 2 && random() < 0.45) {
                 base = pal[1 + Math.floor(random() * (pal.length - 1))];
             }
         } else {
             base = pal[Math.min(2, pal.length - 1)];
-            if (pal.length > 3 && random() < 0.55) {
+            if (!fluidInk && pal.length > 3 && random() < 0.55) {
                 base = pal[2 + Math.floor(random() * (pal.length - 2))];
             }
         }
@@ -554,9 +671,9 @@ function createScene(palette, randomSource) {
                 targetY: y,
                 vx: (random() - 0.5) * 0.016,
                 vy: (random() - 0.5) * 0.012,
-                rStart: full ? 0.28 : 0.34,
-                rEnd: full ? 0.42 : 0.48,
-                radius: full ? 0.32 : 0.4,
+                rStart: fluidInk ? .24 : full ? 0.28 : 0.34,
+                rEnd: fluidInk ? .36 : full ? 0.42 : 0.48,
+                radius: fluidInk ? .28 : full ? 0.32 : 0.4,
                 softness: 1.7,
                 color: pickSynestheticColor(palette, band, (random() - 0.5) * 0.5),
                 peakAlpha: full ? 0.4 : 0.34,
@@ -578,6 +695,7 @@ function createScene(palette, randomSource) {
             color.h === next[i].h && color.s === next[i].s &&
             color.l === next[i].l && color.w === next[i].w)) return;
         palette = next;
+        inkPrint = inkPrintRoles(palette);
         paletteVersion++;
     }
 
@@ -610,6 +728,7 @@ function createScene(palette, randomSource) {
         orbs.length = 0;
         clearExpression();
         inkDynamics.reset();
+        inkAccents.reset();
         bandCeiling[0] = 0.1;
         bandCeiling[1] = 0.09;
         bandCeiling[2] = 0.06;
@@ -622,9 +741,11 @@ function createScene(palette, randomSource) {
         isPlaying = mode.playing;
         full = mode.immersive && !userSubtle;
         const nextStyle = mode.rorschach ? "rorschach" : mode.lava ? "aurora" : "bokeh";
-        if (style !== nextStyle) {
+        const nextFluidInk = nextStyle === "rorschach" && !!mode.useGpu;
+        if (style !== nextStyle || fluidInk !== nextFluidInk) {
             resetEntry(); inkCycle.reset();
         }
+        fluidInk = nextFluidInk;
         style = nextStyle;
         auroraTarget = style === "rorschach" ? inkAtmosphere(palette,isLight) : buildAuroraColors(palette,isLight);
         // A settled scene has no next tick to consume an updated palette.
@@ -636,9 +757,12 @@ function createScene(palette, randomSource) {
         cooldown.fill(0);
         kickEnv = bassDuckEnv = 0;
         if (!isPlaying) { reflectionOrb = null; lastGlintHigh = glintCooldown = 0; }
-        ambientGain = isPlaying && full ? 0 : 1;
-        frameInterval = mode.immersive && isPlaying ? 1000 / 60 - 1.5 : 1000 / 24;
-        lastTs = now - frameInterval;
+        ambientGain = isPlaying && fluidInk ? .24 : isPlaying && full ? 0 : 1;
+        // The QML timer already budgets Lava to 22/33 ms. A 42 ms second
+        // gate on the 33 ms timer drops every other frame in the shell.
+        const scoreInterval = mode.immersive && isPlaying ? 1000 / 60 - 1.5 : 1000 / 24;
+        frameInterval = style === "aurora" && !mode.immersive ? 24 : scoreInterval;
+        lastTs = now - scoreInterval;
         frame.settled = false;
     }
 
@@ -662,6 +786,7 @@ function createScene(palette, randomSource) {
         frame.opacityScale = Math.min(1.15, (isLight ? (full ? 0.44 : 0.26) : full ? 1 : 0.88) * subtleScale * vibOpacity);
         frame.ceiling = Math.min(0.96, (full ? 0.92 : 0.76) * (0.88 + vibrance * 0.12));
         frame.auroraOpacity = Math.min(1, (isLight ? (full ? 0.5 : 0.28) : full ? 0.96 : 0.72) * subtleScale * vibOpacity);
+        if (!isLight && palette[0].s === 0) frame.auroraOpacity *= .48;
         frame.auroraCur = auroraCur;
         if (frame.lava || frame.rorschach) arrangeLenses(frame);
         frame.organic = .42 + .5 * score.phrase;
@@ -742,6 +867,23 @@ function createScene(palette, randomSource) {
             if (dropIdx >= 0) orbs.splice(dropIdx, 1);
         }
     };
+
+    // Wallpaper bursts expand gradually. High notes illuminate existing ink.
+    function spawnInk(band, strength, pan, tone) {
+        const bass = band === 0, high = band === 2;
+        const pos = pickPos(pan * (bass ? .25 : high ? 1.1 : 1), band, tone);
+        const radius = high ? .045 + strength * .055 : .08 + strength * .08;
+        const rStart = bass ? .08 : radius * (high ? .72 : .75);
+        const rEnd = bass ? .26 + strength * .20 : radius * (high ? 1.22 : 1.25);
+        const peakAlpha = bass ? .52 + strength * .48 : high ? .42 + strength * .44 : .34 + strength * .42;
+        const life = bass ? 1.1 + strength * .45 : high ? .58 + random() * .28 : .85 + random() * .4;
+        const shift = bass ? (random() - .5) * 1.1 : (tone - .5) * 1.2;
+        pushOrb({
+            x: pos.x, y: pos.y, vx: (random() - .5) * .02, vy: (random() - .5) * .018,
+            kind: bass ? "kick" : "spark", band, age: 0, life, rStart, rEnd, radius: rStart,
+            color: pickSynestheticColor(palette, band, shift), peakAlpha, alpha: 0,
+        });
+    }
 
     const spawnKick = (strength, pan) => {
         // En modo inmersivo, el bombo revienta desde los bordes hacia adentro para no tapar la voz central.
@@ -948,7 +1090,7 @@ function createScene(palette, randomSource) {
 
                 // Estela sutil de frase al moverse
                 trailTimer -= dt;
-                if (trailTimer <= 0 && liveNorm[1] > 0.28) {
+                if (!fluidInk && trailTimer <= 0 && liveNorm[1] > 0.28) {
                     spawnTrail(phraseOrb);
                     trailTimer = 0.085;
                 }
@@ -964,6 +1106,9 @@ function createScene(palette, randomSource) {
                 }
             }
         }
+
+        // Stereo opens the whole ink field in the shader.
+        if (fluidInk) return;
 
         // Ecos laterales anclados a la pelusa central según ancho estéreo (sideLevel)
         const sideWidth = unit(score.width * separation);
@@ -1137,9 +1282,10 @@ function createScene(palette, randomSource) {
             if (onset > 0 && cooldown[0] <= 0) {
                 const baseStrength = Math.min(1, Math.max(.35, onset * 1.15));
                 const strength = Math.min(1.65, baseStrength * kickBoost);
-                spawnKick(strength, pan);
+                if (fluidInk) spawnInk(0, Math.min(1, strength), pan, .46);
+                else spawnKick(strength, pan);
                 bassDuckEnv = Math.min(1, Math.max(bassDuckEnv, 0.55 + Math.min(1, strength) * 0.45));
-                cooldown[0] = full ? 0.11 : 0.24;
+                cooldown[0] = fluidInk ? .28 : full ? 0.11 : 0.24;
             } else {
                 bassDuckEnv = Math.max(bassDuckEnv * Math.exp(-dt / 0.085), score.pulse * 0.72);
             }
@@ -1149,25 +1295,27 @@ function createScene(palette, randomSource) {
                 0.15,
                 Math.min(0.85, 0.48 + (liveNorm[2] - liveNorm[0]) * 0.42),
             );
-            if (full) {
+            if (full || fluidInk) {
                 updatePhrase(dt, tonalBias, pan, flowSpeed, separation, vibrance, packet);
-                playOpticalGestures(dt, packet);
+                if (!fluidInk) playOpticalGestures(dt, packet);
             }
-            updateBassBeds(dt, timeSec);
+            if (!fluidInk) updateBassBeds(dt, timeSec);
 
             // Melodic / guitar pluck sparks on real positive jump
             const midJump = Math.max(0, liveNorm[1] - fastBase[1]);
             const transient = unit(packet.transient);
             if ((midJump > 0.095 || transient > 0.45) && liveNorm[1] > 0.18 && cooldown[1] <= 0) {
-                spawnSpark(1, Math.min(1, liveNorm[1] * 0.92), pan, smoothTone);
-                cooldown[1] = full ? 0.15 : 0.40;
+                if (fluidInk) spawnInk(1, Math.min(1, midJump * 2.2 + liveNorm[1] * .4), pan, tonalBias);
+                else spawnSpark(1, Math.min(1, liveNorm[1] * 0.92), pan, smoothTone);
+                cooldown[1] = fluidInk ? .32 : full ? 0.15 : 0.40;
             }
 
             // 3) Crisp stereo-panned high-band sparkles (claps / hi-hats: solo en ataques reales)
             const highJump = Math.max(0, liveNorm[2] - fastBase[2]);
             if ((highJump > 0.08 || (transient > 0.52 && liveNorm[2] > 0.22)) && liveNorm[2] > 0.14 && cooldown[2] <= 0) {
-                spawnSpark(2, Math.min(1, liveNorm[2] * 0.98 + transient * 0.25), pan, 0.64 + random() * 0.28);
-                cooldown[2] = full ? 0.08 : 0.30;
+                if (fluidInk) spawnInk(2, Math.min(1, highJump * 2.2 + liveNorm[2] * .45), pan, tonalBias);
+                else spawnSpark(2, Math.min(1, liveNorm[2] * 0.98 + transient * 0.25), pan, 0.64 + random() * 0.28);
+                cooldown[2] = fluidInk ? .20 : full ? 0.08 : 0.30;
             }
         } else {
             cutGate = 1;
@@ -1231,7 +1379,12 @@ function createScene(palette, randomSource) {
             }
 
             const t = o.age / o.life;
-            if (o.kind === 'kick') {
+            if (fluidInk) {
+                const attack = o.band === 0 ? .14 : o.band === 2 ? .20 : .25;
+                const decay = o.band === 0 ? 1.5 : o.band === 2 ? 1.45 : 1.15;
+                o.radius = o.rStart + (o.rEnd - o.rStart) * Math.pow(t, o.band === 0 ? .55 : .7);
+                o.alpha = o.peakAlpha * Math.min(1, t / attack) * Math.pow(1 - t, decay) * cutGate;
+            } else if (o.kind === 'kick') {
                 const attack = Math.min(1, 0.72 + t / 0.03);
                 const explode = 1 - Math.pow(1 - t, 4.8);
                 const decay = Math.pow(1 - t, 1.8);
@@ -1275,13 +1428,26 @@ function createScene(palette, randomSource) {
         const rawKick = unit(packet.kick);
         updateBands(dt, packet, rawKick);
         const onset = conductor.step(dt, packet, liveNorm, tuning.flowSpeed);
+        if (style === "aurora") {
+            lavaMotion.pulse = follow(lavaMotion.pulse, score.pulse, dt, .085, .30);
+            lavaMotion.lift = follow(lavaMotion.lift, score.lift, dt, .26, .48);
+            lavaMotion.air = follow(lavaMotion.air, score.air, dt, .20, .42);
+            lavaMotion.pan = follow(lavaMotion.pan, score.pan, dt, .24, .32);
+            lavaMotion.phrase = follow(lavaMotion.phrase, score.phrase, dt, .22, .38);
+            lavaMotion.energy = follow(lavaMotion.energy, score.energy, dt, .18, .38);
+            lavaMotion.width = score.width;
+            lavaMotion.tone = score.tone;
+            lavaMotion.phase += dt * tuning.flowSpeed * (.62 + .72 * lavaMotion.energy
+                                   + .36 * lavaMotion.phrase + .24 * lavaMotion.pulse);
+        }
         if (style === "rorschach" && isPlaying) {
             inkCycle.step(dt,score);
-            inkDynamics.step(dt,packet,score);
+            inkDynamics.step(dt,packet,score,tuning.flowSpeed);
+            inkAccents.step(dt,packet,score,onset);
         }
         const pan = score.pan;
         // A bed remains in the collection and at rest, even after the clock stops.
-        const targetAmbient = !isPlaying ? (full ? 0.82 : 0.78) : full ? 0.0 : 0.68;
+        const targetAmbient = !isPlaying ? (full ? 0.82 : 0.78) : fluidInk ? .24 : full ? 0.0 : 0.68;
         ambientGain += (targetAmbient - ambientGain) * (1 - Math.exp(-dt / 0.45));
         const kickBoost = tuning.kickBoost;
         const flowSpeed = tuning.flowSpeed;
@@ -1301,6 +1467,10 @@ function createScene(palette, randomSource) {
                 }
             }
 
+            if (fluidInk) {
+                react(dt, tuning, onset, pan, packet, now * .001);
+                moveOrbs(dt, flowSpeed);
+            }
             drawScene(
                 boostedKick,
                 now * 0.001,
@@ -1373,10 +1543,20 @@ function paintOrb(ctx, cx, cy, radius, color, alpha, focus) {
 
 // The software path keeps the same six lenses, gravitation, fold and colour
 // roles. Fixed-size gradient primitives avoid pixel loops and image readback.
-function paintInk(ctx, width, height, frame, reading) {
-    const s=frame.score, fold=frame.rorschach;
+function paintInk(ctx, width, height, frame, reading, sleeve) {
+    const fold=frame.rorschach, s=fold ? frame.score : frame.lavaMotion;
     const gain=frame.auroraOpacity*(.43+.43*s.energy+.10*s.pulse+.08*s.phrase);
     const roles=[0,1,2,0,3,2];
+    if (!fold) {
+        const bed = ctx.createLinearGradient(0,0,width,height);
+        const low = frame.auroraCur[1], high = frame.auroraCur[2];
+        const muted = (rgb,gain) => Qt.rgba(rgb[0] * .65, rgb[1] * .65, rgb[2] * .65, gain * frame.auroraOpacity);
+        bed.addColorStop(0,muted(low,.26));
+        bed.addColorStop(.50,muted(high,.19));
+        bed.addColorStop(1,muted(low,.27));
+        ctx.fillStyle = bed;
+        ctx.fillRect(0,0,width,height);
+    }
     const ramp=(a,b,x)=>{const u=unit((x-a)/(b-a));return u*u*(3-2*u);};
     for (let n=0;n<frame.lenses.length;++n) {
         const [x,y,rx,ry]=frame.lenses[n];
@@ -1384,7 +1564,17 @@ function paintInk(ctx, width, height, frame, reading) {
         const limit=Math.min(1,.53/Math.max(.001,Math.sqrt(.2126*r*r+.7152*g*g+.0722*b*b)));
         const angle=.29*Math.sin((fold?frame.inkMotion.phase:s.phase)*.72+n*1.8)+(fold?.35:0);
         const original = fold ? null : ctx.createRadialGradient(0,0,0,0,0,1);
-        const pigment=a=>Qt.rgba(r,g,b,a*gain*limit);
+        let restraint = 1;
+        if (!fold) {
+            if (sleeve && sleeve.z > 0) {
+                const dx = Math.max(0, Math.abs(x - sleeve.x - sleeve.z * .5) - sleeve.z * .5) * 1.35;
+                const dy = Math.max(0, Math.abs(y - sleeve.y - sleeve.w * .5) - sleeve.w * .5);
+                restraint *= 1 - .36 * (1 - ramp(.008,.11,Math.hypot(dx,dy)));
+            }
+            if (reading && reading.x >= 0)
+                restraint *= 1 - .32 * ramp(reading.x-.042,reading.x+.19,x) * ramp(reading.y-.025,reading.y+.135,y);
+        }
+        const pigment=a=>Qt.rgba(r,g,b,a*gain*limit*restraint);
         if (original) {
             original.addColorStop(0,pigment(.68));
             original.addColorStop(.4,pigment(.47));
@@ -1441,12 +1631,12 @@ function paintInk(ctx, width, height, frame, reading) {
 }
 
 // Native Canvas.Image fallback; coordinates are in the same small FBO space.
-function paint(ctx, width, height, frame, reading) {
+function paint(ctx, width, height, frame, reading, sleeve) {
     ctx.globalCompositeOperation = "source-over";
     ctx.clearRect(0, 0, width, height);
     ctx.globalCompositeOperation = frame.light ? "source-over" : "lighter";
     if (frame.lava || frame.rorschach) {
-        paintInk(ctx, width, height, frame, reading);
+        paintInk(ctx, width, height, frame, reading, sleeve);
         return;
     }
     const r = Math.min(width, height);

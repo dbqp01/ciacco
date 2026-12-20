@@ -178,10 +178,26 @@ FolderCase {
         const matched = itemNamed("catalogResult-" + primary + "-track-local-copy")
         verify(matched && matched.badge === "En tu biblioteca")
         verify(matched.localMatch && matched.localMatch.id === app.tracks[0].id)
+        // A newly created Repeater slot starts at y=0 until the Column's
+        // next polish. Wait on geometry, not on a fixed delay or only one
+        // ancestor's pending polish, before scrolling or sending input.
+        tryVerify(() => {
+            const bounds = [matched, one, two].map(row =>
+                row.mapToItem(win.contentItem, 0, 0, row.width, row.height));
+            return bounds.every((a, i) => bounds.slice(i + 1).every(b =>
+                a.y + a.height <= b.y || b.y + b.height <= a.y));
+        }, 3000, "Search results must not overlap")
         reveal(matched)
+        verify(matched.action.enabled && matched.action.visible)
         mouseClick(matched.action)
         tryVerify(() => app.playing && app.currentTrack?.path === app.tracks[0].path, 6000)
         compare(app.queue.length, 1)
+        app.pause()
+        tryCompare(app, "playing", false)
+        matched.action.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(matched.action, "activeFocus", true)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => app.playing && app.currentTrack?.path === app.tracks[0].path, 6000)
         capture("01-busqueda-local-y-dos-fuentes")
 
         const allow = itemNamed("pluginKind-album")
@@ -199,7 +215,7 @@ FolderCase {
         const scopeQuery = app.trimmedQuery
         reveal(record)
         const previousY = scroll.contentY
-        mouseClick(record)
+        mouseClick(record.action)
         tryVerify(() => app.pluginDetail?.remoteId === "record" && !app.pluginDetailLoading,8000)
         compare(app.pluginSearchPluginId,peer)
         keyClick(Qt.Key_Escape)

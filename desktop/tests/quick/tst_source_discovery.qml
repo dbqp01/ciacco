@@ -50,7 +50,9 @@ FolderCase {
     }
 
     function openBrowse() {
-        const open = itemNamed("pluginHomeExplore")
+        app.go("sources")
+        tryVerify(() => !!itemNamed("pluginExplore-" + sourceId))
+        const open = itemNamed("pluginExplore-" + sourceId)
         verify(open && open.enabled)
         waitForPolish(win)
         mouseClick(open)
@@ -153,6 +155,8 @@ FolderCase {
         artist.action.forceActiveFocus(Qt.TabFocusReason)
         keyClick(Qt.Key_Return)
         tryVerify(() => app.pluginDetail?.kind === "artist" && !app.pluginDetailLoading)
+        tryVerify(() => !!itemNamed("pluginArtistAlbums"))
+        mouseClick(itemNamed("pluginArtistAlbums"))
         tryVerify(() => !!entry("record"))
         mouseClick(entry("record"))
         tryVerify(() => app.pluginDetail?.kind === "album" && !app.pluginDetailLoading)
@@ -170,7 +174,7 @@ FolderCase {
         compare(app.trackCount, 0)
         compare(app.queue.length, 0)
         keyClick(Qt.Key_Escape)
-        tryVerify(() => !app.searchOpen && app.section === "home")
+        tryVerify(() => !app.searchOpen && app.section === "sources")
     }
 
     function test_playlist_catalogue_does_not_leak_into_local_lists() {
@@ -264,10 +268,8 @@ FolderCase {
 
     function test_retained_feed_and_retry_then_disable() {
         enableSource()
-        app.setPluginHomeRecord(sourceId, { error: "Sin red" })
-        tryVerify(() => !!itemNamed("pluginHomeRetry"))
-        verify(itemNamed("pluginHomeItem0-0") !== null)
         openBrowse()
+        app.setPluginHomeRecord(sourceId, { error: "Sin red" })
         tryVerify(() => !!itemNamed("pluginStale") && !!itemNamed("pluginDiscoveryRetry"))
         const retry = itemNamed("pluginDiscoveryRetry")
         verify(waitForRendering(retry))

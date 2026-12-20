@@ -73,7 +73,11 @@ Item {
 
             verify(app.playPluginTracks("native-qa", items, 0));
             tryVerify(() => app.playing && app.currentTrack.path === "plugin://native-qa/first", 10000);
-            compare(app.queue.length, 3);
+            tryCompare(app.queue, "length", 5, 10000);
+            compare(Array.from(app.queue).map(item => item.path), [
+                "plugin://native-qa/first", "plugin://native-qa/gap", "plugin://native-qa/last",
+                "plugin://native-qa/radio-a", "plugin://native-qa/radio-b"
+            ]);
             compare(app.trackCount, 1);
             tryVerify(() => app.coverUrlForTrack(app.currentTrack).endsWith("/art.svg"));
             const sourceQueue = queueIds();

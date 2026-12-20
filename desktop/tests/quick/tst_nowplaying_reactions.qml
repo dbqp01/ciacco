@@ -28,6 +28,12 @@ TestCase {
             property var writes: []
             property bool rejectNext: false
             property int localLoveCalls: 0
+            property var exclusions: ({})
+            function isLocalTrackDisliked(track) { return exclusions[track.path] === true; }
+            function setLocalTrackDisliked(track, disliked) {
+                exclusions = Object.assign({}, exclusions, {[track.path]: disliked});
+                return true;
+            }
             property bool nowPlayingOpen: true
             readonly property var currentTrack: ({ id: currentId, path: path, title: model.title,
                                                     artists: [], albumTitle: "Para después", love: 0 })
@@ -91,6 +97,7 @@ TestCase {
         model.writes = [];
         model.rejectNext = false;
         model.localLoveCalls = 0;
+        model.exclusions = {};
         model.nowPlayingOpen = false;
         model.nowPlayingOpen = true;
         frame.requestActivate();
@@ -190,8 +197,14 @@ TestCase {
         model.persistent = false;
         tryVerify(() => !like.visible && !dislike.visible && !heart.visible);
         model.path = "D:/Música/Local.flac";
-        tryVerify(() => heart.visible && !like.visible && !dislike.visible);
-        verify(title.width > stableTitleWidth);
+        tryVerify(() => heart.visible && !like.visible && dislike.visible);
+        compare(title.width, stableTitleWidth);
+        mouseClick(dislike);
+        tryCompare(dislike, "selected", true);
+        verify(model.isLocalTrackDisliked(model.currentTrack));
+        compare(model.localLoveCalls, 0);
+        mouseClick(dislike);
+        tryCompare(dislike, "selected", false);
         mouseClick(heart);
         compare(model.localLoveCalls, 1);
         compare(model.writes.length, 3);

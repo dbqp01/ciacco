@@ -271,6 +271,14 @@ CREATE TABLE IF NOT EXISTS PluginTrackMap (
 
 CREATE INDEX IF NOT EXISTS idx_plugin_track_local ON PluginTrackMap (LocalTrackID);
 
+CREATE TABLE IF NOT EXISTS RecommendationExclusion (
+    Kind TEXT NOT NULL CHECK (Kind IN ('track', 'artist')),
+    Provider TEXT NOT NULL,
+    Target TEXT NOT NULL,
+    Credit TEXT NOT NULL,
+    PRIMARY KEY (Kind, Provider, Target)
+);
+
 CREATE TABLE IF NOT EXISTS PluginTrackReaction (
     PluginID TEXT COLLATE BINARY NOT NULL,
     RemoteID TEXT COLLATE BINARY NOT NULL,

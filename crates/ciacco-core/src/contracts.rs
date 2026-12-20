@@ -304,9 +304,8 @@ pub enum CoreEvent {
         progress: f32,
     },
     MediaControlAction(String),
-    /// A list transition could not start one row; it was skipped and the queue
-    /// order is untouched. Manual selections surface the error instead.
-    /// Failed remote occurrence; the queue order remains intact.
+    /// A failed occurrence keeps its place in the queue. Local decoder
+    /// failures use an empty plugin_id.
     PlaybackWarning {
         track_id: i64,
         entry_id: String,

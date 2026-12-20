@@ -61,7 +61,7 @@ Item {
         const base = mood && credit ? credit + "   /   " + mood : (credit || mood);
         return [base, metaLabel].filter(Boolean).join(" · ");
     }
-    signal playRequested()
+    signal playRequested(bool replaceQueue)
 
     readonly property bool current: store && track
         && (remoteTrack ? store.currentTrack?.path === track.path : store.player.trackId === track.id)
@@ -87,13 +87,16 @@ Item {
         panelOpen: rowMenu?.opened === true
     }
 
-    function play() {
+    function play(replaceQueue = false) {
         if (!enabled || !track) return;
         rowGesture.activate();
         if (externalPlayback) {
-            playRequested();
+            playRequested(replaceQueue === true);
         } else if (store) {
-            store.playTrack(track);
+            if (replaceQueue === true && typeof store.playTracksList === "function")
+                store.playTracksList([track], 0);
+            else
+                store.playTrack(track);
         }
     }
 
@@ -541,11 +544,17 @@ Item {
                 : root.artistDetail ? "artistTrackMenu"
                 : root.songList ? "songTrackMenu" : ""
             width: 226
+            id: trackActions
+            property bool disliked: false
+            readonly property bool canExclude: !root.remoteTrack && (root.track?.id || 0) > 0
+                && typeof root.store?.isLocalTrackDisliked === "function"
+            onAboutToShow: disliked = canExclude && root.store.isLocalTrackDisliked(root.track)
+
 
             GestureMenuItem {
                 text: (root.store?.queue?.length || 0) > 0
                     ? qsTr("Reproducir y reemplazar cola") : qsTr("Reproducir ahora")
-                onTriggered: root.play()
+                onTriggered: root.play((root.store?.queue?.length || 0) > 0)
             }
             GestureMenuItem {
                 text: (root.store?.queue?.length || 0) > 0
@@ -561,6 +570,14 @@ Item {
                 onTriggered: if (root.store && root.track) {
                     root.store.toggleLove(root.track);
                 }
+            }
+
+            GestureMenuItem {
+                objectName: "localTrackDislike"
+                visible: trackActions.canExclude
+                height: visible ? implicitHeight : 0
+                text: trackActions.disliked ? qsTr("Quitar «No me gusta»") : qsTr("No me gusta")
+                onTriggered: root.store.setLocalTrackDisliked(root.track, !trackActions.disliked)
             }
 
             Menu {
