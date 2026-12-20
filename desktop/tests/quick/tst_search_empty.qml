@@ -152,14 +152,13 @@ FolderCase {
         tryCompare(app, "section", "sources")
         tryVerify(() => itemNamed(open)?.activeFocus)
 
-        // One active source is still a single unified library, even with no local tracks.
+        // With one Home source and no local tracks there is only one choice.
         verify(app.setPluginEnabled(peer, false))
         tryVerify(() => app.searchSources.length === 1, 6000)
         app.go("home")
-        tryVerify(() => !!itemNamed("homeLibraryProviders")
-                         && itemNamed("homeLibraryProviders").visible)
-        verify(!!itemNamed("homeLibraryProvider-all"))
-        verify(!!itemNamed("homeLibraryProvider-" + primary))
+        verify(!itemNamed("homeLibraryProviders"))
+        verify(!itemNamed("homeLibraryProvider-all"))
+        verify(!itemNamed("homeLibraryProvider-" + primary))
         verify(!itemNamed("homeLibraryProvider-local"))
         const feed = itemNamed("homePluginFeed")
         verify(feed && feed.visible && feed.combined)
