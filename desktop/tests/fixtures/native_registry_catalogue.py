@@ -25,6 +25,25 @@ ZIP = standalone_package()
 SHA256 = hashlib.sha256(ZIP).hexdigest()
 
 
+def upgrade_package(version, capabilities):
+    manifest = {
+        "id": "catalogue-upgrade", "name": "Fuente actualizable de prueba", "version": version,
+        "apiVersion": 1, "runtime": "js", "entry": "index.js",
+        "capabilities": capabilities, "sessionOnly": True,
+    }
+    buf = io.BytesIO()
+    with ZipFile(buf, "w") as package:
+        package.writestr("manifest.json", json.dumps(manifest))
+        package.writestr("index.js", "globalThis.plugin = {};")
+    return buf.getvalue()
+
+
+UPGRADES = {
+    "0.5.4": (["search"], upgrade_package("0.5.4", ["search"])),
+    "0.5.5": (["search", "artist_tracks"], upgrade_package("0.5.5", ["search", "artist_tracks"])),
+}
+
+
 class RegistryHandler(BaseHTTPRequestHandler):
     registry_checks = 0
 
@@ -53,6 +72,20 @@ class RegistryHandler(BaseHTTPRequestHandler):
                  "sha256": "0" * 64, "downloadUrl": f"{base}/do-not-download.zip"},
             ]}).encode()
             self.reply(payload, "application/json", '"native-catalogue-1"')
+        elif self.path in ("/legacy/registry.json", "/upgrade/registry.json"):
+            def entry(version):
+                capabilities, package = UPGRADES[version]
+                base = f"http://127.0.0.1:{self.server.server_port}"
+                return {"id": "catalogue-upgrade", "name": "Fuente actualizable de prueba",
+                        "version": version, "runtime": "js", "sessionOnly": True,
+                        "capabilities": capabilities, "sha256": hashlib.sha256(package).hexdigest(),
+                        "downloadUrl": f"{base}/upgrade-{version}.zip"}
+            payload = {"plugins": [entry("0.5.4")]}
+            if self.path.startswith("/upgrade/"):
+                payload["pluginsV2"] = [entry("0.5.5")]
+            self.reply(json.dumps(payload).encode(), "application/json")
+        elif self.path in ("/upgrade-0.5.4.zip", "/upgrade-0.5.5.zip"):
+            self.reply(UPGRADES[self.path[len("/upgrade-"):-len(".zip")]][1], "application/zip")
         elif self.path == "/standalone.zip":
             self.reply(ZIP, "application/zip")
         elif self.path == "/missing/registry.json":

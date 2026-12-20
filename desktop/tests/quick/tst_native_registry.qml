@@ -19,6 +19,73 @@ FolderCase {
         wait(32);
     }
 
+    function test_detail_checks_compatible_update_and_requires_review() {
+        const address = fixture.nativeRegistryAddress();
+        if (!address) { skip("Requires the isolated loopback registry"); return; }
+        verify(app.isReady, app.bootError);
+        app.finishOnboarding();
+        win.requestActivate();
+        win.width = 1536;
+        win.height = 1000;
+        Theme.motion = false;
+        const id = "catalogue-upgrade";
+        const route = segment => address.replace(/registry\.json$/, segment + "/registry.json");
+        const previous = app.settings.pluginRegistries;
+        const previousInternet = app.internetEnabled;
+        const previousCatalogue = app.pluginCatalogueOnline;
+        try {
+            verify(app.setSetting("internetEnabled", true));
+            verify(app.setSetting("pluginCatalogueOnline", true));
+            verify(app.setSetting("pluginRegistries", [route("legacy")]));
+            app.go("sources");
+            click("sourcesCheckUpdates");
+            tryVerify(() => app.marketplacePlugins.some(p => p.id === id && p.version === "0.5.4")
+                && !app.marketplaceLoading, 10000);
+            click("sourceDetails-" + id);
+            click("sourcesCatalogueConsent-" + id);
+            click("sourcesCatalogueInstall-" + id);
+            tryVerify(() => app.pluginById(id)?.manifest.version === "0.5.4" && !app.pluginInstalling, 10000);
+            click("sourceDetailBack");
+
+            // Change only the isolated registry address; entering details must check it.
+            verify(app.setSetting("pluginRegistries", [route("upgrade")]));
+            click("sourceDetails-" + id);
+            tryVerify(() => itemNamed("pluginUpdateNotice-" + id)?.text.includes("v0.5.5 disponible"), 10000);
+            verify(itemNamed("pluginUpdateNotice-" + id).text.includes("Versión instalada: 0.5.4"));
+            verify(app.marketplacePlugins.some(p => p.id === id && p.capabilities.includes("artist_tracks")));
+            verify(!itemNamed("pluginConsent-" + id));
+            verify(!app.pluginInstalling);
+            compare(app.pluginById(id).manifest.version, "0.5.4");
+            click("pluginReviewUpdate-" + id);
+            verify(!itemNamed("pluginUpdate-" + id).enabled);
+            click("pluginConsent-" + id);
+            tryVerify(() => itemNamed("pluginUpdate-" + id)?.enabled);
+            click("pluginCancelUpdate-" + id);
+            verify(!itemNamed("pluginConsent-" + id));
+
+            verify(app.setSetting("internetEnabled", false));
+            tryVerify(() => itemNamed("pluginUpdateNotice-" + id)?.text.includes("Sin Internet"));
+            verify(!itemNamed("pluginReviewUpdate-" + id).enabled);
+            verify(app.setSetting("internetEnabled", true));
+            tryVerify(() => !app.marketplaceLoading && itemNamed("pluginReviewUpdate-" + id)?.enabled, 10000);
+            click("pluginReviewUpdate-" + id);
+            verify(!itemNamed("pluginUpdate-" + id).enabled, "Previous consent was not retained");
+            click("pluginConsent-" + id);
+            click("pluginUpdate-" + id);
+            tryVerify(() => app.pluginById(id)?.manifest.version === "0.5.5" && !app.pluginInstalling, 10000);
+            tryVerify(() => itemNamed("pluginUpdateNotice-" + id)?.text.includes("Versión instalada: 0.5.5"));
+            verify(!itemNamed("pluginReviewUpdate-" + id));
+        } finally {
+            app.uninstallPlugin(id);
+            verify(app.setSetting("pluginRegistries", previous));
+            verify(app.setSetting("pluginCatalogueOnline", previousCatalogue));
+            verify(app.setSetting("internetEnabled", previousInternet));
+            app.fetchMarketplace("cache");
+            tryVerify(() => !app.marketplaceLoading);
+            app.go("home");
+        }
+    }
+
     function test_discover_offline_review_install_toggle_and_uninstall() {
         const address = fixture.nativeRegistryAddress();
         if (!address) {

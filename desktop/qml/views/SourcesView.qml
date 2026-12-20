@@ -4,8 +4,8 @@ import QtQuick.Controls
 import QtQuick.Dialogs as Dialogs
 import Ciacco.Desktop
 
-// The inventory shows local and already-known catalogue entries. Only an explicit
-// catalogue action may fetch a new index; opening this page does not install or connect.
+// The inventory shows local and already-known catalogue entries. Opening an
+// installed detail can consult the catalogue; it never installs or connects.
 Item {
     id: root
 
@@ -19,6 +19,20 @@ Item {
     property string pane: "installed"
     property int requestedPage: 0
     property string detailId: ""
+    property string checkedDetailId: ""
+    onDetailIdChanged: {
+        checkedDetailId = "";
+        if (detailId) Qt.callLater(checkDetailUpdate);
+    }
+    onDetailEntryChanged: if (detailEntry?.info) Qt.callLater(checkDetailUpdate)
+    onCatalogueOnlineChanged: if (catalogueOnline && detailId) Qt.callLater(checkDetailUpdate)
+
+    function checkDetailUpdate() {
+        if (!detailEntry?.info || !catalogueOnline || checkedDetailId === detailId) return;
+        checkedDetailId = detailId;
+        // "Open" shares the ordinary registry cache and refresh policy.
+        if (!store.marketplaceLoading) store.openPluginCatalog();
+    }
     readonly property var localInventory: extraInstalled().map(info => ({ manifest: info.manifest, info: info }))
         .concat(bundled.map(manifest => ({ manifest: manifest, info: findPlugin(manifest.id) })))
     readonly property var inventory: {
@@ -138,13 +152,38 @@ Item {
         return null;
     }
 
+    // An older registry or stale cache must never offer a downgrade.
+    function isNewerVersion(available, installed) {
+        const parse = value => {
+            const match = String(value || "").trim().match(/^v?(\d+(?:\.\d+){0,2})(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
+            return match ? { number: match[1].split(".").map(Number), pre: match[2]?.split(".") || [] } : null;
+        };
+        const a = parse(available), b = parse(installed);
+        if (!a || !b) return false;
+        for (let i = 0; i < 3; ++i) {
+            const delta = (a.number[i] || 0) - (b.number[i] || 0);
+            if (delta) return delta > 0;
+        }
+        if (a.pre.length === 0 || b.pre.length === 0)
+            return a.pre.length === 0 && b.pre.length > 0;
+        for (let i = 0; i < Math.min(a.pre.length, b.pre.length); ++i) {
+            const x = a.pre[i], y = b.pre[i];
+            if (x === y) continue;
+            const nx = /^\d+$/.test(x), ny = /^\d+$/.test(y);
+            if (nx && ny) return Number(x) > Number(y);
+            if (nx !== ny) return !nx;
+            return x > y;
+        }
+        return a.pre.length > b.pre.length;
+    }
+
     readonly property int updateCount: {
         let count = 0;
         const rows = extraInstalled();
         for (let i = 0; i < rows.length; ++i) {
             const info = rows[i];
             const entry = info?.manifest?.id ? catalogueEntryFor(info.manifest.id) : null;
-            if (entry && entry.version && info.manifest.version !== entry.version)
+            if (entry && isNewerVersion(entry.version, info.manifest.version))
                 ++count;
         }
         return count;
@@ -582,7 +621,7 @@ Item {
         readonly property var updateEntry: root.catalogueEntryFor(manifest.id)
         readonly property string updateVersion: updateEntry?.version || ""
         readonly property bool catalogueUpdate: installed && !!updateEntry
-            && !!updateEntry.version && updateEntry.version !== (manifest.version || "0.1.0")
+            && root.isNewerVersion(updateEntry.version, manifest.version || "0.1.0")
         readonly property bool canUpdate: catalogueUpdate && root.catalogueOnline
             && typeof root.store.hasPinnedCataloguePackage === "function"
             && root.store.hasPinnedCataloguePackage(updateEntry)
@@ -831,6 +870,7 @@ Item {
         readonly property alias catalogueAction: browseAction
         objectName: "sourceCard-" + manifest.id
         property bool consent: false
+        property bool updateReviewOpen: false
         property bool armedUninstall: false
         property bool editingConfig: false
         property bool technicalOpen: false
@@ -850,7 +890,19 @@ Item {
         // Changed offer = a new review, even when the plugin ID is unchanged.
         readonly property string updateIdentity: catalogueUpdate
             ? [updateEntry.id, updateEntry.version, updateEntry.sha256, updateEntry.downloadUrl].join("|") : ""
-        onUpdateIdentityChanged: consent = false
+        onUpdateIdentityChanged: {
+            consent = false;
+            updateReviewOpen = false;
+        }
+
+        function installUpdate() {
+            if (!canUpdate || busy || root.store.pluginInstalling || root.store.pluginConnecting
+                    || (updateConsentRequired && !consent)) return;
+            const started = updateRunsService && typeof root.store.installCatalogueAndConnect === "function"
+                ? root.store.installCatalogueAndConnect(updateEntry)
+                : root.store.installMarketplacePlugin(updateEntry);
+            if (!started) root.store.showToast(qsTr("No se pudo iniciar la actualización."));
+        }
 
         function resetDrafts() {
             const next = {};
@@ -947,8 +999,54 @@ Item {
                         enabled: card.browseAllowed
                         primary: enabled && !card.editingConfig
                         onClicked: root.catalogueRequested(card.manifest.id, hasHome, visualFocus)
+                    },
+                    ActionButton {
+                        objectName: "pluginReviewUpdate-" + card.manifest.id
+                        visible: card.catalogueUpdate && !card.updateReviewOpen
+                        text: card.busy ? qsTr("Actualizando…")
+                            : card.updateConsentRequired ? qsTr("Revisar actualización")
+                            : qsTr("Actualizar a v%1").arg(card.updateVersion)
+                        icon: "refresh"
+                        enabled: card.canUpdate && !card.busy
+                            && !root.store.pluginInstalling && !root.store.pluginConnecting
+                        onClicked: {
+                            if (!card.updateConsentRequired) { card.installUpdate(); return; }
+                            card.updateReviewOpen = true;
+                            Qt.callLater(() => consentSwitch.forceActiveFocus(Qt.TabFocusReason));
+                        }
                     }
                 ]
+            }
+            Flow {
+                visible: card.installed
+                width: parent.width
+                spacing: 8
+                Text {
+                    objectName: "pluginUpdateNotice-" + card.manifest.id
+                    width: Math.min(parent.width, Math.max(1, implicitWidth))
+                    textFormat: Text.PlainText
+                    text: qsTr("Versión instalada: %1").arg(card.manifest.version || "0.1.0") + " · " + (
+                        !root.catalogueOnline ? (root.internetEnabled ? qsTr("Catálogo en línea desactivado") : qsTr("Sin Internet"))
+                        : card.busy && card.catalogueUpdate ? qsTr("Actualizando…")
+                        : root.store.marketplaceLoading ? qsTr("Buscando actualizaciones…")
+                        : card.catalogueUpdate ? (card.canUpdate ? qsTr("v%1 disponible").arg(card.updateVersion)
+                                                               : qsTr("v%1 sin paquete verificado").arg(card.updateVersion))
+                        : root.store.marketplaceError || root.store.marketplaceNotice
+                            ? qsTr("No se pudo comprobar la última versión")
+                        : card.updateEntry ? qsTr("No hay una versión más reciente")
+                        : qsTr("Sin versión publicada en el catálogo"))
+                    wrapMode: Text.WordWrap
+                    font.family: Theme.font
+                    font.pixelSize: 13
+                    color: card.canUpdate ? Theme.accentInk : Theme.textSecondary
+                }
+                QuietButton {
+                    objectName: "pluginCheckUpdate-" + card.manifest.id
+                    visible: root.catalogueOnline && !card.catalogueUpdate
+                    text: qsTr("Buscar actualización")
+                    enabled: !root.store.marketplaceLoading && !card.busy
+                    onClicked: root.store.fetchMarketplace()
+                }
             }
             Text {
                 objectName: "sourceCommunity-" + card.manifest.id
@@ -962,20 +1060,23 @@ Item {
             }
 
             AccountRequirements {
-                visible: rows.length > 0 && (card.requiresConsent || !card.installed || card.technicalOpen)
-                value: (card.catalogueUpdate ? card.updateEntry.accountRequirements : null) || card.manifest.accountRequirements || null
+                visible: rows.length > 0 && (!card.installed || card.updateReviewOpen || card.technicalOpen)
+                value: (card.updateReviewOpen ? card.updateEntry.accountRequirements : null)
+                    || card.manifest.accountRequirements || null
             }
 
             ConnectionPermissions {
-                manifest: card.manifest
-                visible: !card.installed || card.requiresConsent
+                manifest: card.updateReviewOpen ? card.updateEntry : card.manifest
+                visible: !card.installed || card.updateReviewOpen
             }
 
             Text {
                 objectName: "sourceLicense-" + card.manifest.id
                 width: parent.width
-                visible: !!card.manifest.license && (card.requiresConsent || !card.installed || card.technicalOpen)
-                text: qsTr("Licencia: %1").arg(card.manifest.license || "")
+                readonly property string reviewedLicense: (card.updateReviewOpen ? card.updateEntry?.license : "")
+                    || card.manifest.license || ""
+                visible: !!reviewedLicense && (card.updateReviewOpen || !card.installed || card.technicalOpen)
+                text: qsTr("Licencia: %1").arg(reviewedLicense)
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
                 color: Theme.textSecondary
@@ -986,7 +1087,7 @@ Item {
             // Consent for session-only external catalogs and managed services.
             Rectangle {
                 width: parent.width
-                visible: card.requiresConsent
+                visible: card.requiresConsent && (!card.updateConsentRequired || card.updateReviewOpen)
                 height: consentItem.height + 20
                 radius: Theme.radiusSm
                 color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.10)
@@ -1042,7 +1143,7 @@ Item {
                             width: parent.width
                             text: card.updateConsentRequired
                                 ? (card.updateRunsService
-                                   ? qsTr("La actualización descargará y ejecutará un servicio local supervisado. Tu configuración y sesión se conservan.")
+                                   ? qsTr("La actualización descargará un paquete verificado y reiniciará el servicio local supervisado. Ciacco conserva la configuración del plugin.")
                                    : qsTr("La nueva versión usará un catálogo externo durante esta sesión."))
                                 : card.managedService
                                     ? qsTr("Se descargarán los artefactos declarados por el proveedor, se verificará su SHA-256 y se ejecutará un proceso local supervisado. Solo continúa si aceptas su licencia y origen.")
@@ -1072,21 +1173,23 @@ Item {
 
                 ActionButton {
                     objectName: "pluginUpdate-" + card.manifest.id
-                    visible: card.catalogueUpdate
+                    visible: card.catalogueUpdate && card.updateReviewOpen
                     text: card.busy ? qsTr("Actualizando…")
                         : qsTr("Actualizar a v%1").arg(card.updateVersion)
                     icon: "refresh"
                     primary: true
                     small: false
                     enabled: card.canUpdate && !card.busy && !root.store.pluginInstalling
-                        && (!card.updateConsentRequired || card.consent)
+                        && !root.store.pluginConnecting && card.consent
+                    onClicked: card.installUpdate()
+                }
+                QuietButton {
+                    visible: card.catalogueUpdate && card.updateReviewOpen && !card.busy
+                    text: qsTr("Cancelar")
+                    objectName: "pluginCancelUpdate-" + card.manifest.id
                     onClicked: {
-                        const started = card.updateRunsService
-                            && typeof root.store.installCatalogueAndConnect === "function"
-                            ? root.store.installCatalogueAndConnect(card.updateEntry)
-                            : root.store.installMarketplacePlugin(card.updateEntry);
-                        if (!started)
-                            root.store.showToast(qsTr("No se pudo iniciar la actualización."));
+                        card.consent = false;
+                        card.updateReviewOpen = false;
                     }
                 }
 
@@ -1208,34 +1311,7 @@ Item {
 
             ConnectionPermissions {
                 manifest: card.manifest
-                visible: card.installed && !card.requiresConsent
-            }
-
-            Rectangle {
-                objectName: "pluginUpdateNotice-" + card.manifest.id
-                visible: card.catalogueUpdate
-                width: parent.width
-                height: updateNoticeText.implicitHeight + 16
-                radius: Theme.radiusSm
-                color: Theme.accentSoft
-                border.width: 1
-                border.color: Theme.accentRing
-
-                Text {
-                    id: updateNoticeText
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    text: card.updateRunsService
-                          ? qsTr("Nueva versión v%1 disponible. Se verificará su SHA-256 y se reiniciará el servicio conservando tu configuración y sesión.").arg(card.updateVersion)
-                          : qsTr("Nueva versión v%1 disponible en el catálogo.").arg(card.updateVersion)
-                    color: Theme.text
-                    font.family: Theme.font
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
+                visible: card.installed && !card.updateReviewOpen
             }
 
             SectionLine {}
@@ -1489,7 +1565,7 @@ Item {
 
         required property var entry
         readonly property var installed: root.findPlugin(entry.id)
-        readonly property bool outdated: !!installed && installed.manifest.version !== entry.version
+        readonly property bool outdated: !!installed && root.isNewerVersion(entry.version, installed.manifest.version)
         readonly property bool canInstall: !installed || outdated
         readonly property bool pinned: typeof root.store.hasPinnedCataloguePackage === "function"
             && root.store.hasPinnedCataloguePackage(entry)
