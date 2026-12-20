@@ -56,12 +56,11 @@ Item {
         width: parent.width
         height: 17
         Text {
-            text: group.heading.toUpperCase()
+            text: group.heading
             color: Theme.muted
             font.family: Theme.font
-            font.pixelSize: 11
+            font.pixelSize: 14
             font.weight: 600
-            font.letterSpacing: 1.25
             anchors.verticalCenter: parent.verticalCenter
         }
         GestureButton {
@@ -129,21 +128,9 @@ Item {
             border.color: entry.keyboardCue ? Theme.focusRing : "transparent"
         }
         contentItem: Item {
-            Text {
-                x: 8
-                width: 20
-                visible: entry.artist
-                anchors.verticalCenter: parent.verticalCenter
-                text: String(entry.index + 1).padStart(2, "0")
-                font.family: Theme.editorial
-                font.features: ({ "tnum": 1 })
-                font.italic: true
-                font.pixelSize: 13
-                color: Theme.muted
-            }
             Item {
                 id: portrait
-                x: entry.artist ? 38 : 8
+                x: 8
                 width: 36
                 height: 36
                 anchors.verticalCenter: parent.verticalCenter
@@ -237,7 +224,7 @@ Item {
             visible: root.artists.length > 0
             spacing: 10
             GroupTitle {
-                heading: qsTr("Top artistas")
+                heading: qsTr("Tus artistas")
                 action: qsTr("Ver todos")
                 key: "homeAllArtists"
                 onActivated: root.showArtists()
@@ -274,67 +261,32 @@ Item {
             padding: 15
             hoverEnabled: true
             Keys.onReturnPressed: clicked()
-            onClicked: root.store.openNowPlaying()
-            transform: Translate {
-                y: Theme.motion && (card.hovered || card.keyboardCue) ? -2.5 : 0
-                Behavior on y { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutBack; easing.overshoot: 1.35 } }
-            }
+            onClicked: root.store.openNowPlayingLyrics()
             background: Rectangle {
-                radius: Theme.radiusMd
+                radius: Theme.radiusSm
+                color: card.hovered ? Theme.hover : Theme.glassCard
                 border.width: card.keyboardCue ? 2 : 1
-                border.color: card.keyboardCue ? Theme.focusRing : Theme.accentGlow
-                gradient: Gradient {
-                    GradientStop { position: 0; color: Qt.tint(Theme.elevated, Theme.accentGlow) }
-                    GradientStop { position: 1; color: Theme.dark ? Theme.ambient2Color : Theme.elevated }
-                }
+                border.color: card.keyboardCue ? Theme.focusRing : Theme.glassBorder
             }
             contentItem: Column {
                 id: details
                 spacing: 12
-                Item {
+                Row {
                     width: parent.width
-                    height: 36
-                    CoverArt {
-                        width: 36
-                        height: 36
-                        masked: true
-                        radius: 5
-                        title: root.current?.albumTitle || ""
-                        source: typeof root.store.coverUrlForTrack === "function"
-                            ? root.store.coverUrlForTrack(root.current) : ""
-                    }
-                    Column {
-                        x: 46
-                        width: parent.width - x - 25
-                        spacing: 1
-                        anchors.verticalCenter: parent.verticalCenter
-                        Text {
-                            width: parent.width
-                            text: root.compactTitle(root.current)
-                            color: Theme.text
-                            font.family: Theme.font
-                            font.pixelSize: 13
-                            font.weight: 700
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
-                        }
-                        Text {
-                            width: parent.width
-                            text: root.artistLabel(root.current, true)
-                            color: Theme.textSecondary
-                            font.family: Theme.font
-                            font.pixelSize: 11
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
-                        }
-                    }
+                    spacing: 8
                     AppIcon {
                         name: "lyrics"
                         gesture: card.gesture
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 15
-                        height: 15
+                        width: 16
+                        height: 16
+                        color: Theme.textSecondary
+                    }
+                    Text {
+                        text: qsTr("Seguir la letra")
+                        font.family: Theme.font
+                        font.pixelSize: 14
+                        font.weight: 600
+                        color: Theme.text
                     }
                 }
                 Column {
@@ -356,16 +308,15 @@ Item {
                             lineHeightMode: Text.FixedHeight
                             lineHeight: 18.5
                             wrapMode: Text.Wrap
-                            opacity: index + root.start === root.active ? 1
-                                   : index + root.start < root.active ? 0.3 : index === 4 ? 0.15 : 0.48
-                            Behavior on opacity { NumberAnimation { duration: Theme.durMed } }
+                            opacity: index + root.start === root.active ? 1 : 0.68
+                            Behavior on opacity { NumberAnimation { duration: Theme.motion ? Theme.durMed : 0 } }
                         }
                     }
                 }
             }
         }
         Column {
-            visible: root.preview.length === 0 && root.upcoming.length > 0
+            visible: root.upcoming.length > 0
             width: parent.width
             spacing: 10
             GroupTitle {

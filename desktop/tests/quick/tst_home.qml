@@ -45,7 +45,7 @@ Item {
         property bool scanning: false
         property bool canRetryScan: false
         property string folderFeedback: ""
-        readonly property bool playing: !!currentTrack
+        property bool playing: true
         readonly property int durationMs: currentTrack?.durationMs || 0
         property int positionMs: 5000
         readonly property real progressFraction: durationMs ? positionMs / durationMs : 0
@@ -90,6 +90,7 @@ Item {
         function shuffleAll() { action = "shuffle"; }
         function toggleLove(track) { action = "love:" + track.id; }
         function openNowPlaying() { action = "player"; }
+        function openNowPlayingLyrics() { action = "lyrics-player"; }
         function seekFraction(value) { action = "seek"; }
     }
 
@@ -122,6 +123,7 @@ Item {
             fixture.empty = false;
             fixture.cold = false;
             fixture.currentTrack = fixture.first;
+            fixture.playing = true;
             fixture.action = "";
             fixture.played = [];
             fixture.onboardingOpen = false;
@@ -150,6 +152,15 @@ Item {
             compare(fixture.action, action, name);
         }
 
+        function test_paused_track_is_not_reported_as_playing() {
+            fixture.playing = false;
+            compare(fixture.currentTrack.id, fixture.first.id);
+            tryCompare(target("LeadState"), "text", "En pausa");
+            expect("Play", "toggle");
+            fixture.playing = true;
+            tryCompare(target("LeadState"), "text", "En reproducción");
+        }
+
         function test_collection_destinations() {
             expect("Songs", "tab:songs");
             expect("Albums", "tab:albums", Qt.Key_Return);
@@ -157,18 +168,19 @@ Item {
             compare(fixture.selectedArtist, "");
         }
 
-        function test_lead_routes_do_not_open_player_accidentally() {
+        function test_continuation_routes_and_single_transport() {
             verify(target("BareSleeve").visible);
             expect("Sleeve", "player");
             expect("LeadArtist0", "artist:Dársena");
             expect("LeadAlbum", "album:a", Qt.Key_Return);
-            expect("LeadSeek", "seek");
             expect("Shuffle", "shuffle");
-            expect("Love", "love:1");
-            expect("PlayFavorites", "play:2");
-            compare(fixture.played.length, 1);
-            expect("Play", "toggle");
-            expect("Lead", "player", Qt.Key_Space);
+            expect("Play", "lyrics-player");
+            compare(findChild(view, "homeLeadSeek"), null);
+            compare(findChild(view, "homeLove"), null);
+            compare(findChild(view, "homePlayFavorites"), null);
+            verify(target("Lead").height < 160);
+            fixture.playing = false;
+            expect("Play", "toggle", Qt.Key_Return);
         }
 
         function test_recent_track_then_recently_added_not_first_album() {
@@ -181,7 +193,6 @@ Item {
             compare(target("LeadTitle").text, fixture.second.title);
             expect("Sleeve", "play:2");
             compare(fixture.played[1].id, 1);
-            expect("Love", "love:2");
         }
 
         function test_compact_and_long_title_keep_controls_reachable() {
@@ -190,6 +201,7 @@ Item {
             wait(40);
             compare(findChild(view, "homeSearch"), null);
             expect("Settings", "settings");
+            fixture.playing = false;
             expect("Play", "toggle", Qt.Key_Return);
             fixture.currentTrack = Object.assign({}, fixture.first, { title: "Una historia sin final ".repeat(16) });
             wait(80);
@@ -198,7 +210,8 @@ Item {
             const sleeve = target("Sleeve");
             const play = target("Play");
             verify(title.lineCount > 0 && title.lineCount <= 3);
-            verify(title.mapToItem(lead, title.width, 0).x <= sleeve.x);
+            verify(title.mapToItem(lead, 0, 0).x >= sleeve.x + sleeve.width);
+            verify(title.mapToItem(lead, title.width, 0).x <= lead.width);
             verify(play.mapToItem(lead, 0, play.height).y <= lead.height);
             const scroll = target("Scroll");
             scroll.contentY = Math.max(0, play.mapToItem(scroll.contentItem, 0, 0).y - 140);
@@ -407,7 +420,7 @@ Item {
             fixture.positionMs = 4500;
             compare(context.active, 4);
             compare(context.preview[0], "Verso 3");
-            expect("Lyrics", "player");
+            expect("Lyrics", "lyrics-player");
             fixture.currentTrack = fixture.second;
             wait(40);
             verify(!findChild(view, "homeLyrics").visible);
@@ -417,7 +430,7 @@ Item {
             fixture.lyricsCache = ({ 2: { text: "Primera\n\nSegunda", isSynced: false } });
             wait(50);
             compare(context.preview, ["Primera", "Segunda"]);
-            verify(!findChild(view, "homeQueued0").visible);
+            verify(findChild(view, "homeQueued0").visible);
             expect("Artist0", "artist:Dársena");
             expect("AllArtists", "artists");
         }
