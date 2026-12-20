@@ -17,7 +17,7 @@ use crate::contracts::{
     AppPaths, CoreError, CoreEvent, CoreResult, EventSink, LoopMode, PlayerCommand, PlayerSnapshot,
     QueueItem, SettingsPatch, SleepTimerMode,
 };
-use crate::db::Database;
+use crate::db::{Database, PluginTrackReaction};
 use crate::models::{EqSettings, SyncNowPlaying, Track};
 use crate::player::queue::{
     entropy_seed, move_queue_index, plan_next, plan_prev, preload_index, queue_path_key,
@@ -82,6 +82,10 @@ fn remaining_queue_is_from_source(remaining: &[QueueItem], plugin_id: &str) -> b
     remaining
         .iter()
         .all(|item| parse_plugin_uri(&item.path).is_some_and(|(id, _)| id == plugin_id))
+}
+
+fn queue_remote_id(row: &QueueItem) -> Option<&str> {
+    parse_plugin_uri(&row.path).map(|(_, remote_id)| remote_id)
 }
 
 fn plugin_queue_item(plugin_id: &str, meta: crate::plugins::PluginTrack) -> Option<QueueItem> {
@@ -3021,6 +3025,50 @@ impl Player {
         });
     }
 
+    pub fn set_plugin_track_reaction(
+        &self,
+        plugin_id: &str,
+        remote_id: &str,
+        reaction: PluginTrackReaction,
+    ) -> CoreResult<()> {
+        if self
+            .inner
+            .db
+            .set_plugin_track_reaction(plugin_id, remote_id, reaction)?
+        {
+            // Only future suggestions change; do not touch the visible queue
+            // or start another provider request in response to this action.
+            let active_provider = self.lock_state().current_item().is_some_and(|row| {
+                parse_plugin_uri(&row.path).is_some_and(|(provider, _)| provider == plugin_id)
+            });
+            if active_provider {
+                self.invalidate_queue_extension();
+            }
+        }
+        Ok(())
+    }
+
+    fn rank_radio_candidates<T>(
+        &self,
+        plugin_id: &str,
+        mut rows: Vec<T>,
+        remote_id: impl Fn(&T) -> Option<&str>,
+    ) -> CoreResult<Vec<T>> {
+        let ids = rows.iter().filter_map(&remote_id).collect::<Vec<_>>();
+        let reactions = self.inner.db.plugin_track_reactions(plugin_id, &ids)?;
+        if !reactions.is_empty() {
+            let reaction = |row: &T| {
+                remote_id(row)
+                    .and_then(|id| reactions.get(id))
+                    .copied()
+                    .unwrap_or_default()
+            };
+            rows.retain(|row| reaction(row) != PluginTrackReaction::Dislike);
+            rows.sort_by_key(|row| reaction(row) != PluginTrackReaction::Like);
+        }
+        Ok(rows)
+    }
+
     fn invalidate_queue_extension(&self) {
         let mut extend = self
             .inner
@@ -3073,7 +3121,14 @@ impl Player {
         // Snapshot only the comparison inputs. Unicode folding and the
         // recording index are CPU work, not part of the queue lock.
         let mut batch = RadioBatch::new(queue_keys, capacity);
-        let mut pending = std::mem::take(&mut cursor.pending).into_iter();
+        let Ok(pending) = self.rank_radio_candidates(
+            &cursor.plugin_id,
+            cursor.pending.drain(..).collect(),
+            queue_remote_id,
+        ) else {
+            return;
+        };
+        let mut pending = pending.into_iter();
         batch.extend(pending.by_ref());
         cursor.pending.extend(pending);
         for _ in 0..AUTO_RADIO_MAX_PAGES {
@@ -3090,8 +3145,14 @@ impl Player {
             match plugins.get_radio(&cursor.plugin_id, "track", &cursor.remote_id, page) {
                 Ok(result) => {
                     cursor.next_page = result.next_page.filter(|next| *next > page);
-                    let mut rows = result
-                        .tracks
+                    let Ok(rows) =
+                        self.rank_radio_candidates(&cursor.plugin_id, result.tracks, |track| {
+                            Some(track.remote_id.trim())
+                        })
+                    else {
+                        return;
+                    };
+                    let mut rows = rows
                         .into_iter()
                         .filter_map(|track| plugin_queue_item(&cursor.plugin_id, track));
                     batch.extend(rows.by_ref());
@@ -3112,10 +3173,15 @@ impl Player {
                 return;
             }
             if let Ok(related) = plugins.get_related(&cursor.plugin_id, &cursor.remote_id) {
+                let Ok(rows) =
+                    self.rank_radio_candidates(&cursor.plugin_id, related.tracks, |track| {
+                        Some(track.remote_id.trim())
+                    })
+                else {
+                    return;
+                };
                 batch.extend(
-                    related
-                        .tracks
-                        .into_iter()
+                    rows.into_iter()
                         .filter_map(|track| plugin_queue_item(&cursor.plugin_id, track)),
                 );
             }
@@ -3134,11 +3200,19 @@ impl Player {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let commit_started = Instant::now();
-        if !self.plugin_extend_current(&job) || internet.check().is_err() {
+        let extend = self
+            .inner
+            .queue_extend
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if extend.sequence != job.sequence || internet.check().is_err() {
             return;
         }
         let (before, after, len) = {
             let mut state = self.lock_state();
+            if !job.matches(&state) {
+                return;
+            }
             state.radio.cursor = Some(cursor);
             if batch.items.is_empty() {
                 return;
@@ -3152,6 +3226,7 @@ impl Player {
                 .cloned();
             (before, after, state.queue.len())
         };
+        drop(extend);
         drop(transport);
         log::debug!(
             "[Player] Auto radio appended {count} rows (total {len}) in {:?} (commit {:?})",
@@ -4093,6 +4168,75 @@ mod tests {
         assert_eq!(queue[1].title, "Next one");
         assert_eq!(queue[2].path, "plugin://radio-fixture/next-2");
         assert!(queue.iter().all(|item| !item.entry_id.is_empty()));
+    }
+
+    #[test]
+    fn local_reactions_rank_only_future_candidates_before_recording_dedup() {
+        let env = setup_env("radio-reactions");
+        let item = |id: &str, title: &str| {
+            queue_item(&Track {
+                path: format!("plugin://fixture/{id}"),
+                title: title.into(),
+                artists: vec!["Artist".into()],
+                duration_ms: 60_000,
+                ..Track::default()
+            })
+        };
+        let manual = item("Muted", "Already selected");
+        {
+            let mut state = env.player.lock_state();
+            state.queue = vec![manual.clone()];
+            state.queue_index = Some(0);
+        }
+        {
+            let mut extend = env.player.inner.queue_extend.lock().unwrap();
+            extend.sequence = 4;
+            extend.last_key = "in flight".into();
+        }
+        for (provider, remote, reaction) in [
+            ("fixture", "Muted", PluginTrackReaction::Dislike),
+            ("fixture", "best", PluginTrackReaction::Like),
+            ("other", "muted", PluginTrackReaction::Dislike),
+        ] {
+            env.player
+                .set_plugin_track_reaction(provider, remote, reaction)
+                .unwrap();
+        }
+        assert_eq!(env.player.inner.queue_extend.lock().unwrap().sequence, 5);
+        assert_eq!(env.player.queue()[0].entry_id, manual.entry_id);
+        let candidates = vec![
+            item("Muted", "Case collision"),
+            item("muted", "Case collision"),
+            item("alternate", "Same Recording"),
+            item("best", "Same Recording"),
+            item("other", "Neutral end"),
+        ];
+        let ranked = env
+            .player
+            .rank_radio_candidates("fixture", candidates, queue_remote_id)
+            .unwrap();
+        let mut batch = RadioBatch::new(vec![RadioTrackKey::from(&manual)], 16);
+        batch.extend(ranked);
+        assert_eq!(
+            batch
+                .items
+                .iter()
+                .map(|row| row.path.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "plugin://fixture/best",
+                "plugin://fixture/muted",
+                "plugin://fixture/other"
+            ]
+        );
+        env.player
+            .set_plugin_track_reaction("fixture", "Muted", PluginTrackReaction::None)
+            .unwrap();
+        let restored = env
+            .player
+            .rank_radio_candidates("fixture", vec![item("Muted", "Available")], queue_remote_id)
+            .unwrap();
+        assert_eq!(restored.len(), 1);
     }
 
     #[test]
