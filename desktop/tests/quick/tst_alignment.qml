@@ -46,7 +46,7 @@ FolderCase {
         tryVerify(() => store.localAlignStatus.supported === supportsGeneration)
         if (supportsGeneration) {
             verify(!store.localAlignReady, "The temporary profile must not depend on installed lyric models")
-            tryVerify(() => itemNamed("nowGenerationAction")?.text === "Descargar motor")
+            tryVerify(() => itemNamed("nowGenerationAction")?.text === "Descargar modelo de voz")
             const panel = openAlignmentAction("generate")
             verify(!store.localAlignPreparing)
             compare(store.lyricsAlignmentState, "idle")

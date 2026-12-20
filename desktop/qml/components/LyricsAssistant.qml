@@ -109,11 +109,14 @@ Item {
         if (needsModel) return (store.localAlignActionError || install.error) ? "install-error" : "install";
         return generationRequested && alignState === "failed" ? "generation-error" : "ready";
     }
+    readonly property string downloadLabel: selectedModel?.downloaded === true
+        ? qsTr("Descargar archivos de apoyo") : selectedModel
+        ? qsTr("Descargar modelo de voz") : qsTr("Descargar archivos de letras")
     readonly property string generationAction: {
         switch (generationState) {
         case "ready": return qsTr("Generar letra");
         case "generation-error": return qsTr("Reintentar generación");
-        case "install": return qsTr("Descargar motor");
+        case "install": return downloadLabel;
         case "install-error": return qsTr("Reintentar descarga");
         case "installing": return qsTr("Cancelar descarga");
         case "offline": return qsTr("Revisar acceso a Internet");
@@ -136,16 +139,16 @@ Item {
         case "incompatible": return qsTr("El modelo elegido no es compatible con este equipo. Puedes elegir otro en Modelos y ajustes.");
         case "offline": return needsInternetForAudio
             ? qsTr("Necesitas Internet para obtener el audio de esta fuente.")
-            : qsTr("Activa Internet para descargar el motor. Después podrás generar letras de tus archivos sin conexión.");
+            : qsTr("Activa Internet para descargar los archivos de letras. Después podrás generar letras de tus archivos sin conexión.");
         case "install": {
             if (selectedModel?.downloaded === true)
                 return qsTr("El modelo de voz ya está descargado. Faltan archivos de apoyo para generar letras.");
             return voiceModelBytes > 0
                 ? qsTr("Para crear la letra a partir del audio, descarga el modelo de voz (%1 MB). Los archivos de apoyo pueden ocupar más espacio.")
                     .arg((voiceModelBytes / 1000000).toLocaleString(Qt.locale(), "f", 1))
-                : qsTr("Descarga el motor una vez para generar letras desde el audio.");
+                : qsTr("Descarga los archivos una vez para generar letras desde el audio.");
         }
-        case "install-error": return qsTr("No se pudo preparar el motor. %1").arg(store.localAlignActionError || install.error);
+        case "install-error": return qsTr("No se pudieron preparar los archivos de letras. %1").arg(store.localAlignActionError || install.error);
         case "installing": return installLabel || qsTr("Preparando la descarga…");
         case "running": return phaseLabel || qsTr("Generando un borrador de la letra…");
         case "discarded": return qsTr("No se guardará el resultado. El trabajo puede tardar un poco en terminar.");
@@ -307,7 +310,7 @@ Item {
     readonly property var modelManagement: canAlign && needsModel && downloadIntent
         ? [{id: modelAction, icon: "settings", label: installing ? qsTr("Cancelar descarga")
             : store.internetEnabled === false ? qsTr("Abrir ajustes de Internet")
-            : qsTr("Descargar motor")}] : []
+            : downloadLabel}] : []
     // Highlight one real next step. An unavailable motor does not make
     // repair the recommendation over manual Studio or an available search.
     readonly property string recommendedId: {
@@ -701,7 +704,7 @@ Item {
                     text: root.installing ? (root.installLabel || qsTr("Preparando la descarga."))
                         : root.store.localAlignActionError || (root.store.internetEnabled === false
                           ? qsTr("El acceso a Internet está apagado.")
-                          : qsTr("El motor se guarda en este equipo, en los datos de Ciacco. Puedes editar sin instalarlo."))
+                          : qsTr("Los archivos se guardan en este equipo. Puedes editar la letra sin descargarlos."))
                 }
                 Repeater {
                     id: rows
