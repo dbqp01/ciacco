@@ -4,8 +4,8 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::{ACCEPT, ETAG, IF_NONE_MATCH, USER_AGENT};
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::contracts::{CoreError, CoreResult};
 
-use super::registry::{RegistryEntry, sha256_hex};
+use super::registry::{sha256_hex, RegistryEntry};
 use super::run_plugin_async;
 
 pub(super) const CIACCO_REGISTRY: &str = "https://github.com/dbqp01/ciacco-plugin-catalog";

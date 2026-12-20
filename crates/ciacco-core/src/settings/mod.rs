@@ -95,11 +95,17 @@ impl SettingsStore {
         let updated = {
             let mut guard = self.lock_settings();
             let mut next = guard.clone();
-            if let Some(index) = next.saved_artists.iter().position(|item| same_saved_artist(item, &bookmark)) {
+            if let Some(index) = next
+                .saved_artists
+                .iter()
+                .position(|item| same_saved_artist(item, &bookmark))
+            {
                 next.saved_artists.remove(index);
             } else {
                 if next.saved_artists.len() >= MAX_SAVED_ARTISTS {
-                    return Err(CoreError::Conflict("La lista de artistas guardados está llena".into()));
+                    return Err(CoreError::Conflict(
+                        "La lista de artistas guardados está llena".into(),
+                    ));
                 }
                 next.saved_artists.push(bookmark);
             }
@@ -224,7 +230,10 @@ fn sanitize_app_settings(settings: &mut AppSettings) {
     settings.plugin_registries =
         sanitize_plugin_registries(std::mem::take(&mut settings.plugin_registries));
     let mut saved = Vec::new();
-    for artist in std::mem::take(&mut settings.saved_artists).into_iter().filter_map(normalize_saved_artist) {
+    for artist in std::mem::take(&mut settings.saved_artists)
+        .into_iter()
+        .filter_map(normalize_saved_artist)
+    {
         if !saved.iter().any(|prior| same_saved_artist(prior, &artist)) {
             saved.push(artist);
         }
@@ -241,7 +250,10 @@ fn sanitize_app_settings(settings: &mut AppSettings) {
 
 fn normalize_saved_artist(mut artist: SavedArtist) -> Option<SavedArtist> {
     artist.name = artist.name.trim().to_owned();
-    if artist.name.is_empty() || artist.name.len() > 480 || artist.name.chars().any(char::is_control) {
+    if artist.name.is_empty()
+        || artist.name.len() > 480
+        || artist.name.chars().any(char::is_control)
+    {
         return None;
     }
     if artist.provider_id.is_empty() && artist.remote_id.is_empty() {
@@ -259,11 +271,12 @@ fn normalize_saved_artist(mut artist: SavedArtist) -> Option<SavedArtist> {
 }
 
 fn same_saved_artist(a: &SavedArtist, b: &SavedArtist) -> bool {
-    a.provider_id == b.provider_id && if a.provider_id.is_empty() {
-        a.name.to_lowercase() == b.name.to_lowercase()
-    } else {
-        a.remote_id == b.remote_id
-    }
+    a.provider_id == b.provider_id
+        && if a.provider_id.is_empty() {
+            a.name.to_lowercase() == b.name.to_lowercase()
+        } else {
+            a.remote_id == b.remote_id
+        }
 }
 
 /// Trims, drops empty/oversized ids and duplicates while keeping the user's order.
@@ -557,15 +570,24 @@ mod tests {
         for row in [local, online.clone(), namesake.clone()] {
             store.toggle_saved_artist(row).unwrap();
         }
-        assert!(store.toggle_saved_artist(bookmark("Nombre", "", "id")).is_err());
+        assert!(store
+            .toggle_saved_artist(bookmark("Nombre", "", "id"))
+            .is_err());
         // Updating appearance from an older/full settings payload cannot unset bookmarks.
         store.replace(AppSettings::default()).unwrap();
         let reopened = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink));
         assert_eq!(reopened.get().saved_artists.len(), 3);
         assert_eq!(reopened.get().saved_artists[0].name, "Testa da Cherry");
-        reopened.toggle_saved_artist(bookmark("testa da cherry", "", "")).unwrap();
-        assert_eq!(reopened.get().saved_artists, [online.clone(), namesake.clone()]);
-        reopened.toggle_saved_artist(bookmark("Otro nombre", "ytm-bridge", "Ab")).unwrap();
+        reopened
+            .toggle_saved_artist(bookmark("testa da cherry", "", ""))
+            .unwrap();
+        assert_eq!(
+            reopened.get().saved_artists,
+            [online.clone(), namesake.clone()]
+        );
+        reopened
+            .toggle_saved_artist(bookmark("Otro nombre", "ytm-bridge", "Ab"))
+            .unwrap();
         assert_eq!(reopened.get().saved_artists, [namesake]);
     }
 
