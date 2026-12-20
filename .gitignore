@@ -1,6 +1,9 @@
 # Dependencies
 node_modules/
 
+# Local Graphify indexes, source snapshots and AST cache
+/graphify-out/
+
 # Frontend build output
 dist/
 .svelte-kit/
