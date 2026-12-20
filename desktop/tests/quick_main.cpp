@@ -343,7 +343,10 @@ public:
             {QStringLiteral("defaultEnabled"), false},
             {QStringLiteral("allowLocalhost"), true},
             {QStringLiteral("endpoint"), QStringLiteral("http://127.0.0.1:%1").arg(port)},
-            {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("home"), QStringLiteral("search"), QStringLiteral("stream"), QStringLiteral("download")}},
+            {QStringLiteral("capabilities"), peer
+                ? QJsonArray{QStringLiteral("home"), QStringLiteral("search"), QStringLiteral("stream"), QStringLiteral("download")}
+                : QJsonArray{QStringLiteral("home"), QStringLiteral("search"), QStringLiteral("stream"),
+                             QStringLiteral("download"), QStringLiteral("artist_tracks")}},
             {QStringLiteral("configSchema"), QJsonArray{QJsonObject{
                 {QStringLiteral("key"), QStringLiteral("baseUrl")},
                 {QStringLiteral("label"), QStringLiteral("Local test service")},

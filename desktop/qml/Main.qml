@@ -28,6 +28,7 @@ Window {
     property var collectionBeforeSearch: null
     property int pluginInventoryPage: 0
     property var localSearchReturn: null
+    property bool artistSourceDetour: false
     readonly property bool canReturnToSearchResults: !!localSearchReturn && !app.searchOpen
         && (localSearchReturn.kind === "album"
             ? app.section === "library" && app.libraryTab === "albums" && app.selectedAlbumKey === localSearchReturn.key
@@ -35,8 +36,22 @@ Window {
                 ? app.section === "library" && app.libraryTab === "playlists" && app.selectedPlaylistPath === localSearchReturn.key
                 : app.section === "artists" && app.selectedArtist === localSearchReturn.key)
 
-    onCanReturnToSearchResultsChanged: if (!canReturnToSearchResults && localSearchReturn?.entered)
-        localSearchReturn = null
+    onCanReturnToSearchResultsChanged: {
+        if (canReturnToSearchResults && artistSourceDetour) artistSourceDetour = false;
+        else if (!canReturnToSearchResults && localSearchReturn?.entered && !artistSourceDetour)
+            localSearchReturn = null;
+    }
+
+    Connections {
+        target: app
+        function onSectionChanged() {
+            if (win.artistSourceDetour && app.section !== "search"
+                    && (app.section !== "artists" || app.selectedArtist !== win.localSearchReturn?.key)) {
+                win.artistSourceDetour = false;
+                win.localSearchReturn = null;
+            }
+        }
+    }
 
     function openLocalSearchResult(kind, key, state) {
         localSearchReturn = null;
@@ -896,7 +911,31 @@ Window {
             albumChromeClearance: Math.max(0, titleBar.height - viewLoader.y)
         }
     }
-    Component { id: artistsViewComponent; ArtistsView { store: app } }
+    Component {
+        id: artistsViewComponent
+        ArtistsView {
+            store: app
+            onlineContext: win.canReturnToSearchResults && win.localSearchReturn?.kind === "artist"
+                ? win.localSearchReturn.state.artistOnline ?? null : null
+            onFindOnline: name => {
+                win.focusSearch();
+                Qt.callLater(() => {
+                    if (!app.searchOpen) return;
+                    viewLoader.item?.choose("", false);
+                    app.searchQuery = name;
+                });
+            }
+            onOpenArtistSource: row => {
+                win.artistSourceDetour = win.canReturnToSearchResults;
+                if (!app.openPluginSource(row.providerId, true)) {
+                    win.artistSourceDetour = false;
+                    return;
+                }
+                app.pluginDetailFromHome = true;
+                app.openPluginArtist(row.providerId, row.media.remoteId, row.media.name);
+            }
+        }
+    }
     Component { id: genresViewComponent; GenresView { store: app } }
     Component { id: lyricsAiViewComponent; LyricsAiView { store: app } }
     Component {

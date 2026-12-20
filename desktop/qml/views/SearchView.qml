@@ -78,15 +78,120 @@ Item {
     readonly property var priorityMatches: rankedMatches.choices
     readonly property var artistFocus: topRow?.kind === "artist" ? topRow : null
     readonly property var artistLocalTracks: artistFocus?.local ? creditedLocalTracks(artistFocus) : []
-    readonly property var artistTracks: {
-        if (!artistFocus) return [];
-        if (artistFocus.local) {
-            return artistLocalTracks.slice(0, 5)
-                .map((track, i) => store.unifiedLocalCandidate("track", track, i, []));
+    property int artistPageSize: 6
+    onArtistFocusChanged: if (!artistFocus) artistPageSize = 6
+    readonly property var artistProviders: matchedArtistProviders(artistFocus)
+    function matchedArtistProviders(artist) {
+        if (!artist || libraryOnly || !combined || !online) return [];
+        const key = withoutArtistArticle(titleKey(artistName(artist)));
+        return services.map(source => {
+            if (providerFilter && source.id !== providerFilter) return null;
+            // Inspect the raw catalogue response before unified search collapses
+            // same-name results. Two IDs from one provider are ambiguous.
+            const found = new Map();
+            for (const media of (store.catalogRecord(source.id)?.items || [])) {
+                if (media.kind !== "artist" || !media.remoteId
+                        || withoutArtistArticle(titleKey(media.name || media.title)) !== key) continue;
+                found.set(media.remoteId, media);
+            }
+            if (found.size !== 1) return null;
+            const media = found.values().next().value;
+            if (!artist.local && (source.id !== artist.providerId || media.remoteId !== artist.media.remoteId)) return null;
+            return store.unifiedRemoteCandidate("artist", source, media, 0);
+        }).filter(Boolean);
+    }
+    readonly property var localArtistRows: artistLocalTracks.map((track, i) =>
+        store.unifiedLocalCandidate("track", track, i, []))
+    ArtistTrackPages {
+        id: artistPages
+        providers: root.artistProviders
+    }
+    property var artistDetails: ({})
+    property var requestedArtistDetails: ({})
+    function artistIdentity(row) {
+        return JSON.stringify([row.providerId, row.media.remoteId || ""]);
+    }
+    readonly property string artistDetailKeys: artistProviders.map(artistIdentity).join("\n")
+    onArtistDetailKeysChanged: {
+        if (artistDetailKeys) artistDetailsDelay.restart();
+        else artistDetailsDelay.stop();
+    }
+    Timer {
+        id: artistDetailsDelay
+        interval: 220
+        onTriggered: {
+            const asked = Object.assign({}, root.requestedArtistDetails);
+            for (const row of root.artistProviders) {
+                const key = root.artistIdentity(row);
+                if (asked[key] || !row.media.remoteId || !root.usableCapabilities(row.source).includes("search"))
+                    continue;
+                asked[key] = core.openPluginArtist(row.providerId, row.media.remoteId) >= 0;
+            }
+            root.requestedArtistDetails = asked;
         }
-        const creditKey = titleKey(artistName(artistFocus));
-        return unifiedTracks.filter(row => !row.local && row.providerId === artistFocus.providerId
-            && hasArtistCredit(row.media, creditKey));
+    }
+    Connections {
+        target: core
+        function onPluginArtistReady(pluginId, result) {
+            // Background artist requests are separate from opening a detail page.
+            // Never apply a late response to another query, identity or scope.
+            const row = root.artistProviders.find(candidate => candidate.providerId === pluginId
+                && candidate.media.remoteId === result.artist?.remoteId);
+            if (!row || !root.requestedArtistDetails[root.artistIdentity(row)]) return;
+            const details = Object.assign({}, root.artistDetails);
+            details[root.artistIdentity(row)] = Array.from(result.tracks || []).slice(0, 120);
+            root.artistDetails = details;
+        }
+    }
+    readonly property var remoteArtistRows: {
+        if (!artistProviders.length) return [];
+        const credits = Object.create(null);
+        for (const provider of artistProviders)
+            credits[provider.providerId] = titleKey(artistName(provider));
+        const localIds = new Set(artistLocalTracks.map(track => track.id));
+        const known = new Set();
+        const matches = [];
+        const add = (row, local) => {
+            if (row.local || !row.media?.remoteId
+                    || !Object.prototype.hasOwnProperty.call(credits, row.providerId)
+                    || !hasArtistCredit(row.media, credits[row.providerId])) return;
+            // Suppress a known local copy, never a distinct edition.
+            if (local && localIds.has(local.id) && titleKey(local.title) === titleKey(row.media.title)
+                    && (!row.media.album || !local.albumTitle
+                        || titleKey(row.media.album) === titleKey(local.albumTitle))) return;
+            const id = JSON.stringify([row.providerId, row.media.remoteId]);
+            if (known.has(id)) return;
+            known.add(id);
+            matches.push(row);
+        };
+        for (const row of unifiedTracks) add(row, row.localMatch);
+        for (const provider of artistProviders) {
+            const songs = (artistDetails[artistIdentity(provider)] || [])
+                .concat(artistPages.record(provider).tracks || []);
+            for (const track of songs) {
+                if (!track?.remoteId) continue;
+                const media = Object.assign({}, track, { kind: "track" });
+                add(store.unifiedRemoteCandidate("track", provider.source, media, matches.length),
+                    artistLocalTracks.length ? store.localMatchForRemote(media) : null);
+            }
+        }
+        return matches;
+    }
+    readonly property var artistTracks: {
+        if (!localArtistRows.length || !remoteArtistRows.length)
+            return localArtistRows.concat(remoteArtistRows);
+        const remotePreview = Math.min(2, remoteArtistRows.length);
+        const localPreview = Math.min(6 - remotePreview, localArtistRows.length);
+        const firstRemote = remoteArtistRows.slice(0, 6 - localPreview);
+        const preview = localArtistRows.slice(0, localPreview).concat(firstRemote);
+        // Rotate the next slice across both origins, so a very large local
+        // library cannot push the remaining online songs to the end.
+        let l = localPreview, r = firstRemote.length;
+        while (l < localArtistRows.length || r < remoteArtistRows.length) {
+            if (r < remoteArtistRows.length) preview.push(remoteArtistRows[r++]);
+            if (l < localArtistRows.length) preview.push(localArtistRows[l++]);
+        }
+        return preview;
     }
     // Keep edition qualifiers and all scripts: stripping "(live)" or folding unrelated
     // non-Latin names to the same key would turn a weak match into a confident action.
@@ -181,7 +286,7 @@ Item {
         return overview && rows.length > shown.length + (topRow?.kind === kind ? 1 : 0)
             + priorityMatches.filter(row => row.kind === kind).length;
     }
-    readonly property var visibleTracks: artistFocus ? artistTracks.slice(0, 5)
+    readonly property var visibleTracks: artistFocus ? artistTracks.slice(0, artistPageSize)
         : previewRows("track", unifiedTracks, topRow ? 3 : 4)
     readonly property var visibleAlbums: artistFocus ? [] : previewRows("album", unifiedAlbums, 2)
     readonly property var visibleArtists: artistFocus ? [] : previewRows("artist", unifiedArtists, 2)
@@ -253,15 +358,26 @@ Item {
     Connections {
         target: root.store
         ignoreUnknownSignals: true
-        function onSearchQueryChanged() { root.cancelResultScroll(); }
+        function onSearchQueryChanged() {
+            root.cancelResultScroll();
+            root.artistPageSize = 6;
+            root.artistDetails = {};
+            root.requestedArtistDetails = {};
+        }
     }
 
     function openLocalDetail(kind, key) {
         const host = root.Window.window;
         if (host && typeof host.openLocalSearchResult === "function") {
+            const entry = kind === "artist" && !libraryOnly
+                ? unifiedArtists.find(row => row.local && artistName(row) === key) : null;
+            const providers = matchedArtistProviders(entry);
+            const sameArtist = entry && artistFocus?.local && artistName(artistFocus) === key;
             host.openLocalSearchResult(kind, key, {
                 query: store.searchQuery, provider: providerFilter, libraryOnly: libraryOnly,
-                kind: kindFilter, y: scroller.contentY
+                kind: kindFilter, y: scroller.contentY,
+                artistOnline: providers.length ? { providers,
+                    tracks: sameArtist ? remoteArtistRows : [], requested: requestedArtistDetails } : null
             });
         } else if (kind === "album") store.openAlbum(key);
         else if (kind === "artist") store.openArtist(key);
@@ -353,6 +469,7 @@ Item {
     }
 
     function choose(target, local) {
+        artistPageSize = 6;
         // A query typed for the library must not be replayed to a provider
         // just because the listener changes the scope.
         if (libraryOnly && !local) store.searchQuery = "";
@@ -1742,6 +1859,18 @@ Item {
                             icon: stateLabel === "saved" ? "folder" : "download"
                             onClicked: root.store.downloadPluginTrack(topResult.row.providerId, topResult.media)
                         }
+                        Repeater {
+                            model: topResult.local && topResult.kind === "artist" ? root.artistProviders : []
+                            ActionButton {
+                                id: artistCatalogAction
+                                required property var modelData
+                                objectName: "searchArtistCatalog-" + modelData.providerId
+                                enabled: !!modelData.media.remoteId
+                                text: qsTr("Ver en %1").arg(modelData.providerLabel)
+                                icon: "chevron-right"
+                                onClicked: root.fromUnified(modelData, modelData.media, "artist", artistCatalogAction)
+                            }
+                        }
                     }
                 }
             }
@@ -1805,7 +1934,8 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         visible: root.artistFocus ? root.artistLocalTracks.length > 1
                             : !parent.more && root.localTrackCount > 0 && (!root.overview || root.unifiedTracks.length > 1)
-                        text: root.artistFocus ? qsTr("Reproducir canciones")
+                        text: root.artistFocus
+                            ? (root.remoteArtistRows.length ? qsTr("Reproducir locales") : qsTr("Reproducir canciones"))
                             : root.remoteTrackCount > 0
                             ? qsTr("Reproducir locales")
                             : root.localTrackCount === 1
@@ -1846,6 +1976,34 @@ Item {
                                 index: parent.index
                             }
                         }
+                    }
+                }
+                ActionButton {
+                    objectName: "searchMoreArtistTracks"
+                    visible: !!root.artistFocus && root.artistTracks.length > root.visibleTracks.length
+                    text: qsTr("Mostrar más canciones")
+                    small: true
+                    onClicked: root.artistPageSize += 12
+                }
+            }
+
+            Flow {
+                width: parent.width
+                spacing: 8
+                visible: artistPages.paged.length > 0
+                Repeater {
+                    model: artistPages.paged
+                    ActionButton {
+                        required property var modelData
+                        readonly property var page: artistPages.record(modelData)
+                        objectName: "searchArtistNextPage-" + modelData.providerId
+                        visible: page.loading || page.failed || Number.isInteger(page.next)
+                        enabled: !page.loading
+                        small: true
+                        text: page.loading ? qsTr("Cargando canciones de %1…").arg(modelData.providerLabel)
+                            : page.failed ? qsTr("Reintentar en %1").arg(modelData.providerLabel)
+                            : qsTr("Cargar más de %1").arg(modelData.providerLabel)
+                        onClicked: { root.artistPageSize += 12; artistPages.more(modelData); }
                     }
                 }
             }

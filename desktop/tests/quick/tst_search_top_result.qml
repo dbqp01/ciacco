@@ -12,6 +12,12 @@ FolderCase {
     property string playlistId: ""
 
     SignalSpy {
+        id: artistPageReply
+        target: core
+        signalName: "pluginArtistTracksReady"
+    }
+
+    SignalSpy {
         id: providerReplies
         target: core
         signalName: "pluginCatalogSearchFinished"
@@ -208,8 +214,32 @@ FolderCase {
             verify(!!visibleItem(item => item.objectName === "localSearchResult-track-" + song.id, tracks),
                    "Expected the credited local song " + song.title)
         verify(!itemNamed(firstArtist) && !itemNamed(secondArtist), "Overview shows exactly one artist origin")
-        verify(!itemNamed(secondTrack) && !withText("Nubes de tinta") && !withText(noise))
-        compare(view.contentY, 0)
+        tryVerify(() => !!itemNamed(secondTrack) && !!withText("Nubes de tinta"))
+        verify(!withText(noise) && !itemNamed("catalogResult-" + primary + "-track-cuarteto-nube-local-copy"))
+        tryVerify(() => !!itemNamed("searchMoreArtistTracks"), 8000,
+                  "The artist endpoint supplies a track missing from ordinary search")
+        click("searchMoreArtistTracks")
+        tryVerify(() => !!withText("Solo en la ficha") && !!withText("Publicado 0"))
+        verify(!itemNamed(firstArtist) && !itemNamed(secondArtist))
+        const nextPage = "searchArtistNextPage-" + primary
+        tryVerify(() => itemNamed(nextPage)?.enabled)
+        const pager = itemNamed(nextPage)
+        tryVerify(() => {
+            const y = pager.mapToItem(view.contentItem, 0, 0).y;
+            view.contentY = Math.max(0, Math.min(view.contentHeight - view.height, y - 100));
+            return insideResults(pager);
+        }, 5000, "Scroll the pagination control into the viewport after the rows settle")
+        artistPageReply.clear()
+        tryVerify(() => {
+            if (artistPageReply.count > 0) return true
+            mouseClick(pager)
+            return !pager.enabled
+        }, 3000, "The page button must receive the real pointer click")
+        tryVerify(() => artistPageReply.signalArguments.some(reply => reply[1] === primary
+            && reply[3] === 1 && !reply[5]), 8000, "The native provider must return page 1")
+        tryVerify(() => !!withText("Publicado 1"))
+        tryVerify(() => !itemNamed(nextPage))
+        view.contentY = 0
         const glow = itemNamed("searchResultLight")
         const rail = itemNamed("collectionRailGlass")
         tryVerify(() => glow?.artwork.startsWith("file:") && glow.pigments[0]?.s > 0.2,
@@ -248,9 +278,21 @@ FolderCase {
         click("SearchTopAction")
         tryCompare(app, "searchOpen", false)
         tryCompare(app, "selectedArtist", artist)
+        tryVerify(() => !!itemNamed("artistOnlineSongs"))
+        tryVerify(() => !!itemNamed("artistOnlineTrack-" + primary + "-cuarteto-nube-track"))
+        verify(!itemNamed("artistOnlineTrack-" + primary + "-cuarteto-nube-local-copy"))
+        tryVerify(() => !!itemNamed("artistOnlineNextPage-" + primary))
+        shot("ficha-artista-fuentes")
         click("windowCornerBack")
         tryCompare(app, "searchOpen", true)
         tryCompare(app, "trimmedQuery", query)
+        tryVerify(() => itemNamed("catalogAllSources")?.selected)
+        tryVerify(() => !!itemNamed("searchArtistCatalog-" + primary))
+        click("searchArtistCatalog-" + primary)
+        tryVerify(() => app.pluginDetail?.remoteId === "cuarteto-nube")
+        tryCompare(app, "pluginDetailLoading", false, 8000)
+        verify(app.pluginDetail.tracks.some(track => track.title === "Solo en la ficha"))
+        click("pluginDetailBack")
         tryVerify(() => itemNamed("catalogAllSources")?.selected)
 
         // Other identities are available when the listener asks specifically for artists.
@@ -290,6 +332,7 @@ FolderCase {
         verifyTop("artist", artist, true)
         typeQuery(query)
         verifyTop("artist", artist, true)
+        verify(!itemNamed("searchArtistCatalog-" + primary) && !withText("Solo en la ficha"))
         shot("buscar-cuarteto-biblioteca")
         wait(1400)
         compare(providerReplies.count, 0)

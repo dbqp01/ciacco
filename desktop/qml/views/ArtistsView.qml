@@ -9,6 +9,70 @@ Item {
     objectName: "artistsView"
     required property var store
     property string providerFilter: ""
+    property var onlineContext: null
+    property var onlineReplies: ({})
+    property int onlineVisibleCount: 3
+    signal findOnline(string name)
+    signal openArtistSource(var row)
+    function sourceIdentity(row) {
+        return JSON.stringify([row.providerId, row.media.remoteId || ""]);
+    }
+    readonly property var onlineSources: store.internetEnabled === false ? []
+        : (onlineContext?.providers || []).filter(row =>
+            store.searchSources.some(source => source.id === row.providerId))
+    ArtistTrackPages {
+        id: onlinePages
+        providers: root.onlineSources
+    }
+    onOnlineContextChanged: {
+        onlineReplies = {};
+        onlineVisibleCount = 3;
+        if (onlineContext) Qt.callLater(requestOnlineArtist);
+    }
+    function requestOnlineArtist() {
+        for (const row of onlineSources) {
+            if (row.media.remoteId && !onlineContext?.requested[sourceIdentity(row)])
+                core.openPluginArtist(row.providerId, row.media.remoteId);
+        }
+    }
+    function onlineCreditKey(value) {
+        return String(value || "").normalize("NFD").toLowerCase()
+            .replace(/([a-z])[\u0300-\u036f]+/g, "$1").trim();
+    }
+    Connections {
+        target: core
+        function onPluginArtistReady(pluginId, result) {
+            const row = root.onlineSources.find(candidate => candidate.providerId === pluginId
+                && candidate.media.remoteId === result.artist?.remoteId);
+            if (!row) return;
+            const replies = Object.assign({}, root.onlineReplies);
+            replies[root.sourceIdentity(row)] = Array.from(result.tracks || []).slice(0, 120);
+            root.onlineReplies = replies;
+        }
+    }
+    readonly property var onlineSongs: {
+        const rows = [], seen = new Set();
+        for (const provider of onlineSources) {
+            const name = onlineCreditKey(provider.media.name || provider.media.title);
+            const add = media => {
+                if (!media?.remoteId || !media.artists?.some(credit => onlineCreditKey(credit) === name)) return;
+                const key = JSON.stringify([provider.providerId, media.remoteId]);
+                if (seen.has(key)) return;
+                seen.add(key);
+                const local = store.localMatchForRemote(media);
+                if (local && onlineCreditKey(local.title) === onlineCreditKey(media.title)
+                        && (!media.album || !local.albumTitle
+                            || onlineCreditKey(local.albumTitle) === onlineCreditKey(media.album))) return;
+                rows.push({ provider, media: Object.assign({}, media, { kind: "track" }) });
+            };
+            for (const track of (onlineContext?.tracks || [])) {
+                if (track.providerId === provider.providerId) add(track.media);
+            }
+            for (const media of (onlineReplies[sourceIdentity(provider)] || [])) add(media);
+            for (const media of (onlinePages.record(provider).tracks || [])) add(media);
+        }
+        return rows;
+    }
     readonly property var providers: typeof store.unifiedLibraryProviders === "function"
         ? store.unifiedLibraryProviders() : []
     readonly property bool unified: (store.streamingSources || []).length > 0
@@ -602,6 +666,14 @@ Item {
                                 onClicked: root.store.shuffleTracksList(root.primary)
                             }
                             HeroAction {
+                                objectName: "artistFindOnline"
+                                visible: !root.onlineContext && root.store.internetEnabled !== false
+                                    && (root.store.searchSources || []).length > 0
+                                text: qsTr("Buscar en fuentes"); glyph: "search"
+                                width: Math.min(actions.width, 174)
+                                onClicked: root.findOnline(root.artist)
+                            }
+                            HeroAction {
                                 id: notes
                                 objectName: "artistNotes"
                                 text: compact ? "" : qsTr("Ver ficha"); glyph: "info"
@@ -686,6 +758,73 @@ Item {
                 albums: details.browsing ? [] : root.albumGroups.guest; featured: true
                 selectedKey: root.albumKey; selection: directory.selected
                 onToggle: key => root.toggleAlbum(key)
+            }
+            Column {
+                objectName: "artistOnlineSongs"
+                x: details.stacked ? 20 : 32
+                width: parent.width - x * 2
+                spacing: 6
+                visible: !details.browsing && !root.filteredAlbum && root.onlineSources.length > 0
+
+                LabelText {
+                    width: parent.width; height: 38
+                    text: qsTr("Canciones de tus fuentes")
+                    font.pixelSize: 20; font.bold: true
+                }
+                Repeater {
+                    model: parent.visible ? root.onlineSongs.slice(0, root.onlineVisibleCount) : []
+                    PluginEntry {
+                        id: onlineEntry
+                        required property var modelData
+                        objectName: "artistOnlineTrack-" + modelData.provider.providerId + "-" + modelData.media.remoteId
+                        width: parent.width
+                        store: root.store
+                        sourceId: modelData.provider.providerId
+                        providerLabel: modelData.provider.providerLabel
+                        media: modelData.media
+                        kind: "track"
+                        busy: root.store.pluginPlayPending === true
+                        tile: false; number: 0
+                        capabilities: (modelData.provider.source.capabilities || []).filter(cap =>
+                            cap !== "download" || modelData.provider.source.sessionOnly !== true)
+                        onActivated: item => root.store.playPluginTrack(sourceId, item)
+                        onDownload: item => root.store.downloadPluginTrack(sourceId, item)
+                    }
+                }
+                Flow {
+                    width: parent.width
+                    spacing: 8
+                    ActionButton {
+                        objectName: "artistOnlineMore"
+                        visible: root.onlineSongs.length > root.onlineVisibleCount
+                        small: true; text: qsTr("Mostrar más canciones")
+                        onClicked: root.onlineVisibleCount += 12
+                    }
+                    Repeater {
+                        model: onlinePages.paged
+                        ActionButton {
+                            required property var modelData
+                            readonly property var page: onlinePages.record(modelData)
+                            objectName: "artistOnlineNextPage-" + modelData.providerId
+                            visible: page.loading || page.failed || Number.isInteger(page.next)
+                            enabled: !page.loading
+                            small: true
+                            text: page.loading ? qsTr("Cargando canciones de %1…").arg(modelData.providerLabel)
+                                : page.failed ? qsTr("Reintentar en %1").arg(modelData.providerLabel)
+                                : qsTr("Cargar más de %1").arg(modelData.providerLabel)
+                            onClicked: { root.onlineVisibleCount += 12; onlinePages.more(modelData); }
+                        }
+                    }
+                    Repeater {
+                        model: root.onlineSources
+                        ActionButton {
+                            required property var modelData
+                            small: true
+                            text: qsTr("Ver en %1").arg(modelData.providerLabel)
+                            onClicked: root.openArtistSource(modelData)
+                        }
+                    }
+                }
             }
             Row {
                 x: details.stacked ? 20 : 32

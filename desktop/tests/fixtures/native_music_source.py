@@ -109,10 +109,23 @@ class NativeFixture(BaseHTTPRequestHandler):
             self.result({"playlist": {"remoteId": "list", "title": "Primera lista",
                                       "trackCount": 3, "artworkUrl": f"{self.origin()}/art.svg"},
                          "tracks": self.tracks()})
+        elif self.server.unified and path == "/v1/artists/cuarteto-nube/tracks":
+            artist, song = self.cuarteto()
+            page = parse_qs(urlsplit(self.path).query).get("page", ["0"])[0]
+            if artist["remoteId"] != "cuarteto-nube" or page not in ("0", "1"):
+                self.result({}, 404)
+            else:
+                track = {**song, "remoteId": "cuarteto-nube-pagina-" + page, "title": "Publicado " + page}
+                self.result({"tracks": [song, track], "nextPage": 1 if page == "0" else None,
+                             "coverage": "published", "incomplete": False})
         elif self.server.unified and path.startswith("/v1/artists/cuarteto-"):
             artist, song = self.cuarteto()
             if path == "/v1/artists/" + artist["remoteId"]:
-                self.result({"artist": artist, "tracks": [song]})
+                tracks = [song]
+                if not self.server.fail_home_second:
+                    tracks.append({**song, "remoteId": "cuarteto-nube-detail-only",
+                                   "title": "Solo en la ficha"})
+                self.result({"artist": artist, "tracks": tracks})
             else:
                 self.result({}, 404)
         elif path == "/v1/albums/saved":
@@ -145,6 +158,8 @@ class NativeFixture(BaseHTTPRequestHandler):
                     items.append({"kind": "artist", **artist})
                 if kind in ("all", "main", "track"):
                     items.append({"kind": "track", **song})
+                    items.append({"kind": "track", **song, "remoteId": artist["remoteId"] + "-local-copy",
+                                  "title": "Patio de papel", "album": "Cuaderno norte", "durationMs": 4000})
                     items.append({"kind": "track", "remoteId": artist["remoteId"] + "-noise",
                                   "title": "Noche con Cuarteto de Nos", "artists": ["Otro Proyecto"],
                                   "album": "No pertenece al artista", "durationMs": 8000})
