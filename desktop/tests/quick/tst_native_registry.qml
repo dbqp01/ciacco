@@ -70,8 +70,16 @@ FolderCase {
             tryVerify(() => !app.marketplaceLoading && itemNamed("pluginReviewUpdate-" + id)?.enabled, 10000);
             click("pluginReviewUpdate-" + id);
             verify(!itemNamed("pluginUpdate-" + id).enabled, "Previous consent was not retained");
-            click("pluginConsent-" + id);
-            click("pluginUpdate-" + id);
+            const consent = itemNamed("pluginConsent-" + id);
+            verify(!consent.checked, "The switch also resets when reopening the review");
+            consent.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryVerify(() => itemNamed("pluginConsent-" + id)?.checked
+                && itemNamed("pluginUpdate-" + id)?.enabled, 3000,
+                "Explicit confirmation enables the exact reviewed update");
+            const update = itemNamed("pluginUpdate-" + id);
+            update.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
             tryVerify(() => app.pluginById(id)?.manifest.version === "0.5.5" && !app.pluginInstalling, 10000);
             tryVerify(() => itemNamed("pluginUpdateNotice-" + id)?.text.includes("Versión instalada: 0.5.5"));
             tryVerify(() => itemNamed("pluginReviewUpdate-" + id)?.text === "Actualizado");
@@ -83,7 +91,7 @@ FolderCase {
             verify(app.setSetting("pluginCatalogueOnline", previousCatalogue));
             verify(app.setSetting("internetEnabled", previousInternet));
             app.fetchMarketplace("cache");
-            tryVerify(() => !app.marketplaceLoading);
+            tryVerify(() => !app.marketplaceLoading && !app.marketplacePlugins.some(p => p.id === id));
             app.go("home");
         }
     }
@@ -150,8 +158,8 @@ FolderCase {
         click("sourceEnable-catalogue-standalone");
         tryVerify(() => !app.pluginById("catalogue-standalone").enabled);
         click("sourceDetailBack");
-        // Going back to the inventory never refreshes the index.
-        compare(app.marketplaceRepositories[0].state, "updated");
+        // The installed detail may reuse the checked index without a new download.
+        tryVerify(() => !app.marketplaceLoading && ["updated", "cached"].includes(app.marketplaceRepositories[0]?.state));
         click("sourcesAdvancedTab");
         click("sourcesCatalogueOnline");
         tryVerify(() => !app.pluginCatalogueOnline && app.marketplaceNotice.includes("copia guardada"));

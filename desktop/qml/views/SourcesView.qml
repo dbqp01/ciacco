@@ -866,6 +866,12 @@ Item {
         objectName: "sourceCard-" + manifest.id
         property bool consent: false
         property bool updateReviewOpen: false
+        // ToggleSwitch owns its visual checked state on activation. Keep it
+        // synchronized when Cancel or a changed offer resets the consent.
+        onConsentChanged: {
+            if (consentSwitch && consentSwitch.checked !== consent)
+                consentSwitch.checked = consent;
+        }
         readonly property bool verifiedCurrent: installed && root.catalogueOnline
             && !root.store.marketplaceLoading && !root.store.marketplaceError && !root.store.marketplaceNotice
             && !!updateEntry && updateVersion === manifest.version
