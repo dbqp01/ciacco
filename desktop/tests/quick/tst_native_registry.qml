@@ -74,7 +74,9 @@ FolderCase {
             click("pluginUpdate-" + id);
             tryVerify(() => app.pluginById(id)?.manifest.version === "0.5.5" && !app.pluginInstalling, 10000);
             tryVerify(() => itemNamed("pluginUpdateNotice-" + id)?.text.includes("Versión instalada: 0.5.5"));
-            verify(!itemNamed("pluginReviewUpdate-" + id));
+            tryVerify(() => itemNamed("pluginReviewUpdate-" + id)?.text === "Actualizado");
+            verify(!itemNamed("pluginReviewUpdate-" + id).enabled);
+            verify(!itemNamed("pluginExplore-" + id));
         } finally {
             app.uninstallPlugin(id);
             verify(app.setSetting("pluginRegistries", previous));

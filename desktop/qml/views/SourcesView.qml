@@ -340,11 +340,7 @@ Item {
         returnTimer.stop();
         sourcesScroll.contentY = Math.max(sourcesScroll.originY, Math.min(location.y, bottom));
         if (!location.pluginId) return;
-        const action = detailEntry?.listing ? null : detailLoader.item?.catalogueAction;
-        if (action?.enabled && action.visible)
-            action.forceActiveFocus(location.keyboard ? Qt.TabFocusReason : Qt.MouseFocusReason);
-        else
-            detailBack.forceActiveFocus(Qt.TabFocusReason);
+        detailBack.forceActiveFocus(Qt.TabFocusReason);
     }
 
     Timer {
@@ -867,10 +863,13 @@ Item {
 
     component PluginCard: PluginState {
         id: card
-        readonly property alias catalogueAction: browseAction
         objectName: "sourceCard-" + manifest.id
         property bool consent: false
         property bool updateReviewOpen: false
+        readonly property bool verifiedCurrent: installed && root.catalogueOnline
+            && !root.store.marketplaceLoading && !root.store.marketplaceError && !root.store.marketplaceNotice
+            && !!updateEntry && updateVersion === manifest.version
+            && root.store.hasPinnedCataloguePackage(updateEntry)
         property bool armedUninstall: false
         property bool editingConfig: false
         property bool technicalOpen: false
@@ -989,27 +988,21 @@ Item {
                         onClicked: root.store.connectPlugin(card.manifest.id)
                     },
                     ActionButton {
-                        id: browseAction
-                        objectName: "pluginExplore-" + card.manifest.id
-                        readonly property bool hasHome: card.capabilities.includes("home")
-                        visible: card.installed && (hasHome || card.capabilities.includes("search"))
-                        text: hasHome ? qsTr("Explorar") : qsTr("Buscar")
-                        icon: "search"
-                        small: false
-                        enabled: card.browseAllowed
-                        primary: enabled && !card.editingConfig
-                        onClicked: root.catalogueRequested(card.manifest.id, hasHome, visualFocus)
-                    },
-                    ActionButton {
                         objectName: "pluginReviewUpdate-" + card.manifest.id
-                        visible: card.catalogueUpdate && !card.updateReviewOpen
-                        text: card.busy ? qsTr("Actualizando…")
-                            : card.updateConsentRequired ? qsTr("Revisar actualización")
-                            : qsTr("Actualizar a v%1").arg(card.updateVersion)
-                        icon: "refresh"
-                        enabled: card.canUpdate && !card.busy
-                            && !root.store.pluginInstalling && !root.store.pluginConnecting
+                        visible: card.installed && !card.updateReviewOpen
+                        text: !root.catalogueOnline ? (root.internetEnabled ? qsTr("Catálogo desactivado") : qsTr("Sin Internet"))
+                            : card.busy && card.catalogueUpdate ? qsTr("Actualizando…")
+                            : root.store.marketplaceLoading ? qsTr("Comprobando…")
+                            : card.verifiedCurrent ? qsTr("Actualizado")
+                            : card.canUpdate ? (card.updateConsentRequired ? qsTr("Revisar actualización")
+                                                                         : qsTr("Actualizar a v%1").arg(card.updateVersion))
+                            : qsTr("Buscar actualización")
+                        icon: card.verifiedCurrent ? "check" : "refresh"
+                        primary: card.canUpdate && enabled
+                        enabled: root.catalogueOnline && !root.store.marketplaceLoading && !card.verifiedCurrent
+                            && !card.busy && !root.store.pluginInstalling && !root.store.pluginConnecting
                         onClicked: {
+                            if (!card.canUpdate) { root.store.fetchMarketplace(); return; }
                             if (!card.updateConsentRequired) { card.installUpdate(); return; }
                             card.updateReviewOpen = true;
                             Qt.callLater(() => consentSwitch.forceActiveFocus(Qt.TabFocusReason));
@@ -1039,13 +1032,6 @@ Item {
                     font.family: Theme.font
                     font.pixelSize: 13
                     color: card.canUpdate ? Theme.accentInk : Theme.textSecondary
-                }
-                QuietButton {
-                    objectName: "pluginCheckUpdate-" + card.manifest.id
-                    visible: root.catalogueOnline && !card.catalogueUpdate
-                    text: qsTr("Buscar actualización")
-                    enabled: !root.store.marketplaceLoading && !card.busy
-                    onClicked: root.store.fetchMarketplace()
                 }
             }
             Text {

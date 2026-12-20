@@ -98,7 +98,9 @@ FolderCase {
         keyClick(Qt.Key_Return)
         tryVerify(() => itemNamed("sourceEnable-" + id)?.checked)
         verify(itemNamed("sourceEnable-" + id).enabled)
-        verify(!itemNamed("pluginExplore-" + id).enabled)
+        verify(!itemNamed("pluginExplore-" + id))
+        compare(itemNamed("pluginReviewUpdate-" + id).text, "Sin Internet")
+        verify(!itemNamed("pluginReviewUpdate-" + id).enabled)
         keyClick(Qt.Key_Escape)
         tryVerify(() => !!itemNamed("pluginInventory"))
         verify(!itemNamed("sourcesEmptyInstalled"))
@@ -393,32 +395,28 @@ FolderCase {
         tryVerify(() => app.pluginHomeFor(id)?.feed?.shelves.length > 0)
         try {
             app.go("sources")
-            for (const detail of [false, true]) {
-                tryVerify(() => !!itemNamed("sourceDetails-" + id))
-                if (detail) {
-                    itemNamed("sourceDetails-" + id).forceActiveFocus(Qt.TabFocusReason)
-                    keyClick(Qt.Key_Return)
-                    tryVerify(() => !!itemNamed("sourceDetailBack"))
-                }
-                const explore = itemNamed("pluginExplore-" + id)
-                verify(explore && explore.enabled)
-                if (detail) {
-                    const lead = itemNamed("sourceDetailLead-" + id)
-                    verify(!!lead, "The identity and Explore form the detail header")
-                    const pos = explore.mapToItem(lead, 0, 0)
-                    verify(pos.x >= 0 && pos.y >= 0
-                        && pos.x + explore.width <= lead.width
-                        && pos.y + explore.height <= lead.height)
-                }
-                explore.forceActiveFocus(Qt.TabFocusReason)
-                keyClick(Qt.Key_Return)
-                tryCompare(app, "searchOpen", true)
-                keyClick(Qt.Key_Escape)
-                tryCompare(app, "searchOpen", false)
-                tryVerify(() => itemNamed("pluginExplore-" + id)?.activeFocus)
-                compare(itemNamed("sourcesView").detailId, detail ? id : "")
-                if (detail) keyClick(Qt.Key_Escape)
-            }
+            tryVerify(() => !!itemNamed("sourceDetails-" + id))
+            const explore = itemNamed("pluginExplore-" + id)
+            verify(explore && explore.enabled)
+            explore.forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+            tryCompare(app, "searchOpen", true)
+            keyClick(Qt.Key_Escape)
+            tryCompare(app, "searchOpen", false)
+            tryVerify(() => itemNamed("pluginExplore-" + id)?.activeFocus)
+            compare(itemNamed("sourcesView").detailId, "")
+
+            itemNamed("sourceDetails-" + id).forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+            tryVerify(() => !!itemNamed("pluginReviewUpdate-" + id))
+            verify(!itemNamed("pluginExplore-" + id), "Browse belongs to the inventory")
+            const lead = itemNamed("sourceDetailLead-" + id)
+            const update = itemNamed("pluginReviewUpdate-" + id)
+            const pos = update.mapToItem(lead, 0, 0)
+            verify(pos.x >= 0 && pos.y >= 0 && pos.x + update.width <= lead.width
+                && pos.y + update.height <= lead.height)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !!itemNamed("sourceDetails-" + id)?.activeFocus)
         } finally {
             app.go("home")
             app.uninstallPlugin(id)
