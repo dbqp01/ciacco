@@ -707,10 +707,10 @@ Window {
         readonly property bool backdropMoving: stageBackdrop.backdropMoving
         anchors.fill: parent
 
-    // ----- Background ambience (captured by Sidebar & drawer GlassSurface) -----
+    // ----- Stable collection backdrop; colour and motion belong to listening -----
     Item {
         id: stageBackdrop
-        readonly property bool backdropMoving: backdropEffects.animating
+        readonly property bool backdropMoving: false
         anchors.fill: parent
 
         Rectangle {
@@ -719,33 +719,10 @@ Window {
             Behavior on color { ColorAnimation { duration: Theme.durSlow } }
         }
 
-        // Exact v4.6.1 top-edge vertical ambient wash over pure AMOLED #000000 (never a giant blob)
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            height: 240
-            visible: Theme.hasAmbientColor && !app.nowPlayingOpen && !app.studioOpen
-            gradient: Gradient {
-                GradientStop {
-                    position: 0.0
-                    color: Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g, Theme.ambientColor.b, Theme.dark ? 0.24 : 0.16)
-                }
-                GradientStop {
-                    position: 0.45
-                    color: Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g, Theme.ambientColor.b, Theme.dark ? 0.08 : 0.05)
-                }
-                GradientStop { position: 1.0; color: "transparent" }
-            }
-        }
+        // Do not animate or wash the browsing canvas with the current cover.
+        // NowPlayingView owns its immersive EffectCanvas; the dock retains its
+        // bounded cover-palette bloom. User colour/effect preferences stay intact.
 
-        EffectCanvas {
-            id: backdropEffects
-            anchors.fill: parent
-            store: app
-            intensity: 0.35
-            synOn: !app.nowPlayingOpen && !app.studioOpen && !app.onboardingOpen
-        }
     }
     } // end glassScene
 
@@ -852,7 +829,7 @@ Window {
         width: win.width <= 1000 ? 64 : implicitWidth
         height: win.height - Theme.footerHeight
         store: app
-        backdropSource: stageBackdrop
+        backdropSource: null // Stable navigation needs no captured or blurred surface.
         z: 2
         onOpenSearchRequested: win.focusSearch()
         onCloseSearchRequested: win.closeSearchAndRestoreFocus()

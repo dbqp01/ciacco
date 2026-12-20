@@ -126,28 +126,15 @@ QtObject {
     }
 
     function railColors(strong) {
-        // Unchanged glass in normal mode. A system high-contrast preference
-        // quiets only the rail backdrop; it never changes accent, cover or stage.
-        const pigment = strong ? (dark ? .18 : .20) : .28;
-        const topBias = dark ? .02 : strong ? .78 : .72;
-        const washTop = hasAmbientColor
-            ? Qt.rgba(ambientColor.r * pigment + topBias,
-                      ambientColor.g * pigment + topBias,
-                      ambientColor.b * pigment + topBias,
-                      dark ? (strong ? .97 : .88) : strong ? .96 : .90)
-            : dark ? Qt.rgba(.09, .09, .09, strong ? .96 : .90) : glassRailTop;
-        const washBottom = hasAmbientColor
-            ? Qt.rgba(ambientColor.r * .10 + (dark ? .015 : .86),
-                      ambientColor.g * .10 + (dark ? .015 : .86),
-                      ambientColor.b * .10 + (dark ? .015 : .86),
-                      dark ? .94 : .90)
-            : glassRailBottom;
-        const backing = [Qt.rgba(0, 0, 0, 1), Qt.rgba(1, 1, 1, 1)];
-        const rail = uniteSurfaces(surfaceOver(washTop, backing), surfaceOver(washBottom, backing));
-        const pill = dark ? accentWash(side, accent, strong ? .3 : .46, navPill.a) : navPill;
-        const glow = dark ? accentWash(side, accent, strong ? .29 : .54, strong ? .14 : shadowGlow.a)
-                          : Qt.rgba(.07, .08, .13, strong ? .08 : .12);
-        const shadowFill = dark ? Qt.color("#0b0b0d") : navPill;
+        // Navigation is an opaque, neutral reading surface. Keep the chosen
+        // accent on meaningful state (marker, glyph, badge), not behind every row.
+        // Strong contrast adjusts the ink below, without changing user colours.
+        const washTop = side;
+        const washBottom = side;
+        const rail = [side, side];
+        const pill = active;
+        const glow = Qt.rgba(0, 0, 0, 0);
+        const shadowFill = side;
         const shadow = uniteSurfaces(rail, uniteSurfaces(surfaceOver(glow, rail), [shadowFill, shadowFill]));
         // The selected pill passes beneath other rows. Include every layer
         // it paints, plus hover, without sampling pixels or reacting to scroll.
@@ -178,7 +165,7 @@ QtObject {
     readonly property color accentGlow: Qt.rgba(accent.r, accent.g, accent.b, dark ? 0.24 : 0.18)
     readonly property color accentRing: Qt.rgba(accent.r, accent.g, accent.b, dark ? 0.48 : 0.40)
 
-    // AMOLED frosted glass tokens: grounded dark obsidian for sidebar/cards, blurred cover glass for PlaybackBar
+    // Glass is reserved for overlaid surfaces; navigation uses the opaque side role.
     readonly property color glassRailTop: dark ? Qt.rgba(0.035, 0.035, 0.04, 0.86) : Qt.rgba(0.98, 0.98, 0.99, 0.88)
     readonly property color glassRailBottom: dark ? Qt.rgba(0.02, 0.02, 0.025, 0.92) : Qt.rgba(0.95, 0.96, 0.98, 0.86)
     readonly property color glassBar: dark ? Qt.rgba(0.025, 0.025, 0.03, 0.90) : Qt.rgba(0.98, 0.98, 0.99, 0.92)
