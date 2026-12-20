@@ -32,7 +32,10 @@ static SESSION_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 static QUEUE_ENTRY_NONCE: OnceLock<u64> = OnceLock::new();
 static QUEUE_ENTRY_COUNTER: AtomicU64 = AtomicU64::new(0);
 const PLUGIN_PREFETCH_MIN_TRACK_MS: u64 = 15_000;
-const AUTO_RADIO_BATCH: usize = 50;
+const AUTO_RADIO_BATCH: usize = 16;
+// A usual provider page has up to 50 rows. Buffer the undisplayed part so
+// lowering the visible batch does not skip recommendations or refetch pages.
+const AUTO_RADIO_PENDING_MAX: usize = 50;
 const AUTO_RADIO_MIN_REMAINING: usize = 8;
 const AUTO_RADIO_MAX_PAGES: u32 = 3;
 const AUTO_RADIO_RETRY: Duration = Duration::from_secs(45);
@@ -356,7 +359,23 @@ impl PlayerState {
             })
     }
 
+    fn preload_item(&self, gapless: bool, crossfade: u32) -> Option<&QueueItem> {
+        preload_index(
+            self.queue_index,
+            self.queue.len(),
+            self.loop_mode,
+            gapless,
+            crossfade,
+            self.sleep_timer_mode,
+        )
+        .and_then(|index| self.queue.get(index))
+    }
+
     fn radio_capacity(&self, index: usize) -> usize {
+        let free = MAX_STORED_QUEUE.saturating_sub(self.queue.len());
+        if free >= AUTO_RADIO_BATCH {
+            return free;
+        }
         let reclaimable = self.queue[..index.saturating_sub(AUTO_RADIO_RECENT_ROWS)]
             .iter()
             .filter(|row| self.radio.entries.contains(&row.entry_id))
@@ -534,6 +553,7 @@ struct PluginExtendJob {
     sequence: u64,
     current_entry_id: String,
     current_index: usize,
+    queue_len: usize,
     cursor: RadioCursor,
 }
 
@@ -541,6 +561,7 @@ impl PluginExtendJob {
     fn matches(&self, state: &PlayerState) -> bool {
         state.allows_plugin_queue_extension()
             && state.queue_index == Some(self.current_index)
+            && state.queue.len() == self.queue_len
             && state
                 .current_item()
                 .is_some_and(|row| row.entry_id == self.current_entry_id)
@@ -549,28 +570,52 @@ impl PluginExtendJob {
                 &state.queue[self.current_index + 1..],
                 &self.cursor.plugin_id,
             )
-            && state.radio_capacity(self.current_index) > 0
+    }
+}
+
+struct RadioTrackKey {
+    path: String,
+    title: String,
+    artist: String,
+    duration_ms: u64,
+}
+
+impl From<&QueueItem> for RadioTrackKey {
+    fn from(row: &QueueItem) -> Self {
+        Self {
+            path: row.path.clone(),
+            title: row.title.clone(),
+            artist: row.artist.clone(),
+            duration_ms: row.duration_ms,
+        }
     }
 }
 
 struct RadioBatch {
     items: Vec<QueueItem>,
     paths: HashSet<String>,
-    recordings: Vec<RecordingFingerprint>,
+    recordings: HashMap<String, Vec<RecordingFingerprint>>,
     limit: usize,
 }
 
 impl RadioBatch {
-    fn new(queue: &[QueueItem], capacity: usize) -> Self {
-        Self {
+    fn new(queue: Vec<RadioTrackKey>, capacity: usize) -> Self {
+        let mut batch = Self {
             items: Vec::new(),
-            paths: queue.iter().map(|row| row.path.clone()).collect(),
-            recordings: queue
-                .iter()
-                .map(|row| recording_fingerprint(&row.title, &row.artist, row.duration_ms))
-                .collect(),
+            paths: HashSet::with_capacity(queue.len()),
+            recordings: HashMap::with_capacity(queue.len()),
             limit: AUTO_RADIO_BATCH.min(capacity),
+        };
+        for row in queue {
+            batch.paths.insert(row.path);
+            let recording = recording_fingerprint(&row.title, &row.artist, row.duration_ms);
+            batch
+                .recordings
+                .entry(recording.title.clone())
+                .or_default()
+                .push(recording);
         }
+        batch
     }
 
     fn full(&self) -> bool {
@@ -585,14 +630,17 @@ impl RadioBatch {
                 continue;
             }
             let fingerprint = recording_fingerprint(&item.title, &item.artist, item.duration_ms);
-            if self
+            let versions = self
                 .recordings
+                .entry(fingerprint.title.clone())
+                .or_default();
+            if versions
                 .iter()
                 .any(|seen| same_recording(seen, &fingerprint))
             {
                 continue;
             }
-            self.recordings.push(fingerprint);
+            versions.push(fingerprint);
             self.items.push(item);
         }
     }
@@ -2733,15 +2781,9 @@ impl Player {
         let cfg = self.inner.settings.get();
         let (next_item, remote_next_item) = {
             let guard = self.lock_state();
-            let next_item = preload_index(
-                guard.queue_index,
-                guard.queue.len(),
-                guard.loop_mode,
-                cfg.gapless_playback,
-                cfg.crossfade_seconds,
-                guard.sleep_timer_mode,
-            )
-            .and_then(|idx| guard.queue.get(idx).cloned());
+            let next_item = guard
+                .preload_item(cfg.gapless_playback, cfg.crossfade_seconds)
+                .cloned();
             let current_idx = guard.queue_index;
             let remote_next_item = preload_index(
                 guard.queue_index,
@@ -2752,7 +2794,11 @@ impl Player {
                 guard.sleep_timer_mode,
             )
             .filter(|idx| Some(*idx) != current_idx)
-            .and_then(|idx| guard.queue.get(idx).cloned());
+            .and_then(|idx| guard.queue.get(idx))
+            // A recommended successor resolves on demand. Speculatively
+            // opening it would compete with the stream currently playing.
+            .filter(|row| !guard.radio.entries.contains(&row.entry_id))
+            .cloned();
             (next_item, remote_next_item)
         };
         let resolved_next = next_item.as_ref().map(|item| self.resolve_track(item));
@@ -2923,10 +2969,16 @@ impl Player {
                         cursor.next_page,
                         cursor.pending.len()
                     );
-                    Some((key, current.entry_id.clone(), index, cursor))
+                    Some((
+                        key,
+                        current.entry_id.clone(),
+                        index,
+                        state.queue.len(),
+                        cursor,
+                    ))
                 })
         };
-        let Some((key, current_entry_id, current_index, cursor)) = seed else {
+        let Some((key, current_entry_id, current_index, queue_len, cursor)) = seed else {
             self.invalidate_queue_extension();
             return;
         };
@@ -2964,6 +3016,7 @@ impl Player {
             sequence,
             current_entry_id,
             current_index,
+            queue_len,
             cursor,
         });
     }
@@ -2990,6 +3043,9 @@ impl Player {
     }
 
     fn run_plugin_queue_extend(&self, job: PluginExtendJob) {
+        let Ok(internet) = self.inner.settings.internet().lease() else {
+            return;
+        };
         if !self.plugin_extend_current(&job) {
             return;
         }
@@ -3002,14 +3058,21 @@ impl Player {
         else {
             return;
         };
+        let started = Instant::now();
         let mut cursor = job.cursor.clone();
-        let mut batch = {
+        let (queue_keys, capacity) = {
             let state = self.lock_state();
             if !job.matches(&state) {
                 return;
             }
-            RadioBatch::new(&state.queue, state.radio_capacity(job.current_index))
+            (
+                state.queue.iter().map(RadioTrackKey::from).collect(),
+                state.radio_capacity(job.current_index),
+            )
         };
+        // Snapshot only the comparison inputs. Unicode folding and the
+        // recording index are CPU work, not part of the queue lock.
+        let mut batch = RadioBatch::new(queue_keys, capacity);
         let mut pending = std::mem::take(&mut cursor.pending).into_iter();
         batch.extend(pending.by_ref());
         cursor.pending.extend(pending);
@@ -3018,7 +3081,10 @@ impl Player {
                 break;
             }
             let Some(page) = cursor.next_page else { break };
-            if !self.plugin_extend_current(&job) || !radio_allowed(&plugins, &cursor.plugin_id) {
+            if !self.plugin_extend_current(&job)
+                || internet.check().is_err()
+                || !radio_allowed(&plugins, &cursor.plugin_id)
+            {
                 return;
             }
             match plugins.get_radio(&cursor.plugin_id, "track", &cursor.remote_id, page) {
@@ -3029,7 +3095,7 @@ impl Player {
                         .into_iter()
                         .filter_map(|track| plugin_queue_item(&cursor.plugin_id, track));
                     batch.extend(rows.by_ref());
-                    cursor.pending.extend(rows.take(AUTO_RADIO_BATCH));
+                    cursor.pending.extend(rows.take(AUTO_RADIO_PENDING_MAX));
                 }
                 Err(err) => {
                     log::debug!("[Player] Auto radio page {page} failed: {err}");
@@ -3039,7 +3105,10 @@ impl Player {
         }
         // A non-empty provider page may still be entirely duplicate recordings.
         if batch.items.is_empty() {
-            if !self.plugin_extend_current(&job) || !radio_allowed(&plugins, &cursor.plugin_id) {
+            if !self.plugin_extend_current(&job)
+                || internet.check().is_err()
+                || !radio_allowed(&plugins, &cursor.plugin_id)
+            {
                 return;
             }
             if let Ok(related) = plugins.get_related(&cursor.plugin_id, &cursor.remote_id) {
@@ -3051,31 +3120,94 @@ impl Player {
                 );
             }
         }
-        // Serialise the tail append with transport edits without invalidating
-        // a user-initiated remote play that is still opening its stream.
+        if !radio_allowed(&plugins, &cursor.plugin_id) {
+            return;
+        }
+        let cfg = self.inner.settings.get();
+        let count = batch.items.len();
+        // The sequence, occurrence and queue length reject any work that
+        // became stale while paging, without recomputing the recording index.
+        // Append only; do not invalidate an explicit stream open in progress.
+        let transport = self
+            .inner
+            .transport
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let commit_started = Instant::now();
+        if !self.plugin_extend_current(&job) || internet.check().is_err() {
+            return;
+        }
+        let (before, after, len) = {
+            let mut state = self.lock_state();
+            state.radio.cursor = Some(cursor);
+            if batch.items.is_empty() {
+                return;
+            }
+            let before = state
+                .preload_item(cfg.gapless_playback, cfg.crossfade_seconds)
+                .cloned();
+            state.append_radio(batch.items);
+            let after = state
+                .preload_item(cfg.gapless_playback, cfg.crossfade_seconds)
+                .cloned();
+            (before, after, state.queue.len())
+        };
+        drop(transport);
+        log::debug!(
+            "[Player] Auto radio appended {count} rows (total {len}) in {:?} (commit {:?})",
+            started.elapsed(),
+            commit_started.elapsed()
+        );
+        // Recommendations are opportunistic. The normal transport or shutdown
+        // save persists the resulting queue, without disk I/O per refill.
+        let _ = self.emit_snapshot();
+        self.update_radio_local_preload(&job.current_entry_id, before, after);
+    }
+
+    /// A remote radio append ordinarily leaves the decoder alone. Only an
+    /// actual change in local successor (including a downloaded row) needs
+    /// to replace or clear a preload, and this path never waits for decoding.
+    fn update_radio_local_preload(
+        &self,
+        entry_id: &str,
+        before: Option<QueueItem>,
+        after: Option<QueueItem>,
+    ) {
+        let before_id = before.as_ref().map(|row| row.entry_id.as_str());
+        let after_id = after.as_ref().map(|row| row.entry_id.as_str());
+        if before_id == after_id {
+            return;
+        }
+        let local = |row: Option<&QueueItem>| {
+            row.map(|row| self.resolve_track(row))
+                .filter(|track| !track.path.starts_with("plugin://"))
+        };
+        let old_local = local(before.as_ref());
+        let new_local = local(after.as_ref());
+        if old_local.as_ref().map(|row| &row.path) == new_local.as_ref().map(|row| &row.path) {
+            return;
+        }
         let _transport = self
             .inner
             .transport
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if !self.plugin_extend_current(&job) || !radio_allowed(&plugins, &cursor.plugin_id) {
-            return;
-        }
-        let appended = {
-            let mut state = self.lock_state();
-            let mut fresh = RadioBatch::new(&state.queue, state.radio_capacity(job.current_index));
-            fresh.extend(batch.items);
-            state.radio.cursor = Some(cursor);
-            if fresh.items.is_empty() {
-                return;
-            }
-            state.append_radio(fresh.items);
-            state.queue.len()
+        let cfg = self.inner.settings.get();
+        let still_current = {
+            let state = self.lock_state();
+            state.playing
+                && !state.paused
+                && state
+                    .current_item()
+                    .is_some_and(|row| row.entry_id == entry_id)
+                && state
+                    .preload_item(cfg.gapless_playback, cfg.crossfade_seconds)
+                    .map(|row| row.entry_id.as_str())
+                    == after_id
         };
-        log::debug!("[Player] Auto radio extended queue to {appended} rows");
-        self.refresh_preload();
-        self.persist_session();
-        let _ = self.emit_snapshot();
+        if still_current {
+            self.inner.audio.preload_next_background(new_local);
+        }
     }
 
     fn resolve_plugin_local_track(&self, plugin_uri: &str) -> Option<Track> {

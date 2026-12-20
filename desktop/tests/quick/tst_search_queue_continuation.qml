@@ -114,12 +114,21 @@ FolderCase {
         verify(app.playPluginTrack("native-qa", {
             remoteId: "continuous-seed", title: "Continuous seed", durationMs: 8000
         }, true))
-        tryVerify(() => app.playing && app.queue.length === 51, 8000)
+        tryVerify(() => app.playing && app.queue.length > 1, 8000)
+        // The provider gives 50 at once, but playback publishes only a small
+        // chunk and keeps the unused part of page 0 for subsequent refills.
+        verify(app.queue.length <= 17, "Do not expose a full provider page on the first refill")
         const current = app.queue[0].entryId
-        verify(app.playQueueIndex(43))
-        tryVerify(() => app.playing && app.currentQueueIndex === 43, 8000)
-        tryVerify(() => app.queue.length === 53, 8000,
-                  "A second batch must continue the original seed at page 1 and page 2")
+        for (let refill = 0; app.queue.length < 53 && refill < 6; ++refill) {
+            const previousLength = app.queue.length
+            const index = Math.max(1, previousLength - 8)
+            verify(app.playQueueIndex(index))
+            tryVerify(() => app.playing && app.currentQueueIndex === index, 8000)
+            tryVerify(() => app.queue.length > previousLength, 8000,
+                      "The next refill should advance through the saved cursor and pending page")
+            verify(app.queue.length <= previousLength + 16)
+        }
+        compare(app.queue.length, 53)
         compare(app.queue[0].entryId, current)
         const ids = app.queue.map(track => track.path.split("/").pop())
         compare(new Set(ids).size, ids.length)
@@ -133,6 +142,31 @@ FolderCase {
         verify(app.next())
         tryVerify(() => app.playing
             && app.currentTrack?.path === "plugin://native-qa/continuation-50", 8000)
+    }
+
+    function test_radio_refill_does_not_open_media_until_selected() {
+        app.queueClear()
+        app.sleepOff()
+        verify(core.command({kind: "set_loop", mode: "off"}))
+        // The long advertised duration qualifies for normal speculative warm-up.
+        verify(app.playPluginTrack("native-qa", {
+            remoteId: "radio-probe-seed", title: "Network probe seed", durationMs: 180000
+        }, true))
+        tryVerify(() => app.playing && app.queue.length === 2, 8000)
+        verify(app.durationMs >= 15000)
+        wait(650)
+        verify(app.searchPlugin("native-qa", "radio-probe-before", "track", 0))
+        tryVerify(() => !app.pluginSearching && app.pluginSearchResults.length === 1, 8000)
+        compare(app.pluginSearchResults[0].title, "0:0",
+                "Publishing a recommendation cannot open its stream or fetch media bytes")
+        verify(app.next())
+        tryVerify(() => app.playing
+            && app.currentTrack?.path === "plugin://native-qa/radio-probe-recommendation", 8000)
+        verify(app.searchPlugin("native-qa", "radio-probe-after", "track", 0))
+        tryVerify(() => !app.pluginSearching && app.pluginSearchResults.length === 1, 8000)
+        const counts = app.pluginSearchResults[0].title.split(":").map(Number)
+        compare(counts[0], 1)
+        verify(counts[1] > 0)
     }
 
     function test_pause_discards_delayed_radio_and_resume_refills() {

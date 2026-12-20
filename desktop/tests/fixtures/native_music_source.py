@@ -32,6 +32,8 @@ class NativeFixture(BaseHTTPRequestHandler):
     gap_resolves = 0
     empty_searches = 0
     account_page_failures = 0
+    radio_probe_resolves = 0
+    radio_probe_media = 0
 
     def origin(self):
         return f"http://127.0.0.1:{self.server.server_port}"
@@ -144,6 +146,11 @@ class NativeFixture(BaseHTTPRequestHandler):
                          ]})
         elif path == "/v1/search":
             query = parse_qs(urlsplit(self.path).query).get("q", [""])[0].strip()
+            if query in ("radio-probe-before", "radio-probe-after"):
+                counts = f"{self.radio_probe_resolves}:{self.radio_probe_media}"
+                self.result({"items": [{"kind": "track", "remoteId": "radio-traffic-counts",
+                                        "title": counts, "durationMs": 8000}]})
+                return
             if not query:
                 type(self).empty_searches += 1
                 self.result({}, 400)
@@ -208,6 +215,10 @@ class NativeFixture(BaseHTTPRequestHandler):
             self.result({"remoteId":"wrong", "body":"No debe aparecer"})
         elif path.startswith("/v1/radio/track/"):
             seed = path.rsplit("/", 1)[-1]
+            if seed == "radio-probe-seed":
+                self.result({"tracks": [{"remoteId": "radio-probe-recommendation",
+                                         "title": "Network probe recommendation", "durationMs": 8000}]})
+                return
             if seed in ("continuous-seed", "radio-delayed"):
                 query = parse_qs(urlsplit(self.path).query)
                 page = int(query.get("page", ["0"])[0])
@@ -251,6 +262,8 @@ class NativeFixture(BaseHTTPRequestHandler):
                 return
             self.send(200, SVG, "image/svg+xml")
         elif path == "/generated.wav":
+            if parse_qs(urlsplit(self.path).query).get("radio-probe") == ["1"]:
+                type(self).radio_probe_media += 1
             pick = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
             if not pick:
                 self.send(200, WAV, "audio/wav")
@@ -312,12 +325,17 @@ class NativeFixture(BaseHTTPRequestHandler):
         radio_track = isinstance(row, str) and re.fullmatch(r"continuation-\d{1,2}", row)
         if not (artist_track or radio_track) and row not in (
                 "first", "gap", "last", "radio-a", "radio-b", "related-a",
-                "continuous-seed", "radio-delayed", "delayed-recommendation"):
+                "continuous-seed", "radio-delayed", "delayed-recommendation",
+                "radio-probe-seed", "radio-probe-recommendation"):
             self.result({}, 404)
             return
         if row == "last" and self.server.delay_last_ms:
             time.sleep(self.server.delay_last_ms / 1000)
-        self.result({"url": f"{self.origin()}/generated.wav", "mime": "audio/wav"})
+        probe = ""
+        if row == "radio-probe-recommendation":
+            type(self).radio_probe_resolves += 1
+            probe = "?radio-probe=1"
+        self.result({"url": f"{self.origin()}/generated.wav{probe}", "mime": "audio/wav"})
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

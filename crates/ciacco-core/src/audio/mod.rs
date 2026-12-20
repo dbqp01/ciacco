@@ -877,6 +877,12 @@ impl AudioEngine {
         self.request(|reply| EngineCommand::PreloadNext { track, reply })
     }
 
+    /// Queue an opportunistic preload without waiting for the decoder worker.
+    pub(crate) fn preload_next_background(&self, track: Option<Track>) {
+        let (reply, _ignored) = mpsc::channel();
+        let _ = self.send_command(EngineCommand::PreloadNext { track, reply });
+    }
+
     /// Queue edits may discard an uncommitted preload, not a track that is
     /// already mixed, committed, or waiting for the Player's EOF callback.
     pub(crate) fn discard_uncommitted_preload(&self) -> AudioResult<bool> {
