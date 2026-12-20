@@ -418,11 +418,13 @@ Item {
                 Flow {
                     id: providerFilters
                     objectName: "homeLibraryProviders"
-                    visible: root.unifiedLibrary
+                    // "Todo" and a single online catalogue would show the
+                    // same content. Keep the feed but omit duplicate choices.
+                    visible: root.libraryProviders.length > 1
                     width: parent.width
                     spacing: 6
                     Repeater {
-                        model: root.libraryProviderChoices
+                        model: providerFilters.visible ? root.libraryProviderChoices : []
                         LibraryFilterChip {
                             required property var modelData
                             captionText: modelData.name || qsTr("Plugin")

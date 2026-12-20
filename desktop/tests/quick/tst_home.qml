@@ -21,10 +21,11 @@ Item {
         property var currentTrack: null
         readonly property int trackCount: empty ? 0 : 2
         readonly property var tracks: empty ? [] : [first, second]
+        property var suggestedAlbums: []
         readonly property var albums: empty ? [] : [
             { albumKey: "a", title: "A solas", artists: first.artists },
             { albumKey: "b", title: "Cenit", artists: second.artists }
-        ]
+        ].concat(suggestedAlbums)
         readonly property var artists: empty ? [] : [{ name: "Dársena", trackCount: 2 }]
         readonly property var homeAlbums: albums
         readonly property var homeArtists: artists
@@ -51,7 +52,10 @@ Item {
         readonly property real progressFraction: durationMs ? positionMs / durationMs : 0
         readonly property string playbackInteractionKey: "1"
         property var history: [first, second]
-        readonly property var mostPlayedTracks: cold || empty ? [] : [second, first]
+        property int firstPlays: 0
+        readonly property var mostPlayedTracks: cold || empty ? [] : [
+            second, Object.assign({}, first, { playCount: firstPlays })
+        ]
         readonly property var customPlaylists: [{ id: "collection", name: "Lista local" }]
         readonly property var queue: [{ title: "Primero", artist: "Dársena" },
                                      { title: "Segundo", artist: "Norte de papel" },
@@ -110,6 +114,8 @@ Item {
             view.width = 1180;
             view.height = 804;
             fixture.history = [fixture.first, fixture.second];
+            fixture.suggestedAlbums = [];
+            fixture.firstPlays = 0;
             fixture.queueOpen = false;
             fixture.positionMs = 5000;
             fixture.lyricsTrackId = -1;
@@ -321,7 +327,6 @@ Item {
             verify(Number(fixture.settings.pluginNudgeLastShownMs) > Date.now() - 60000);
 
             const open = reveal("PluginsNudgeOpen");
-            verify(waitForRendering(open));
             mouseClick(open);
             compare(fixture.action, "sources");
             verify(!nudge.visible);
@@ -347,35 +352,95 @@ Item {
             verify(nudge && nudge.visible);
             fixture.action = "";
             const dismiss = reveal("PluginsNudgeDismiss");
-            verify(waitForRendering(dismiss));
             mouseClick(dismiss);
             verify(!nudge.visible);
             compare(fixture.action, "setting:pluginNudgeLastShownMs");
         }
 
+        function settlePositioners(item) {
+            // A changed Repeater model can add real items before its Grid and
+            // ancestor Columns have redone geometry. Click the painted layout.
+            const scroller = target("Scroll");
+            for (let parent = item.parent; parent && parent !== scroller; parent = parent.parent)
+                if (typeof parent.forceLayout === "function") parent.forceLayout();
+        }
+
         function reveal(name) {
             const item = target(name);
             const scroller = target("Scroll");
-            scroller.contentY = Math.max(0, Math.min(scroller.contentHeight - scroller.height,
-                                     item.mapToItem(scroller.contentItem, 0, 0).y - 80));
-            wait(40);
+            settlePositioners(item);
+            tryVerify(() => {
+                scroller.contentY = Math.max(0, Math.min(scroller.contentHeight - scroller.height,
+                                         item.mapToItem(scroller.contentItem, 0, 0).y - 80));
+                const center = item.mapToItem(scroller, item.width / 2, item.height / 2);
+                return item.width > 0 && item.height > 0 && scroller.contains(center);
+            }, 1000, name + " center must be inside the real scroll viewport");
+            verify(waitForRendering(item), name + " is painted before click");
             return item;
         }
 
-        function test_recent_keeps_songs_from_same_album_and_dedupes_by_track() {
+        function test_recent_groups_only_the_preview_and_keeps_exact_queue_and_menu_tracks() {
             const sameAlbum = Object.assign({}, fixture.second, { id: 3 });
             const a = Object.assign({}, fixture.first, { id: 4, albumKey: "", title: "Norte" });
             const b = Object.assign({}, a, { id: 5, title: "Sur" });
             fixture.history = [fixture.first, fixture.second, sameAlbum, fixture.second, a, b];
             waitForPolish(view);
             compare(target("Collections").shelf.map(t => t.id), [1, 2, 3, 4, 5]);
+            compare(target("Collections").recentPreview, [0, 1, 3]);
+            const second = reveal("Recent1");
+            const third = target("Recent2");
+            verify(third.x >= second.x + second.width || third.y >= second.y + second.height);
             expect("Recent1", "play:2");
-            expect("Recent3", "play:4", Qt.Key_Return);
+            expect("Recent2", "play:4", Qt.Key_Return);
+            compare(fixture.played.map(t => t.id), [1, 2, 3, 4, 5]);
+
+            mouseClick(target("Recent2"), 20, 20, Qt.RightButton);
+            const menu = findChild(view, "homeTrackMenu");
+            tryCompare(menu, "opened", true);
+            mouseClick(findChild(menu, "homeEnqueue"));
+            tryCompare(menu, "opened", false);
+            compare(fixture.action, "enqueue:4");
+
+            mouseClick(target("RecentMore"));
+            tryVerify(() => !!findChild(view, "homeRecent4"));
+            expect("Recent2", "play:3", Qt.Key_Return);
+            expect("Recent4", "play:5", Qt.Key_Return);
             compare(fixture.played.map(t => t.id), [1, 2, 3, 4, 5]);
             fixture.history = [fixture.first];
             waitForPolish(view);
             verify(target("Recent0").visible);
             verify(!findChild(view, "homeRecent1"));
+        }
+
+        function test_recommendations_use_local_signals_and_open_exact_albums() {
+            const hiddenHistory = Object.assign({}, fixture.first,
+                { id: 9, albumKey: "recent-by-favorite" });
+            fixture.history = [fixture.first, fixture.second,
+                Object.assign({}, fixture.first, { id: 8, albumKey: "third" }), hiddenHistory];
+            compare(target("Collections").recentPreview, [0, 1, 2]);
+            verify(!findChild(view, "homeRecommendations").visible);
+            fixture.suggestedAlbums = [
+                { albumKey: "recent-by-favorite", title: "Ya escuchado", albumArtists: fixture.second.artists, dateAdded: 20 },
+                { albumKey: "earlier-favorite", title: "Ayer", albumArtists: fixture.second.artists, dateAdded: 2 },
+                { albumKey: "new-favorite", title: "Marea", albumArtists: fixture.second.artists, dateAdded: 4 },
+                { albumKey: "new-most-played", title: "Atracadero", albumArtists: fixture.first.artists, dateAdded: 5 },
+                { albumKey: "not-primary", title: "Invitados", albumArtists: ["Otro"], artists: fixture.second.artists, dateAdded: 40 },
+                { albumKey: "no-credit", title: "Compilación", artists: fixture.second.artists.concat(["Otro"]), dateAdded: 60 }
+            ];
+            fixture.firstPlays = 1;
+            tryVerify(() => !!findChild(view, "homeRecommendation0"));
+            compare(findChild(view, "homeRecommendation1"), null);
+            fixture.firstPlays = 4;
+            tryVerify(() => !!findChild(view, "homeRecommendation1"));
+            compare(findChild(view, "homeRecommendation2"), null);
+            compare(target("RecommendationReason0").text, "Por tus Me gusta");
+            compare(target("RecommendationReason1").text, "Por tus escuchas");
+            compare(target("Recommendation0").modelData.credit, fixture.second.artists[0]);
+            compare(target("Recommendation1").modelData.credit, fixture.first.artists[0]);
+            reveal("Recommendation0");
+            expect("Recommendation0", "album:new-favorite");
+            reveal("Recommendation1");
+            expect("Recommendation1", "album:new-most-played");
         }
 
         function test_ranked_loved_and_menu_use_their_own_context() {
@@ -444,9 +509,10 @@ Item {
             waitForPolish(view);
             compare(view.compactTitle(fixture.history[0]), "Río");
             compare(view.artistLabel({ artists: ["Luz", "Río", "Arena"] }, true), "Luz · +2 más");
-            verify(target("Recent5").visible);
-            compare(findChild(view, "homeRecent6"), null);
+            verify(target("Recent2").visible);
+            compare(findChild(view, "homeRecent3"), null);
             const more = target("RecentMore");
+            compare(more.text, "Ver historial");
             mouseClick(more);
             tryVerify(() => !!findChild(view, "homeRecent7"));
             expect("Recent7", "play:17", Qt.Key_Return);

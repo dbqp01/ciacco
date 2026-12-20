@@ -160,6 +160,7 @@ Item {
                     ]
                 }]
             });
+            view.libraryFilter = "";
             view.width = 1180;
             view.height = 804;
             findChild(view, "homeScroll").contentY = 0;
@@ -169,6 +170,8 @@ Item {
         function test_plugin_shelves_replace_empty_home_and_play_natively() {
             compare(findChild(view, "homeEmpty"), null);
             verify(findChild(view, "homePluginFeed").visible);
+            verify(!findChild(view, "homeLibraryProviders").visible);
+            verify(!findChild(view, "homeRecommendations").visible);
             compare(findChild(view, "homeLead"), null);
             compare(findChild(view, "homeCollections"), null);
             verify(findChild(view, "pluginHomeShelf0").visible);
@@ -200,7 +203,11 @@ Item {
             mouseClick(recent);
             compare(fixture.action, "play:" + fixture.first.id);
             verify(findChild(view, "homeCollections").visible);
+            verify(findChild(view, "homeLibraryProviders").visible);
             compare(findChild(view, "homeEmpty"), null);
+            mouseClick(findChild(view, "homeLibraryProvider-local"));
+            tryCompare(findChild(view, "homePluginFeed"), "visible", false);
+            verify(findChild(view, "homeRecent0").visible);
         }
 
         function test_home_only_provider_keeps_catalogue_without_extra_search() {

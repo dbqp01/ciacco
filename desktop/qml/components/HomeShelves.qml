@@ -28,12 +28,70 @@ Column {
             if (seen.has(key)) continue;
             seen.add(key);
             items.push(track);
-            if (items.length === 10) break;
         }
         return items;
     }
+    // Group only the preview. Track actions use the original index so all
+    // recent tracks retain their chronological order and playback identity.
+    readonly property var recentPreview: {
+        const seenAlbums = new Set();
+        const indices = [];
+        for (let i = 0; i < shelf.length && indices.length < 3; ++i) {
+            const album = shelf[i].albumKey;
+            if (shelf.length > 3 && album) {
+                if (seenAlbums.has(album)) continue;
+                seenAlbums.add(album);
+            }
+            indices.push(i);
+        }
+        return indices;
+    }
     readonly property var ranked: localVisible ? (store.mostPlayedTracks || []).slice(0, 10) : []
     readonly property var loved: localVisible ? (store.favoriteTracks || []) : []
+
+    function primaryCredit(media) {
+        return String(media?.albumArtists?.[0] || media?.artists?.[0] || "").trim();
+    }
+
+    readonly property var recommendations: {
+        if (!localVisible) return [];
+        const preferences = new Map();
+        for (const track of loved) {
+            const key = primaryCredit(track).toLowerCase();
+            if (key) preferences.set(key, { liked: true, plays: 0 });
+        }
+        for (const track of ranked) {
+            if ((track.playCount || 0) < 2) continue;
+            const key = primaryCredit(track).toLowerCase();
+            if (!key) continue;
+            const previous = preferences.get(key);
+            preferences.set(key, { liked: previous?.liked === true,
+                plays: Math.max(previous?.plays || 0, track.playCount) });
+        }
+        if (!preferences.size) return [];
+
+        // Use the entire recent window, not only the compact preview.
+        const excluded = new Set(shelf.map(track => track.albumKey));
+        excluded.add(store.currentTrack?.albumKey);
+        const candidates = new Map();
+        for (const album of store.albums || []) {
+            if (!album?.albumKey || !album.title || excluded.has(album.albumKey)) continue;
+            // Without an album credit, do not call compilations one artist's record.
+            if (!album.albumArtists?.length && album.artists?.length !== 1) continue;
+            const credit = primaryCredit(album);
+            const key = credit.toLowerCase();
+            const signal = preferences.get(key);
+            if (!signal) continue;
+            const previous = candidates.get(key)?.album;
+            const freshness = Number(album.dateAdded || 0) - Number(previous?.dateAdded || 0);
+            if (previous && (freshness < 0 || (freshness === 0 && previous.title <= album.title))) continue;
+            candidates.set(key, { album, credit, liked: signal.liked, plays: signal.plays });
+        }
+        return Array.from(candidates.values()).sort((a, b) =>
+            Number(b.liked) - Number(a.liked) || b.plays - a.plays
+            || (b.album.dateAdded || 0) - (a.album.dateAdded || 0)
+            || a.credit.localeCompare(b.credit)).slice(0, 3);
+    }
 
     component Heading: Item {
         id: head
@@ -68,7 +126,8 @@ Column {
         }
         required property int index
         required property var tracks
-        readonly property var track: tracks[index] || null
+        property int playbackIndex: index
+        readonly property var track: tracks[playbackIndex] || null
         readonly property bool current: !!track && root.store.currentTrack?.id === track.id
         property bool pointerFocus: false
         readonly property bool keyboardCue: activeFocus && !pointerFocus
@@ -81,15 +140,15 @@ Column {
         Accessible.name: (track?.title || track?.fileName || "") + " · " + root.artistLabel(track, false)
         Accessible.onPressAction: play()
         function play() {
-        playScore.activate();
-            if (track) root.store.playTracksList(tracks, index);
+            playScore.activate();
+            if (track) root.store.playTracksList(tracks, playbackIndex);
         }
         function openMenu(x, y) {
             if (!track) return;
             const actions = root.ensureTrackMenu();
             if (!actions) return;
             actions.list = tracks;
-            actions.at = index;
+            actions.at = playbackIndex;
             actions.owner = target;
             playScore.activate();
             actions.popup(target, x, y);
@@ -202,19 +261,24 @@ Column {
         visible: root.localVisible && root.shelf.length > 0
         spacing: 8
         property bool expanded: false
+        readonly property bool listeningHistory: (root.store.recentTracks || []).length > 0
+        readonly property bool canExpand: root.shelf.length > root.recentPreview.length
         onVisibleChanged: if (!visible) expanded = false
+        onCanExpandChanged: if (!canExpand) expanded = false
+        onListeningHistoryChanged: expanded = false
 
         Heading {
             objectName: "homeRecentHeading"
             height: 34
-            title: root.store.recentTracks.length ? qsTr("Sigue escuchando") : qsTr("Recién añadido")
+            title: recents.listeningHistory ? qsTr("Sigue escuchando") : qsTr("Recién añadido")
             ActionButton {
                 objectName: "homeRecentMore"
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                visible: root.shelf.length > 6
+                visible: recents.canExpand
                 small: true
-                text: recents.expanded ? qsTr("Ver menos") : qsTr("Ver más")
+                text: recents.expanded ? qsTr("Ver menos")
+                                      : recents.listeningHistory ? qsTr("Ver historial") : qsTr("Ver todos")
                 onClicked: recents.expanded = !recents.expanded
             }
         }
@@ -224,13 +288,15 @@ Column {
             width: parent.width
             columnSpacing: 18
             rowSpacing: 4
-            columns: Math.max(1, Math.min(root.shelf.length, 3, Math.floor((width + columnSpacing) / 290)))
+            // Each row keeps its play affordance nearby even with one result.
+            columns: Math.max(1, Math.min(3, Math.floor((width + columnSpacing) / 290)))
             Repeater {
-                model: Math.min(recents.expanded ? 10 : 6, root.shelf.length)
+                model: recents.expanded ? root.shelf.length : root.recentPreview.length
                 TrackTarget {
                     id: entry
                     objectName: "homeRecent" + index
                     tracks: root.shelf
+                    playbackIndex: recents.expanded ? index : (root.recentPreview[index] ?? -1)
                     width: (recentGrid.width - (recentGrid.columns - 1) * recentGrid.columnSpacing) / recentGrid.columns
                     height: 76
                     playCue: true
@@ -246,7 +312,7 @@ Column {
                         color: root.rule
                     }
                     CoverArt {
-                        id: art
+                        id: recentCover
                         x: 3
                         anchors.verticalCenter: parent.verticalCenter
                         width: 60; height: width
@@ -257,7 +323,7 @@ Column {
                                 ? root.store.coverUrlForTrack(entry.track) : ""
                     }
                     Column {
-                        anchors.left: art.right
+                        anchors.left: recentCover.right
                         anchors.leftMargin: 14
                         anchors.right: playCueIcon.left
                         anchors.rightMargin: 10
@@ -305,6 +371,119 @@ Column {
     Column {
         id: discoverySlot
         width: parent.width
+    }
+
+    Column {
+        width: parent.width
+        visible: root.recommendations.length > 0
+        spacing: 8
+
+        Heading {
+            objectName: "homeRecommendations"
+            title: qsTr("Para descubrir en tu biblioteca")
+            height: 34
+        }
+
+        Grid {
+            id: recommendationGrid
+            width: parent.width
+            columnSpacing: 18
+            rowSpacing: 4
+            columns: Math.max(1, Math.min(3, Math.floor((width + columnSpacing) / 290)))
+            Repeater {
+                model: root.recommendations
+                GestureButton {
+                    id: albumLink
+                    required property int index
+                    required property var modelData
+                    readonly property var album: modelData.album
+                    readonly property string reason: modelData.liked
+                        ? qsTr("Por tus Me gusta") : qsTr("Por tus escuchas")
+                    objectName: "homeRecommendation" + index
+                    width: (recommendationGrid.width - (recommendationGrid.columns - 1)
+                           * recommendationGrid.columnSpacing) / recommendationGrid.columns
+                    height: 76
+                    padding: 0
+                    hoverEnabled: true
+                    textCue: false
+                    Accessible.name: qsTr("Abrir %1, de %2").arg(album.title).arg(modelData.credit)
+                    Accessible.description: reason
+                    Keys.onReturnPressed: clicked()
+                    onClicked: root.store.openAlbum(album.albumKey)
+                    background: Rectangle {
+                        radius: Theme.radiusSm
+                        color: albumLink.hovered || albumLink.visualFocus ? Theme.hover : "transparent"
+                        Rectangle {
+                            y: parent.height - 1
+                            width: parent.width
+                            height: 1
+                            color: root.rule
+                        }
+                    }
+                    contentItem: Item {
+                        CoverArt {
+                            id: albumCover
+                            x: 3
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 60
+                            height: width
+                            radius: Theme.radiusSm
+                            masked: true
+                            title: albumLink.album.title
+                            source: albumLink.album.artworkId && typeof root.store.coverUrlForTrack === "function"
+                                    ? root.store.coverUrlForTrack(albumLink.album) : ""
+                        }
+                        Column {
+                            anchors.left: albumCover.right
+                            anchors.leftMargin: 14
+                            anchors.right: albumArrow.left
+                            anchors.rightMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 2
+                            Text {
+                                width: parent.width
+                                text: albumLink.album.title
+                                textFormat: Text.PlainText
+                                font.family: Theme.font
+                                font.pixelSize: 16
+                                font.weight: 600
+                                color: Theme.text
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                width: parent.width
+                                text: albumLink.modelData.credit
+                                textFormat: Text.PlainText
+                                font.family: Theme.font
+                                font.pixelSize: 13
+                                color: Theme.textSecondary
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                objectName: "homeRecommendationReason" + albumLink.index
+                                width: parent.width
+                                text: albumLink.reason
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                                color: Theme.textSecondary
+                                elide: Text.ElideRight
+                            }
+                        }
+                        AppIcon {
+                            id: albumArrow
+                            anchors.right: parent.right
+                            anchors.rightMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 14
+                            height: width
+                            name: "chevron-right"
+                            gesture: albumLink.gesture
+                            color: albumLink.hovered || albumLink.visualFocus ? Theme.text : Theme.textSecondary
+                        }
+                    }
+                }
+            }
+        }
     }
 
     Column {
