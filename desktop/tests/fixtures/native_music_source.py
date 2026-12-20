@@ -89,6 +89,15 @@ class NativeFixture(BaseHTTPRequestHandler):
             ]}]})
         elif path == "/v1/albums/record":
             self.result({"album":{"remoteId":"record", "title":"Fixture album"}, "tracks":self.tracks()})
+        elif self.server.unified and path == "/v1/artists/who":
+            self.result({"artist": {"remoteId": "who", "name": "Primer artista",
+                                    "artworkUrl": f"{self.origin()}/art.svg"},
+                         "description": "Biografía del artista de prueba",
+                         "tracks": self.tracks()})
+        elif self.server.unified and path == "/v1/playlists/list":
+            self.result({"playlist": {"remoteId": "list", "title": "Primera lista",
+                                      "trackCount": 3, "artworkUrl": f"{self.origin()}/art.svg"},
+                         "tracks": self.tracks()})
         elif path == "/v1/albums/saved":
             self.result({"album":{"remoteId":"saved", "title":"Guardable",
                                   "artists":["Synthetic"],
