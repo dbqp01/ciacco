@@ -106,6 +106,72 @@ FolderCase {
         app.closeSearch()
     }
 
+    function test_repeat_all_refills_across_batches_and_plays_next() {
+        app.queueClear()
+        app.sleepOff()
+        verify(core.command({kind: "set_loop", mode: "all"}))
+        verify(core.command({kind: "set_shuffle", enabled: false}))
+        verify(app.playPluginTrack("native-qa", {
+            remoteId: "continuous-seed", title: "Continuous seed", durationMs: 8000
+        }, true))
+        tryVerify(() => app.playing && app.queue.length === 51, 8000)
+        const current = app.queue[0].entryId
+        verify(app.playQueueIndex(43))
+        tryVerify(() => app.playing && app.currentQueueIndex === 43, 8000)
+        tryVerify(() => app.queue.length === 53, 8000,
+                  "A second batch must continue the original seed at page 1 and page 2")
+        compare(app.queue[0].entryId, current)
+        const ids = app.queue.map(track => track.path.split("/").pop())
+        compare(new Set(ids).size, ids.length)
+        verify(ids.indexOf("alternate-recording-id") === -1)
+        compare(ids.slice(-2), ["continuation-50", "continuation-51"])
+
+        verify(app.playQueueIndex(50))
+        tryVerify(() => app.playing && app.currentQueueIndex === 50, 8000)
+        // The integration bridge runs without output hardware. Exercise
+        // native Next through the first recommendation of the second batch.
+        verify(app.next())
+        tryVerify(() => app.playing
+            && app.currentTrack?.path === "plugin://native-qa/continuation-50", 8000)
+    }
+
+    function test_pause_discards_delayed_radio_and_resume_refills() {
+        app.queueClear()
+        app.sleepOff()
+        verify(core.command({kind: "set_loop", mode: "off"}))
+        verify(app.playPluginTrack("native-qa", {
+            remoteId: "radio-delayed", title: "Delayed seed", durationMs: 8000
+        }, true))
+        tryVerify(() => app.playing && app.currentTrack?.path === "plugin://native-qa/radio-delayed", 8000)
+        app.pause()
+        tryCompare(app, "playing", false)
+        wait(1100) // Longer than the in-flight provider response.
+        compare(app.queue.length, 1)
+        app.resume()
+        tryVerify(() => app.playing && app.queue.some(row =>
+            row.path === "plugin://native-qa/delayed-recommendation"), 8000)
+    }
+
+    function test_repeat_off_preserves_programmed_order_before_radio() {
+        app.queueClear()
+        app.sleepOff()
+        verify(core.command({kind: "set_loop", mode: "off"}))
+        verify(core.command({kind: "set_shuffle", enabled: false}))
+        verify(app.playPluginTracks("native-qa", [
+            {remoteId: "first", title: "Primer pulso", durationMs: 8000},
+            {remoteId: "last", title: "Tercer pulso", durationMs: 8000}
+        ], 0))
+        tryVerify(() => app.playing && app.queue.length === 4, 8000)
+        compare(app.queue.map(row => row.path.split("/").pop()), ["first", "last", "radio-a", "radio-b"])
+        const programmed = app.queue.slice(0, 2).map(row => row.entryId)
+        verify(app.next())
+        tryVerify(() => app.playing && app.currentTrack?.path === "plugin://native-qa/last", 8000)
+        compare(app.queue.map(row => row.path.split("/").pop()), ["first", "last", "radio-a", "radio-b"])
+        compare(app.queue.slice(0, 2).map(row => row.entryId), programmed)
+        verify(app.next())
+        tryVerify(() => app.playing && app.currentTrack?.path === firstSuggestion, 8000)
+    }
+
     function test_repeat_all_keeps_a_programmed_single_track() {
         app.queueClear()
         app.sleepOff()

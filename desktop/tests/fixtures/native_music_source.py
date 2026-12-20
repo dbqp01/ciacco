@@ -208,6 +208,26 @@ class NativeFixture(BaseHTTPRequestHandler):
             self.result({"remoteId":"wrong", "body":"No debe aparecer"})
         elif path.startswith("/v1/radio/track/"):
             seed = path.rsplit("/", 1)[-1]
+            if seed in ("continuous-seed", "radio-delayed"):
+                query = parse_qs(urlsplit(self.path).query)
+                page = int(query.get("page", ["0"])[0])
+                def track(remote_id, title=None):
+                    return {"remoteId": remote_id, "title": title or f"Radio {remote_id}",
+                            "artists": ["Synthetic Radio"], "durationMs": 8000}
+                if seed == "radio-delayed":
+                    time.sleep(0.85)
+                    self.result({"tracks": [track("delayed-recommendation")]})
+                elif page == 0:
+                    self.result({"tracks": [track(f"continuation-{i}") for i in range(50)],
+                                 "nextPage": 1})
+                elif page == 1:
+                    self.result({"tracks": [track("continuation-0"),
+                                             track("alternate-recording-id", "Radio continuation-1"),
+                                             track("continuation-50")],
+                                 "nextPage": 2})
+                else:
+                    self.result({"tracks": [track("continuation-50"), track("continuation-51")]})
+                return
             self.result({"tracks": [
                 {"remoteId": seed, "title": "Seed again", "artists": ["Synthetic"],
                  "album": "Radio", "durationMs": 8000,
@@ -289,7 +309,10 @@ class NativeFixture(BaseHTTPRequestHandler):
                 self.result({}, 503)
                 return
         artist_track = self.server.unified and row == self.cuarteto()[1]["remoteId"]
-        if not artist_track and row not in ("first", "gap", "last", "radio-a", "radio-b", "related-a"):
+        radio_track = isinstance(row, str) and re.fullmatch(r"continuation-\d{1,2}", row)
+        if not (artist_track or radio_track) and row not in (
+                "first", "gap", "last", "radio-a", "radio-b", "related-a",
+                "continuous-seed", "radio-delayed", "delayed-recommendation"):
             self.result({}, 404)
             return
         if row == "last" and self.server.delay_last_ms:

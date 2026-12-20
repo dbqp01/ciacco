@@ -36,6 +36,7 @@ const AUTO_RADIO_BATCH: usize = 50;
 const AUTO_RADIO_MIN_REMAINING: usize = 8;
 const AUTO_RADIO_MAX_PAGES: u32 = 3;
 const AUTO_RADIO_RETRY: Duration = Duration::from_secs(45);
+const AUTO_RADIO_RECENT_ROWS: usize = 128;
 
 fn queue_entry_id() -> String {
     let nonce = QUEUE_ENTRY_NONCE.get_or_init(entropy_seed);
@@ -317,9 +318,7 @@ struct PlayerState {
     queue: Vec<QueueItem>,
     original_queue: Vec<QueueItem>,
     queue_index: Option<usize>,
-    // Repeat All may bootstrap a search result that started an empty queue,
-    // not a deliberately chosen album, playlist, or existing queue.
-    solo_search_seed: Option<String>,
+    radio: QueueRadio,
     shuffle: bool,
     loop_mode: LoopMode,
     sleep_timer_mode: SleepTimerMode,
@@ -347,18 +346,54 @@ impl PlayerState {
     }
 
     fn allows_plugin_queue_extension(&self) -> bool {
-        if self.sleep_timer_mode != SleepTimerMode::Off {
-            return false;
+        self.playing
+            && !self.paused
+            && self.sleep_timer_mode == SleepTimerMode::Off
+            && (self.loop_mode == LoopMode::Off
+                || (self.loop_mode == LoopMode::All && self.radio.solo))
+            && self.current_item().is_some_and(|item| {
+                self.radio.suppressed_entry.as_deref() != Some(item.entry_id.as_str())
+            })
+    }
+
+    fn radio_capacity(&self, index: usize) -> usize {
+        let reclaimable = self.queue[..index.saturating_sub(AUTO_RADIO_RECENT_ROWS)]
+            .iter()
+            .filter(|row| self.radio.entries.contains(&row.entry_id))
+            .count();
+        MAX_STORED_QUEUE.saturating_sub(self.queue.len() - reclaimable)
+    }
+
+    fn append_radio(&mut self, items: Vec<QueueItem>) {
+        let mut need = self
+            .queue
+            .len()
+            .saturating_add(items.len())
+            .saturating_sub(MAX_STORED_QUEUE);
+        if need > 0 {
+            let index = self.queue_index.expect("radio requires a current row");
+            let end = index.saturating_sub(AUTO_RADIO_RECENT_ROWS);
+            let mut removed = HashSet::new();
+            let mut raw = 0;
+            self.queue.retain(|row| {
+                let prune = raw < end && need > 0 && self.radio.entries.remove(&row.entry_id);
+                raw += 1;
+                if prune {
+                    need -= 1;
+                    removed.insert(row.entry_id.clone());
+                }
+                !prune
+            });
+            self.queue_index = Some(index - removed.len());
+            self.original_queue
+                .retain(|row| !removed.contains(&row.entry_id));
         }
-        match self.loop_mode {
-            LoopMode::Off => true,
-            LoopMode::One => false,
-            LoopMode::All => {
-                self.queue.len() == 1
-                    && self.current_item().is_some_and(|item| {
-                        self.solo_search_seed.as_deref() == Some(item.entry_id.as_str())
-                    })
-            }
+        self.radio
+            .entries
+            .extend(items.iter().map(|row| row.entry_id.clone()));
+        self.queue.extend(items.iter().cloned());
+        if self.shuffle {
+            self.original_queue.extend(items);
         }
     }
 
@@ -470,13 +505,106 @@ struct PluginPrefetchJob {
     uri: String,
 }
 
-struct PluginExtendJob {
-    sequence: u64,
-    current_path: String,
-    current_entry_id: String,
-    current_index: usize,
+#[derive(Debug, Clone)]
+struct RadioCursor {
     plugin_id: String,
     remote_id: String,
+    next_page: Option<u32>,
+    pending: VecDeque<QueueItem>,
+}
+
+#[derive(Debug, Default)]
+struct QueueRadio {
+    // Repeat All continues a standalone remote session, but deliberately
+    // chosen albums or playlists with Repeat All still loop as requested.
+    solo: bool,
+    cursor: Option<RadioCursor>,
+    entries: HashSet<String>,
+    suppressed_entry: Option<String>,
+}
+
+fn before_radio_tail(queue: &[QueueItem], from: usize, radio: &QueueRadio) -> usize {
+    queue[from..]
+        .iter()
+        .rposition(|row| !radio.entries.contains(&row.entry_id))
+        .map_or(from, |last_manual| from + last_manual + 1)
+}
+
+struct PluginExtendJob {
+    sequence: u64,
+    current_entry_id: String,
+    current_index: usize,
+    cursor: RadioCursor,
+}
+
+impl PluginExtendJob {
+    fn matches(&self, state: &PlayerState) -> bool {
+        state.allows_plugin_queue_extension()
+            && state.queue_index == Some(self.current_index)
+            && state
+                .current_item()
+                .is_some_and(|row| row.entry_id == self.current_entry_id)
+            && state.queue.len() - self.current_index - 1 <= AUTO_RADIO_MIN_REMAINING
+            && remaining_queue_is_from_source(
+                &state.queue[self.current_index + 1..],
+                &self.cursor.plugin_id,
+            )
+            && state.radio_capacity(self.current_index) > 0
+    }
+}
+
+struct RadioBatch {
+    items: Vec<QueueItem>,
+    paths: HashSet<String>,
+    recordings: Vec<RecordingFingerprint>,
+    limit: usize,
+}
+
+impl RadioBatch {
+    fn new(queue: &[QueueItem], capacity: usize) -> Self {
+        Self {
+            items: Vec::new(),
+            paths: queue.iter().map(|row| row.path.clone()).collect(),
+            recordings: queue
+                .iter()
+                .map(|row| recording_fingerprint(&row.title, &row.artist, row.duration_ms))
+                .collect(),
+            limit: AUTO_RADIO_BATCH.min(capacity),
+        }
+    }
+
+    fn full(&self) -> bool {
+        self.items.len() >= self.limit
+    }
+
+    fn extend(&mut self, items: impl IntoIterator<Item = QueueItem>) {
+        let mut items = items.into_iter();
+        while !self.full() {
+            let Some(item) = items.next() else { break };
+            if !self.paths.insert(item.path.clone()) {
+                continue;
+            }
+            let fingerprint = recording_fingerprint(&item.title, &item.artist, item.duration_ms);
+            if self
+                .recordings
+                .iter()
+                .any(|seen| same_recording(seen, &fingerprint))
+            {
+                continue;
+            }
+            self.recordings.push(fingerprint);
+            self.items.push(item);
+        }
+    }
+}
+
+fn radio_allowed(plugins: &PluginManager, plugin_id: &str) -> bool {
+    plugins
+        .check_capability(plugin_id, PluginCapability::Search)
+        .is_ok()
+        && plugins
+            .check_capability(plugin_id, PluginCapability::Stream)
+            .is_ok()
 }
 
 #[derive(Default)]
@@ -522,6 +650,7 @@ enum PluginPlayPlan {
     New {
         queue: Vec<QueueItem>,
         index: usize,
+        solo: bool,
     },
     Insert(Box<QueueItem>),
     Existing {
@@ -998,7 +1127,7 @@ impl Player {
     }
 
     pub fn begin_plugin_play(&self, track: Track) -> CoreResult<PluginPlayRequest> {
-        self.begin_plugin_queue(vec![track], 0)
+        self.begin_plugin_queue_with_seed(vec![track], 0, true)
     }
 
     /// The selected row is opened before replacing the queue. The remaining
@@ -1007,6 +1136,15 @@ impl Player {
         &self,
         tracks: Vec<Track>,
         start_index: usize,
+    ) -> CoreResult<PluginPlayRequest> {
+        self.begin_plugin_queue_with_seed(tracks, start_index, false)
+    }
+
+    fn begin_plugin_queue_with_seed(
+        &self,
+        tracks: Vec<Track>,
+        start_index: usize,
+        solo: bool,
     ) -> CoreResult<PluginPlayRequest> {
         let Some(track) = tracks.get(start_index) else {
             return Err(CoreError::InvalidArgument(
@@ -1038,6 +1176,7 @@ impl Player {
             plan: PluginPlayPlan::New {
                 queue: tracks.iter().map(queue_item).collect(),
                 index: start_index,
+                solo,
             },
             generation: *transport,
             epoch: self.inner.audio.transport_epoch(),
@@ -1287,7 +1426,7 @@ impl Player {
             return Err(plugin_play_conflict());
         }
         let source_path = match &plan {
-            PluginPlayPlan::New { queue, index } => queue[*index].path.clone(),
+            PluginPlayPlan::New { queue, index, .. } => queue[*index].path.clone(),
             PluginPlayPlan::Insert(item) => item.path.clone(),
             PluginPlayPlan::Existing {
                 index, entry_id, ..
@@ -1334,10 +1473,18 @@ impl Player {
         {
             let mut state = self.lock_state();
             let selected = match plan {
-                PluginPlayPlan::New { mut queue, index } => {
+                PluginPlayPlan::New {
+                    mut queue,
+                    index,
+                    solo,
+                } => {
                     if queue[index].duration_ms == 0 {
                         queue[index].duration_ms = duration_ms;
                     }
+                    state.radio = QueueRadio {
+                        solo,
+                        ..QueueRadio::default()
+                    };
                     if state.shuffle {
                         state.original_queue = queue.clone();
                         let selected =
@@ -1355,7 +1502,8 @@ impl Player {
                         item.duration_ms = duration_ms;
                     }
                     let item = *item;
-                    state.solo_search_seed = state.queue.is_empty().then(|| item.entry_id.clone());
+                    state.radio.solo |= state.queue.is_empty();
+                    state.radio.cursor = None;
                     let index = state.queue_index.map_or(0, |index| index + 1);
                     if state.shuffle {
                         let anchor = state.current_item().map(|item| item.entry_id.clone());
@@ -1448,6 +1596,7 @@ impl Player {
             } else {
                 Vec::new()
             };
+            guard.radio = QueueRadio::default();
             guard.queue = items;
             if guard.shuffle && guard.queue.len() > 1 {
                 guard.queue_index =
@@ -1512,9 +1661,20 @@ impl Player {
         let new_items: Vec<QueueItem> = tracks.iter().map(queue_item).collect();
         {
             let mut guard = self.lock_state();
-            guard.queue.extend(new_items.iter().cloned());
-            if !guard.original_queue.is_empty() {
-                guard.original_queue.extend(new_items);
+            let from = guard.queue_index.map_or(0, |index| index + 1);
+            let insert = before_radio_tail(&guard.queue, from, &guard.radio);
+            guard
+                .queue
+                .splice(insert..insert, new_items.iter().cloned());
+            if guard.shuffle {
+                let current_id = guard.current_item().map(|row| row.entry_id.as_str());
+                let from = guard
+                    .original_queue
+                    .iter()
+                    .position(|row| Some(row.entry_id.as_str()) == current_id)
+                    .map_or(0, |index| index + 1);
+                let insert = before_radio_tail(&guard.original_queue, from, &guard.radio);
+                guard.original_queue.splice(insert..insert, new_items);
             }
         }
 
@@ -1545,6 +1705,7 @@ impl Player {
                     remove_queue_index(std::mem::take(&mut guard.queue), guard.queue_index, index);
                 guard.queue = res.queue;
                 guard.queue_index = res.queue_index;
+                guard.radio.entries.remove(&removed.entry_id);
 
                 if !guard.original_queue.is_empty() {
                     if let Some(pos) = guard
@@ -1605,6 +1766,8 @@ impl Player {
             if !res.changed {
                 false
             } else {
+                let moved_id = guard.queue[to].entry_id.clone();
+                guard.radio.entries.remove(&moved_id);
                 if !guard.original_queue.is_empty() {
                     let moved = guard.queue[to].clone();
                     let neighbor = to
@@ -1663,6 +1826,10 @@ impl Player {
             (current, unchanged)
         };
         if unchanged {
+            if let Some(row) = &current {
+                self.lock_state().radio.suppressed_entry = Some(row.entry_id.clone());
+                self.invalidate_queue_extension();
+            }
             if current
                 .as_ref()
                 .is_some_and(|row| is_session_only_uri(&row.path, &self.session_only_sources()))
@@ -1696,6 +1863,10 @@ impl Player {
 
         {
             let mut state = self.lock_state();
+            state.radio = QueueRadio {
+                suppressed_entry: Some(current.entry_id.clone()),
+                ..QueueRadio::default()
+            };
             state.queue = vec![current.clone()];
             state.queue_index = Some(0);
             state.original_queue = if state.shuffle {
@@ -1713,6 +1884,7 @@ impl Player {
     fn clear_queue_locked(&self) -> CoreResult<PlayerSnapshot> {
         {
             let mut guard = self.lock_state();
+            guard.radio = QueueRadio::default();
             guard.queue.clear();
             guard.original_queue.clear();
             guard.queue_index = None;
@@ -1832,6 +2004,7 @@ impl Player {
 
         {
             let mut guard = self.lock_state();
+            guard.radio = QueueRadio::default();
             guard.queue = queue;
             guard.original_queue = original_queue;
             guard.queue_index = Some(restored_idx);
@@ -1977,6 +2150,7 @@ impl Player {
                 guard.position_ms = 0;
             }
         }
+        self.invalidate_queue_extension();
         self.persist_session();
         Ok(self.emit_snapshot())
     }
@@ -2023,6 +2197,7 @@ impl Player {
                     guard.paused = false;
                     guard.position_ms = state.position_ms;
                 }
+                self.refresh_preload();
                 self.persist_session();
                 return Ok(self.emit_snapshot());
             }
@@ -2053,6 +2228,7 @@ impl Player {
     }
 
     fn finish_stop(&self) -> CoreResult<PlayerSnapshot> {
+        self.invalidate_queue_extension();
         let _ = self.inner.audio.stop();
         let _ = self.inner.audio.preload_next(None);
         self.schedule_plugin_prefetch(None);
@@ -2690,52 +2866,69 @@ impl Player {
         }
     }
 
-    /// Keep a remote listening session going with the provider's track radio
-    /// (related tracks as fallback) before the queue runs out. Appended rows are
-    /// ordinary `plugin://` queue rows, deduplicated against the queue by path
-    /// and recording metadata, and only committed while the same row is current.
+    /// Refill the same provider's radio incrementally. Only the tail is
+    /// extended; pending local or cross-source selections keep precedence.
     fn schedule_queue_extension(&self) {
-        let (key, current_path, current_entry_id, index, plugin_id, remote_id, repeat_bootstrap) = {
+        let seed = {
             let state = self.lock_state();
-            if !state.playing || state.paused {
-                return;
-            }
-            if !state.allows_plugin_queue_extension() {
-                return;
-            }
-            let Some(index) = state.queue_index else {
-                return;
-            };
-            let Some(current) = state.current_item() else {
-                return;
-            };
-            let remaining = state.queue.len().saturating_sub(index + 1);
-            if remaining > AUTO_RADIO_MIN_REMAINING || state.queue.len() >= MAX_STORED_QUEUE {
-                return;
-            }
-            let Some((plugin_id, remote_id)) = parse_plugin_uri(&current.path) else {
-                return;
-            };
-            if remote_id.trim().is_empty()
-                || !remaining_queue_is_from_source(&state.queue[index + 1..], plugin_id)
-            {
-                return;
-            }
-            let key = format!(
-                "{}\x1f{}\x1f{index}\x1f{}",
-                current.entry_id,
-                current.path,
-                state.queue.len()
-            );
-            (
-                key,
-                current.path.clone(),
-                current.entry_id.clone(),
-                index,
-                plugin_id.to_string(),
-                remote_id.to_string(),
-                state.loop_mode == LoopMode::All,
-            )
+            state
+                .queue_index
+                .zip(state.current_item())
+                .and_then(|(index, current)| {
+                    let (provider, remote_id) = parse_plugin_uri(&current.path)?;
+                    if !state.allows_plugin_queue_extension()
+                        || remote_id.trim().is_empty()
+                        || state.queue.len() - index - 1 > AUTO_RADIO_MIN_REMAINING
+                        || !remaining_queue_is_from_source(&state.queue[index + 1..], provider)
+                        || state.radio_capacity(index) == 0
+                    {
+                        return None;
+                    }
+                    let prior = state.radio.cursor.as_ref();
+                    // An exhausted station with queued suggestions already
+                    // serves this album/list. Re-seed once radio is playing,
+                    // not at each transition between programmed tracks.
+                    if prior.is_some_and(|cursor| {
+                        cursor.plugin_id == provider
+                            && cursor.next_page.is_none()
+                            && cursor.pending.is_empty()
+                    }) && !state.radio.entries.contains(&current.entry_id)
+                        && state.queue[index + 1..]
+                            .iter()
+                            .any(|row| state.radio.entries.contains(&row.entry_id))
+                    {
+                        return None;
+                    }
+                    let cursor = prior
+                        .filter(|cursor| {
+                            cursor.plugin_id == provider
+                                && (cursor.next_page.is_some()
+                                    || !cursor.pending.is_empty()
+                                    || cursor.remote_id == remote_id)
+                        })
+                        .cloned()
+                        .unwrap_or_else(|| RadioCursor {
+                            plugin_id: provider.to_string(),
+                            remote_id: remote_id.to_string(),
+                            next_page: Some(0),
+                            pending: VecDeque::new(),
+                        });
+                    if cursor.next_page.is_none() && cursor.pending.is_empty() {
+                        return None;
+                    }
+                    let key = format!(
+                        "{}:{index}:{}:{:?}:{}",
+                        current.entry_id,
+                        state.queue.len(),
+                        cursor.next_page,
+                        cursor.pending.len()
+                    );
+                    Some((key, current.entry_id.clone(), index, cursor))
+                })
+        };
+        let Some((key, current_entry_id, current_index, cursor)) = seed else {
+            self.invalidate_queue_extension();
+            return;
         };
         let Some(plugins) = self
             .inner
@@ -2746,21 +2939,19 @@ impl Player {
         else {
             return;
         };
-        if plugins
-            .check_capability(&plugin_id, PluginCapability::Search)
-            .is_err()
-        {
+        if !radio_allowed(&plugins, &cursor.plugin_id) {
+            self.invalidate_queue_extension();
             return;
         }
-        let mut extend = match self.inner.queue_extend.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut extend = self
+            .inner
+            .queue_extend
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         if extend.last_key == key
-            && (repeat_bootstrap
-                || extend
-                    .last_started
-                    .is_some_and(|started| started.elapsed() < AUTO_RADIO_RETRY))
+            && extend
+                .last_started
+                .is_some_and(|started| started.elapsed() < AUTO_RADIO_RETRY)
         {
             return;
         }
@@ -2771,12 +2962,23 @@ impl Player {
         drop(extend);
         let _ = self.inner.extend_tx.send(PluginExtendJob {
             sequence,
-            current_path,
             current_entry_id,
-            current_index: index,
-            plugin_id,
-            remote_id,
+            current_index,
+            cursor,
         });
+    }
+
+    fn invalidate_queue_extension(&self) {
+        let mut extend = self
+            .inner
+            .queue_extend
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !extend.last_key.is_empty() {
+            extend.sequence = extend.sequence.wrapping_add(1);
+            extend.last_key.clear();
+            extend.last_started = None;
+        }
     }
 
     fn plugin_extend_current(&self, job: &PluginExtendJob) -> bool {
@@ -2784,6 +2986,7 @@ impl Player {
             .queue_extend
             .lock()
             .is_ok_and(|state| state.sequence == job.sequence)
+            && job.matches(&self.lock_state())
     }
 
     fn run_plugin_queue_extend(&self, job: PluginExtendJob) {
@@ -2799,32 +3002,34 @@ impl Player {
         else {
             return;
         };
-        if plugins
-            .check_capability(&job.plugin_id, PluginCapability::Search)
-            .is_err()
-            || plugins
-                .check_capability(&job.plugin_id, PluginCapability::Stream)
-                .is_err()
-        {
-            return;
-        }
-        let mut radio = Vec::new();
-        let mut next_page = Some(0u32);
-        let mut pages_fetched = 0u32;
-        while let Some(page) = next_page.take() {
-            if pages_fetched >= AUTO_RADIO_MAX_PAGES || radio.len() >= AUTO_RADIO_BATCH {
-                break;
-            }
-            if !self.plugin_extend_current(&job) {
+        let mut cursor = job.cursor.clone();
+        let mut batch = {
+            let state = self.lock_state();
+            if !job.matches(&state) {
                 return;
             }
-            match plugins.get_radio(&job.plugin_id, "track", &job.remote_id, page) {
+            RadioBatch::new(&state.queue, state.radio_capacity(job.current_index))
+        };
+        let mut pending = std::mem::take(&mut cursor.pending).into_iter();
+        batch.extend(pending.by_ref());
+        cursor.pending.extend(pending);
+        for _ in 0..AUTO_RADIO_MAX_PAGES {
+            if batch.full() {
+                break;
+            }
+            let Some(page) = cursor.next_page else { break };
+            if !self.plugin_extend_current(&job) || !radio_allowed(&plugins, &cursor.plugin_id) {
+                return;
+            }
+            match plugins.get_radio(&cursor.plugin_id, "track", &cursor.remote_id, page) {
                 Ok(result) => {
-                    pages_fetched += 1;
-                    radio.extend(result.tracks);
-                    if let Some(next) = result.next_page.filter(|next| *next > page) {
-                        next_page = Some(next);
-                    }
+                    cursor.next_page = result.next_page.filter(|next| *next > page);
+                    let mut rows = result
+                        .tracks
+                        .into_iter()
+                        .filter_map(|track| plugin_queue_item(&cursor.plugin_id, track));
+                    batch.extend(rows.by_ref());
+                    cursor.pending.extend(rows.take(AUTO_RADIO_BATCH));
                 }
                 Err(err) => {
                     log::debug!("[Player] Auto radio page {page} failed: {err}");
@@ -2832,103 +3037,41 @@ impl Player {
                 }
             }
         }
-        if !self.plugin_extend_current(&job) {
-            return;
+        // A non-empty provider page may still be entirely duplicate recordings.
+        if batch.items.is_empty() {
+            if !self.plugin_extend_current(&job) || !radio_allowed(&plugins, &cursor.plugin_id) {
+                return;
+            }
+            if let Ok(related) = plugins.get_related(&cursor.plugin_id, &cursor.remote_id) {
+                batch.extend(
+                    related
+                        .tracks
+                        .into_iter()
+                        .filter_map(|track| plugin_queue_item(&cursor.plugin_id, track)),
+                );
+            }
         }
-        let tracks = if radio.is_empty() {
-            plugins
-                .get_related(&job.plugin_id, &job.remote_id)
-                .map(|related| related.tracks)
-                .unwrap_or_default()
-        } else {
-            radio
-        };
-        if tracks.is_empty()
-            || !self.plugin_extend_current(&job)
-            || plugins
-                .check_capability(&job.plugin_id, PluginCapability::Search)
-                .is_err()
-            || plugins
-                .check_capability(&job.plugin_id, PluginCapability::Stream)
-                .is_err()
-        {
-            return;
-        }
-        let transport = self.lock_transport();
-        if !self.plugin_extend_current(&job) {
+        // Serialise the tail append with transport edits without invalidating
+        // a user-initiated remote play that is still opening its stream.
+        let _transport = self
+            .inner
+            .transport
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !self.plugin_extend_current(&job) || !radio_allowed(&plugins, &cursor.plugin_id) {
             return;
         }
         let appended = {
             let mut state = self.lock_state();
-            if !state.allows_plugin_queue_extension() {
+            let mut fresh = RadioBatch::new(&state.queue, state.radio_capacity(job.current_index));
+            fresh.extend(batch.items);
+            state.radio.cursor = Some(cursor);
+            if fresh.items.is_empty() {
                 return;
             }
-            if !state.playing && !state.paused {
-                return;
-            }
-            let Some(index) = state.queue_index else {
-                return;
-            };
-            let Some(current) = state.current_item() else {
-                return;
-            };
-            if index != job.current_index
-                || current.path != job.current_path
-                || current.entry_id != job.current_entry_id
-            {
-                return;
-            }
-            let remaining = state.queue.len().saturating_sub(index + 1);
-            if remaining > AUTO_RADIO_MIN_REMAINING
-                || !remaining_queue_is_from_source(&state.queue[index + 1..], &job.plugin_id)
-            {
-                return;
-            }
-            let capacity = MAX_STORED_QUEUE.saturating_sub(state.queue.len());
-            let limit = AUTO_RADIO_BATCH.min(capacity);
-            if limit == 0 {
-                return;
-            }
-            let mut seen_paths: HashSet<String> =
-                state.queue.iter().map(|item| item.path.clone()).collect();
-            let mut seen_recordings: Vec<RecordingFingerprint> = state
-                .queue
-                .iter()
-                .map(|item| recording_fingerprint(&item.title, &item.artist, item.duration_ms))
-                .collect();
-            let mut next_items = Vec::new();
-            for meta in tracks {
-                if next_items.len() >= limit {
-                    break;
-                }
-                let Some(item) = plugin_queue_item(&job.plugin_id, meta) else {
-                    continue;
-                };
-                if item.path == job.current_path || !seen_paths.insert(item.path.clone()) {
-                    continue;
-                }
-                let fingerprint =
-                    recording_fingerprint(&item.title, &item.artist, item.duration_ms);
-                if seen_recordings
-                    .iter()
-                    .any(|seen| same_recording(seen, &fingerprint))
-                {
-                    continue;
-                }
-                seen_recordings.push(fingerprint);
-                next_items.push(item);
-            }
-            if next_items.is_empty() {
-                return;
-            }
-            state.queue.extend(next_items.iter().cloned());
-            if !state.original_queue.is_empty() {
-                state.original_queue.extend(next_items);
-            }
-            state.solo_search_seed = None;
+            state.append_radio(fresh.items);
             state.queue.len()
         };
-        drop(transport);
         log::debug!("[Player] Auto radio extended queue to {appended} rows");
         self.refresh_preload();
         self.persist_session();
@@ -3939,6 +4082,47 @@ mod tests {
         assert!(paths.contains(&"plugin://radio-paged/unique-1"));
         assert!(paths.contains(&"plugin://radio-paged/unique-2"));
         assert!(!paths.iter().any(|path| path.contains("lamb-")));
+    }
+
+    #[test]
+    fn radio_reclaims_only_consumed_recommendations_and_keeps_manual_insertions_first() {
+        let row = |n| {
+            queue_item(&Track {
+                path: format!("plugin://fixture/{n}"),
+                ..Track::default()
+            })
+        };
+        let queue: Vec<_> = (0..MAX_STORED_QUEUE).map(row).collect();
+        let mut state = PlayerState {
+            queue_index: Some(MAX_STORED_QUEUE - 2),
+            original_queue: queue.clone(),
+            radio: QueueRadio {
+                entries: queue[1..].iter().map(|row| row.entry_id.clone()).collect(),
+                ..QueueRadio::default()
+            },
+            queue,
+            shuffle: true,
+            ..PlayerState::default()
+        };
+        let manual = state.queue[0].entry_id.clone();
+        let first_radio = state.queue[1].entry_id.clone();
+        let selected = state.current_item().unwrap().entry_id.clone();
+        let index = state.queue_index.unwrap();
+        assert!(state.radio_capacity(index) > 0);
+        assert_eq!(
+            before_radio_tail(&state.queue, index + 1, &state.radio),
+            index + 1
+        );
+        state.append_radio(vec![row(MAX_STORED_QUEUE)]);
+        assert_eq!(state.queue.len(), MAX_STORED_QUEUE);
+        assert_eq!(state.queue[0].entry_id, manual);
+        assert_eq!(state.current_item().unwrap().entry_id, selected);
+        assert!(!state.radio.entries.contains(&first_radio));
+        assert!(state
+            .original_queue
+            .iter()
+            .all(|row| row.entry_id != first_radio));
+        assert_eq!(state.original_queue.len(), MAX_STORED_QUEUE);
     }
 
     #[test]
