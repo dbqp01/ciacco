@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ciacco_core::contracts::QueueItem;
+use ciacco_core::db::PluginTrackReaction;
 use ciacco_core::models::{AppSettings, EqSettings, Track};
 use ciacco_core::player::PluginPlayCancellation;
 use ciacco_core::plugins::PluginCapability;
@@ -232,6 +233,17 @@ mod ffi {
         fn sync_status_json(core: &DesktopCore) -> String;
         fn create_playlist_json(core: &DesktopCore, name: &str, ids_json: &str) -> String;
         fn save_queue_playlist_json(core: &DesktopCore, name: &str) -> String;
+        fn plugin_track_reaction_json(
+            core: &DesktopCore,
+            plugin_id: &str,
+            remote_id: &str,
+        ) -> String;
+        fn set_plugin_track_reaction_json(
+            core: &DesktopCore,
+            plugin_id: &str,
+            remote_id: &str,
+            reaction: &str,
+        ) -> String;
         fn save_remote_playlist_track_json(
             core: &DesktopCore,
             playlist_path: &str,
@@ -2759,6 +2771,71 @@ fn safe_playlist_remote_id(id: &str) -> bool {
         && !id.contains(['?', '#', '&', '=', '%'])
         && !id.contains(char::from(92))
         && !id.chars().any(char::is_control)
+}
+
+fn validate_plugin_reaction_reference(
+    core: &DesktopCore,
+    plugin_id: &str,
+    remote_id: &str,
+) -> Result<(), &'static str> {
+    if !safe_playlist_remote_id(remote_id) || remote_id.len() > 512 {
+        return Err("Identificador de pista no válido.");
+    }
+    let manifest = core
+        .inner
+        .plugins
+        .get_plugin(plugin_id)
+        .map_err(|_| "La fuente no está instalada.")?
+        .manifest;
+    if manifest.session_only || !manifest.capabilities.contains(&PluginCapability::Stream) {
+        return Err("Esta fuente no admite reacciones locales.");
+    }
+    Ok(())
+}
+
+pub fn plugin_track_reaction_json(core: &DesktopCore, plugin_id: &str, remote_id: &str) -> String {
+    if let Err(error) = validate_plugin_reaction_reference(core, plugin_id, remote_id) {
+        return err_json(error);
+    }
+    match core
+        .inner
+        .db
+        .plugin_track_reactions(plugin_id, &[remote_id])
+    {
+        Ok(reactions) => ok_json(
+            match reactions.get(remote_id).copied().unwrap_or_default() {
+                PluginTrackReaction::Like => "like",
+                PluginTrackReaction::Dislike => "dislike",
+                PluginTrackReaction::None => "none",
+            },
+        ),
+        Err(_) => err_json("No se pudo leer la reacción local."),
+    }
+}
+
+pub fn set_plugin_track_reaction_json(
+    core: &DesktopCore,
+    plugin_id: &str,
+    remote_id: &str,
+    reaction: &str,
+) -> String {
+    if let Err(error) = validate_plugin_reaction_reference(core, plugin_id, remote_id) {
+        return err_json(error);
+    }
+    let reaction = match reaction {
+        "like" => PluginTrackReaction::Like,
+        "dislike" => PluginTrackReaction::Dislike,
+        "none" => PluginTrackReaction::None,
+        _ => return err_json("Reacción no válida."),
+    };
+    match core
+        .inner
+        .player
+        .set_plugin_track_reaction(plugin_id, remote_id, reaction)
+    {
+        Ok(()) => ok_json(serde_json::Value::Null),
+        Err(_) => err_json("No se pudo guardar la reacción local."),
+    }
 }
 
 fn cache_playlist_row(
@@ -5506,6 +5583,74 @@ mod tests {
         assert_eq!(fs::read(&external).unwrap(), original.as_bytes());
         drop(core);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn guest_reactions_are_local_offline_and_validate_persistent_references() {
+        let root = temp_root("guest-reactions");
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        for (id, temporary) in [("guest-reactions", false), ("guest-temporary", true)] {
+            let source = root.join(id);
+            fs::create_dir_all(&source).unwrap();
+            fs::write(
+                source.join("manifest.json"),
+                serde_json::json!({
+                    "id": id, "name": id, "version": "1", "apiVersion": 1,
+                    "entry": "index.js", "capabilities": ["stream"], "sessionOnly": temporary,
+                })
+                .to_string(),
+            )
+            .unwrap();
+            // No authentication or provider operation may run while reacting.
+            fs::write(source.join("index.js"), "globalThis.plugin = {};").unwrap();
+            core.inner.plugins.install_from_dir(&source).unwrap();
+        }
+        ok_envelope(&patch_settings_json(&core, r#"{"internetEnabled":false}"#));
+        let state = |remote_id| {
+            ok_envelope(&plugin_track_reaction_json(
+                &core,
+                "guest-reactions",
+                remote_id,
+            ))
+        };
+        assert_eq!(state("Track"), "none");
+        ok_envelope(&set_plugin_track_reaction_json(
+            &core,
+            "guest-reactions",
+            "Track",
+            "dislike",
+        ));
+        assert_eq!(state("Track"), "dislike");
+        assert_eq!(state("track"), "none");
+        ok_envelope(&set_plugin_track_reaction_json(
+            &core,
+            "guest-reactions",
+            "Track",
+            "like",
+        ));
+        assert_eq!(state("Track"), "like");
+        ok_envelope(&set_plugin_track_reaction_json(
+            &core,
+            "guest-reactions",
+            "Track",
+            "none",
+        ));
+        assert_eq!(state("Track"), "none");
+        for (plugin_id, remote_id, value) in [
+            ("unknown-source", "Track", "like"),
+            ("guest-temporary", "Track", "like"),
+            ("guest-reactions", "Track?token=test", "like"),
+            ("guest-reactions", " Track ", "like"),
+            ("guest-reactions", "Track", "unknown"),
+        ] {
+            assert!(
+                !set_plugin_track_reaction_json(&core, plugin_id, remote_id, value)
+                    .contains("\"ok\":true")
+            );
+        }
+        assert!(core.inner.player.queue().is_empty());
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

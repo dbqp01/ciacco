@@ -2433,6 +2433,28 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         }
     }
 
+    function canReactToPluginTrack(pluginId) {
+        const manifest = pluginById(pluginId)?.manifest;
+        return typeof core.pluginTrackReaction === "function"
+            && typeof core.setPluginTrackReaction === "function"
+            && !!manifest && manifest.sessionOnly !== true && (manifest.capabilities || []).includes("stream");
+    }
+
+    function pluginTrackReaction(pluginId, remoteId) {
+        return canReactToPluginTrack(pluginId) ? core.pluginTrackReaction(pluginId, remoteId) : "";
+    }
+
+    function setPluginTrackReaction(pluginId, remoteId, reaction) {
+        if (!canReactToPluginTrack(pluginId) || !core.setPluginTrackReaction(pluginId, remoteId, reaction)) {
+            showToast(qsTr("No se pudo guardar la reacción."));
+            return false;
+        }
+        showToast(reaction === "like" ? qsTr("Te gusta esta pista.")
+                  : reaction === "dislike" ? qsTr("No sugeriremos esta pista automáticamente.")
+                  : qsTr("Reacción eliminada."));
+        return true;
+    }
+
     function canSaveRemotePlaylistTrack(pluginId) {
         const manifest = pluginById(pluginId)?.manifest;
         return !!manifest && manifest.sessionOnly !== true && (manifest.capabilities || []).includes("stream");

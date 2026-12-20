@@ -146,6 +146,16 @@ class NativeFixture(BaseHTTPRequestHandler):
                          ]})
         elif path == "/v1/search":
             query = parse_qs(urlsplit(self.path).query).get("q", [""])[0].strip()
+            guest_reactions = {
+                "pista no recomendada": ("reaction-reject", "Pista no recomendada"),
+                "pista preferida": ("reaction-like", "Pista preferida"),
+                "semilla de reacciones": ("reaction-seed", "Semilla de reacciones"),
+            }
+            if self.server.unified and not self.server.fail_home_second and query.lower() in guest_reactions:
+                remote_id, title = guest_reactions[query.lower()]
+                self.result({"items": [{"kind": "track", "remoteId": remote_id,
+                                        "title": title, "durationMs": 180000}]})
+                return
             if query in ("radio-probe-before", "radio-probe-after"):
                 counts = f"{self.radio_probe_resolves}:{self.radio_probe_media}"
                 self.result({"items": [{"kind": "track", "remoteId": "radio-traffic-counts",
@@ -215,6 +225,13 @@ class NativeFixture(BaseHTTPRequestHandler):
             self.result({"remoteId":"wrong", "body":"No debe aparecer"})
         elif path.startswith("/v1/radio/track/"):
             seed = path.rsplit("/", 1)[-1]
+            if seed in ("reaction-seed", "reaction-reject"):
+                self.result({"tracks": [
+                    {"remoteId": "reaction-neutral", "title": "Pista neutral", "durationMs": 180000},
+                    {"remoteId": "reaction-reject", "title": "Pista no recomendada", "durationMs": 180000},
+                    {"remoteId": "reaction-like", "title": "Pista preferida", "durationMs": 180000},
+                ]})
+                return
             if seed == "radio-probe-seed":
                 self.result({"tracks": [{"remoteId": "radio-probe-recommendation",
                                          "title": "Network probe recommendation", "durationMs": 8000}]})
@@ -326,7 +343,8 @@ class NativeFixture(BaseHTTPRequestHandler):
         if not (artist_track or radio_track) and row not in (
                 "first", "gap", "last", "radio-a", "radio-b", "related-a",
                 "continuous-seed", "radio-delayed", "delayed-recommendation",
-                "radio-probe-seed", "radio-probe-recommendation"):
+                "radio-probe-seed", "radio-probe-recommendation",
+                "reaction-seed", "reaction-reject", "reaction-like", "reaction-neutral"):
             self.result({}, 404)
             return
         if row == "last" and self.server.delay_last_ms:

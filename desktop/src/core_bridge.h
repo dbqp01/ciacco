@@ -119,6 +119,9 @@ public:
     Q_INVOKABLE bool createPlaylist(const QString &name, const QVariantList &trackIds);
     Q_INVOKABLE QVariantMap createPlaylistRecord(const QString &name, const QVariantList &trackIds);
     Q_INVOKABLE bool addPlaylistTrack(const QString &playlistPath, qint64 trackId);
+    Q_INVOKABLE QString pluginTrackReaction(const QString &pluginId, const QString &remoteId);
+    Q_INVOKABLE bool setPluginTrackReaction(const QString &pluginId, const QString &remoteId,
+                                          const QString &reaction);
     Q_INVOKABLE QVariantMap saveRemotePlaylistTrack(const QString &playlistPath, const QString &name,
                                                     const QString &pluginId, const QVariantMap &track);
     Q_INVOKABLE bool removeRemotePlaylistTrack(const QString &playlistPath, const QString &uri);

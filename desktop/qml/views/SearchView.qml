@@ -1859,6 +1859,13 @@ Item {
                             icon: stateLabel === "saved" ? "folder" : "download"
                             onClicked: root.store.downloadPluginTrack(topResult.row.providerId, topResult.media)
                         }
+                        PluginTrackReactionControl {
+                            objectName: "searchTopReaction"
+                            visible: !!topResult.row && !topResult.local && topResult.kind === "track" && available
+                            store: root.store
+                            pluginId: topResult.row?.providerId || ""
+                            remoteId: topResult.media?.remoteId || ""
+                        }
                         PlaylistSaveControl {
                             objectName: "searchTopSavePlaylist"
                             compact: false

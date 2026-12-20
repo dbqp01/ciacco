@@ -68,6 +68,7 @@ set(CIACCO_QML_FILES
         qml/components/PluginBrowser.qml
         qml/components/PluginEntry.qml
         qml/components/PlaylistSaveControl.qml
+        qml/components/PluginTrackReactionControl.qml
         qml/components/ArtistTrackPages.qml
         qml/components/PluginAccountPanel.qml
         qml/components/UnifiedLibraryShowcase.qml

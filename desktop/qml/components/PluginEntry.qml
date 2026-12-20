@@ -199,6 +199,15 @@ Item {
             text: entry.downloadState === "pending" ? qsTr("Descargando…")
                 : entry.downloadState === "saved" ? qsTr("Guardada") : ""
         }
+        PluginTrackReactionControl {
+            objectName: entry.objectName + "-reaction"
+            visible: !entry.tile && entry.track && available
+            anchors.verticalCenter: parent.verticalCenter
+            store: entry.store
+            pluginId: entry.sourceId
+            remoteId: entry.media.remoteId || ""
+            onReceivedFocus: entry.receivedFocus()
+        }
         PlaylistSaveControl {
             id: saveToList
             objectName: entry.objectName + "-savePlaylist"
