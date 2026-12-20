@@ -3131,8 +3131,14 @@ impl Player {
         let mut pending = pending.into_iter();
         batch.extend(pending.by_ref());
         cursor.pending.extend(pending);
-        for _ in 0..AUTO_RADIO_MAX_PAGES {
-            if batch.full() {
+        let needs_successor = job.current_index + 1 == job.queue_len;
+        for pages_read in 0..=AUTO_RADIO_MAX_PAGES {
+            // One extra look if an isolated track would otherwise get no
+            // successor despite the provider offering another cursor page.
+            if batch.full()
+                || (pages_read == AUTO_RADIO_MAX_PAGES
+                    && (!needs_successor || !batch.items.is_empty()))
+            {
                 break;
             }
             let Some(page) = cursor.next_page else { break };

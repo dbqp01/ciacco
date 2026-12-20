@@ -144,6 +144,27 @@ FolderCase {
             && app.currentTrack?.path === "plugin://native-qa/continuation-50", 8000)
     }
 
+    function test_single_remote_seed_can_reach_the_first_unique_track_on_page_four() {
+        app.queueClear()
+        app.sleepOff()
+        verify(core.command({kind: "set_loop", mode: "off"}))
+        verify(core.command({kind: "set_shuffle", enabled: false}))
+        verify(app.playPluginTrack("native-qa", {
+            remoteId: "sparse-radio-seed", title: "Solo seed", durationMs: 8000
+        }, true))
+        tryVerify(() => app.playing
+            && app.currentTrack?.path === "plugin://native-qa/sparse-radio-seed"
+            && app.queue[0]?.path === app.currentTrack.path, 8000)
+        const occurrence = app.queue[0].entryId
+        tryVerify(() => app.queue.some(row => row.path === "plugin://native-qa/sparse-radio-next"),
+                  6000, "Unique recommendations must not be stranded on page four")
+        compare(app.queue.length, 2)
+        compare(app.queue[0].entryId, occurrence)
+        verify(app.next())
+        tryVerify(() => app.playing
+            && app.currentTrack?.path === "plugin://native-qa/sparse-radio-next", 8000)
+    }
+
     function test_radio_refill_does_not_open_media_until_selected() {
         app.queueClear()
         app.sleepOff()

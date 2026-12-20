@@ -232,6 +232,19 @@ class NativeFixture(BaseHTTPRequestHandler):
                     {"remoteId": "reaction-like", "title": "Pista preferida", "durationMs": 180000},
                 ]})
                 return
+            if seed == "sparse-radio-seed":
+                page = int(parse_qs(urlsplit(self.path).query).get("page", ["0"])[0])
+                # Three pages contain only the playing track; only the fourth
+                # page can provide a successor, and Related is empty.
+                if 0 <= page < 3:
+                    self.result({"tracks": [{"remoteId": seed, "title": "Repeated seed"}],
+                                 "nextPage": page + 1})
+                elif page == 3:
+                    self.result({"tracks": [{"remoteId": "sparse-radio-next",
+                                             "title": "Unplayed successor", "durationMs": 8000}]})
+                else:
+                    self.result({}, 404)
+                return
             if seed == "radio-probe-seed":
                 self.result({"tracks": [{"remoteId": "radio-probe-recommendation",
                                          "title": "Network probe recommendation", "durationMs": 8000}]})
@@ -268,6 +281,10 @@ class NativeFixture(BaseHTTPRequestHandler):
                  "artworkUrl": f"{self.origin()}/art.svg"},
             ], "nextPage": None})
         elif path.startswith("/v1/related/"):
+            if path == "/v1/related/sparse-radio-seed":
+                self.result({"tracks": [], "otherVersions": [], "albums": [],
+                             "artists": [], "playlists": []})
+                return
             self.result({"tracks": [
                 {"remoteId": "related-a", "title": "Relacionada", "artists": ["Synthetic"],
                  "album": "Relacionadas", "durationMs": 8000,
@@ -344,6 +361,7 @@ class NativeFixture(BaseHTTPRequestHandler):
                 "first", "gap", "last", "radio-a", "radio-b", "related-a",
                 "continuous-seed", "radio-delayed", "delayed-recommendation",
                 "radio-probe-seed", "radio-probe-recommendation",
+                "sparse-radio-seed", "sparse-radio-next",
                 "reaction-seed", "reaction-reject", "reaction-like", "reaction-neutral"):
             self.result({}, 404)
             return
