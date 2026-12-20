@@ -197,6 +197,9 @@ FolderCase {
         compare(store.player.volume, volume)
         press("dockQueue")
         verify(!store.queueOpen)
+        const prior = itemNamed("rail-home")
+        prior.forceActiveFocus(Qt.OtherFocusReason)
+        tryCompare(win, "activeFocusItem", prior)
         press("dockQueue")
         const field = openSave()
         keyClick(Qt.Key_M)
@@ -204,7 +207,10 @@ FolderCase {
         compare(store.player.volume, volume)
         keyClick(Qt.Key_Escape)
         tryCompare(store, "queueOpen", false)
-        tryCompare(itemNamed("dockQueue"), "activeFocus", true)
+        // A mouse click on the dock doesn't capture keyboard focus.
+        // Closing the drawer must restore its prior owner instead of the dock.
+        tryCompare(win, "activeFocusItem", prior)
+        verify(!itemNamed("dockQueue").activeFocus)
         press("dockQueue")
         compare(field.text, "m")
         field.clear()
@@ -227,14 +233,15 @@ FolderCase {
         keyClick(Qt.Key_Escape)
         tryCompare(store, "nowPlayingOpen", false)
 
-        // A tap on a visible masthead control must also reach its target.
+        // The exposed part of Home must still accept a click through the
+        // overlay, dismiss the drawer, and play the actual selected row.
         press("dockQueue")
-        const songs = itemNamed("homeSongs")
-        const exposed = drawer.x - songs.mapToItem(win.contentItem, 0, 0).x
+        const row = itemNamed("homeRecent0")
+        const exposed = drawer.x - row.mapToItem(win.contentItem, 0, 0).x
         verify(exposed > 10)
-        mouseClick(songs, Math.min(songs.width, exposed) / 2, songs.height / 2)
-        tryCompare(store, "section", "library")
-        compare(store.libraryTab, "songs")
+        const wanted = row.track.id
+        mouseClick(row, Math.min(row.width, exposed) / 2, row.height / 2)
+        tryVerify(() => store.playing && store.currentId === wanted)
         verify(!store.queueOpen)
     }
 

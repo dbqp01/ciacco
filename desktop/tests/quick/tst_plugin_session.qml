@@ -182,18 +182,18 @@ TestCase {
         const settings = createTemporaryObject(preferences, frame.contentItem)
         verify(!!dock && !!home && !!settings)
         const artist = () => item(dock, child => child.objectName === "dockArtist-0")
-        const lead = () => item(home, child => child.objectName === "homeLeadArtist0")
+        const homeLead = () => item(home, child => child.objectName === "homeLeadArtist0")
         let refresh = null
         tryVerify(() => {
             refresh = button(settings, "Actualizar artista actual")
             // Settings incubates its group asynchronously; assert the same permissions only when its controls are visible.
-            return !!artist() && !!lead() && refresh?.visible === true
+            return !!artist() && refresh?.visible === true
         })
         for (const slot of [0, 1, 0, 2]) {
             select(slot)
-            tryVerify(() => !!artist() && !!lead())
+            tryVerify(() => !!artist())
             compare(artist().enabled, slot !== 0)
-            compare(lead().enabled, slot !== 0)
+            verify(!homeLead(), "Home must not create another current-artist entry point")
             compare(refresh.enabled, slot !== 0)
             if (slot === 0) {
                 refresh.triggerAction()

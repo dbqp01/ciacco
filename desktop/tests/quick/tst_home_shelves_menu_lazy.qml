@@ -28,7 +28,6 @@ Item {
             width: stage.width
             store: dataStore
             recent: []
-            leadAlbumKey: ""
             compactTitle: track => track.title
             artistLabel: track => track?.artists?.join(", ") || ""
         }

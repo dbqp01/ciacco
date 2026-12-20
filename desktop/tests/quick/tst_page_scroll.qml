@@ -37,6 +37,13 @@ FolderCase {
             const folder = fixture.createHighlightsFixture()
             verify(folder && app.addFolder(folder), "Add the synthetic Home album")
             tryCompare(app, "trackCount", 2, 10000)
+            // A two-track Home is intentionally compact. Index a second real
+            // folder tree and save its tracks, without inflating the UI to test scrolling.
+            const tree = fixture.createFolderTreeFixture()
+            verify(tree && app.addFolder(tree))
+            tryCompare(app, "trackCount", 6, 10000)
+            for (const song of app.tracks) app.toggleLove(song)
+            tryVerify(() => app.favoriteTracks.length === 6)
         }
         if (d.tab === "sources") {
             // The main grid fits the viewport. Only read the long details.
@@ -61,7 +68,7 @@ FolderCase {
         tryVerify(() => !!itemNamed(id), 2000, "Missing scroll surface: " + id)
         const v = itemNamed(id)
         if (d.tab === "home")
-            tryVerify(() => !!itemNamed("homeLead"), 2000, "Populated Home did not finish loading")
+            tryVerify(() => !!itemNamed("homeRecent0"), 2000, "Populated Home did not finish loading")
         if (d.tab === "settings") {
             tryVerify(() => !!itemNamed("settingsTab-1"))
             mouseClick(itemNamed("settingsTab-1"))

@@ -38,14 +38,9 @@ Item {
     readonly property var preview: timed
         ? lyrics.lines.slice(start, start + 5).map(line => line.text || "♪")
         : (lyrics?.text || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(0, 5)
-    visible: artists.length > 0 || preview.length > 0 || upcoming.length > 0
-    height: column.height + 8
-
-    Rectangle {
-        width: 1
-        height: parent.height
-        color: Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.07)
-    }
+    readonly property int groupCount: Number(artists.length > 0) + Number(preview.length > 0) + Number(upcoming.length > 0)
+    visible: groupCount > 0
+    height: column.implicitHeight
 
     component GroupTitle: Item {
         id: group
@@ -54,13 +49,13 @@ Item {
         required property string key
         signal activated()
         width: parent.width
-        height: 17
+        height: 32
         Text {
             text: group.heading
-            color: Theme.muted
+            color: Theme.text
             font.family: Theme.font
-            font.pixelSize: 14
-            font.weight: 600
+            font.pixelSize: 18
+            font.weight: 650
             anchors.verticalCenter: parent.verticalCenter
         }
         GestureButton {
@@ -213,14 +208,17 @@ Item {
         }
     }
 
-    Column {
+    // Groups share only their own band; they never reserve the side of
+    // the entire page, and one real group can use the available width.
+    Grid {
         id: column
-        x: 21
-        y: 4
-        width: parent.width - x
-        spacing: 22
+        width: root.width
+        columns: Math.max(1, Math.min(root.groupCount, Math.floor((width + 24) / 308)))
+        columnSpacing: 24
+        rowSpacing: 16
+        readonly property real groupWidth: Math.max(0, (width - (columns - 1) * columnSpacing) / columns)
         Column {
-            width: parent.width
+            width: column.groupWidth
             visible: root.artists.length > 0
             spacing: 10
             GroupTitle {
@@ -229,12 +227,16 @@ Item {
                 key: "homeAllArtists"
                 onActivated: root.showArtists()
             }
-            Column {
+            Grid {
+                id: artistGrid
                 width: parent.width
-                spacing: 4
+                columns: Math.max(1, Math.min(root.artists.length, Math.floor((width + 10) / 208)))
+                columnSpacing: 10
+                rowSpacing: 4
                 Repeater {
                     model: root.artists
                     ContextRow {
+                        width: (artistGrid.width - (artistGrid.columns - 1) * artistGrid.columnSpacing) / artistGrid.columns
                         objectName: "homeArtist" + index
                         artist: true
                         onClicked: root.store.openArtist(modelData.name)
@@ -254,7 +256,7 @@ Item {
             Keys.onShortcutOverride: event => {
                 if (event.key === Qt.Key_Space && !card.pointerFocus) event.accepted = true;
             }
-            width: parent.width
+            width: column.groupWidth
             height: details.implicitHeight + 30
             visible: root.preview.length > 0
             text: qsTr("Abrir letra en reproducción actual")
@@ -317,7 +319,7 @@ Item {
         }
         Column {
             visible: root.upcoming.length > 0
-            width: parent.width
+            width: column.groupWidth
             spacing: 10
             GroupTitle {
                 heading: qsTr("A continuación")

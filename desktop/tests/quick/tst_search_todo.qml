@@ -55,7 +55,7 @@ FolderCase {
             verify(!app.pluginById(id).enabled, "Installing is not consent to searching")
         }
         verify(app.setPluginEnabled(first, true))
-        tryVerify(() => !!itemNamed("homeLead"))
+        tryVerify(() => !!itemNamed("homeRecent0"))
         const masthead = itemNamed("homeMasthead")
         const chrome = itemNamed("windowMinimize")
         verify(masthead.mapToItem(win.contentItem, 0, 0).y > chrome.height,

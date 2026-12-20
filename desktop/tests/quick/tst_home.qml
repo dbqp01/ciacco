@@ -152,71 +152,73 @@ Item {
             compare(fixture.action, action, name);
         }
 
-        function test_paused_track_is_not_reported_as_playing() {
-            fixture.playing = false;
-            compare(fixture.currentTrack.id, fixture.first.id);
-            tryCompare(target("LeadState"), "text", "En pausa");
-            expect("Play", "toggle");
-            fixture.playing = true;
-            tryCompare(target("LeadState"), "text", "En reproducción");
+        function test_listening_choices_do_not_duplicate_dock_state() {
+            for (const state of [false, true]) {
+                fixture.playing = state;
+                compare(findChild(view, "homeLead"), null);
+                compare(findChild(view, "homePlay"), null);
+                compare(target("RecentTitle0").text, fixture.first.title);
+                expect("Recent1", "play:2");
+            }
         }
 
-        function test_collection_destinations() {
-            expect("Songs", "tab:songs");
-            expect("Albums", "tab:albums", Qt.Key_Return);
-            expect("Artists", "artists", Qt.Key_Space);
+        function test_masthead_leaves_library_navigation_in_the_rail() {
+            for (const name of ["homeSongs", "homeAlbums", "homeArtists", "homeSearch"])
+                compare(findChild(view, name), null, name);
+            expect("Shuffle", "shuffle");
+            reveal("AllArtists");
+            expect("AllArtists", "artists");
             compare(fixture.selectedArtist, "");
         }
 
-        function test_continuation_routes_and_single_transport() {
-            verify(target("BareSleeve").visible);
-            expect("Sleeve", "player");
-            expect("LeadArtist0", "artist:Dársena");
-            expect("LeadAlbum", "album:a", Qt.Key_Return);
-            expect("Shuffle", "shuffle");
-            expect("Play", "lyrics-player");
+        function test_track_destinations_keep_selected_track_context() {
+            const row = target("Recent1");
+            for (const [label, expected] of [["Ir al artista", "artist:Norte de papel"],
+                                              ["Ir al álbum", "album:b"]]) {
+                mouseClick(row, 20, 20, Qt.RightButton);
+                const menu = findChild(view, "homeTrackMenu");
+                tryCompare(menu, "opened", true);
+                const action = Array.from({length: menu.count}, (_, i) => menu.itemAt(i))
+                                    .find(item => item?.text === label);
+                verify(action?.enabled);
+                mouseClick(action);
+                tryCompare(menu, "opened", false);
+                compare(fixture.action, expected);
+            }
             compare(findChild(view, "homeLeadSeek"), null);
             compare(findChild(view, "homeLove"), null);
-            compare(findChild(view, "homePlayFavorites"), null);
-            verify(target("Lead").height < 160);
-            fixture.playing = false;
-            expect("Play", "toggle", Qt.Key_Return);
         }
 
         function test_recent_track_then_recently_added_not_first_album() {
             fixture.currentTrack = null;
-            wait(40);
-            compare(target("LeadTitle").text, fixture.first.title);
-            expect("Play", "play:1");
+            compare(target("RecentHeading").title, "Sigue escuchando");
+            expect("Recent0", "play:1");
             fixture.cold = true;
-            wait(40);
-            compare(target("LeadTitle").text, fixture.second.title);
-            expect("Sleeve", "play:2");
+            waitForPolish(view);
+            compare(target("RecentHeading").title, "Recién añadido");
+            expect("Recent0", "play:2");
             compare(fixture.played[1].id, 1);
         }
 
         function test_compact_and_long_title_keep_controls_reachable() {
             view.width = 740;
             view.height = 498;
-            wait(40);
-            compare(findChild(view, "homeSearch"), null);
+            fixture.history = [Object.assign({}, fixture.first, { title: "Una historia sin final ".repeat(16) }), fixture.second];
+            waitForPolish(view);
+            verify(waitForRendering(view));
+            const shuffle = target("Shuffle");
+            const settings = target("Settings");
+            tryVerify(() => shuffle.mapToItem(settings, shuffle.width, 0).x <= 1,
+                      1500, "Shuffle may not cover Settings");
             expect("Settings", "settings");
-            fixture.playing = false;
-            expect("Play", "toggle", Qt.Key_Return);
-            fixture.currentTrack = Object.assign({}, fixture.first, { title: "Una historia sin final ".repeat(16) });
-            wait(80);
-            const lead = target("Lead");
-            const title = target("LeadTitle");
-            const sleeve = target("Sleeve");
-            const play = target("Play");
-            verify(title.lineCount > 0 && title.lineCount <= 3);
-            verify(title.mapToItem(lead, 0, 0).x >= sleeve.x + sleeve.width);
-            verify(title.mapToItem(lead, title.width, 0).x <= lead.width);
-            verify(play.mapToItem(lead, 0, play.height).y <= lead.height);
-            const scroll = target("Scroll");
-            scroll.contentY = Math.max(0, play.mapToItem(scroll.contentItem, 0, 0).y - 140);
-            wait(40);
-            expect("Play", "toggle");
+            const row = target("Recent0");
+            const title = target("RecentTitle0");
+            verify(title.truncated);
+            verify(title.mapToItem(row, 0, 0).x >= 0);
+            verify(title.mapToItem(row, title.width, 0).x <= row.width);
+            verify(row.mapToItem(view, 0, row.height).y <= view.height);
+            expect("Recent0", "play:1");
+            expect("Recent1", "play:2", Qt.Key_Return);
         }
 
         function test_empty_offers_native_picker_instead_of_dead_lead() {
@@ -268,8 +270,8 @@ Item {
             const discover = target("DiscoverMusic");
             const local = target("LocalMusic");
             const add = target("AddFolder");
-            verify(target("Masthead").visible && !findChild(view, "homeSongs").visible);
-            verify(!findChild(view, "homeAlbums").visible && !findChild(view, "homeArtists").visible);
+            verify(target("Masthead").visible && !findChild(view, "homeSongs"));
+            verify(!findChild(view, "homeAlbums") && !findChild(view, "homeArtists"));
             verify(!findChild(view, "homeSearch"));
             compare(findChild(view, "homeSettings").visible, data.window <= 1000);
             compare(add.text, "Agregar carpeta de música");
@@ -301,7 +303,7 @@ Item {
             expect("AddFolder", "folders");
             fixture.empty = false;
             tryVerify(() => findChild(view, "homeEmpty") === null);
-            verify(target("Lead").visible);
+            verify(target("Recent0").visible);
         }
 
         function test_plugin_nudge_is_weekly_and_opens_plugins() {
@@ -318,7 +320,7 @@ Item {
             compare(fixture.action, "setting:pluginNudgeLastShownMs");
             verify(Number(fixture.settings.pluginNudgeLastShownMs) > Date.now() - 60000);
 
-            const open = findChild(view, "homePluginsNudgeOpen");
+            const open = reveal("PluginsNudgeOpen");
             verify(waitForRendering(open));
             mouseClick(open);
             compare(fixture.action, "sources");
@@ -344,7 +346,7 @@ Item {
             const nudge = findChild(view, "homePluginsNudge");
             verify(nudge && nudge.visible);
             fixture.action = "";
-            const dismiss = findChild(view, "homePluginsNudgeDismiss");
+            const dismiss = reveal("PluginsNudgeDismiss");
             verify(waitForRendering(dismiss));
             mouseClick(dismiss);
             verify(!nudge.visible);
@@ -360,22 +362,20 @@ Item {
             return item;
         }
 
-        function test_recent_skips_lead_and_dedupes_albums() {
-            const duplicate = Object.assign({}, fixture.second, { id: 3 });
+        function test_recent_keeps_songs_from_same_album_and_dedupes_by_track() {
+            const sameAlbum = Object.assign({}, fixture.second, { id: 3 });
             const a = Object.assign({}, fixture.first, { id: 4, albumKey: "", title: "Norte" });
             const b = Object.assign({}, a, { id: 5, title: "Sur" });
-            fixture.history = [fixture.first, fixture.second, duplicate, a, b];
-            wait(60);
-            compare(target("Collections").shelf.map(t => t.id), [2, 4, 5]);
-            compare(target("Recent0").width, 272);
-            compare(target("Recent1").width, 168);
-            reveal("Recent0");
-            expect("Recent0", "play:2");
-            expect("Recent1", "play:4", Qt.Key_Return);
-            compare(fixture.played.map(t => t.id), [2, 4, 5]);
+            fixture.history = [fixture.first, fixture.second, sameAlbum, fixture.second, a, b];
+            waitForPolish(view);
+            compare(target("Collections").shelf.map(t => t.id), [1, 2, 3, 4, 5]);
+            expect("Recent1", "play:2");
+            expect("Recent3", "play:4", Qt.Key_Return);
+            compare(fixture.played.map(t => t.id), [1, 2, 3, 4, 5]);
             fixture.history = [fixture.first];
-            wait(40);
-            verify(!findChild(view, "homeRecentRail").visible);
+            waitForPolish(view);
+            verify(target("Recent0").visible);
+            verify(!findChild(view, "homeRecent1"));
         }
 
         function test_ranked_loved_and_menu_use_their_own_context() {
@@ -420,40 +420,44 @@ Item {
             fixture.positionMs = 4500;
             compare(context.active, 4);
             compare(context.preview[0], "Verso 3");
+            reveal("Lyrics");
             expect("Lyrics", "lyrics-player");
             fixture.currentTrack = fixture.second;
             wait(40);
             verify(!findChild(view, "homeLyrics").visible);
+            reveal("Queued0");
             expect("Queued0", "queue:1");
-            mouseClick(target("AllQueue"));
+            mouseClick(reveal("AllQueue"));
             verify(fixture.queueOpen);
             fixture.lyricsCache = ({ 2: { text: "Primera\n\nSegunda", isSynced: false } });
             wait(50);
             compare(context.preview, ["Primera", "Segunda"]);
             verify(findChild(view, "homeQueued0").visible);
+            reveal("Artist0");
             expect("Artist0", "artist:Dársena");
             expect("AllArtists", "artists");
         }
 
-        function test_rail_paging_keyboard_and_compact_labels() {
+        function test_history_expands_and_collapses_without_losing_playback_order() {
             fixture.history = Array.from({length: 8}, (_, i) => Object.assign({}, fixture.second,
                     { id: i + 10, title: "Río (Remastered)", albumKey: "album" + i }));
-            wait(60);
-            reveal("Recent0");
+            waitForPolish(view);
             compare(view.compactTitle(fixture.history[0]), "Río");
             compare(view.artistLabel({ artists: ["Luz", "Río", "Arena"] }, true), "Luz · +2 más");
-            const rail = target("RecentRail");
-            verify(rail.contentWidth > rail.width);
-            mouseClick(target("RecentNext"));
-            tryVerify(() => rail.contentX > 200);
-            target("RecentBack").forceActiveFocus();
-            keyClick(Qt.Key_Space);
-            tryVerify(() => rail.contentX < 1);
+            verify(target("Recent5").visible);
+            compare(findChild(view, "homeRecent6"), null);
+            const more = target("RecentMore");
+            mouseClick(more);
+            tryVerify(() => !!findChild(view, "homeRecent7"));
             expect("Recent7", "play:17", Qt.Key_Return);
-            verify(rail.contentX > 0);
+            compare(fixture.played.length, 8);
+            more.forceActiveFocus();
+            keyClick(Qt.Key_Space);
+            tryCompare(findChild(view, "homeRecentHeading"), "visible", true);
+            tryVerify(() => !findChild(view, "homeRecent7"));
             fixture.history = [fixture.first, fixture.second];
-            wait(60);
-            tryVerify(() => rail.contentX < 1);
+            waitForPolish(view);
+            verify(!more.visible);
         }
     }
 }

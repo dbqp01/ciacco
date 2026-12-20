@@ -12,11 +12,6 @@ Item {
     property real chromeClearance: 0
     readonly property color hairline: Theme.dark ? Qt.rgba(1, 1, 1, 0.065) : Qt.rgba(0, 0, 0, 0.08)
     readonly property var recent: store.recentTracks.length ? store.recentTracks : store.recentlyAdded
-    readonly property var lead: store.currentTrack || recent[0] || null
-    readonly property string leadArtwork: typeof store.coverUrlForTrack === "function"
-        ? store.coverUrlForTrack(lead) : lead?.artworkId ? store.fileUrl(lead.artworkId) : ""
-    readonly property var leadArtists: lead && lead.artists?.length ? lead.artists : (lead?.albumArtists || [])
-
     // Same compact labels as the WebView shelves, not the full library row.
     function compactTitle(track) {
         const raw = (track?.title || track?.fileName || "").trim();
@@ -35,11 +30,6 @@ Item {
         if (names.length <= 1) return names[0] || qsTr("Artista desconocido");
         if (names.length === 2 && names[0].length + names[1].length <= 28) return names.join(", ");
         return names[0] + qsTr(" · +%1 más").arg(names.length - 1);
-    }
-
-    function playLead() {
-        if (store.currentTrack) store.togglePlay();
-        else if (recent.length) store.playTracksList(recent, 0);
     }
 
     function showArtists() {
@@ -97,67 +87,26 @@ Item {
         }
     }
 
-    component LeadLink: Text {
-        id: link
-        property bool pointerFocus: false
-        readonly property bool keyboardCue: activeFocus && !pointerFocus
-        PointHandler { onActiveChanged: if (active) link.pointerFocus = true }
-        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
-        Keys.onPressed: event => {
-            if (event.key === Qt.Key_Space && pointerFocus) {
-                event.accepted = false;
-                return;
-            }
-            pointerFocus = false;
-            event.accepted = false;
-        }
-        ButtonGesture {
-            id: captionGesture
-            anchors.fill: parent
-            cue: true
-            hovered: hover.containsMouse
-            held: hover.pressed
-        }
-        onActivated: captionGesture.activate()
-        signal activated()
-        height: 23
-        textFormat: Text.PlainText
-        elide: Text.ElideRight
-        font.family: Theme.font
-        font.pixelSize: 16
-        font.underline: enabled && (hover.containsMouse || keyboardCue)
-        color: keyboardCue || hover.containsMouse ? Theme.text : Theme.textSecondary
-        verticalAlignment: Text.AlignVCenter
-        activeFocusOnTab: enabled
-        Accessible.role: enabled ? Accessible.Link : Accessible.StaticText
-        Accessible.name: text
-        Accessible.onPressAction: if (enabled) activated()
-        Keys.onReturnPressed: if (enabled) activated()
-        Keys.onSpacePressed: if (enabled && !pointerFocus) activated()
-        MouseArea {
-            id: hover
-            anchors.fill: parent
-            enabled: link.enabled
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: link.activated()
-        }
-    }
-
     readonly property bool empty: store.trackCount === 0
     readonly property bool canSearchMusic: store.internetEnabled !== false && store.canFindStreamableMusic === true
     readonly property bool canBrowseMusic: store.internetEnabled !== false && store.canBrowseStreamableMusic === true
-    readonly property var libraryProviders: typeof store.unifiedLibraryProviders === "function"
-        ? store.unifiedLibraryProviders() : []
-    readonly property bool unifiedLibrary: (store.streamingSources || []).length > 0
-        || libraryProviders.length > 1
+    // A Home filter can promise a shelf only if the source actually provides
+    // one. Search-only services remain available in the global search.
+    readonly property var libraryProviders: {
+        if (store.internetEnabled === false) return [];
+        const homes = store.homeSources || [];
+        if (!homes.length) return [];
+        const local = root.empty ? [] : [{ id: "local", name: qsTr("Local") }];
+        return local.concat(homes);
+    }
+    readonly property bool unifiedLibrary: libraryProviders.length > 0
     readonly property var libraryProviderChoices: unifiedLibrary
-        ? [{ id: "", name: qsTr("Todo"), lossless: false }].concat(libraryProviders) : []
+        ? [{ id: "", name: qsTr("Todo") }].concat(libraryProviders) : []
     property string libraryFilter: ""
     readonly property bool showLocalCollections: !root.libraryFilter || root.libraryFilter === "local"
     readonly property string pluginHomeSourceId: (root.store && root.store.pluginHomeSourceId) || ""
     readonly property var homePluginIds: typeof store.pluginHomeFor === "function"
-        ? (store.homeSources || []).map(source => source.id) : pluginHomeSourceId ? [""] : []
+        ? (store.homeSources || []).map(source => source.id) : pluginHomeSourceId ? [pluginHomeSourceId] : []
     readonly property bool showPluginHome: store.internetEnabled !== false && homePluginIds.length > 0
     readonly property bool showRemoteHome: showPluginHome && root.libraryFilter !== "local"
     readonly property var installedPlugins: store.plugins || []
@@ -265,7 +214,7 @@ Item {
             id: pageColumn
             x: (parent.width - width) / 2
             y: Math.max(22, root.chromeClearance + (root.windowWidth <= 1000 ? 6 : 10))
-            width: Math.max(0, Math.min(1360, parent.width - 64))
+            width: Math.max(0, Math.min(1240, parent.width - (root.windowWidth <= 1000 ? 40 : 72)))
             spacing: 24
 
             // A quiet introduction leaves the first screen to music choices.
@@ -296,26 +245,24 @@ Item {
                         height: lineCount * lineHeight
                         verticalAlignment: Text.AlignVCenter
                     }
-                    Text {
-                        width: parent.width
-                        height: 17
-                        text: qsTr("Elige lo que quieres escuchar")
-                        color: Theme.muted
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                        font.weight: 400
-                        verticalAlignment: Text.AlignVCenter
-                        elide: Text.ElideRight
-                    }
+
                 }
 
                 Row {
                     id: utilities
-                    visible: root.windowWidth <= 1000 || (root.empty && root.showPluginHome)
+                    visible: !root.empty || root.windowWidth <= 1000 || root.showPluginHome
                     anchors.right: parent.right
                     anchors.verticalCenter: heading.verticalCenter
                     spacing: 8
 
+                    ActionButton {
+                        objectName: "homeShuffle"
+                        visible: !root.empty && root.showLocalCollections
+                        text: qsTr("Mezclar mi música")
+                        icon: "shuffle"
+                        small: true
+                        onClicked: root.store.shuffleAll()
+                    }
                     ActionButton {
                         objectName: "homeSetupPlugins"
                         visible: root.empty && root.showPluginHome && !root.canSearchMusic && !root.canBrowseMusic
@@ -343,37 +290,6 @@ Item {
                         tooltip: qsTr("Ajustes")
                         onClicked: root.store.openSettings(0)
                     }
-                }
-            }
-
-            Flow {
-                objectName: "homeLibraryShortcuts"
-                width: parent.width
-                visible: !root.empty
-                spacing: 8
-                ActionButton {
-                    objectName: "homeSongs"
-                    text: qsTr("Canciones")
-                    icon: "music"
-                    onClicked: root.store.setLibraryTab("songs")
-                }
-                ActionButton {
-                    objectName: "homeAlbums"
-                    text: qsTr("Álbumes")
-                    icon: "album"
-                    onClicked: root.store.setLibraryTab("albums")
-                }
-                ActionButton {
-                    objectName: "homeArtists"
-                    text: qsTr("Artistas")
-                    icon: "artists"
-                    onClicked: root.showArtists()
-                }
-                ActionButton {
-                    objectName: "homeShuffle"
-                    text: qsTr("Mezclar mi música")
-                    icon: "shuffle"
-                    onClicked: root.store.shuffleAll()
                 }
             }
 
@@ -493,328 +409,48 @@ Item {
                     }
                 }
             }
-            // A compact window keeps the context rail below the collection.
-            Item {
-                id: body
+            Column {
+                id: shelves
                 visible: !root.empty || root.showPluginHome
                 width: parent.width
-                readonly property bool alongside: root.windowWidth > 1080 && rightColumn.visible
-                height: !rightColumn.visible ? shelves.height : alongside
-                        ? Math.max(shelves.height, rightColumn.height)
-                        : shelves.height + 22 + rightColumn.height
+                spacing: 16
 
-                Column {
-                    id: shelves
-                    width: body.alongside ? body.width - 310 : body.width
-                    spacing: 28
-
-                    Rectangle {
-                        id: pluginsNudge
-                        objectName: "homePluginsNudge"
-                        visible: root.pluginNudgeVisible
-                        width: parent.width
-                        height: visible ? Math.max(64, nudgeCopy.implicitHeight + 24) : 0
-                        radius: Theme.radiusLg
-                        color: Theme.glassCard
-                        border.width: 1
-                        border.color: Theme.glassBorder
-
-                        Row {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.leftMargin: 16
-                            anchors.rightMargin: 14
-                            spacing: 12
-
-                            Rectangle {
-                                id: nudgeIcon
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 38
-                                height: 38
-                                radius: 10
-                                color: Theme.accentSoft
-                                border.width: 1
-                                border.color: Theme.accentRing
-                                AppIcon {
-                                    anchors.centerIn: parent
-                                    width: 18
-                                    height: 18
-                                    name: "radio"
-                                    color: Theme.accent
-                                }
-                            }
-
-                            Column {
-                                id: nudgeCopy
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: Math.max(120, parent.width - nudgeIcon.width - nudgeActions.width - 36)
-                                spacing: 2
-
-                                Text {
-                                    width: parent.width
-                                    text: qsTr("Conecta más música")
-                                    color: Theme.text
-                                    font.family: Theme.display
-                                    font.pixelSize: 15
-                                    font.weight: 700
-                                    elide: Text.ElideRight
-                                }
-                                Text {
-                                    width: parent.width
-                                    text: qsTr("Agrega plugins para buscar y escuchar música de tus servicios.")
-                                    color: Theme.textSecondary
-                                    font.family: Theme.font
-                                    font.pixelSize: 12
-                                    wrapMode: Text.WordWrap
-                                }
-                            }
-
-                            Row {
-                                id: nudgeActions
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 8
-
-                                ActionButton {
-                                    objectName: "homePluginsNudgeOpen"
-                                    text: qsTr("Ver plugins")
-                                    icon: "radio"
-                                    primary: true
-                                    small: true
-                                    onClicked: root.openPlugins()
-                                }
-                                ActionButton {
-                                    objectName: "homePluginsNudgeDismiss"
-                                    text: qsTr("Ahora no")
-                                    small: true
-                                    onClicked: root.dismissPluginNudge()
-                                }
-                            }
+                Flow {
+                    id: providerFilters
+                    objectName: "homeLibraryProviders"
+                    visible: root.unifiedLibrary
+                    width: parent.width
+                    spacing: 6
+                    Repeater {
+                        model: root.libraryProviderChoices
+                        LibraryFilterChip {
+                            required property var modelData
+                            captionText: modelData.name || qsTr("Plugin")
+                            selected: root.libraryFilter === modelData.id
+                            objectName: "homeLibraryProvider-" + (modelData.id || "all")
+                            onClicked: root.libraryFilter = modelData.id
                         }
                     }
+                }
 
-                    // A continuation, not a second player. Transport and progress
-                    // stay in the persistent player; the library remains in view.
-                    Loader {
-                        active: !!root.lead
-                        visible: active
-                        width: parent.width
-                        sourceComponent: Rectangle {
-                            id: hero
-                            objectName: "homeLead"
-                            readonly property bool live: !!root.store.currentTrack && root.store.playing
-                            readonly property bool stacked: width < 520
-                            width: parent.width
-                            height: copyBlock.height + (stacked ? continueAction.height + 14 : 0) + 36
-                            radius: Theme.radiusMd
-                            color: Theme.glassCard
-                            border.width: 1
-                            border.color: Theme.glassBorder
-
-                            GestureButton {
-                                id: sleeve
-                                objectName: "homeSleeve"
-                                x: 18
-                                y: 18
-                                width: 64
-                                height: 64
-                                padding: 0
-                                hoverEnabled: true
-                                text: root.store.currentTrack ? qsTr("Abrir reproducción actual")
-                                                             : qsTr("Escuchar %1").arg(root.lead?.title || "")
-                                Keys.onReturnPressed: clicked()
-                                background: Rectangle {
-                                    radius: Theme.radiusSm
-                                    color: sleeve.hovered ? Theme.hover : Theme.elevated
-                                    border.width: sleeve.visualFocus ? 2 : 0
-                                    border.color: Theme.focusRing
-                                }
-                                contentItem: Item {
-                                    BrandMark {
-                                        objectName: "homeBareSleeve"
-                                        anchors.centerIn: parent
-                                        visible: !root.leadArtwork
-                                        size: 30
-                                    }
-                                    CoverArt {
-                                        anchors.fill: parent
-                                        visible: !!root.leadArtwork
-                                        source: root.leadArtwork
-                                        title: root.lead?.albumTitle || root.lead?.title || ""
-                                        masked: true
-                                        radius: Theme.radiusSm
-                                    }
-                                }
-                                onClicked: {
-                                    if (root.store.currentTrack) root.store.openNowPlaying();
-                                    else root.playLead();
-                                }
-                            }
-                            Column {
-                                id: copyBlock
-                                x: sleeve.x + sleeve.width + 16
-                                y: 18
-                                width: Math.max(0, hero.width - x - 18
-                                    - (hero.stacked ? 0 : continueAction.width + 24))
-                                spacing: 3
-                                Text {
-                                    objectName: "homeLeadState"
-                                    text: hero.live ? qsTr("En reproducción")
-                                        : root.store.currentTrack ? qsTr("En pausa")
-                                        : root.store.recentTracks.length ? qsTr("Retoma tu música")
-                                        : qsTr("Para empezar")
-                                    color: Theme.textSecondary
-                                    font.family: Theme.font
-                                    font.pixelSize: 12
-                                }
-                                Text {
-                                    id: leadTitle
-                                    objectName: "homeLeadTitle"
-                                    width: parent.width
-                                    text: root.lead?.title || root.lead?.fileName || ""
-                                    textFormat: Text.PlainText
-                                    color: Theme.text
-                                    font.family: Theme.font
-                                    font.pixelSize: 20
-                                    font.weight: 600
-                                    maximumLineCount: 2
-                                    wrapMode: Text.WordWrap
-                                    elide: Text.ElideRight
-                                }
-                                Row {
-                                    width: parent.width
-                                    height: 23
-                                    spacing: 12
-                                    Item {
-                                        id: artistClip
-                                        visible: root.leadArtists.length > 0
-                                        width: Math.min(artistLinks.implicitWidth,
-                                            parent.width * (albumName.visible ? 0.6 : 1))
-                                        height: parent.height
-                                        clip: true
-                                        Row {
-                                            id: artistLinks
-                                            Repeater {
-                                                model: root.leadArtists
-                                                LeadLink {
-                                                    required property int index
-                                                    required property string modelData
-                                                    objectName: "homeLeadArtist" + index
-                                                    width: Math.min(implicitWidth, copyBlock.width * (albumName.visible ? 0.6 : 1))
-                                                    enabled: root.lead?.sessionOnly !== true
-                                                    activeFocusOnTab: enabled && x < artistClip.width
-                                                    text: modelData + (index + 1 < root.leadArtists.length ? ", " : "")
-                                                    font.pixelSize: 13
-                                                    onActivated: root.store.openArtist(modelData)
-                                                }
-                                            }
-                                        }
-                                    }
-                                    LeadLink {
-                                        id: albumName
-                                        objectName: "homeLeadAlbum"
-                                        visible: text.length > 0
-                                        enabled: !!root.lead?.albumKey
-                                        width: Math.min(implicitWidth, Math.max(0, parent.width - x))
-                                        text: root.lead?.albumTitle || ""
-                                        font.pixelSize: 13
-                                        onActivated: root.store.openAlbum(root.lead.albumKey)
-                                    }
-                                }
-                            }
-                            ActionButton {
-                                id: continueAction
-                                objectName: "homePlay"
-                                x: hero.stacked ? copyBlock.x : hero.width - width - 18
-                                y: hero.stacked ? copyBlock.y + copyBlock.height + 14
-                                               : (hero.height - height) / 2
-                                height: 40
-                                primary: !hero.live
-                                icon: hero.live ? "lyrics" : "play"
-                                text: hero.live ? qsTr("Letra y cola")
-                                    : root.store.currentTrack ? qsTr("Reanudar") : qsTr("Escuchar")
-                                onClicked: {
-                                    if (hero.live) root.store.openNowPlayingLyrics();
-                                    else root.playLead();
-                                }
-                            }
-                        }
-                    }
-                    // One library surface: local and every connected source share
-                    // the same header and provider filter, without a duplicate summary rail.
-                    Item {
-                        objectName: "homeLibraryProviders"
-                        visible: root.unifiedLibrary
-                        width: parent.width
-                        height: visible ? providerHeader.height : 0
-                        Column {
-                            id: providerHeader
-                            width: parent.width
-                            spacing: 10
-                            Row {
-                                spacing: 12
-                                Text {
-                                    id: libraryFilterLabel
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: qsTr("Para escuchar")
-                                    color: Theme.text
-                                    font.family: Theme.display
-                                    font.pixelSize: 22
-                                    font.weight: 650
-                                }
-                                Text {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: qsTr("Toda tu música, en un lugar")
-                                    color: Theme.textSecondary
-                                    font.family: Theme.font
-                                    font.pixelSize: 12
-                                    elide: Text.ElideRight
-                                }
-                            }
-                            Flow {
-                                width: parent.width
-                                spacing: 6
-                                Repeater {
-                                    model: root.libraryProviderChoices
-                                    LibraryFilterChip {
-                                        required property var modelData
-                                        captionText: (modelData.name || qsTr("Plugin"))
-                                            + (modelData.lossless ? "  Lossless" : "")
-                                        selected: root.libraryFilter === modelData.id
-                                        objectName: "homeLibraryProvider-" + (modelData.id || "all")
-                                        onClicked: root.libraryFilter = modelData.id
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // The provider feed already owns its collection cards and their
-                    // grouping. Repeating them in a merged rail adds no new choice.
-                    Loader {
-                        active: !root.empty && root.showLocalCollections
-                        visible: active
-                        width: parent.width
-                        sourceComponent: HomeShelves {
-                            id: collections
-                            objectName: "homeCollections"
-                            visible: root.showLocalCollections
-                            store: root.store
-                            recent: root.recent
-                            leadAlbumKey: root.lead?.albumKey || ""
-                            compactTitle: root.compactTitle
-                            artistLabel: root.artistLabel
-                        }
-
-                    }
-                    PluginHomeFeed {
+                HomeShelves {
+                    id: collections
+                    localVisible: !root.empty && root.showLocalCollections
+                    objectName: localVisible ? "homeCollections" : "homeStreamSurface"
+                    width: parent.width
+                    store: root.store
+                    recent: localVisible ? root.recent : []
+                    compactTitle: root.compactTitle
+                    artistLabel: root.artistLabel
+                    discovery: PluginHomeFeed {
                         id: unifiedHomeFeed
                         objectName: "homePluginFeed"
                         visible: root.showRemoteHome
                         height: visible ? implicitHeight : 0
-                        width: shelves.width
+                        width: parent ? parent.width : 0
                         store: root.store
                         catalogueId: ""
-                        combinedSources: true
+                        combinedSources: typeof root.store.pluginHomeFor === "function"
                         externallyFiltered: root.unifiedLibrary
                         combinedSourceFilter: root.libraryFilter === "local" ? "__local__" : root.libraryFilter
                         onSourceFilterRequested: sourceId => { root.libraryFilter = sourceId }
@@ -826,23 +462,102 @@ Item {
                                 root.store.pluginHomeBookmark = Object.assign({ y: scroller.contentY }, location);
                         }
                     }
+                    context: HomeContext {
+                        id: homeContext
+                        objectName: "homeContext"
+                        width: parent ? parent.width : 0
+                        store: root.store
+                        compactTitle: root.compactTitle
+                        artistLabel: root.artistLabel
+                        onShowArtists: root.showArtists()
+                    }
                 }
 
-                HomeContext {
-                    id: rightColumn
-                    objectName: "homeContext"
-                    store: root.store
-                    compactTitle: root.compactTitle
-                    artistLabel: root.artistLabel
-                    onShowArtists: root.showArtists()
-                    width: body.alongside ? 288 : body.width
-                    x: body.alongside ? shelves.width + 22 : 0
-                    // Keep the summary in view without making the scroll range depend on its position.
-                    y: body.alongside
-                       ? Math.max(0, Math.min(body.height - height, scroller.contentY - pageColumn.y - body.y
-                                   + Math.min(24, scroller.height - height - 12)))
-                       : shelves.height + 22
+                Rectangle {
+                    id: pluginsNudge
+                    objectName: "homePluginsNudge"
+                    visible: root.pluginNudgeVisible
+                    width: parent.width
+                    height: visible ? Math.max(64, nudgeCopy.implicitHeight + 24) : 0
+                    radius: Theme.radiusLg
+                    color: Theme.glassCard
+                    border.width: 1
+                    border.color: Theme.glassBorder
+
+                    Row {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 14
+                        spacing: 12
+
+                        Rectangle {
+                            id: nudgeIcon
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 38
+                            height: 38
+                            radius: 10
+                            color: Theme.accentSoft
+                            border.width: 1
+                            border.color: Theme.accentRing
+                            AppIcon {
+                                anchors.centerIn: parent
+                                width: 18
+                                height: 18
+                                name: "radio"
+                                color: Theme.accent
+                            }
+                        }
+
+                        Column {
+                            id: nudgeCopy
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.max(120, parent.width - nudgeIcon.width - nudgeActions.width - 36)
+                            spacing: 2
+
+                            Text {
+                                width: parent.width
+                                text: qsTr("Conecta más música")
+                                color: Theme.text
+                                font.family: Theme.display
+                                font.pixelSize: 15
+                                font.weight: 700
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                width: parent.width
+                                text: qsTr("Agrega plugins para buscar y escuchar música de tus servicios.")
+                                color: Theme.textSecondary
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                                wrapMode: Text.WordWrap
+                            }
+                        }
+
+                        Row {
+                            id: nudgeActions
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 8
+
+                            ActionButton {
+                                objectName: "homePluginsNudgeOpen"
+                                text: qsTr("Ver plugins")
+                                icon: "radio"
+                                primary: true
+                                small: true
+                                onClicked: root.openPlugins()
+                            }
+                            ActionButton {
+                                objectName: "homePluginsNudgeDismiss"
+                                text: qsTr("Ahora no")
+                                small: true
+                                onClicked: root.dismissPluginNudge()
+                            }
+                        }
+                    }
                 }
+
             }
         }
     }

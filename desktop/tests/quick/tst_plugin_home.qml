@@ -189,12 +189,16 @@ Item {
             compare(fixture.action, "plugin-detail:demo-music:artist:ar-1");
         }
 
-        function test_local_home_keeps_lead_while_plugin_shelves_present() {
+        function test_local_history_and_provider_shelf_coexist_without_duplicate_transport() {
             fixture.empty = false;
             fixture.currentTrack = fixture.first;
             wait(60);
             verify(findChild(view, "homePluginFeed").visible);
-            verify(findChild(view, "homeLead").visible);
+            compare(findChild(view, "homeLead"), null);
+            const recent = findChild(view, "homeRecent0");
+            verify(recent && recent.enabled && recent.visible);
+            mouseClick(recent);
+            compare(fixture.action, "play:" + fixture.first.id);
             verify(findChild(view, "homeCollections").visible);
             compare(findChild(view, "homeEmpty"), null);
         }
