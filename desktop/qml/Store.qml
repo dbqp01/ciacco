@@ -323,6 +323,7 @@ Item {
     property var lyricComparisonVersions: []
     property var stagedLyricVersion: null
     property var pendingRemoteLyricVersion: null
+    property var lyricsLookupFallback: null
     readonly property var lyricLines: lyricsData.lines || []
     readonly property bool hasSyncedLyrics: lyricsData.isSynced === true && lyricLines.length > 0
     readonly property int activeLyricIndex: {
@@ -1071,6 +1072,8 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 || current.id !== store.lyricComparisonTrackId) return;
             const automatic = store.lyricComparisonAuto;
             const silent = store.lyricComparisonSilent;
+            const fallback = store.lyricsLookupFallback;
+            store.lyricsLookupFallback = null;
             store.lyricComparisonRequest = -1;
             store.lyricComparisonAuto = false;
             store.lyricComparisonSilent = false;
@@ -1080,13 +1083,17 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             if (automatic) {
                 store.lyricsLoading = false;
                 store.lyricComparisonDetail = error || "";
+                if ((error || !store.internetEnabled || store.settings.downloadLyricsOnline !== true)
+                        && store.publishLyricsLookupFallback(fallback))
+                    return;
+                if (!store.internetEnabled || store.settings.downloadLyricsOnline !== true) return;
                 if (error) {
                     store.lyricComparisonError = !store.internetEnabled
                         ? qsTr("El acceso a Internet está apagado.")
                         : qsTr("No se pudo consultar LRCLIB. Puedes volver a intentar.");
                     if (!silent && !String(store.lyricsData?.text || "").trim())
                         store.lyricsError = store.lyricComparisonError;
-                    if (store.pluginLyricsTrack && store.pluginLyricsSupported
+                    if (!silent && store.pluginLyricsTrack && store.pluginLyricsSupported
                         && store.pluginLyricRequestId <= 0
                         && !store.savedRemoteLyrics(store.lyricComparisonPath)?.text
                         && !store.pluginLyricsCache[store.lyricComparisonPath]?.text)
@@ -1096,6 +1103,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 const identity = store.lyricsLookupIdentity(current);
                 if (identity) store.cacheLyricsLookup(identity, list);
                 const best = store.bestLyricVersion(list);
+                if (fallback && store.lyricsScore(best?.lyrics) <= store.lyricsScore(fallback)
+                        && store.publishLyricsLookupFallback(fallback))
+                    return;
                 if (best) {
                     if (store.pluginLyricsTrack
                             && !store.savedRemoteLyrics(store.lyricComparisonPath)?.text
@@ -1105,7 +1115,8 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                         store.lyricsLoading = !String(store.lyricsData?.text || "").trim();
                         return;
                     }
-                    if (!store.applyAutomaticLyricVersion(best, silent) && !silent)
+                    if (!store.applyAutomaticLyricVersion(best, silent)
+                            && !store.publishLyricsLookupFallback(fallback) && !silent)
                         store.showToast(store.hasSyncedLyrics
                             ? qsTr("La letra ya está sincronizada.")
                             : qsTr("No hay una versión mejor para esta canción."));
@@ -1120,7 +1131,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                     if (saved?.text) {
                         store.displayRemoteLyrics(saved, store.lyricComparisonPath);
                         store.refreshLyricsPreviousAvailability();
-                    } else if (store.pluginLyricsSupported
+                    } else if (!silent && store.pluginLyricsSupported
                                && store.pluginLyricRequestId <= 0
                                && !store.pluginLyricsCache[store.lyricComparisonPath]?.text) {
                         store.requestProviderLyrics(!silent);
@@ -1209,6 +1220,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 store.lyricsError = error;
             }
             if (!error) {
+                if (!fetch.force && store.currentId === trackId && lyrics?.source === "embedded"
+                        && store.deferPlainLyrics(lyrics))
+                    return;
                 store.cacheLyricsResult(trackId, lyrics);
                 store.refreshLyricsPreviousAvailability();
                 // Only the explicit online menu action opts into the legacy
@@ -1231,6 +1245,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                             ? "Letra guardada en " + savedPath
                             : "Letra guardada en la biblioteca");
             if (store.currentId === trackId) {
+                store.discardLyricsLookup();
                 store.lyricsLoading = false
                 store.lyricsError = ""
                 const next = Object.assign({}, store.lyricsCache);
@@ -1710,7 +1725,8 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 const pending = store.pendingRemoteLyricVersion;
                 store.pendingRemoteLyricVersion = null;
                 if (saved?.text) store.displayRemoteLyrics(saved);
-                if (pending) store.applyAutomaticLyricVersion(pending, true);
+                if (pending && store.internetEnabled && store.settings.downloadLyricsOnline === true)
+                    store.applyAutomaticLyricVersion(pending, true);
                 else if (!saved?.text) store.lyricsError = error;
                 store.refreshLyricsPreviousAvailability();
                 store.scheduleAutomaticLyricsLookup();
@@ -1726,15 +1742,21 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             for (let i = 0; i < paths.length - 24; ++i) delete cache[paths[i]];
             store.pluginLyricsCache = cache;
             const saved = store.savedRemoteLyrics(trackPath);
-            if (saved?.text && !force) store.displayRemoteLyrics(saved);
-            else store.displayRemoteLyrics(lyric);
-            store.refreshLyricsPreviousAvailability();
-            if (force && !saved?.text) store.lyricsAutoLookupSuppressed = true;
             const pending = store.pendingRemoteLyricVersion;
             store.pendingRemoteLyricVersion = null;
-            if (pending && store.currentTrack?.path === trackPath) {
-                store.applyAutomaticLyricVersion(pending, true);
+            if (force && !saved?.text) store.lyricsAutoLookupSuppressed = true;
+            if (saved?.text && !force) {
+                store.displayRemoteLyrics(saved);
+            } else if (pending && store.internetEnabled && store.settings.downloadLyricsOnline === true
+                       && store.lyricsScore(pending.lyrics) > store.lyricsScore(lyric)
+                       && store.applyAutomaticLyricVersion(pending, true)) {
+                // The provider baseline is saved for Restore, not shown en route.
+            } else if (!force && store.deferPlainLyrics(lyric)) {
+                return;
+            } else {
+                store.displayRemoteLyrics(lyric);
             }
+            store.refreshLyricsPreviousAvailability();
             store.scheduleAutomaticLyricsLookup();
         }
     }
@@ -1780,6 +1802,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         lyricsBackgroundLookup = false;
         lyricsAutoLookupSuppressed = false;
         pendingRemoteLyricVersion = null;
+        lyricsLookupFallback = null;
         lyricComparisonOpen = false;
         lyricComparisonAuto = false;
         lyricComparisonSilent = false;
@@ -1792,6 +1815,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         lyricsBackgroundLookup = false;
         lyricsAutoLookupSuppressed = false;
         pendingRemoteLyricVersion = null;
+        lyricsLookupFallback = null;
         applyTheme();
         if (settings.followAlbumCoverColor && currentTrack?.artworkId)
             paletteTimer.restart();
@@ -3976,7 +4000,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             remote ? 0 : track.id, String(track.path || "")) === true;
     }
 
-    function ensureRemoteProviderBaseline(path) {
+    function ensureRemoteProviderBaseline(path, publish = true) {
         if (!path || typeof core.saveRemoteLyrics !== "function") return false;
         if (savedRemoteLyrics(path)?.text) return true;
         const provider = pluginLyricsCache[path];
@@ -3986,7 +4010,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         const saved = core.saveRemoteLyrics(path, lrc, "plugin");
         if (!saved || !saved.text) return false;
         setRemoteLyricsCache(path, saved);
-        if (currentTrack?.path === path && pluginLyricPath === path) displayRemoteLyrics(saved, path);
+        if (publish && currentTrack?.path === path && pluginLyricPath === path) displayRemoteLyrics(saved, path);
         refreshLyricsPreviousAvailability();
         return true;
     }
@@ -4014,8 +4038,11 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             lyricsTrackId = track.id;
             lyricsLoading = false;
         }
-        if (!force && lyricsCache[track.id]) {
-            displayLyrics(track.id, lyricsCache[track.id]);
+        if (!force && lyricsLookupFallback) return;
+        const cached = lyricsCache[track.id];
+        if (!force && cached) {
+            if (cached.source === "embedded" && deferPlainLyrics(cached)) return;
+            displayLyrics(track.id, cached);
             lyricsLoading = lyricsFetches[track.id] !== undefined;
             scheduleAutomaticLyricsLookup();
             return;
@@ -4036,7 +4063,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             return;
         }
         const next = Object.assign({}, lyricsFetches);
-        next[track.id] = { requestId: requestId, alignAfterSearch: alignAfterSearch === true };
+        next[track.id] = { requestId, force: force === true, alignAfterSearch: alignAfterSearch === true };
         lyricsFetches = next;
         lyricsLoading = true;
         lyricsError = "";
@@ -4060,8 +4087,10 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             scheduleAutomaticLyricsLookup();
             return;
         }
+        if (!force && lyricsLookupFallback) return;
         const provider = pluginLyricsCache[path];
-        if (!force && provider?.text) {
+        if (!force && provider) {
+            if (deferPlainLyrics(provider)) return;
             displayRemoteLyrics(provider, path);
             refreshLyricsPreviousAvailability();
             scheduleAutomaticLyricsLookup();
@@ -4154,6 +4183,38 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         lyricsLookupCache = next;
     }
 
+    function deferPlainLyrics(lyrics) {
+        if (lyricsData?.text || lyricsScore(lyrics) !== 1) return false;
+        // A user-initiated best-version lookup may already be waiting on this
+        // provider. Its result should still compete with the first plain text.
+        if (lyricComparisonRequest > 0 && lyricComparisonAuto) {
+            lyricsLookupFallback = lyrics;
+            lyricsLoading = true;
+            return true;
+        }
+        return automaticLyricsLookupEligible() && lookupBestLyrics(true, false, lyrics);
+    }
+
+    function publishLyricsLookupFallback(fallback) {
+        if (!fallback || lyricsData?.text || lyricsAligning) return false;
+        if (pluginLyricsTrack) displayRemoteLyrics(fallback, lyricComparisonPath);
+        else cacheLyricsResult(lyricComparisonTrackId, fallback);
+        refreshLyricsPreviousAvailability();
+        return true;
+    }
+
+    function discardLyricsLookup() {
+        lyricsLookupFallback = null;
+        pendingRemoteLyricVersion = null;
+        if (lyricComparisonAuto) {
+            lyricComparisonRequest = -1;
+            lyricComparisonAuto = false;
+            lyricComparisonSilent = false;
+            lyricsBackgroundLookup = false;
+            lyricsLoading = false;
+        }
+    }
+
     function automaticLyricsLookupEligible() {
         const track = currentTrack;
         if (!track || lyricsAligning || lyricComparisonOpen) return false;
@@ -4161,9 +4222,15 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         if (lyricsAutoLookupSuppressed) return false;
         if (internetEnabled !== true || settings.downloadLyricsOnline !== true) return false;
         if (typeof core.compareLyrics !== "function") return false;
-        if (lyricsLoading && !pluginWithoutLyrics(track)) return false;
-        if (lyricsData?.isSynced === true && Array.from(lyricsData.lines || []).length > 0) return false;
-        if (pluginWithoutLyrics(track) ? !canCompareRemoteLyrics : !(track.id > 0)) return false;
+        // Let the first source finish and never revise already visible lyrics
+        // behind the listener's back. Native local lookup already tried LRCLIB
+        // if it could not find an embedded or saved version.
+        if (lyricsLoading || lyricComparisonRequest > 0 || lyricsData?.text) return false;
+        if (pluginWithoutLyrics(track)) {
+            if (!canCompareRemoteLyrics || savedRemoteLyrics(track.path)?.text) return false;
+        } else if (!(track.id > 0) || lyricsData?.source === "none") {
+            return false;
+        }
         return !!lyricsLookupIdentity(track);
     }
 
@@ -4181,7 +4248,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         return lookupBestLyrics(true, false);
     }
 
-    function lookupBestLyrics(fromAuto, force) {
+    function lookupBestLyrics(fromAuto, force, fallback) {
         const track = currentTrack;
         if (!track || lyricsAligning) return false;
         const silent = fromAuto === true;
@@ -4208,7 +4275,8 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             && Object.prototype.hasOwnProperty.call(lyricsLookupCache, identity)) {
             const cached = lyricsLookupCache[identity];
             const best = bestLyricVersion(cached?.versions || []);
-            if (best) return applyAutomaticLyricVersion(best, true);
+            if (best && lyricsScore(best.lyrics) > lyricsScore(fallback))
+                return applyAutomaticLyricVersion(best, true);
             return false;
         }
         if (silent && lyricComparisonRequest > 0) return false;
@@ -4231,12 +4299,11 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             if (!silent) {
                 lyricsError = qsTr("No se pudo buscar la letra en línea.");
                 showToast(lyricsError);
-            } else if (pluginLyricsTrack && pluginLyricsSupported) {
-                requestProviderLyrics(false);
             }
             return false;
         }
         lyricComparisonRequest = id;
+        if (fallback) lyricsLookupFallback = fallback;
         lyricsBackgroundLookup = silent;
         lyricsLoading = !silent || !String(lyricsData?.text || "").trim();
         if (!silent) lyricsError = "";
@@ -4248,8 +4315,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         let bestScore = 0;
         for (const version of Array.from(versions || [])) {
             const lyrics = version?.lyrics || ({});
-            if (!String(version?.lrc || "").trim() || !String(lyrics.text || "").trim()) continue;
             const score = lyricsScore(lyrics);
+            // LRCLIB sends no LRC field for a valid plain-only match.
+            if (score > 1 && !String(version?.lrc || "").trim()) continue;
             if (score > bestScore) {
                 best = version;
                 bestScore = score;
@@ -4268,10 +4336,10 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         const source = version.lyrics?.source || "lrclib";
         let applied = null;
         if (typeof core.applyLyricsVersion === "function") {
-            if (isRemote) ensureRemoteProviderBaseline(path);
+            if (isRemote) ensureRemoteProviderBaseline(path, false);
             applied = core.applyLyricsVersion(isRemote ? 0 : track.id, path, lrc, source);
         } else if (isRemote) {
-            ensureRemoteProviderBaseline(path);
+            ensureRemoteProviderBaseline(path, false);
             if (typeof core.saveRemoteLyrics === "function")
                 applied = core.saveRemoteLyrics(path, lrc, source);
         } else if (typeof core.saveLyrics === "function") {
@@ -4404,7 +4472,8 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         lyricComparisonDetail = "";
         lyricComparisonTrackId = currentTrack.id;
         lyricComparisonPath = String(currentTrack.path || "");
-        lyricComparisonAuto = false;
+        publishLyricsLookupFallback(lyricsLookupFallback);
+        discardLyricsLookup();
         lyricComparisonOpen = true;
         lyricComparisonRequest = core.compareLyrics(currentTrack.id, lyricComparisonPath);
         if (lyricComparisonRequest <= 0)
@@ -4438,7 +4507,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             showToast(qsTr("No hay una versión anterior para restaurar."));
             return false;
         }
+        discardLyricsLookup();
         if (isRemote) {
+            forgetPluginLyricsRequest();
             setRemoteLyricsCache(path, restored);
             if (currentTrack?.path === path) displayRemoteLyrics(restored, path);
         } else {
@@ -4486,6 +4557,8 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 showToast(qsTr("No se pudo guardar la letra."));
                 return false;
             }
+            discardLyricsLookup();
+            forgetPluginLyricsRequest();
             setRemoteLyricsCache(track.path, saved);
             displayRemoteLyrics(saved, track.path);
             refreshLyricsPreviousAvailability();

@@ -10,6 +10,15 @@ TestCase {
     when: windowShown
     property var app
     property var api
+    property var publications: []
+    Connections {
+        target: qa.app || null
+        function onLyricsDataChanged() {
+            const text = qa.app.lyricsData?.text;
+            if (text && text !== qa.publications[qa.publications.length - 1])
+                qa.publications = qa.publications.concat([text]);
+        }
+    }
 
     // The real Store with a counting bridge: no provider, files or lyrics jobs.
     Component {
@@ -42,6 +51,8 @@ TestCase {
                 property var appliedLyricVersions: []
                 property var localAlignStatus: ({})
                 property var savedRemote: []
+                property var savedByPath: ({})
+                function savedRemoteLyrics(path) { return savedByPath[path] || null }
                 property int modelSettingsWrites: 0
                 function replaceSettings(next) {
                     modelSettingsWrites++
@@ -296,6 +307,7 @@ TestCase {
         app = createTemporaryObject(offline, null)
         verify(!!app)
         api = app.core
+        publications = []
         compare(app.appVersion, "offline")
         api.library = {tracks: [{id: 11, path: "A.wav", title: "Local", artists: ["Luz"]}]}
         api.queue = [
@@ -543,4 +555,160 @@ TestCase {
         compare(app.pluginDetail.tracks.length, 1)
         compare(app.pluginDetail.tracks[0].title, "Una")
     }
+
+    function prepareRemote(online) {
+        api.settings = Object.assign({}, api.settings, {internetEnabled: online})
+        api.plugins = [{id: "fixture", enabled: true,
+                        manifest: {id: "fixture", name: "Fixture",
+                                   capabilities: ["stream", "lyrics"], runtime: "http"}}]
+        api.queue = [
+            {trackId: 11, path: "A.wav", title: "Local"},
+            {trackId: 0, path: "plugin://fixture/Ab2", title: "Remota", artist: "Nube", durationMs: 180000},
+            {trackId: 0, path: "plugin://fixture/ab2", title: "Otra", artist: "Nube", durationMs: 180000}
+        ]
+        select(1)
+        app.openNowPlaying()
+        compare(api.providerLyricCalls.length, 1)
+    }
+
+    function timedCandidate() {
+        return {lrc: "[00:00.00]Versión con tiempos",
+                lyrics: Object.assign(synced("Versión con tiempos"), {source: "lrclib"})}
+    }
+
+    function test_automatic_provider_one_publication_data() {
+        return [
+            {tag: "synced-provider", provider: "synced", compareResult: "none"},
+            {tag: "synced-metadata", provider: "plain", compareResult: "synced"},
+            {tag: "plain-final", provider: "plain", compareResult: "empty"},
+            {tag: "plain-on-denial", provider: "plain", compareResult: "error"},
+            {tag: "plain-on-revocation", provider: "plain", compareResult: "revoked"},
+            {tag: "plain-offline", provider: "plain", compareResult: "offline"},
+            {tag: "only-plain-metadata", provider: "empty", compareResult: "plain"},
+            {tag: "no-candidate-retry", provider: "failure", compareResult: "empty"}
+        ]
+    }
+
+    function test_automatic_provider_one_publication(row) {
+        prepareRemote(row.compareResult !== "offline")
+        verify(app.canCompareRemoteLyrics)
+        const path = "plugin://fixture/Ab2"
+        // Any speculative LRCLIB call while the plugin is still in flight is a failure.
+        wait(370)
+        compare(api.lyricComparisons.length, 0)
+        verify(app.lyricsLoading)
+        const supplied = row.provider === "synced" ? synced("Sincronizada por proveedor")
+            : row.provider === "plain" ? {text: "Texto de proveedor", footer: "Créditos"}
+            : {}
+        api.pluginLyricsReady(1, path, supplied, row.provider === "failure" ? "Sin conexión" : "")
+        if (row.compareResult === "offline" || row.compareResult === "none") {
+            compare(app.lyricsData.text, supplied.text)
+            compare(publications, [supplied.text])
+            compare(api.lyricComparisons.length, 0)
+        } else {
+            tryVerify(() => api.lyricComparisons.length === 1)
+            verify(app.lyricsLoading)
+            compare(publications, [])
+            if (row.compareResult === "revoked")
+                api.settings = Object.assign({}, api.settings, {internetEnabled: false})
+            const alt = row.compareResult === "synced" || row.compareResult === "revoked"
+                ? [timedCandidate()] : row.compareResult === "plain"
+                ? [{lrc: null, lyrics: {source: "lrclib", isSynced: false, text: "Texto de metadatos"}}] : []
+            api.lyricComparisonReady(1, alt, row.compareResult === "error" ? "403" : "")
+            const text = row.compareResult === "synced" ? timedCandidate().lyrics.text
+                : row.compareResult === "plain" ? "Texto de metadatos" : supplied.text
+            if (text) {
+                compare(app.lyricsData.text, text)
+                compare(publications, [text])
+            } else {
+                verify(!app.lyricsData.text)
+                compare(publications, [])
+            }
+            compare(api.appliedLyricVersions.length,
+                    row.compareResult === "synced" || row.compareResult === "plain" ? 1 : 0)
+            if (row.compareResult === "synced")
+                compare(api.savedRemote[0].lrc, "Texto de proveedor")
+            if (text === "Texto de proveedor")
+                compare(app.lyricsData.footer, "Créditos")
+        }
+        verify(!app.lyricsLoading)
+        wait(370)
+        compare(api.providerLyricCalls.length, 1)
+        compare(api.lyricComparisons.length,
+                row.compareResult === "offline" || row.compareResult === "none" ? 0 : 1)
+    }
+
+    function test_automatic_avoids_plain_then_timed_when_explicit_lookup_finishes_first() {
+        prepareRemote(true)
+        verify(app.openLyricsSearch())
+        api.lyricComparisonReady(1, [timedCandidate()], "")
+        compare(publications, [])
+        verify(app.lyricsLoading)
+        api.pluginLyricsReady(1, "plugin://fixture/Ab2", {text: "Texto de proveedor"}, "")
+        compare(publications, [timedCandidate().lyrics.text])
+        compare(api.savedRemote[0].lrc, "Texto de proveedor")
+    }
+
+    function test_automatic_disregards_comparison_on_track_change() {
+        prepareRemote(true)
+        api.pluginLyricsReady(1, "plugin://fixture/Ab2", {text: "Pista anterior"}, "")
+        compare(api.lyricComparisons.length, 1)
+        compare(publications, [])
+        select(2)
+        api.lyricComparisonReady(1, [timedCandidate()], "")
+        compare(api.appliedLyricVersions.length, 0)
+        compare(api.savedRemote.length, 0)
+        compare(publications, [])
+        verify(app.lyricsLoading)
+        api.pluginLyricsReady(2, "plugin://fixture/ab2", synced("Pista actual"), "")
+        compare(publications, ["Pista actual"])
+        verify(!app.lyricsLoading)
+    }
+
+    function test_local_publishes_final_once_data() {
+        return [{tag: "native-lrclib-plain", source: "lrclib", reply: "native"},
+                {tag: "native-no-match", source: "none", reply: "native"},
+                {tag: "saved-plain", source: "lrc", reply: "native"},
+                {tag: "embedded-sync", source: "embedded", reply: "synced"},
+                {tag: "embedded-timeout", source: "embedded", reply: "error"}]
+    }
+
+    function test_local_publishes_final_once(row) {
+        select(0)
+        app.openNowPlaying()
+        const text = row.source === "none" ? "" : "Primera versión"
+        api.lyricsResponse(1, 11, "lyrics", {source: row.source, text}, "")
+        if (row.reply !== "native") {
+            compare(publications, [])
+            verify(app.lyricsLoading)
+            compare(api.lyricComparisons.length, 1)
+            api.lyricComparisonReady(1, row.reply === "synced" ? [timedCandidate()] : [],
+                                     row.reply === "error" ? "timeout" : "")
+        }
+        compare(publications, text ? [row.reply === "synced" ? timedCandidate().lyrics.text : text] : [])
+        verify(!app.lyricsLoading)
+        wait(370)
+        compare(api.lookups.length, 1)
+        compare(api.lyricComparisons.length, row.reply === "native" ? 0 : 1)
+    }
+
+    function test_automatic_leaves_saved_remote_as_first_version() {
+        api.savedByPath = {
+            "plugin://fixture/Ab2": {source: "lrc", text: "Guardada por mí", isSynced: false}
+        }
+        api.plugins = [{id: "fixture", enabled: true,
+                        manifest: {id: "fixture", name: "Fixture",
+                                   capabilities: ["stream", "lyrics"], runtime: "http"}}]
+        api.queue = [{trackId: 0, path: "plugin://fixture/Ab2",
+                      title: "Remota", artist: "Nube", durationMs: 180000}]
+        select(0)
+        app.openNowPlaying()
+        compare(app.lyricsData.text, "Guardada por mí")
+        wait(370)
+        compare(api.providerLyricCalls.length, 0)
+        compare(api.lyricComparisons.length, 0)
+        compare(api.appliedLyricVersions.length, 0)
+    }
+
+
 }
