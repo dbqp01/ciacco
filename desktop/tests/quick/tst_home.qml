@@ -359,7 +359,7 @@ Item {
 
         function settlePositioners(item) {
             // A changed Repeater model can add real items before its Grid and
-            // ancestor Columns have redone geometry. Click the painted layout.
+            // ancestor Columns have redone geometry. Settle before hit-testing.
             const scroller = target("Scroll");
             for (let parent = item.parent; parent && parent !== scroller; parent = parent.parent)
                 if (typeof parent.forceLayout === "function") parent.forceLayout();
@@ -375,7 +375,9 @@ Item {
                 const center = item.mapToItem(scroller, item.width / 2, item.height / 2);
                 return item.width > 0 && item.height > 0 && scroller.contains(center);
             }, 1000, name + " center must be inside the real scroll viewport");
-            verify(waitForRendering(item), name + " is painted before click");
+            waitForPolish(view);
+            const center = item.mapToItem(scroller, item.width / 2, item.height / 2);
+            verify(scroller.contains(center), name + " remains visible after polish");
             return item;
         }
 
