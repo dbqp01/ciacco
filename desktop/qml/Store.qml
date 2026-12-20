@@ -157,20 +157,18 @@ Item {
         }
         return map;
     }
-    readonly property var currentTrack: {
-        if (currentId < 0) {
-            return null;
-        }
-        const local = trackById[currentId];
-        if (local) {
-            return local;
-        }
+    readonly property var indexedCurrentTrack: currentId < 0 ? null : (trackById[currentId] || null)
+    // Queue updates replace the array even when the playing row is identical.
+    // Compare just this occurrence and its displayed metadata by value so a
+    // tail refill cannot replay a track change or reset its lyrics.
+    readonly property string queueCurrentTrackValue: {
+        if (currentId < 0 || indexedCurrentTrack) return "";
         const indexed = currentQueueIndex >= 0 ? queue[currentQueueIndex] : null;
         // Remote entries may share trackId 0. Only the active slot identifies them.
         const entry = indexed && indexed.trackId === currentId
                     ? indexed : (currentId === 0 ? null : queue.find(item => item.trackId === currentId));
-        if (!entry) return null;
-        return {
+        if (!entry) return "";
+        const track = {
             id: entry.trackId,
             path: entry.path,
             sessionOnly: entry.sessionOnly === true,
@@ -188,7 +186,10 @@ Item {
             love: 0,
             rating: 0
         };
+        return JSON.stringify({ entryId: entry.entryId || "", track: track });
     }
+    readonly property var currentTrack: indexedCurrentTrack
+        || (queueCurrentTrackValue ? JSON.parse(queueCurrentTrackValue).track : null)
     readonly property string playbackInteractionKey: currentId === 0
                                                         ? "0:" + (currentTrack ? currentTrack.path || currentTrack.title : "")
                                                         : String(currentId)
