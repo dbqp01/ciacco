@@ -1,3 +1,5 @@
+// Hallmark: native app redesign, artist-led result on Ciacco theme tokens.
+// Critique: the old toolbar ran wider than the results, and the main action floated away from the artist.
 import QtQuick
 import QtQuick.Controls
 import Ciacco.Desktop
@@ -37,6 +39,8 @@ Item {
     readonly property bool retryable: !playbackBusy && !!store.pluginPlaybackRetry
         && (sourceId ? store.pluginPlaybackRetry.pluginId === sourceId : combined)
     readonly property int inset: width < 550 ? 16 : Theme.pagePadding
+    readonly property bool resultWorkspace: !remote && !store.commandQuery && !!store.trimmedQuery
+    readonly property real resultMeasure: Math.max(0, Math.min(1120, width - inset * 2))
     readonly property color accentInk: Theme.foregroundOn(Theme.accent,
         Theme.dark ? [Theme.bg, Theme.ambientColor] : [Theme.ambientColor, Theme.bg], 4.5, Theme.text)
 
@@ -471,8 +475,8 @@ Item {
             if (event.key === Qt.Key_Space && !choice.pointerFocus) event.accepted = true;
         }
         padding: 0
-        width: Math.max(0, Math.min(limit, title.implicitWidth + (quiet ? 12 : 28)))
-        height: 32
+        width: Math.max(0, Math.min(limit, title.implicitWidth + (quiet ? 16 : 28)))
+        height: root.resultWorkspace ? 36 : 32
         Accessible.name: text
         Accessible.role: Accessible.PageTab
         Accessible.selected: selected
@@ -483,7 +487,7 @@ Item {
             text: choice.text
             textFormat: Text.PlainText
             font.family: Theme.font
-            font.pixelSize: 13
+            font.pixelSize: root.resultWorkspace ? 14 : 13
             font.weight: choice.selected ? 650 : 500
             color: choice.selected || choice.hovered ? Theme.text : Theme.textSecondary
             verticalAlignment: Text.AlignVCenter
@@ -866,13 +870,13 @@ Item {
 
     Column {
         id: header
-        x: root.inset
-        width: Math.max(0, parent.width - x * 2)
-        y: Math.max(14, root.chromeClearance + 5)
-        spacing: 8
+        x: root.resultWorkspace ? Math.round((root.width - width) / 2) : root.inset
+        width: root.resultWorkspace ? root.resultMeasure : Math.max(0, parent.width - root.inset * 2)
+        y: Math.max(14, root.chromeClearance + (root.resultWorkspace ? 12 : 5))
+        spacing: root.resultWorkspace ? 6 : 8
         Item {
             width: parent.width
-            height: root.pluginDetail ? 38 : 45
+            height: root.pluginDetail ? 38 : root.resultWorkspace ? 36 : 45
             IconButton {
                 id: back
                 objectName: "pluginDetailBack"
@@ -893,7 +897,7 @@ Item {
                 textFormat: Text.PlainText
                 color: root.pluginDetail ? Theme.textSecondary : Theme.text
                 font.family: Theme.display
-                font.pixelSize: root.pluginDetail ? 14 : root.width < 500 ? 24 : 32
+                font.pixelSize: root.pluginDetail ? 14 : root.resultWorkspace ? 23 : root.width < 500 ? 24 : 32
                 font.weight: root.pluginDetail ? 600 : 700
                 font.letterSpacing: root.pluginDetail ? 0 : -0.6
                 elide: Text.ElideRight
@@ -977,60 +981,83 @@ Item {
             }
             readonly property var caps: root.usableCapabilities(source)
 
-            Flow {
+            Item {
+                id: facets
                 width: parent.width
-                visible: root.services.length > 0
-                spacing: 6
-                Choice {
-                    objectName: root.remote ? "pluginLocalLibrary" : "catalogAllSources"
-                    text: qsTr("Todo")
-                    enabled: root.online
-                    selected: root.combined && !root.providerFilter
-                    onClicked: root.choose("", false)
+                readonly property int gap: 24
+                readonly property bool oneLine: root.resultWorkspace && width >= 1000
+                    && root.services.length <= 3 && scopeChoices.visible && typeChoices.visible
+                height: Math.max(scopeChoices.visible ? scopeChoices.implicitHeight : 0,
+                    typeChoices.visible ? typeChoices.y + typeChoices.implicitHeight : 0)
+
+                Rectangle {
+                    visible: facets.oneLine
+                    x: scopeChoices.width + Math.floor(facets.gap / 2)
+                    y: 7
+                    width: 1
+                    height: 22
+                    color: Theme.borderStrong
                 }
-                Choice {
-                    objectName: "searchLibraryScope"
-                    text: qsTr("Biblioteca")
-                    selected: root.libraryOnly
-                    onClicked: root.choose("", true)
-                }
-                Repeater {
-                    model: root.services
+
+                Flow {
+                    id: scopeChoices
+                    width: facets.oneLine ? Math.floor((facets.width - facets.gap) * 0.54) : facets.width
+                    visible: root.services.length > 0
+                    spacing: 6
                     Choice {
-                        required property var modelData
-                        objectName: "pluginSelect-" + modelData.id
-                        readonly property string label: modelData.name || modelData.id
-                        selected: root.remote ? root.sourceId === modelData.id
-                            : (root.combined && root.providerFilter === modelData.id)
-                        text: root.remote && root.store.trimmedQuery && (!selected || browser.typing)
-                            ? qsTr("Buscar en %1").arg(label) : label
-                        enabled: root.online && !(root.remote && root.store.pluginSearching && selected)
-                        onClicked: root.choose(modelData.id)
+                        objectName: root.remote ? "pluginLocalLibrary" : "catalogAllSources"
+                        text: qsTr("Todo")
+                        enabled: root.online
+                        selected: root.combined && !root.providerFilter
+                        onClicked: root.choose("", false)
+                    }
+                    Choice {
+                        objectName: "searchLibraryScope"
+                        text: qsTr("Biblioteca")
+                        selected: root.libraryOnly
+                        onClicked: root.choose("", true)
+                    }
+                    Repeater {
+                        model: root.services
+                        Choice {
+                            required property var modelData
+                            objectName: "pluginSelect-" + modelData.id
+                            readonly property string label: modelData.name || modelData.id
+                            selected: root.remote ? root.sourceId === modelData.id
+                                : (root.combined && root.providerFilter === modelData.id)
+                            text: root.remote && root.store.trimmedQuery && (!selected || browser.typing)
+                                ? qsTr("Buscar en %1").arg(label) : label
+                            enabled: root.online && !(root.remote && root.store.pluginSearching && selected)
+                            onClicked: root.choose(modelData.id)
+                        }
                     }
                 }
-            }
-            Flow {
-                width: parent.width
-                spacing: 10
-                visible: (!root.remote && (root.catalogHomes.length > 0 || !!root.store.trimmedQuery))
-                    || (root.remote && !!root.store.trimmedQuery && browser.submitted && sources.caps.includes("home"))
-                Repeater {
-                    model: (!root.remote ? [{ kind: "", label: qsTr("Todos los tipos") }] : []).concat([
-                        { kind: "track", label: qsTr("Canciones") },
-                        { kind: "album", label: qsTr("Álbumes") },
-                        { kind: "artist", label: qsTr("Artistas") },
-                        { kind: "playlist", label: qsTr("Listas") }
-                    ])
-                    Choice {
-                        required property var modelData
-                        objectName: "pluginKind-" + modelData.kind
-                        text: modelData.label
-                        selected: !root.remote ? root.kindFilter === modelData.kind : root.store.pluginSearchKind === modelData.kind
-                        quiet: true
-                        enabled: !root.remote || !root.store.pluginSearching
-                        onClicked: {
-                            if (!root.remote) root.showKind(modelData.kind);
-                            else root.store.searchPlugin(root.sourceId, root.store.trimmedQuery, modelData.kind, 0);
+                Flow {
+                    id: typeChoices
+                    x: facets.oneLine ? scopeChoices.width + facets.gap : 0
+                    y: facets.oneLine || !scopeChoices.visible ? 0 : scopeChoices.implicitHeight + 4
+                    width: facets.width - x
+                    spacing: 8
+                    visible: (!root.remote && (root.catalogHomes.length > 0 || !!root.store.trimmedQuery))
+                        || (root.remote && !!root.store.trimmedQuery && browser.submitted && sources.caps.includes("home"))
+                    Repeater {
+                        model: (!root.remote ? [{ kind: "", label: qsTr("Todos los tipos") }] : []).concat([
+                            { kind: "track", label: qsTr("Canciones") },
+                            { kind: "album", label: qsTr("Álbumes") },
+                            { kind: "artist", label: qsTr("Artistas") },
+                            { kind: "playlist", label: qsTr("Listas") }
+                        ])
+                        Choice {
+                            required property var modelData
+                            objectName: "pluginKind-" + modelData.kind
+                            text: modelData.label
+                            selected: !root.remote ? root.kindFilter === modelData.kind : root.store.pluginSearchKind === modelData.kind
+                            quiet: true
+                            enabled: !root.remote || !root.store.pluginSearching
+                            onClicked: {
+                                if (!root.remote) root.showKind(modelData.kind);
+                                else root.store.searchPlugin(root.sourceId, root.store.trimmedQuery, modelData.kind, 0);
+                            }
                         }
                     }
                 }
@@ -1162,10 +1189,10 @@ Item {
 
         Column {
             id: results
-            x: Theme.pagePadding
-            y: 16
-            width: Math.min(1080, parent.width - Theme.pagePadding * 2)
-            spacing: 24
+            x: root.resultWorkspace ? header.x : Theme.pagePadding
+            y: root.resultWorkspace ? 24 : 16
+            width: root.resultWorkspace ? root.resultMeasure : Math.min(1080, parent.width - Theme.pagePadding * 2)
+            spacing: root.resultWorkspace ? 28 : 24
 
             Rectangle {
                 objectName: "sourcesHint"
@@ -1513,9 +1540,9 @@ Item {
                 readonly property bool canActivate: local || (kind === "track" && localPlayback)
                     || (!!media.remoteId && caps.includes(kind === "track" ? "stream" : "search"))
                 readonly property string typeText: root.kindLabel(kind)
-                readonly property bool narrow: width < 500
+                readonly property bool narrow: width < 520
                 width: parent.width
-                height: narrow ? 136 : 122
+                height: Math.max(narrow ? 145 : 172, topCopy.height + (narrow ? topButtons.height + 38 : 42))
                 visible: !!row
 
                 Rectangle {
@@ -1528,12 +1555,19 @@ Item {
                         : "catalogResult-" + topResult.row.providerId + "-" + topResult.kind + "-" + topResult.media.remoteId
                     anchors.fill: parent
                     radius: Theme.radiusMd
-                    gradient: Gradient {
-                        orientation: Gradient.Horizontal
-                        GradientStop { position: 0; color: Theme.navActive }
-                        GradientStop { position: 0.72; color: Theme.glassPanel }
+                    color: Theme.hero
+                    border.color: Theme.border
+
+                    // One quiet surface; the artwork carries the color.
+                    // The left rail ties the portrait and the action together.
+                    Rectangle {
+                        x: 1
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 2
+                        height: topArt.height
+                        radius: 1
+                        color: Theme.accentInk
                     }
-                    border.color: Theme.glassInsetBorder
                     MouseArea {
                         anchors.fill: parent
                         enabled: topAction.enabled
@@ -1542,9 +1576,9 @@ Item {
                     }
                     Item {
                         id: topArt
-                        x: topResult.narrow ? 12 : 16
-                        y: topResult.narrow ? 14 : (parent.height - height) / 2
-                        width: topResult.narrow ? 62 : 88
+                        x: topResult.narrow ? 16 : 28
+                        y: topResult.narrow ? 16 : (parent.height - height) / 2
+                        width: topResult.narrow ? 68 : 116
                         height: width
                         CoverArt {
                             anchors.fill: parent
@@ -1565,16 +1599,18 @@ Item {
                         }
                     }
                     Column {
-                        x: topArt.x + topArt.width + (topResult.narrow ? 12 : 18)
-                        y: topArt.y + (topArt.height - height) / 2
-                        width: Math.max(0, (topResult.narrow ? parent.width - 12 : topButtons.x - 18) - x)
-                        spacing: 4
+                        id: topCopy
+                        x: topArt.x + topArt.width + (topResult.narrow ? 14 : 28)
+                        y: topResult.narrow ? topArt.y + Math.max(0, (topArt.height - height) / 2)
+                            : (parent.height - height - topButtons.height - 14) / 2
+                        width: Math.max(0, parent.width - x - (topResult.narrow ? 16 : 28))
+                        spacing: 5
                         Text {
                             width: parent.width
                             text: topResult.name
                             textFormat: Text.PlainText
                             font.family: Theme.display
-                            font.pixelSize: topResult.narrow ? 19 : 24
+                            font.pixelSize: topResult.narrow ? 20 : 32
                             font.weight: 700
                             color: Theme.text
                             elide: Text.ElideRight
@@ -1589,19 +1625,31 @@ Item {
                                 const count = m.trackCount ?? m.trackPaths?.length;
                                 const credit = topResult.kind === "track" || topResult.kind === "album" ? artists
                                     : count === 1 ? qsTr("1 canción") : count > 1 ? qsTr("%1 canciones").arg(count) : "";
-                                return [topResult.typeText, credit, time, topHit.providerLabel].filter(Boolean).join(" · ");
+                                const detail = [credit, time].filter(Boolean).join(", ");
+                                return detail ? qsTr("%1 — %2").arg(topResult.typeText).arg(detail) : topResult.typeText;
                             }
                             textFormat: Text.PlainText
                             font.family: Theme.font
-                            font.pixelSize: 13
+                            font.pixelSize: 14
                             color: Theme.textSecondary
                             elide: Text.ElideRight
                         }
+                        Text {
+                            width: parent.width
+                            visible: !!text
+                            text: topResult.local ? qsTr("En tu biblioteca") : topHit.providerLabel
+                            textFormat: Text.PlainText
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                            elide: Text.ElideRight
+                        }
                     }
-                    Row {
+                    Flow {
                         id: topButtons
-                        x: topResult.narrow ? topArt.x : parent.width - width - 16
-                        y: topResult.narrow ? parent.height - height - 12 : (parent.height - height) / 2
+                        x: topResult.narrow ? topArt.x : topCopy.x
+                        y: Math.max(topResult.narrow ? topArt.y + topArt.height + 12 : 0, topCopy.y + topCopy.height + 12)
+                        width: Math.max(0, parent.width - x - (topResult.narrow ? 16 : 28))
                         spacing: 8
                         ActionButton {
                             id: topAction
@@ -1609,7 +1657,8 @@ Item {
                             enabled: !!topResult.row && topResult.canActivate && (topResult.kind !== "track"
                                 || topResult.localPlayback || !root.playbackBusy)
                             primary: true
-                            text: topResult.kind === "track" ? qsTr("Reproducir") : qsTr("Abrir")
+                            text: topResult.kind === "track" ? qsTr("Reproducir")
+                                : topResult.kind === "artist" ? qsTr("Ver artista") : qsTr("Abrir")
                             icon: topResult.kind === "track" ? "play" : "chevron-right"
                             Accessible.name: text + ": " + topResult.name
                             onClicked: root.fromUnified(topResult.row, topResult.media, topResult.kind, topAction)
@@ -1677,7 +1726,7 @@ Item {
             Column {
                 objectName: root.artistFocus ? "searchArtistTracks" : ""
                 width: parent.width
-                spacing: 10
+                spacing: root.resultWorkspace ? 8 : 10
                 visible: !root.store.commandQuery && root.visibleTracks.length > 0
 
                 GroupHeading {
@@ -1705,6 +1754,13 @@ Item {
                 Column {
                     width: parent.width
                     spacing: 0
+
+                    Rectangle {
+                        width: parent.width
+                        height: 1
+                        color: Theme.borderStrong
+                        visible: root.resultWorkspace
+                    }
 
                     Repeater {
                         id: trackResults

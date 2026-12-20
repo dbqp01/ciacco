@@ -209,6 +209,30 @@ FolderCase {
         verify(!itemNamed(secondTrack) && !withText("Nubes de tinta") && !withText(noise))
         compare(view.contentY, 0)
         shot("buscar-cuarteto-todo")
+        const originalWidth = win.width
+        const originalHeight = win.height
+        try {
+            for (const size of [[1917, 1023], [1280, 800]]) {
+                win.width = size[0]
+                win.height = size[1]
+                waitForPolish(win.contentItem, 3000)
+                tryVerify(() => {
+                    const pos = top.mapToItem(view, 0, 0)
+                    return Math.abs((view.width - top.width) / 2 - pos.x) <= 1
+                }, 3000, "Results should use the same centered reading measure")
+                verify(top.width <= 1120)
+                const action = itemNamed("SearchTopAction")
+                verify(insideResults(action) && action.enabled)
+                const actionPos = action.mapToItem(top, action.width, action.height)
+                verify(actionPos.x <= top.width && actionPos.y <= top.height)
+                const firstRow = itemNamed("localSearchResult-track-" + songs[0].id)
+                verify(insideResults(firstRow), "An artist and their first song must be visible together")
+                if (size[0] === 1280) shot("buscar-cuarteto-1280")
+            }
+        } finally {
+            win.width = originalWidth
+            win.height = originalHeight
+        }
         click("SearchTopAction")
         tryCompare(app, "searchOpen", false)
         tryCompare(app, "selectedArtist", artist)
