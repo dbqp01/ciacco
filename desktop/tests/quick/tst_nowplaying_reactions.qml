@@ -22,13 +22,14 @@ TestCase {
         QtObject {
             id: model
             property string path: qa.upper
+            property string title: "Umbral de medianoche"
             property bool persistent: true
             property var votes: ({ Ab2: "none", ab2: "dislike" })
             property var writes: []
             property bool rejectNext: false
             property int localLoveCalls: 0
             property bool nowPlayingOpen: true
-            readonly property var currentTrack: ({ id: currentId, path: path, title: "Umbral de medianoche",
+            readonly property var currentTrack: ({ id: currentId, path: path, title: model.title,
                                                     artists: [], albumTitle: "Para después", love: 0 })
             readonly property int currentId: path.startsWith("plugin://") ? 0 : 1
             readonly property var settings: ({ karaokeHeuristic: true, liteMode: true, ambientMode: false,
@@ -84,6 +85,7 @@ TestCase {
 
     function init() {
         model.path = upper;
+        model.title = "Umbral de medianoche";
         model.persistent = true;
         model.votes = {Ab2: "none", ab2: "dislike"};
         model.writes = [];
@@ -93,6 +95,26 @@ TestCase {
         model.nowPlayingOpen = true;
         frame.requestActivate();
         tryCompare(frame, "active", true);
+    }
+
+    function test_long_title_keeps_both_actions_beside_first_line() {
+        frame.width = 960;
+        frame.height = 620;
+        model.title = "Umbral de medianoche para una grabación bastante larga en directo";
+        const title = findChild(stage, "nowTrackTitle");
+        const like = findChild(stage, "nowPluginLike");
+        const dislike = findChild(stage, "nowPluginDislike");
+        const hero = findChild(stage, "nowHero");
+        tryVerify(() => like.visible && like.enabled && dislike.visible && dislike.enabled);
+        tryCompare(title, "lineCount", 2);
+        waitForPolish(frame);
+        const t = title.mapToItem(hero, 0, 0);
+        const a = like.mapToItem(hero, 0, 0);
+        const b = dislike.mapToItem(hero, 0, 0);
+        verify(t.x + title.width <= a.x - 8);
+        compare(a.y, b.y);
+        verify(b.x + dislike.width <= hero.width);
+        verify(Math.abs((a.y + like.height / 2) - (t.y + title.lineHeight / 2)) <= 8);
     }
 
     function test_direct_reactions_without_layout_or_focus_changes_data() {
@@ -110,6 +132,15 @@ TestCase {
         tryVerify(() => like.visible && like.enabled && dislike.visible && dislike.enabled);
         waitForPolish(frame);
         const stableTitleWidth = title.width;
+        const likePoint = like.mapToItem(hero, 0, 0);
+        const dislikePoint = dislike.mapToItem(hero, 0, 0);
+        const titlePoint = title.mapToItem(hero, 0, 0);
+        compare(likePoint.y, dislikePoint.y);
+        verify(dislikePoint.x >= likePoint.x + like.width);
+        verify(dislikePoint.x - likePoint.x - like.width <= 8);
+        verify(titlePoint.x + Math.min(title.contentWidth, title.width) <= likePoint.x - 8);
+        verify(Math.abs((likePoint.y + like.height / 2)
+                        - (titlePoint.y + title.lineHeight / 2)) <= 8);
         for (const button of [like, dislike]) {
             const point = button.mapToItem(hero, 0, 0);
             verify(point.x >= 0 && point.y >= 0 && point.x + button.width <= hero.width
@@ -120,8 +151,8 @@ TestCase {
         compare(like.Accessible.name, "Me gusta");
         compare(dislike.Accessible.name, "No me gusta");
         verify(!heart.visible && !like.selected && !dislike.selected);
-        if (row.tag === "maximized" && captureDir.length)
-            verify(shell.captureWindow(frame, captureDir + "/now-reactions-neutral.png"));
+        if (captureDir.length)
+            verify(shell.captureWindow(frame, captureDir + "/now-reactions-" + row.tag + ".png"));
 
         focusWitness.forceActiveFocus();
         tryCompare(frame, "activeFocusItem", focusWitness);
@@ -160,7 +191,7 @@ TestCase {
         tryVerify(() => !like.visible && !dislike.visible && !heart.visible);
         model.path = "D:/Música/Local.flac";
         tryVerify(() => heart.visible && !like.visible && !dislike.visible);
-        compare(title.width, stableTitleWidth);
+        verify(title.width > stableTitleWidth);
         mouseClick(heart);
         compare(model.localLoveCalls, 1);
         compare(model.writes.length, 3);

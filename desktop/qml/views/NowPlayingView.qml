@@ -662,8 +662,10 @@ Item {
                         width: Math.max(0, parent.width - love.width - 10)
                         spacing: 6
                         Text {
+                            id: trackTitle
                             objectName: "nowTrackTitle"
-                            width: parent.width
+                            width: Math.max(0, Math.min(parent.width, reactions.visible
+                                ? meta.width - reactions.width - 16 : parent.width))
                             text: root.displayTrackTitle
                             Accessible.name: root.fullTrackTitle
                             HoverHandler { id: titleHover }
@@ -851,14 +853,14 @@ Item {
                         baseColor: filledIcon ? Theme.love : root.secondary
                         onClicked: if (root.track) root.store.toggleLove(root.track)
                     }
-                    // The two online reactions fit the existing 48 × 80 px
-                    // metadata seat. The local heart and title width do not move.
                     Item {
                         id: reactions
                         objectName: "nowTrackReactions"
-                        width: love.width
-                        height: 76
-                        anchors.right: parent.right
+                        width: likeButton.width + dislikeButton.width + 8
+                        height: likeButton.height + 4
+                        x: Math.max(0, Math.min(parent.width - width,
+                            trackTitle.lineCount > 1 ? parent.width : Math.ceil(trackTitle.contentWidth) + 14))
+                        y: Math.max(0, (trackTitle.lineHeight - height) / 2)
                         readonly property var reference: root.track?.id === 0
                             && typeof root.store.pluginReferenceForPath === "function"
                             ? root.store.pluginReferenceForPath(root.track.path) : null
@@ -888,10 +890,19 @@ Item {
                                 reaction = next;
                         }
 
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: height / 2
+                            color: Theme.glassInset
+                            border.color: Theme.glassBorderStrong
+                        }
+
                         ReactionButton {
+                            id: likeButton
                             objectName: "nowPluginLike"
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.leftMargin: 4
+                            anchors.verticalCenter: parent.verticalCenter
                             identity: reactions.identity
                             neutralInk: root.secondary
                             label: qsTr("Me gusta")
@@ -899,9 +910,11 @@ Item {
                             onChosen: key => reactions.choose("like", key)
                         }
                         ReactionButton {
+                            id: dislikeButton
                             objectName: "nowPluginDislike"
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            anchors.bottom: parent.bottom
+                            anchors.right: parent.right
+                            anchors.rightMargin: 4
+                            anchors.verticalCenter: parent.verticalCenter
                             identity: reactions.identity
                             neutralInk: root.secondary
                             label: qsTr("No me gusta")
