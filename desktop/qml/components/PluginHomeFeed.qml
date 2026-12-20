@@ -208,7 +208,7 @@ Column {
                         : card.pluginId === root.sourceId)) return;
             if (card.kind === "track") {
                 if (typeof root.store.playPluginTrack === "function")
-                    root.store.playPluginTrack(card.pluginId, card.item);
+                    root.store.playPluginTrack(card.pluginId, card.item, true);
             } else if (typeof root.store.openPluginHomeDetail === "function") {
                 card.leaving(keyboard === true);
                 root.store.openPluginHomeDetail(card.pluginId, card.item);

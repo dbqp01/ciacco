@@ -787,7 +787,7 @@ Item {
                         tile: false; number: 0
                         capabilities: (modelData.provider.source.capabilities || []).filter(cap =>
                             cap !== "download" || modelData.provider.source.sessionOnly !== true)
-                        onActivated: item => root.store.playPluginTrack(sourceId, item)
+                        onActivated: item => root.store.playPluginTrack(sourceId, item, true)
                         onDownload: item => root.store.downloadPluginTrack(sourceId, item)
                     }
                 }
