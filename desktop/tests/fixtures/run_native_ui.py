@@ -71,7 +71,10 @@ def main() -> int:
         start("CIACCO_TEST_DOWNLOAD_REGRESSION_PORT", "save", provider, "--unified", "--delay-last-ms", "800")
         start("CIACCO_TEST_UNIFIED_PRIMARY_PORT", "primary", provider, "--unified")
         start("CIACCO_TEST_ARTIST_RELEASE_PROOF_PORT", "artist-proof", provider, "--unified", "--artist-release-proof")
-        start("CIACCO_TEST_UNIFIED_PEER_PORT", "peer", provider, "--unified", "--delay-catalog-ms", "650",
+        start("CIACCO_TEST_UNIFIED_PEER_PORT", "peer", provider, "--unified", "--delay-catalog-ms", "650")
+        # The retry test must own the second Home request, independent of
+        # earlier artist and search suites using the ordinary peer.
+        start("CIACCO_TEST_UNIFIED_RETRY_PORT", "retry-peer", provider, "--unified", "--delay-catalog-ms", "650",
               "--fail-home-second", "--refused-port-file", str(refused))
         env["CIACCO_TEST_UNIFIED_REFUSED_PORT"] = read_port(refused)
         account_delay = ("--account-real-timeout",) if env.get("CIACCO_TEST_ACCOUNT_REAL_TIMEOUT") == "1" else ()

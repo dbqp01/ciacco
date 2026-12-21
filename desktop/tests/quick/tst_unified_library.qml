@@ -70,7 +70,7 @@ FolderCase {
         verify(app.unifiedCandidateCompare(remoteLossless, localMp3) < 0)
 
         const first = fixture.createUnifiedLibraryFixture(false)
-        const other = fixture.createUnifiedLibraryFixture(true)
+        const other = fixture.createUnifiedRetryPeerFixture()
         const refused = fixture.isolatedRefusedPort()
         if (!first || !other || !refused) {
             skip("Needs two opt-in ephemeral loopback fixtures and a reserved, non-listening port")

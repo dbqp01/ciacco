@@ -325,10 +325,20 @@ public:
     // Two distinct manifests, both confined to ephemeral loopback test servers.
     Q_INVOKABLE QString createUnifiedLibraryFixture(bool peer, bool regression = false, bool releaseProof = false) const
     {
-        bool ok = false;
-        const int port = qEnvironmentVariableIntValue(regression ? "CIACCO_TEST_DOWNLOAD_REGRESSION_PORT"
+        return writeUnifiedLibraryFixture(peer, regression ? "CIACCO_TEST_DOWNLOAD_REGRESSION_PORT"
             : releaseProof ? "CIACCO_TEST_ARTIST_RELEASE_PROOF_PORT"
-            : peer ? "CIACCO_TEST_UNIFIED_PEER_PORT" : "CIACCO_TEST_UNIFIED_PRIMARY_PORT", &ok);
+            : peer ? "CIACCO_TEST_UNIFIED_PEER_PORT" : "CIACCO_TEST_UNIFIED_PRIMARY_PORT", releaseProof);
+    }
+
+    Q_INVOKABLE QString createUnifiedRetryPeerFixture() const
+    {
+        return writeUnifiedLibraryFixture(true, "CIACCO_TEST_UNIFIED_RETRY_PORT", false);
+    }
+
+    QString writeUnifiedLibraryFixture(bool peer, const char *portVariable, bool releaseProof) const
+    {
+        bool ok = false;
+        const int port = qEnvironmentVariableIntValue(portVariable, &ok);
         if (!m_profiles.isValid() || m_run < 1 || !ok || port < 1 || port > 65535)
             return {};
         const QDir dir(m_profiles.filePath(QString::number(m_run)

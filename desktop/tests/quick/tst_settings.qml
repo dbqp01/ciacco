@@ -198,8 +198,15 @@ FolderCase {
             const backToTheme = itemNamed("settingsJumpTheme")
             tryCompare(backToTheme, "activeFocus", true)
             tryVerify(() => {
-                const y = itemNamed("settingsMotionSection").mapToItem(content, 0, 0).y
-                return y >= 0 && y <= 3
+                const section = itemNamed("settingsMotionSection")
+                const top = section.mapToItem(content.contentItem, 0, 0).y
+                const maxY = Math.max(content.originY, content.originY + content.contentHeight - content.height)
+                // At some font metrics the last section cannot align at the
+                // top without scrolling past the end of the page.
+                const expected = Math.min(maxY, Math.max(content.originY, top))
+                const headerY = backToTheme.mapToItem(content, 0, 0).y
+                return Math.abs(content.contentY - expected) <= 3
+                    && headerY >= -3 && headerY + backToTheme.height <= content.height
             })
             compare(app.settingsTab, 3)
             compare(JSON.stringify(app.settings), prefs)
