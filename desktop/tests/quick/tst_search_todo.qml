@@ -95,7 +95,7 @@ FolderCase {
                 verify(!label.truncated, label.text)
                 // Long source names in real catalogs must remain in the secondary line;
                 // measure a representative name in this actual rendered font and text box.
-                const credit = tile.caption.replace(tile.providerLabel, "YouTube Music Bridge")
+                const credit = tile.caption.replace(tile.providerLabel, "YT Music")
                 creditMetrics.font = label.font
                 verify(label.width >= creditMetrics.advanceWidth(credit),
                        "Truncated source credit: " + credit)

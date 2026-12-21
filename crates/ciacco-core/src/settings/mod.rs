@@ -565,8 +565,8 @@ mod tests {
             remote_id: id.into(),
         };
         let local = bookmark(" Testa da Cherry ", "", "");
-        let online = bookmark("Testa da Cherry", "ytm-bridge", "Ab");
-        let namesake = bookmark("Testa da Cherry", "ytm-bridge", "ab");
+        let online = bookmark("Testa da Cherry", "yt-music", "Ab");
+        let namesake = bookmark("Testa da Cherry", "yt-music", "ab");
         for row in [local, online.clone(), namesake.clone()] {
             store.toggle_saved_artist(row).unwrap();
         }
@@ -586,7 +586,7 @@ mod tests {
             [online.clone(), namesake.clone()]
         );
         reopened
-            .toggle_saved_artist(bookmark("Otro nombre", "ytm-bridge", "Ab"))
+            .toggle_saved_artist(bookmark("Otro nombre", "yt-music", "Ab"))
             .unwrap();
         assert_eq!(reopened.get().saved_artists, [namesake]);
     }

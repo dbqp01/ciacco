@@ -69,7 +69,7 @@ Item {
         // A second source is never queried solely because a name resembles it.
         if (returnSources.length || Object.keys(releaseEvidence).length < 2
                 || typeof core.requestPluginArtistRelease !== "function") return [];
-        const source = available.find(row => row.id === "ytm-bridge") || available[0];
+        const source = available.find(row => row.id === "yt-music") || available[0];
         return source ? [source] : [];
     }
     readonly property string hybridKey: JSON.stringify([artist, hybridSources.map(source => {

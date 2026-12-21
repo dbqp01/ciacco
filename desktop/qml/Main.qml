@@ -918,7 +918,7 @@ Window {
             onlineContext: win.canReturnToSearchResults && win.localSearchReturn?.kind === "artist"
                 ? win.localSearchReturn.state.artistOnline ?? null : null
             onFindOnline: name => {
-                const provider = app.searchSources.find(source => source.id === "ytm-bridge") || app.searchSources[0];
+                const provider = app.searchSources.find(source => source.id === "yt-music") || app.searchSources[0];
                 if (provider) app.searchArtistInPlugin(provider.id, name);
             }
             onOpenArtistSource: row => {

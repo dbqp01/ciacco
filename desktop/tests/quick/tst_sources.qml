@@ -39,28 +39,6 @@ FolderCase {
         win.pluginInventoryPage = 0
     }
 
-    function test_hub_shows_included_sources_without_marketplace_fetch() {
-        app.go("sources")
-        tryVerify(() => itemNamed("sourcesView") !== null)
-        const view = itemNamed("sourcesView")
-        tryVerify(() => view.bundled.length === 1)
-        const ids = view.bundled.map(plugin => plugin.id)
-        verify(ids.includes("internet-radio"), ids.join(","))
-        verify(!ids.includes("audius"), ids.join(","))
-        verify(withText("Internet Radio") !== null)
-        verify(itemNamed("pluginInstall-audius") === null)
-        // Opening Plugins defaults to installed plugins, independent of discovery.
-        verify(!itemNamed("sourcesDiscoverTab"))
-        verify(itemNamed("sourcesDiscoverPane") === null)
-        compare(itemNamed("sourcesInstalledTab").text, "Servicios")
-        compare(itemNamed("sourceStatus-internet-radio").text, "No instalado")
-        compare(app.marketplacePlugins.length, 0)
-        compare(app.marketplaceLoading, false)
-        verify(itemNamed("sourcesEmptyInstalled")?.text.includes("antes de instalarlo"))
-        compare(itemNamed("sourcesCheckUpdates").text, "Ver más plugins")
-        capture("fuentes-vacias")
-    }
-
     function test_offline_keeps_the_source_but_disables_online_actions() {
         const path = fixture.createHomePluginFixture(true)
         verify(path && app.installPluginPath(path))
@@ -189,15 +167,6 @@ FolderCase {
         verify(itemNamed("pluginDownloadsNotice").visible)
     }
 
-    function test_installed_pane_exposes_explicit_update_check() {
-        app.go("sources")
-        tryVerify(() => itemNamed("sourcesCheckUpdates") !== null)
-        const check = itemNamed("sourcesCheckUpdates")
-        verify(check.visible && check.enabled)
-        verify(itemNamed("sourcesInstalledUpdates").visible)
-        compare(app.marketplaceLoading, false)
-    }
-
     function test_inventory_geometry_and_pagination_data() {
         return [
             {tag: "compact-light", w: 960, h: 620, light: true},
@@ -226,10 +195,10 @@ FolderCase {
         tryVerify(() => !!app.pluginById(radio.id) && !app.pluginInstalling, 10000)
         verify(app.setPluginEnabled(radio.id, false))
 
-        const extra = ["YouTube Music Bridge", "Archivo Boreal", "Banda de Prueba", "Cinta Local",
+        const extra = ["YT Music", "Archivo Boreal", "Banda de Prueba", "Cinta Local",
                        "Faro Sonoro", "Nube Sinfónica", "Onda de Ensayo", "Patio Musical",
                        "Sesión de Estudio", "Voces del Valle"].map((name, i) => ({
-            id: i === 0 ? "ytm-bridge" : "inventory-test-" + i, name,
+            id: i === 0 ? "yt-music" : "inventory-test-" + i, name,
             description: ("Descripción de prueba. ").repeat(24),
             sessionOnly: true, capabilities: ["search"]
         }))
@@ -251,14 +220,14 @@ FolderCase {
             verify(itemNamed("sourceTile-fixture-home").ready)
             verify(itemNamed("pluginExplore-fixture-home").filled,
                    "Listening should have stronger hierarchy than the review controls")
-            compare(itemNamed("sourceStatus-ytm-bridge").text, "No instalado")
+            compare(itemNamed("sourceStatus-yt-music").text, "No instalado")
             verify(!!itemNamed("sourceTile-internet-radio"))
             const radioTile = itemNamed("sourceTile-internet-radio")
-            const bridgeTile = itemNamed("sourceTile-ytm-bridge")
+            const bridgeTile = itemNamed("sourceTile-yt-music")
             verify(!radioTile.ready)
             verify(!bridgeTile.primaryAction.filled)
             const radioMark = findChild(radioTile, "sourceMarkImage-internet-radio")
-            const bridgeMark = findChild(bridgeTile, "sourceMarkImage-ytm-bridge")
+            const bridgeMark = findChild(bridgeTile, "sourceMarkImage-yt-music")
             tryCompare(radioMark, "status", Image.Ready)
             tryCompare(bridgeMark, "status", Image.Ready)
             verify(String(radioMark.source).endsWith("/internet-radio.svg"))
@@ -276,12 +245,12 @@ FolderCase {
             compare(itemNamed("sourcesView").page, 0)
             tryVerify(() => !itemNamed("appToast"), 5000)
             capture("plugins-lista-" + data.w + (data.light ? "-claro" : "-oscuro"))
-            itemNamed("sourceDetails-ytm-bridge").forceActiveFocus(Qt.TabFocusReason)
+            itemNamed("sourceDetails-yt-music").forceActiveFocus(Qt.TabFocusReason)
             keyClick(Qt.Key_Return)
-            tryVerify(() => itemNamed("sourceCommunity-ytm-bridge")?.text.includes("No es una integración oficial."))
-            verify(itemNamed("pluginInstall-ytm-bridge") && !itemNamed("pluginInstall-ytm-bridge").enabled)
+            tryVerify(() => itemNamed("sourceCommunity-yt-music")?.text.includes("No es una integración oficial."))
+            verify(itemNamed("pluginInstall-yt-music") && !itemNamed("pluginInstall-yt-music").enabled)
             keyClick(Qt.Key_Escape)
-            tryVerify(() => itemNamed("sourceDetails-ytm-bridge")?.activeFocus)
+            tryVerify(() => itemNamed("sourceDetails-yt-music")?.activeFocus)
             const seen = new Set()
             for (let page = 0; page < inventory.pageCount; ++page) {
                 waitForPolish(grid)

@@ -192,7 +192,7 @@ Item {
     // Product-authored local marks, never URLs or logos supplied by a manifest.
     function pluginMark(pluginId) {
         if (pluginId === "internet-radio") return Qt.resolvedUrl("../marks/internet-radio.svg");
-        if (pluginId === "ytm-bridge") return Qt.resolvedUrl("../marks/community-bridge.svg");
+        if (pluginId === "yt-music") return Qt.resolvedUrl("../marks/community-bridge.svg");
         return "";
     }
 
@@ -1042,9 +1042,9 @@ Item {
             }
             Text {
                 objectName: "sourceCommunity-" + card.manifest.id
-                visible: card.manifest.id === "ytm-bridge"
+                visible: card.manifest.id === "yt-music"
                 width: parent.width
-                text: qsTr("Conector comunitario para YouTube Music. No es una integración oficial.")
+                text: qsTr("Conector comunitario para YT Music. No es una integración oficial.")
                 wrapMode: Text.WordWrap
                 color: Theme.textSecondary
                 font.family: Theme.font
@@ -1597,9 +1597,9 @@ Item {
                 font.pixelSize: 12
             }
             Text {
-                visible: listing.entry.id === "ytm-bridge"
+                visible: listing.entry.id === "yt-music"
                 width: parent.width
-                text: qsTr("Conector comunitario para YouTube Music. No es una integración oficial.")
+                text: qsTr("Conector comunitario para YT Music. No es una integración oficial.")
                 wrapMode: Text.WordWrap
                 color: Theme.textSecondary
                 font.family: Theme.font

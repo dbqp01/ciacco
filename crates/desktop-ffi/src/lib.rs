@@ -6504,7 +6504,7 @@ mod tests {
         let root = temp_root("remote-lyrics");
         let mut core =
             boot_core(root.to_str().unwrap(), "", false, false, false).expect("boot headless");
-        let path = "plugin://ytm-bridge/dQw4w9WgXcQ";
+        let path = "plugin://yt-music/dQw4w9WgXcQ";
         let provider = "[00:01.00]Proveedor\n";
         let chosen = "[00:01.50]<00:01.50>Hola <00:01.80>mundo\n";
 
