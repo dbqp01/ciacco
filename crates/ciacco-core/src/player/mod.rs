@@ -2878,8 +2878,13 @@ impl Player {
     }
 
     fn try_start_track(&self, track: Track, seek_ms: u64) -> CoreResult<PlayerSnapshot> {
+        static TIMING_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let timing = *TIMING_ENABLED
+            .get_or_init(|| std::env::var_os("CIACCO_QA_LOCAL_TIMING").is_some_and(|v| v == "1"));
+        let t_total = timing.then(Instant::now);
         let (track, http_options, quality) = self.resolve_playback_input(track)?;
         self.apply_track_audio_settings(track.id);
+        let t_play = timing.then(Instant::now);
         let (playing, paused, position_ms, duration_ms) = match self
             .inner
             .audio
@@ -2911,6 +2916,7 @@ impl Player {
             }
             Err(err) => return Err(CoreError::Internal(err.to_string())),
         };
+        let play_ms = t_play.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
 
         {
             let mut guard = self.lock_state();
@@ -2930,9 +2936,21 @@ impl Player {
             }
         }
 
+        let t_preload = timing.then(Instant::now);
         self.refresh_preload();
+        let preload_ms = t_preload.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+        let t_persist = timing.then(Instant::now);
         self.persist_session();
-        Ok(self.emit_snapshot())
+        let persist_ms = t_persist.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+        let snap = self.emit_snapshot();
+        if let Some(t) = t_total {
+            let total_ms = t.elapsed().as_secs_f64() * 1000.0;
+            eprintln!(
+                "[ciacco-timing] play_ms={play_ms:.2} preload_ms={preload_ms:.2} persist_ms={persist_ms:.2} total_ms={total_ms:.2} track_id={} path={}",
+                track.id, track.path
+            );
+        }
+        Ok(snap)
     }
 
     fn refresh_preload(&self) {
@@ -2965,7 +2983,7 @@ impl Player {
             .as_ref()
             .filter(|track| !track.path.starts_with("plugin://"))
             .cloned();
-        let _ = self.inner.audio.preload_next(local_next);
+        self.inner.audio.preload_next_background(local_next);
 
         let remote_next = remote_next_item
             .as_ref()

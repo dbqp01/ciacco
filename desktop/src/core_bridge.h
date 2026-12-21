@@ -52,6 +52,7 @@ public:
                bool smokeMode,
                QObject *parent = nullptr);
     ~CoreBridge() override;
+    void shutdown();
 
     QVariantMap player() const { return m_player; }
     QVariantList queue() const { return m_queue; }
@@ -327,7 +328,9 @@ private:
     void handleEvent(const QVariantMap &event);
     void handleResponse(qint64 requestId, const QString &kind, const QJsonValue &data, const QString &error,
                         bool &queueNeedsRefresh);
-    bool applyPlayerSnapshot(const QVariantMap &snapshot, QueueRefresh queueRefresh = QueueRefresh::Immediate);
+    bool applyPlayerSnapshot(const QVariantMap &snapshot,
+                             QueueRefresh queueRefresh = QueueRefresh::Immediate,
+                             bool invalidateCache = true);
     void applyQueuePayload(const QJsonValue &data);
     void applyLibraryPayload(const QJsonValue &data);
     QVariantMap applyPlaylistRecord(const QString &raw);

@@ -1056,6 +1056,16 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     Timer {
+        id: lyricsPreviousTimer
+        interval: 400
+        repeat: false
+        onTriggered: {
+            if ((store.nowPlayingOpen || store.studioOpen) && store.currentTrack)
+                store.refreshLyricsPreviousAvailability();
+        }
+    }
+
+    Timer {
         id: pluginAuthPoll
         interval: 1800
         repeat: true
@@ -1844,23 +1854,36 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         lyricsLoading = false;
         if (nowPlayingOpen || studioOpen) {
             ensureLyrics(false);
-        } else if (pluginWithoutLyrics(currentTrack)) {
-            forgetPluginLyricsRequest();
-            lyricsData = ({});
-            lyricsTrackId = -1;
-            lyricsError = "";
+            scheduleLyricsPreviousAvailabilityRefresh();
+        } else {
+            lyricsPreviousTimer.stop();
+            lyricsPreviousAvailable = false;
+            if (pluginWithoutLyrics(currentTrack)) {
+                forgetPluginLyricsRequest();
+                lyricsData = ({});
+                lyricsTrackId = -1;
+                lyricsError = "";
+            }
         }
-        refreshLyricsPreviousAvailability();
         scheduleAutomaticLyricsLookup();
     }
 
     onNowPlayingOpenChanged: {
         if (nowPlayingOpen && currentTrack) {
             ensureLyrics(false);
+            refreshLyricsPreviousAvailability();
             scheduleAutomaticLyricsLookup();
         } else if (!studioOpen) {
             lyricsAutoLookup.stop();
+            lyricsPreviousTimer.stop();
         }
+    }
+
+    onStudioOpenChanged: {
+        if (studioOpen && currentTrack)
+            refreshLyricsPreviousAvailability();
+        else if (!nowPlayingOpen)
+            lyricsPreviousTimer.stop();
     }
 
     onLyricsDataChanged: scheduleAutomaticLyricsLookup()
@@ -4259,7 +4282,16 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         lyricsRevision += 1;
     }
 
+    function scheduleLyricsPreviousAvailabilityRefresh() {
+        lyricsPreviousAvailable = false;
+        if ((nowPlayingOpen || studioOpen) && currentTrack)
+            lyricsPreviousTimer.restart();
+        else
+            lyricsPreviousTimer.stop();
+    }
+
     function refreshLyricsPreviousAvailability() {
+        lyricsPreviousTimer.stop();
         const track = currentTrack;
         if (!track || typeof core.lyricsPreviousAvailable !== "function") {
             lyricsPreviousAvailable = false;

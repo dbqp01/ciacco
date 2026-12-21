@@ -71,9 +71,20 @@ mod desktop {
         }
     }
 
+    #[derive(Debug, PartialEq, Eq)]
+    struct CachedMetadata {
+        track_id: Option<i64>,
+        title: String,
+        artist: String,
+        album: String,
+        cover_url: Option<String>,
+        duration_ms: u64,
+    }
+
     /// Safe wrapper around `souvlaki::MediaControls`.
     pub struct OsMediaControls {
         controls: Option<MediaControls>,
+        last_metadata: Option<CachedMetadata>,
     }
 
     impl OsMediaControls {
@@ -91,7 +102,10 @@ mod desktop {
                 log::warn!(
                     "[MediaControls] Windows SMTC requires a valid non-zero HWND; degrading gracefully"
                 );
-                return Self { controls: None };
+                return Self {
+                    controls: None,
+                    last_metadata: None,
+                };
             }
 
             let config = PlatformConfig {
@@ -107,13 +121,19 @@ mod desktop {
                     log::warn!(
                         "[MediaControls] OS media controls unavailable (degrading gracefully): {err:?}"
                     );
-                    return Self { controls: None };
+                    return Self {
+                        controls: None,
+                        last_metadata: None,
+                    };
                 }
                 Err(_) => {
                     log::warn!(
                         "[MediaControls] OS media controls initialization panicked; degrading gracefully"
                     );
-                    return Self { controls: None };
+                    return Self {
+                        controls: None,
+                        last_metadata: None,
+                    };
                 }
             };
 
@@ -126,12 +146,16 @@ mod desktop {
                 }
             }) {
                 log::warn!("[MediaControls] Failed to attach event handler: {err:?}");
-                return Self { controls: None };
+                return Self {
+                    controls: None,
+                    last_metadata: None,
+                };
             }
 
             log::info!("[MediaControls] Native OS media controls initialized");
             Self {
                 controls: Some(controls),
+                last_metadata: None,
             }
         }
 
@@ -146,6 +170,7 @@ mod desktop {
         ) {
             if snapshot.track_id.is_some() {
                 self.set_metadata(
+                    snapshot.track_id,
                     &snapshot.title,
                     &snapshot.artist,
                     &snapshot.album,
@@ -158,6 +183,7 @@ mod desktop {
 
         fn set_metadata(
             &mut self,
+            track_id: Option<i64>,
             title: &str,
             artist: &str,
             album: &str,
@@ -168,15 +194,30 @@ mod desktop {
                 return;
             };
             let cover = media_cover_url(cover_path);
+            let title_trimmed = title.trim();
+            let album_trimmed = album.trim();
+            let artist_trimmed = artist.trim();
+            let key = CachedMetadata {
+                track_id,
+                title: title_trimmed.to_string(),
+                artist: artist_trimmed.to_string(),
+                album: album_trimmed.to_string(),
+                cover_url: cover.clone(),
+                duration_ms,
+            };
+            if self.last_metadata.as_ref() == Some(&key) {
+                return;
+            }
             let metadata = MediaMetadata {
-                title: (!title.trim().is_empty()).then_some(title.trim()),
-                album: (!album.trim().is_empty()).then_some(album.trim()),
-                artist: (!artist.trim().is_empty()).then_some(artist.trim()),
+                title: (!title_trimmed.is_empty()).then_some(title_trimmed),
+                album: (!album_trimmed.is_empty()).then_some(album_trimmed),
+                artist: (!artist_trimmed.is_empty()).then_some(artist_trimmed),
                 cover_url: cover.as_deref(),
                 duration: (duration_ms > 0).then(|| Duration::from_millis(duration_ms)),
             };
-            if let Err(err) = controls.set_metadata(metadata) {
-                log::warn!("[MediaControls] Failed to update metadata: {err:?}");
+            match controls.set_metadata(metadata) {
+                Ok(()) => self.last_metadata = Some(key),
+                Err(err) => log::warn!("[MediaControls] Failed to update metadata: {err:?}"),
             }
         }
 
@@ -190,6 +231,7 @@ mod desktop {
             } else if is_paused {
                 MediaPlayback::Paused { progress }
             } else {
+                self.last_metadata = None;
                 MediaPlayback::Stopped
             };
             if let Err(err) = controls.set_playback(status) {

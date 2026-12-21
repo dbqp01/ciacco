@@ -1270,6 +1270,7 @@ struct CallbackState {
     eq_gen: u64,
     eq_reset_gen: u64,
     meter: BandMeter,
+    meter_was_enabled: bool,
     fade: OutputFade,
     master: MasterGain,
 }
@@ -1281,6 +1282,7 @@ impl CallbackState {
             eq_gen: 0,
             eq_reset_gen: 0,
             meter: BandMeter::new(sample_rate),
+            meter_was_enabled: true,
             fade: OutputFade::new(sample_rate),
             master: MasterGain::new(sample_rate),
         }
@@ -1293,6 +1295,7 @@ impl CallbackState {
             eq_gen: 0,
             eq_reset_gen: 0,
             meter: BandMeter::new(sample_rate),
+            meter_was_enabled: true,
             fade: OutputFade::at_full_gain(sample_rate),
             master: MasterGain::new(sample_rate),
         }
@@ -1346,6 +1349,7 @@ fn fill_audio_callback<T>(
         eq_gen: *eq_gen,
         eq_reset_gen: *eq_reset_gen,
         meter: BandMeter::new(rate),
+        meter_was_enabled: true,
         fade: OutputFade::at_full_gain(rate),
         master: MasterGain::new(rate),
     };
@@ -1446,8 +1450,11 @@ fn fill_audio_callback_with_meter<T>(
     let meter_enabled = shared.meter_enabled.load(Ordering::Relaxed);
     if !meter_enabled {
         shared.clear_meter_values();
-        dsp.meter.reset();
+        if dsp.meter_was_enabled {
+            dsp.meter.reset();
+        }
     }
+    dsp.meter_was_enabled = meter_enabled;
 
     for out_chunk in data.chunks_mut(max_chunk) {
         let len = out_chunk.len();
@@ -1950,12 +1957,19 @@ impl WorkerContext {
         self.shared
             .output_fade_target_bits
             .store(0.0_f32.to_bits(), Ordering::Release);
-        let deadline = Instant::now() + Duration::from_millis(50);
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(25);
         while self.shared.output_fade_ack.load(Ordering::Acquire) == start {
-            if Instant::now() >= deadline {
+            let now = Instant::now();
+            if now >= deadline {
                 break;
             }
-            thread::sleep(Duration::from_millis(1));
+            // Avoid Windows 15.6 ms sleep granularity turning a 4 ms ramp into 16–62 ms.
+            if now.duration_since(started) < Duration::from_millis(15) {
+                thread::yield_now();
+            } else {
+                thread::sleep(Duration::from_millis(1));
+            }
         }
     }
 
@@ -2010,9 +2024,22 @@ impl WorkerContext {
             return Err(AudioError::Message("Audio output is disabled".into()));
         }
 
-        let dec = match match http_options {
-            Some(opts) => SymphoniaDecoder::open_url(&track.path, opts),
-            None => SymphoniaDecoder::open(&track.path),
+        let preloaded = if http_options.is_none()
+            && self
+                .preloaded
+                .as_ref()
+                .is_some_and(|(_, pre)| pre.path == track.path)
+        {
+            self.preloaded.take().map(|(dec, _)| dec)
+        } else {
+            None
+        };
+        let dec = match match preloaded {
+            Some(dec) => Ok(dec),
+            None => match http_options {
+                Some(opts) => SymphoniaDecoder::open_url(&track.path, opts),
+                None => SymphoniaDecoder::open(&track.path),
+            },
         } {
             Ok(dec) => dec,
             Err(err) => {
@@ -2078,9 +2105,10 @@ impl WorkerContext {
         self.decoder = Some(dec);
         self.replay_gain = ReplayGainValues::from_track(&track);
 
-        // Prepared decoders reuse the buffered packet here; if the ring has
-        // no room yet, they retain the packet for the next pump.
-        self.pump_decoder_once();
+        // Prepared decoders reuse the buffered packet here; pre-decode even if
+        // the ring is still full waiting for the callback's flush so the first
+        // packet sits ready in `pending_samples` for immediate copy.
+        self.pump_decoder_step(true);
 
         let state = {
             let mut guard = self
@@ -2097,6 +2125,7 @@ impl WorkerContext {
 
         self.fade_output_in();
         self.shared.is_playing.store(true, Ordering::Release);
+        self.ensure_stream_running();
         // The Player will publish the prepared selection together with its
         // committed queue, not an intermediate snapshot with the old rows.
         if !prevalidated {
@@ -2141,18 +2170,20 @@ impl WorkerContext {
     }
 
     fn handle_resume(&mut self) -> AudioResult<PlaybackState> {
-        let (state, changed) = {
+        let (state, changed, should_start) = {
             let mut guard = self
                 .state
                 .lock()
                 .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
             let changed = guard.current_track.is_some();
+            let mut should_start = false;
             if changed {
                 if self.decoder.is_some() || self.pending_read.is_some() {
                     self.fade_output_in();
                     guard.is_playing = true;
                     guard.is_paused = false;
                     self.shared.is_playing.store(true, Ordering::Release);
+                    should_start = true;
                 } else {
                     // Stopped or reached EOF: nothing is loaded.
                     guard.current_track = None;
@@ -2160,9 +2191,12 @@ impl WorkerContext {
                     guard.is_paused = false;
                 }
             }
-            (guard.clone(), changed)
+            (guard.clone(), changed, should_start)
         };
 
+        if should_start {
+            self.ensure_stream_running();
+        }
         if changed {
             self.emit_playback_changed(&state);
         }
@@ -2675,6 +2709,10 @@ impl WorkerContext {
     }
 
     fn pump_decoder_once(&mut self) -> bool {
+        self.pump_decoder_step(false)
+    }
+
+    fn pump_decoder_step(&mut self, allow_full_ring: bool) -> bool {
         if self.pending_offset < self.pending_samples.len() {
             let ch = self.output_channels.max(1);
             let pushed = self
@@ -2691,7 +2729,7 @@ impl WorkerContext {
             return pushed > 0;
         }
 
-        if self.shared.pcm_ring.available_write() < 2048 {
+        if !allow_full_ring && self.shared.pcm_ring.available_write() < 2048 {
             return false;
         }
 
@@ -3044,7 +3082,11 @@ fn run_audio_worker(
         }
 
         let cmd = if is_playing {
-            let timeout = if ctx.shared.pcm_ring.available_write() < PCM_RING_CAPACITY / 2 {
+            let timeout = if ctx.pending_offset < ctx.pending_samples.len()
+                || ctx.written_frames_in_track == 0
+            {
+                Duration::from_millis(2)
+            } else if ctx.shared.pcm_ring.available_write() < PCM_RING_CAPACITY / 2 {
                 Duration::from_millis(30)
             } else {
                 Duration::from_millis(5)
@@ -3062,13 +3104,22 @@ fn run_audio_worker(
         };
 
         if let Some(cmd) = cmd {
+            let defer_drain = matches!(
+                &cmd,
+                EngineCommand::Play { .. }
+                    | EngineCommand::PlayPrepared { .. }
+                    | EngineCommand::Resume { .. }
+                    | EngineCommand::Seek { .. }
+            );
             ctx.shared.worker_busy.store(true, Ordering::Release);
             if !dispatch_command(&mut ctx, cmd) {
                 break;
             }
-            while let Ok(next_cmd) = cmd_rx.try_recv() {
-                if !dispatch_command(&mut ctx, next_cmd) {
-                    return;
+            if !(defer_drain && ctx.shared.is_playing.load(Ordering::Acquire)) {
+                while let Ok(next_cmd) = cmd_rx.try_recv() {
+                    if !dispatch_command(&mut ctx, next_cmd) {
+                        return;
+                    }
                 }
             }
             ctx.shared.worker_busy.store(false, Ordering::Release);

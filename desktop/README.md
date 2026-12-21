@@ -44,6 +44,13 @@ enumera únicamente `desktop_smoke`, revisa `BUILD_TESTING` y `CIACCO_UI_TESTS`.
 Activa ambos y reconstruye las suites. No midas rendimiento en Debug ni
 compiles Debug y Release a la vez.
 
+> **Error `No se encontró Qt6Network.dll` al abrir el `.exe` directamente:**
+> `target/qt-release/ciacco_desktop.exe` es una salida de compilación sin
+> despliegue; no copia las DLL de Qt ni de MinGW junto al ejecutable. Ábrelo
+> desde PowerShell con el `PATH` del kit (`$env:QT_ROOT_DIR\bin` y
+> `C:\Qt\Tools\mingw1510_64\bin`) o genera una carpeta portable desplegada con
+> [M5 (`scripts/windows/package.py`)](../docs/verificacion-v5.md#m5--empaquetado-windows-no-publica).
+
 Cargo genera los encabezados CXX junto a la biblioteca de cada perfil, en
 `target/<perfil>/ciacco-ffi/include`. Evita apuntar CMake al árbol compartido
 `target/cxxbridge`. Para otra ruta, exporta `CIACCO_DESKTOP_BRIDGE_INCLUDE`

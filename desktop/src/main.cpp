@@ -274,6 +274,7 @@ int main(int argc, char *argv[])
 
     shell.setCoreBridge(&bridge);
     QObject::connect(&shell, &ShellController::openPathsRequested, &bridge, &CoreBridge::openPaths);
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &bridge, &CoreBridge::shutdown);
 
     qmlRegisterType<SynesthesiaPass>("Ciacco.Desktop", 5, 0, "SynesthesiaPass");
 
@@ -349,5 +350,8 @@ int main(int argc, char *argv[])
                            []() { QCoreApplication::exit(3); });
     }
 
-    return app.exec();
+    const int exitCode = app.exec();
+    // Ensure OsMediaControls drops before engine destroys QQuickWindow/HWND.
+    bridge.shutdown();
+    return exitCode;
 }

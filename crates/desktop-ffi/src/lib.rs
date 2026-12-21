@@ -1271,9 +1271,11 @@ fn ids_from_json(ids_json: &str) -> Result<Vec<i64>, String> {
 }
 
 fn tracks_for_ids(core: &DesktopCore, ids: &[i64]) -> Vec<Track> {
-    ids.iter()
-        .filter_map(|id| core.inner.db.get_track_by_id(*id).ok().flatten())
-        .collect()
+    let by_id = match core.inner.db.get_tracks_by_ids(ids) {
+        Ok(map) => map,
+        Err(_) => return Vec::new(),
+    };
+    ids.iter().filter_map(|id| by_id.get(id).cloned()).collect()
 }
 
 fn resolve_playing_rows(
@@ -1284,21 +1286,23 @@ fn resolve_playing_rows(
     if start_index >= ids.len() {
         return Err("La posición seleccionada no existe".into());
     }
+    let by_id = core
+        .inner
+        .db
+        .get_tracks_by_ids(&ids)
+        .map_err(|err| err.to_string())?;
     let mut tracks = Vec::with_capacity(ids.len());
     let mut resolved_index = None;
     for (index, id) in ids.into_iter().enumerate() {
-        match core.inner.db.get_track_by_id(id) {
-            Ok(Some(track)) => {
+        match by_id.get(&id) {
+            Some(track) => {
                 if index == start_index {
                     resolved_index = Some(tracks.len());
                 }
-                tracks.push(track);
+                tracks.push(track.clone());
             }
-            Ok(None) if index == start_index => {
-                return Err("La pista seleccionada ya no existe".into())
-            }
-            Ok(None) => {}
-            Err(err) => return Err(err.to_string()),
+            None if index == start_index => return Err("La pista seleccionada ya no existe".into()),
+            None => {}
         }
     }
     let index = resolved_index.ok_or_else(|| "La pista seleccionada ya no existe".to_string())?;
@@ -3396,10 +3400,8 @@ pub fn update_discord_presence(core: &DesktopCore, is_playing: bool, position_ms
         return;
     };
     let snap = core.inner.snapshot();
-    let track = snap
-        .track_id
-        .and_then(|id| core.inner.db.get_track_by_id(id).ok().flatten());
-    if track.is_none() && !settings.discord_idle_presence {
+    let track_id = snap.track_id;
+    if track_id.is_none() && !settings.discord_idle_presence {
         let _ = core.discord.clear();
         return;
     }
@@ -3410,9 +3412,21 @@ pub fn update_discord_presence(core: &DesktopCore, is_playing: bool, position_ms
             return;
         }
     };
+    let db = Arc::clone(&core.inner.db);
     let discord = Arc::clone(&core.discord);
     let http = core.http.clone();
     rt.spawn(async move {
+        let track = match track_id {
+            Some(id) => tokio::task::spawn_blocking(move || db.get_track_by_id(id).ok().flatten())
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
+        if track.is_none() && !settings.discord_idle_presence {
+            let _ = discord.clear();
+            return;
+        }
         if let Ok(Err(err)) = internet
             .run(discord.sync_with_settings(
                 &http,

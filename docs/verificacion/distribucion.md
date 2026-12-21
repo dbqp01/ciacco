@@ -22,3 +22,13 @@ Usar Windows limpio en VM, sin Qt ni herramientas de desarrollo, con instantáne
 6. Probar cambio físico de salida, pista dañada, uso local sin Internet, minimizar y reabrir con Sinestesia, foco y Narrator. Verificar al menos un proveedor musical real de extremo a extremo antes de anunciarlo. Android tiene aceptación independiente.
 
 Contrastar las notas de entrega con evidencia del corte. Lectura de TTML no acredita exportación; no anunciar WMA ni conectores sin pruebas reales. La firma, Windows limpio, escucha humana y actualización entre versiones siguen pendientes salvo evidencia nueva documentada.
+
+## Errores frecuentes en builds aisladas o portables
+
+### `No se encontró Qt6Network.dll` (u otras `Qt6*.dll`)
+
+Ocurre cuando se ejecuta `target/qt-release/ciacco_desktop.exe` directamente desde el Explorador, o al armar una carpeta portable/aislada sin desplegar las bibliotecas dinámicas de Qt y el runtime de MinGW junto al ejecutable.
+
+- **Causa:** CMake enlaza Qt dinámicamente (requisito LGPLv3) y no copia `Qt6Core.dll`, `Qt6Gui.dll`, `Qt6Network.dll`, `Qt6Qml.dll`, `Qt6Quick.dll`, `Qt6Widgets.dll`, `Qt6Svg.dll`, los plugins de plataforma/QML ni `libgcc_s_seh-1.dll` / `libstdc++-6.dll` / `libwinpthread-1.dll` en `target/qt-release/`.
+- **Solución para desarrollo:** lanzar desde PowerShell con `C:\Qt\Tools\mingw1510_64\bin` y `C:\Qt\6.12.1\mingw_64\bin` al inicio de `PATH`.
+- **Solución para release aislada o portable:** generar el despliegue con `scripts/windows/package.py` (o `windeployqt --qmldir desktop/qml`) y validar el arranque aislado (`--verify-only`) con un `PATH` limpio sin rutas de Qt ni MinGW.

@@ -75,7 +75,7 @@ private:
     bool m_windowVisible = true;
     bool m_quitting = false;
     QPointer<QQuickWindow> m_window;
-    CoreBridge *m_bridge = nullptr;
+    QPointer<CoreBridge> m_bridge;
     QSystemTrayIcon *m_tray = nullptr;
     QMenu *m_trayMenu = nullptr;
     QAction *m_playAction = nullptr;

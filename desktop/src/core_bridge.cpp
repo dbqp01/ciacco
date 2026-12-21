@@ -76,6 +76,30 @@ bool matchesRaw(const rust::String &raw, const QByteArray &cached)
         && (raw.size() == 0 || std::memcmp(cached.constData(), raw.data(), raw.size()) == 0);
 }
 
+bool queueSnapshotOutOfSync(const QVariantList &queue, const QVariantMap &snapshot)
+{
+    const int queueLen = snapshot.value(QStringLiteral("queueLen")).toInt();
+    if (queue.size() != queueLen) {
+        return true;
+    }
+    if (queueLen == 0) {
+        return false;
+    }
+    const int index = snapshot.value(QStringLiteral("queueIndex")).toInt();
+    if (index < 0 || index >= queue.size()) {
+        return false;
+    }
+    const QVariant trackIdVar = snapshot.value(QStringLiteral("trackId"));
+    if (!trackIdVar.isValid() || trackIdVar.isNull()) {
+        return false;
+    }
+    const QVariantMap row = queue.at(index).toMap();
+    return row.value(QStringLiteral("trackId")).toLongLong() != trackIdVar.toLongLong()
+        || row.value(QStringLiteral("title")).toString() != snapshot.value(QStringLiteral("title")).toString()
+        || row.value(QStringLiteral("artist")).toString() != snapshot.value(QStringLiteral("artist")).toString()
+        || row.value(QStringLiteral("album")).toString() != snapshot.value(QStringLiteral("album")).toString();
+}
+
 QByteArray copyRaw(const rust::String &raw)
 {
     return QByteArray(raw.data(), static_cast<qsizetype>(raw.size()));
@@ -138,9 +162,20 @@ CoreBridge::CoreBridge(const QString &appData,
 
 CoreBridge::~CoreBridge()
 {
-    m_pollTimer.stop();
-    // DesktopCore::drop shuts the core session down on the Rust side.
+    shutdown();
+    // DesktopCore::drop is idempotent after shutdown().
     m_core.reset();
+}
+
+void CoreBridge::shutdown()
+{
+    m_pollTimer.stop();
+    if (!m_ready || !m_core || !m_core->core.has_value()) {
+        return;
+    }
+    m_ready = false;
+    // Drop OsMediaControls while the QQuickWindow HWND is still alive.
+    shutdown_core(**m_core->core);
 }
 
 QString CoreBridge::qtVersion() const
@@ -173,8 +208,14 @@ void CoreBridge::boot()
             });
         }
         // The LAN server survives restarts while its setting is enabled.
+        // Defer so QML Store is connected to errorOccurred if startup fails.
         if (m_enableSync && m_settings.value(QStringLiteral("syncEnabled")).toBool()) {
-            startSync();
+            QTimer::singleShot(0, this, [this]() {
+                if (m_ready && m_enableSync
+                    && m_settings.value(QStringLiteral("syncEnabled")).toBool()) {
+                    startSync();
+                }
+            });
         }
     }
 }
@@ -238,22 +279,32 @@ bool CoreBridge::refreshPlayer(QueueRefresh queueRefresh)
         return false;
     }
     m_lastPlayerJson = bytes;
-    return applyPlayerSnapshot(snapshot, queueRefresh);
+    return applyPlayerSnapshot(snapshot, queueRefresh, false);
 }
 
-bool CoreBridge::applyPlayerSnapshot(const QVariantMap &snapshot, QueueRefresh queueRefresh)
+bool CoreBridge::applyPlayerSnapshot(const QVariantMap &snapshot,
+                                     QueueRefresh queueRefresh,
+                                     bool invalidateCache)
 {
+    if (invalidateCache) {
+        m_lastPlayerJson.clear();
+    }
     if (snapshot == m_player) {
         return false;
     }
     const int previousQueueLen = m_player.value(QStringLiteral("queueLen")).toInt();
+    const bool previousShuffle = m_player.value(QStringLiteral("shuffle")).toBool();
     m_player = snapshot;
     emit playerChanged();
-    const bool lengthChanged = previousQueueLen != snapshot.value(QStringLiteral("queueLen")).toInt();
-    if (lengthChanged && queueRefresh == QueueRefresh::Immediate) {
+    // Without a dedicated queue_changed event/revision from Rust, infer queue
+    // divergence from length, shuffle, or the active occurrence's metadata.
+    const bool queueChangedHint = previousQueueLen != snapshot.value(QStringLiteral("queueLen")).toInt()
+        || previousShuffle != snapshot.value(QStringLiteral("shuffle")).toBool()
+        || queueSnapshotOutOfSync(m_queue, m_player);
+    if (queueChangedHint && queueRefresh == QueueRefresh::Immediate) {
         refreshQueue();
     }
-    return lengthChanged;
+    return queueChangedHint;
 }
 
 // Read the audio callback's latest envelope without building and parsing a
@@ -411,7 +462,9 @@ void CoreBridge::pollFast()
     // notifications a stopped player does not need ten full player-snapshot
     // round trips per second; refreshPlayer() runs on playbackChanged or 1 s
     // reconciliation, while refreshProgress() stays at 10 Hz for seek/lyrics.
-    bool queueNeedsRefresh = playbackChanged;
+    // Only pull the full queue when the snapshot reports a queue change (length,
+    // shuffle, or active row mismatch) or a plugin play response asks for it.
+    bool queueNeedsRefresh = false;
     const bool advancing = m_player.value(QStringLiteral("playing")).toBool()
                            && !m_player.value(QStringLiteral("paused")).toBool();
     if (playbackChanged || m_tick % 10 == 0) {
@@ -748,7 +801,9 @@ void CoreBridge::handleResponse(qint64 requestId,
 bool CoreBridge::command(const QVariantMap &command)
 {
     if (!m_ready) {
-        emit errorOccurred(bootError());
+        if (!bootError().isEmpty()) {
+            emit errorOccurred(bootError());
+        }
         return false;
     }
     const QString action = command.value(QStringLiteral("kind")).toString();
@@ -781,8 +836,20 @@ bool CoreBridge::command(const QVariantMap &command)
     if (!applyEnvelope(raw, &data, &error, true)) {
         return false;
     }
-    applyPlayerSnapshot(data.toObject().toVariantMap());
-    refreshQueue();
+    const bool queueRefreshed = applyPlayerSnapshot(data.toObject().toVariantMap());
+    const bool transportOnly = action == QStringLiteral("pause")
+        || action == QStringLiteral("resume")
+        || action == QStringLiteral("toggle")
+        || action == QStringLiteral("stop")
+        || action == QStringLiteral("next")
+        || action == QStringLiteral("previous")
+        || action == QStringLiteral("seek")
+        || action == QStringLiteral("set_volume")
+        || action == QStringLiteral("set_loop")
+        || action == QStringLiteral("set_sleep_timer");
+    if (!transportOnly && !queueRefreshed) {
+        refreshQueue();
+    }
     refreshProgress();
     return true;
 }
@@ -843,7 +910,11 @@ void CoreBridge::applySettingsPayload(const QJsonValue &data)
         return;
     }
     const QVariantMap next = data.toObject().toVariantMap();
-    if (next.isEmpty() || next == m_settings) {
+    if (next.isEmpty()) {
+        return;
+    }
+    m_lastSettingsJson.clear();
+    if (next == m_settings) {
         return;
     }
     m_settings = next;
@@ -854,9 +925,13 @@ void CoreBridge::applyQueuePayload(const QJsonValue &data)
 {
     const QJsonObject object = data.toObject();
     if (object.contains(QStringLiteral("snapshot"))) {
-        applyPlayerSnapshot(object.value(QStringLiteral("snapshot")).toObject().toVariantMap());
+        const QueueRefresh refresh = object.contains(QStringLiteral("queue"))
+            ? QueueRefresh::Deferred
+            : QueueRefresh::Immediate;
+        applyPlayerSnapshot(object.value(QStringLiteral("snapshot")).toObject().toVariantMap(), refresh);
     }
     if (object.contains(QStringLiteral("queue"))) {
+        m_lastQueueJson.clear();
         const QVariantList next = object.value(QStringLiteral("queue")).toArray().toVariantList();
         if (next != m_queue) {
             m_queue = next;
@@ -874,7 +949,11 @@ void CoreBridge::applyLibraryPayload(const QJsonValue &data)
     const QJsonObject object = data.toObject();
     const QJsonObject library = object.value(QStringLiteral("library")).toObject();
     const QVariantMap next = (library.isEmpty() ? object : library).toVariantMap();
-    if (next.isEmpty() || next == m_library) {
+    if (next.isEmpty()) {
+        return;
+    }
+    m_lastLibraryJson.clear();
+    if (next == m_library) {
         return;
     }
     m_library = next;
@@ -905,6 +984,7 @@ void CoreBridge::updateTrackInLibrary(const QVariantMap &track)
             updated.insert(it.key(), it.value());
         }
         if (updated != previous) {
+            m_lastLibraryJson.clear();
             tracks[i] = updated;
             m_library.insert(tracksKey, tracks);
             emit libraryChanged();
@@ -1942,6 +2022,7 @@ bool CoreBridge::startSync()
     if (!applyEnvelope(raw, &data, &error, true)) {
         return false;
     }
+    m_lastSyncJson.clear();
     m_syncInfo = data.toObject().toVariantMap();
     emit syncInfoChanged();
     return true;
@@ -1958,6 +2039,7 @@ bool CoreBridge::stopSync()
     if (!applyEnvelope(raw, &data, &error, true)) {
         return false;
     }
+    m_lastSyncJson.clear();
     m_syncInfo = QVariantMap();
     emit syncInfoChanged();
     refreshSyncStatus();

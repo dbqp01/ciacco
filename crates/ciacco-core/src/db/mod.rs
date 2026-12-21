@@ -663,6 +663,31 @@ impl Database {
         Ok(track)
     }
 
+    /// Loads tracks for the given IDs in chunked `IN` queries under a single
+    /// connection lock. Duplicate input IDs are deduplicated for querying.
+    pub fn get_tracks_by_ids(&self, ids: &[i64]) -> DbResult<HashMap<i64, Track>> {
+        let mut tracks = HashMap::new();
+        if ids.is_empty() {
+            return Ok(tracks);
+        }
+        let mut seen = HashSet::with_capacity(ids.len());
+        let unique_ids: Vec<i64> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+        let conn = self.lock_conn()?;
+        const TRACK_ID_CHUNK_SIZE: usize = 500;
+        for chunk in unique_ids.chunks(TRACK_ID_CHUNK_SIZE) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!("{TRACK_SELECT_SQL} WHERE t.TrackID IN ({placeholders})");
+            let mut stmt = conn.prepare(&sql)?;
+            for row in stmt.query_map(rusqlite::params_from_iter(chunk.iter().copied()), |row| {
+                self.map_track_row(row)
+            })? {
+                let track = row?;
+                tracks.insert(track.id, track);
+            }
+        }
+        Ok(tracks)
+    }
+
     pub fn get_track_by_path(&self, path: &str) -> DbResult<Option<Track>> {
         let sp = safe_path(path);
         let conn = self.lock_conn()?;
@@ -2992,3 +3017,70 @@ fn now_millis() -> i64 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    #[test]
+    fn get_tracks_by_ids_handles_empty_duplicates_missing_and_chunks() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("ciacco_db_batch_{}_{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let paths = AppPaths::from_root(&dir, dir.join("playlists"));
+        let db = Database::open_with_paths(&paths).unwrap();
+
+        assert!(db.get_tracks_by_ids(&[]).unwrap().is_empty());
+
+        const TOTAL: i64 = 520;
+        {
+            let conn = db.lock_conn().unwrap();
+            let tx = conn.unchecked_transaction().unwrap();
+            for id in 1..=TOTAL {
+                let path = format!("/music/track-{id}.flac");
+                tx.execute(
+                    "INSERT INTO Track (
+                        TrackID, Path, SafePath, FileName, TrackTitle, IndexingSuccess
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, 1)",
+                    params![
+                        id,
+                        path,
+                        safe_path(&path),
+                        format!("track-{id}.flac"),
+                        format!("Track {id}"),
+                    ],
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+
+        let mut request_ids: Vec<i64> = (1..=TOTAL).rev().collect();
+        request_ids.push(5);
+        request_ids.push(520);
+        request_ids.push(999_999);
+
+        let by_id = db.get_tracks_by_ids(&request_ids).unwrap();
+        assert_eq!(by_id.len(), TOTAL as usize);
+        assert!(!by_id.contains_key(&999_999));
+
+        let ordered: Vec<i64> = request_ids
+            .iter()
+            .filter_map(|id| by_id.get(id).map(|t| t.id))
+            .collect();
+        let expected: Vec<i64> = request_ids
+            .iter()
+            .copied()
+            .filter(|id| *id != 999_999)
+            .collect();
+        assert_eq!(ordered, expected);
+        assert_eq!(by_id[&1].title, "Track 1");
+        assert_eq!(by_id[&520].title, "Track 520");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
