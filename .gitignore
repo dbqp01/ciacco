@@ -53,6 +53,14 @@ promo/
 .claude/onboarding-comps.html
 .claude/onboarding-og.png
 
+# Local AI agent tooling, skills & caches
+/.agents/
+/.claude/
+/.claude-plugin/
+/.codex/
+/.serena/
+**/__pycache__/
+
 # OS & editor files
 .DS_Store
 Thumbs.db
