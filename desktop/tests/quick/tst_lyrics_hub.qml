@@ -17,11 +17,8 @@ FolderCase {
         win.height = 620
         win.requestActivate()
         tryCompare(win, "active", true)
-        const rail = itemNamed("rail-lyrics")
-        verify(rail)
-        rail.forceActiveFocus(Qt.TabFocusReason)
-        tryCompare(rail, "activeFocus", true)
-        keyClick(Qt.Key_Return)
+        // Letras is reached via route navigation (not pinned in the unified sidebar).
+        app.go("lyrics")
         tryCompare(app, "section", "lyrics")
         tryVerify(() => !!itemNamed("lyricsHubNoTrack"))
         const intro = itemNamed("lyricsHubIntro")

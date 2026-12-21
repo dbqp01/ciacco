@@ -151,10 +151,10 @@ FolderCase {
         writes.clear()
         const next = readLocalFile()
         win.store.eqOpen = false
-        tryVerify(() => !panel.visible)
-        verify(!panel.applyFilePreview(next))
+        tryVerify(() => itemNamed("eqDrawer") === null)
         win.store.eqOpen = true
-        tryVerify(() => panel.visible)
+        tryVerify(() => itemNamed("eqPreset") !== null)
+        panel = itemNamed("eqDrawer").item
         compare(itemNamed("eqFilePreview"), null)
         verify(!panel.applyFilePreview(next))
         assertUnchanged(before)

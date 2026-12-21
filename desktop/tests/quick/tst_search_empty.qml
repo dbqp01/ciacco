@@ -96,7 +96,7 @@ FolderCase {
 
         // Library-only text never sends, including when a scope chip is pressed.
         const local = itemNamed("searchLibraryScope")
-        verify(local && local.text === "Biblioteca")
+        verify(local && local.text === "Local")
         mouseClick(local)
         tryCompare(app, "searchLocalOnly", true)
         typeQuery("Privado")
@@ -160,8 +160,11 @@ FolderCase {
         verify(!itemNamed("homeLibraryProvider-all"))
         verify(!itemNamed("homeLibraryProvider-" + primary))
         verify(!itemNamed("homeLibraryProvider-local"))
-        const feed = itemNamed("homePluginFeed")
-        verify(feed && feed.visible && feed.combined)
-        tryVerify(() => feed.shelves.some(shelf => shelf._sourceId === primary), 9000)
+        let feed = null
+        tryVerify(() => {
+            feed = itemNamed("homePluginFeed")
+            return !!feed && feed.visible && !feed.combined && feed.sourceId === primary
+        }, 3000)
+        tryVerify(() => feed.shelves.length > 0 && feed.state?.feed?.pluginId === primary, 9000)
     }
 }

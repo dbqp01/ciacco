@@ -422,6 +422,10 @@ FocusScope {
     }
 
     Component.onCompleted: if (store.studioOpen) Qt.callLater(showStudio)
+    Component.onDestruction: {
+        if (textField.activeFocus || seconds.activeFocus) root.store.typing = false;
+    }
+
     Connections {
         target: root.store
         function onStudioOpenChanged() {

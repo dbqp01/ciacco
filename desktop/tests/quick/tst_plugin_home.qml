@@ -209,7 +209,12 @@ Item {
             compare(findChild(view, "homeEmpty"), null);
             fixture.extraHomeSources = [{ id: "peer-music", name: "Peer Music", capabilities: ["home", "stream"] }];
             tryCompare(findChild(view, "homeLibraryProviders"), "visible", true);
-            mouseClick(findChild(view, "homeLibraryProvider-local"));
+            waitForPolish(view);
+            const localChip = findChild(view, "homeLibraryProvider-local");
+            verify(localChip && localChip.visible && localChip.width > 0 && localChip.height > 0);
+            tryVerify(() => localChip.enabled);
+            if (typeof localChip.clicked === "function") localChip.clicked();
+            else mouseClick(localChip, localChip.width / 2, localChip.height / 2);
             tryCompare(findChild(view, "homePluginFeed"), "visible", false);
             verify(findChild(view, "homeRecent0").visible);
         }

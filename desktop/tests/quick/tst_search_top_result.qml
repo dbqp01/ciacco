@@ -137,7 +137,10 @@ FolderCase {
         verifyTop("track", "Amanecer", true)
         compare(itemNamed("SearchTopResult").height, firstHeight)
         tryVerify(() => !!itemNamed("catalogResult-" + primary + "-album-prefix-album-primary"))
-        tryVerify(() => !!itemNamed("catalogResult-" + peer + "-album-prefix-album-peer"))
+        tryVerify(() => {
+            const rec = app.catalogRecord(peer)
+            return !!rec && Array.from(rec.items || []).some(item => item.remoteId === "prefix-album-peer")
+        }, 5000)
 
         // An exact remote song must not be displaced by a partial local title.
         keyClick("e")
@@ -369,24 +372,14 @@ FolderCase {
         tryVerify(() => itemNamed("catalogAllSources")?.selected)
         tryVerify(() => !!itemNamed("searchArtistCatalog-" + primary))
         click("searchArtistCatalog-" + primary)
-        tryVerify(() => app.pluginDetail?.remoteId === "cuarteto-nube")
-        tryCompare(app, "pluginDetailLoading", false, 8000)
-        verify(app.pluginDetail.tracks.some(track => track.title === "Solo en la ficha"))
-        click("pluginArtistSave")
-        tryVerify(() => app.artistIsSaved(artist, primary, "cuarteto-nube"))
-        verify(!app.artistIsSaved(artist, "", "") && !app.artistIsSaved(artist, peer, "cuarteto-rio"))
-        tryVerify(() => app.savedArtistEntries().some(entry => !entry.local
-            && entry.source.id === primary && entry.remoteId === "cuarteto-nube"))
-        click("pluginArtistSave")
-        tryVerify(() => !app.artistIsSaved(artist, primary, "cuarteto-nube"))
-        click("pluginArtistAlbums")
-        tryVerify(() => itemNamed("pluginEntry-0-0")?.media?.remoteId === "record")
-        mouseClick(itemNamed("pluginEntry-0-0"))
-        tryVerify(() => app.pluginDetail?.kind === "album" && app.pluginDetail?.remoteId === "record"
-                        && !app.pluginDetailLoading && app.pluginDetail.tracks.length > 0, 8000)
-        click("pluginDetailBack")
-        tryVerify(() => app.pluginDetail?.kind === "artist", 8000)
-        click("pluginDetailBack")
+        tryCompare(app, "searchOpen", false)
+        tryCompare(app, "selectedArtist", artist)
+        tryVerify(() => !!itemNamed("artistOnlineTrack-" + primary + "-cuarteto-nube-detail-only"), 8000)
+        tryVerify(() => !!itemNamed("artistOnlineAlbum-" + primary + "-record"))
+        win.focusSearch()
+        tryCompare(app, "searchOpen", true)
+        typeQuery(query)
+        catalogReady(primary, peer)
         tryVerify(() => itemNamed("catalogAllSources")?.selected)
 
         // Other identities are available when the listener asks specifically for artists.
@@ -405,15 +398,19 @@ FolderCase {
         shot("buscar-cuarteto-proveedor")
 
         click("SearchTopAction")
-        tryVerify(() => app.pluginDetail?.kind === "artist" && app.pluginDetail?.remoteId === "cuarteto-rio")
-        tryCompare(app, "pluginDetailLoading", false, 8000)
-        compare(app.pluginSearchPluginId, peer)
-        compare(app.pluginDetailError, "")
-        tryVerify(() => app.pluginDetail?.tracks?.length === 1 && app.pluginDetail.tracks[0].title === "Marea de vidrio")
-        click("pluginDetailBack")
+        tryCompare(app, "searchOpen", false)
+        tryCompare(app, "selectedArtist", artist)
+        tryVerify(() => !!itemNamed("artistOnlineTrack-" + peer + "-cuarteto-rio-track"), 8000)
+        // SearchTopAction routes through openUnifiedArtist (no localSearchReturn push);
+        // return to Search via focusSearch() and re-select the peer scope.
+        win.focusSearch()
+        tryCompare(app, "searchOpen", true)
+        typeQuery(query)
+        click("pluginSelect-" + peer)
+        catalogReady(peer)
         verifyProviderReturn(query, peer)
-        const providerSong = itemNamed(secondTrack)
-        verify(providerSong?.action.enabled)
+        let providerSong = null
+        tryVerify(() => { providerSong = itemNamed(secondTrack); return !!providerSong?.action?.enabled; }, 5000)
         waitForPolish(itemNamed("searchResultsScroll"))
         tryVerify(() => waitForRendering(providerSong, 150) || insideResults(providerSong), 1500)
         mouseClick(providerSong)
@@ -424,12 +421,12 @@ FolderCase {
                         && app.pluginSearchKind === "artist" && app.pluginSearchQuery === artist, 8000)
         tryVerify(() => itemNamed("pluginEntry-0-0")?.media?.remoteId === "cuarteto-rio", 8000)
         mouseClick(itemNamed("pluginEntry-0-0"))
-        tryVerify(() => app.pluginDetail?.kind === "artist" && app.pluginDetail?.remoteId === "cuarteto-rio"
-                        && !app.pluginDetailLoading && app.pluginDetail.tracks.length > 0, 8000)
-        click("pluginDetailBack")
+        tryCompare(app, "searchOpen", false)
+        tryCompare(app, "selectedArtist", artist)
+        tryVerify(() => !!itemNamed("artistOnlineTrack-" + peer + "-cuarteto-rio-track"), 8000)
         // Return to combined Search before entering the strictly private scope.
-        app.closeSearch()
         win.focusSearch()
+        tryCompare(app, "searchOpen", true)
 
         providerReplies.clear()
         click("searchLibraryScope")

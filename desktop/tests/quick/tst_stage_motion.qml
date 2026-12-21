@@ -69,10 +69,10 @@ FolderCase {
         tryCompare(store, "queueOpen", true)
         tryVerify(() => !!drawer.item)
         tryCompare(itemNamed("queueClose"), "activeFocus", true)
-        const queueBody = drawer.item
+
         mouseClick(itemNamed("queueClose"))
         tryCompare(store, "queueOpen", false)
-        compare(drawer.item, queueBody)
+        tryCompare(drawer, "item", null)
         verify(store.setSetting("floatingPlayerEnabled", true))
         tryVerify(() => !!floating.item)
         const mini = floating.item

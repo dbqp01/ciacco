@@ -137,6 +137,7 @@ FolderCase {
         verify(drawer.activeFocus && first !== drawer.item)
         keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
         const last = win.activeFocusItem
+        const lastName = last.objectName
         verify(drawer.activeFocus && last !== first && last !== drawer.item)
         const y = last.mapToItem(drawer, 0, 0).y
         verify(y >= 0 && y + last.height <= drawer.height + 1)
@@ -172,7 +173,7 @@ FolderCase {
         keyClick(Qt.Key_E)
         tryCompare(drawer, "x", Math.round((win.width - drawer.width) / 2))
         keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
-        compare(win.activeFocusItem, last)
+        compare(win.activeFocusItem?.objectName, lastName)
         mouseClick(itemNamed("eqAutoSearch"))
         const editor = itemNamed("eqAutoQuery")
         tryCompare(win, "activeFocusItem", editor)

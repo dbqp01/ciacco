@@ -46,11 +46,12 @@ FolderCase {
                         .every(c => Math.abs(c) <= .02), 10000)
         win.contentItem.forceActiveFocus()
         const rail = itemNamed("collectionRail")
-        const lyric = findChild(rail, "rail-lyrics")
-        rail.reveal(lyric)
-        mouseClick(lyric)
-        tryCompare(lyric, "active", true)
-        tryCompare(app, "section", "lyrics")
+        const activeRoute = findChild(rail, "rail-genres")
+        rail.reveal(activeRoute)
+        mouseClick(activeRoute)
+        tryCompare(activeRoute, "active", true)
+        tryCompare(app, "section", "library")
+        tryCompare(app, "libraryTab", "genres")
         win.contentItem.forceActiveFocus()
         // Clear the scan notification before recording the untouched cover palette.
         if (captureDir.length > 0) { wait(2300); capture("portada-violeta-real"); }
@@ -120,7 +121,7 @@ FolderCase {
             app.cachePalette(app.currentTrack.artworkId,{accent:row.hue})
         tryCompare(Theme,"accentColor",Qt.color(row.hue))
         tryCompare(Theme,"light",row.theme==="light")
-        const clicked=findChild(rail,"rail-lyrics")
+        const clicked=findChild(rail,"rail-genres")
         rail.reveal(clicked)
         mouseClick(clicked)
         tryCompare(clicked,"active",true)
@@ -136,6 +137,7 @@ FolderCase {
         clicked.showDot=true
         verify(dot.visible && glyph.visible)
         verify(title.visible)
+        clicked.badge="2"
         compare(badge.visible,!row.compact)
         const pinned=findChild(rail,"rail-settings")
         const pinnedGlyph=findChild(pinned,"railNavGlyph")
@@ -179,7 +181,8 @@ FolderCase {
         compare(glyph.parent.opacity,.48)
         clicked.enabled=true
         compare(glyph.parent.opacity,1)
-        const previous=findChild(rail,"rail-playlists")
+        const previous=findChild(rail,"rail-favorites")
+        rail.reveal(previous)
         previous.forceActiveFocus(Qt.TabFocusReason)
         tryCompare(previous,"activeFocus",true)
         keyClick(Qt.Key_Tab)
@@ -187,6 +190,7 @@ FolderCase {
         compare(clicked.background.border.width,row.strong?3:2)
         compare(clicked.background.border.color,tone.focus)
         clicked.showDot=false
+        clicked.badge=""
         win.contentItem.forceActiveFocus()
         if(!row.strong && (row.label==="violet" || row.label==="red" && !row.compact || row.label==="yellow" && row.compact))
             capture(row.tag)
@@ -194,7 +198,7 @@ FolderCase {
     function test_motion_and_hit_target() {
         const rail=itemNamed("collectionRail")
         rail.preferHighContrast=false
-        const entry=findChild(rail,"rail-lyrics")
+        const entry=findChild(rail,"rail-genres")
         const glyph=findChild(entry,"railNavGlyph")
         verify(app.setSetting("reducedMotion",false))
         tryCompare(Theme,"motion",true)

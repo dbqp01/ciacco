@@ -348,8 +348,8 @@ FolderCase {
         win.height = 620
         store.setLibraryTab("folders")
         tryVerify(() => itemNamed("libraryAddFolder") !== null)
-        compare(itemNamed("rail-folders").text, "Archivos")
-        compare(itemNamed("rail-folders").Accessible.name, "Archivos locales")
+        compare(itemNamed("rail-folders").text, "Carpetas")
+        compare(itemNamed("rail-folders").Accessible.name, "Carpetas")
         compare(itemNamed("libraryAddFolder").text, "Agregar carpeta de música")
         capture("folders-empty")
         const tree = fixture.createFolderTreeFixture()

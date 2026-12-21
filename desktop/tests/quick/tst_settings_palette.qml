@@ -95,6 +95,10 @@ TestCase {
         tryCompare(cover, "visible", true)
         waitForPolish(cover)
         verify(shell.captureWindow(cover, realCover))
+        // Warm the async native coverPalette cache so alphabetical test order
+        // never sees an empty in-flight response in test_failed_or_stale_reply.
+        engine.coverPalette(realCover)
+        tryVerify(() => /^#[0-9a-f]{6}$/i.test(engine.coverPalette(realCover)?.accent || ""), 5000)
     }
 
     function init() {

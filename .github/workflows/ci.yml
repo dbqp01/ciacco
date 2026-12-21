@@ -31,6 +31,9 @@ jobs:
           $bin >> $env:GITHUB_PATH
           rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component clippy,rustfmt
           rustup override set stable-x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: win-gnu-v5
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -123,8 +126,16 @@ jobs:
           $ver = $env:GITHUB_REF_NAME.TrimStart('v')
           $outDir = 'release-assets'
           New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
+          if (-not $makensis -and (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) {
+            $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          }
+          if (-not $makensis) {
+            choco install nsis -y --no-progress
+            $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          }
           $setup = Join-Path $outDir "Ciacco_${ver}_x64-setup.exe"
-          python -I scripts/windows/package.py desktop/build/ciacco_desktop.exe --output $setup
+          python -I scripts/windows/package.py desktop/build/ciacco_desktop.exe --makensis $makensis --output $setup
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $stage = Join-Path $env:RUNNER_TEMP 'ciacco-portable-stage'
           if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }

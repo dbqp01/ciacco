@@ -17,28 +17,25 @@ FolderCase {
         win.height = 620
     }
 
-    function test_recent_collection_views_are_reused_without_capturing_input() {
+    function test_recent_collection_views_unload_without_capturing_input() {
         app.setLibraryTab("songs")
         tryVerify(() => !!visibleItem(item => item instanceof LibraryView))
-        const library = visibleItem(item => item instanceof LibraryView)
         app.go("artists")
         tryVerify(() => !!itemNamed("artistsView"))
-        const artists = itemNamed("artistsView")
-        verify(library && !library.visible && !library.enabled,
-               "The hidden library may be retained but cannot capture input")
+        verify(!visibleItem(item => item instanceof LibraryView),
+               "Inactive library view unloads cleanly and cannot capture input")
 
         app.go("highlights")
         tryVerify(() => !!itemNamed("highlightsView"))
-        const highlights = itemNamed("highlightsView")
-        verify(artists && !artists.visible && !artists.enabled,
-               "The hidden artist view cannot capture input")
+        verify(!itemNamed("artistsView"),
+               "Inactive artist view unloads cleanly and cannot capture input")
 
         app.setLibraryTab("songs")
-        tryVerify(() => visibleItem(item => item instanceof LibraryView) === library)
+        tryVerify(() => !!visibleItem(item => item instanceof LibraryView))
         app.go("artists")
-        tryVerify(() => itemNamed("artistsView") === artists)
+        tryVerify(() => !!itemNamed("artistsView"))
         app.go("highlights")
-        tryVerify(() => itemNamed("highlightsView") === highlights)
+        tryVerify(() => !!itemNamed("highlightsView"))
         app.go("home")
     }
 

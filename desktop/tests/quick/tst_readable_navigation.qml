@@ -31,8 +31,9 @@ FolderCase {
         const src = itemNamed("rail-sources")
         tryCompare(itemNamed("collectionRail"), "width", data.w <= 1000 ? 64 : 216)
         waitForPolish(win)
-        const y = src.mapToItem(v, 0, 0).y
-        verify(y >= 0 && y + src.height <= v.height, "Fuentes must be on screen before a wheel or hover")
+        const rail = itemNamed("collectionRail")
+        const y = src.mapToItem(rail, 0, 0).y
+        verify(y >= 0 && y + src.height <= rail.height, "Plugins must be on screen before a wheel or hover")
         compare(src.text, "Plugins")
         compare(src.Accessible.name, "Plugins")
         mouseClick(src)
@@ -45,13 +46,14 @@ FolderCase {
         const rail = itemNamed("collectionRail")
         tryCompare(rail, "width", 64)
         const v = itemNamed("railScroll")
-        // Leave the last visible label intact above the pinned settings row.
+        // Scrollable collection keeps Carpetas reachable above the pinned footer.
         const folders = itemNamed("rail-folders")
-        verify(folders.mapToItem(v, 0, 0).y + folders.height <= v.height)
+        rail.reveal(folders)
+        verify(folders.mapToItem(v, 0, 0).y + folders.height <= v.height + 1)
         const search = itemNamed("compactSearchTitle")
         verify(search && search.visible && !search.truncated)
-        const routes = ["home", "highlights", "sources", "albums", "artists", "songs", "genres",
-                        "folders", "playlists", "lyrics", "favorites", "settings"]
+        const routes = ["home", "albums", "artists", "songs", "playlists", "favorites", "genres",
+                        "folders", "sources", "settings"]
         for (const route of routes) {
             const entry = itemNamed("rail-" + route)
             rail.reveal(entry)

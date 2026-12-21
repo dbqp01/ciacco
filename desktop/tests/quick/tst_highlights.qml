@@ -185,12 +185,12 @@ FolderCase {
         compare(tracks[0].trackNumber, 1)
         compare(tracks[1].trackNumber, 2)
 
-        const rail = itemNamed("rail-highlights")
-        rail.forceActiveFocus(Qt.TabFocusReason)
-        keyClick(Qt.Key_Return)
+        // Destacados is reached via route navigation (not pinned in the unified sidebar).
+        store.go("highlights")
         tryCompare(store, "section", "highlights")
+        tryVerify(() => itemNamed("highlightsView") !== null)
         const page = itemNamed("highlightsView")
-        verify(page && rail.active)
+        verify(page)
         compare(page.entries.length, 1)
         compare(page.totalPlays, 0)
         const first = button(page, 1)

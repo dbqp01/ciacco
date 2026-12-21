@@ -136,7 +136,9 @@ Item {
     }
     function activeHybrid(pluginId) {
         const record = hybridRecords["@" + pluginId];
-        return record?.origin === hybridKey && hybridSources.some(source => source.id === pluginId)
+        return record?.origin === hybridKey
+            && ((record.searchKind === "primed" && availableArtistSources.some(source => source.id === pluginId))
+                || hybridSources.some(source => source.id === pluginId))
             ? record : null;
     }
     function artistTrackEvidence(tracks) {
@@ -299,7 +301,7 @@ Item {
                     root.finishHybridCandidate(pluginId, record, artistId, null, true);
                     return;
                 }
-                const source = root.hybridSources.find(row => row.id === pluginId);
+                const source = root.availableArtistSources.find(row => row.id === pluginId);
                 if (detail.tracks.length === 0 && detail.albums.length === 0
                         && source?.capabilities?.includes("artist_tracks")
                         && effectiveRemoteId
@@ -428,9 +430,9 @@ Item {
     readonly property var onlineSources: {
         const rows = Array.from(returnSources);
         const seenProviders = new Set(rows.map(row => row.providerId));
-        for (const source of hybridSources) {
+        for (const source of availableArtistSources) {
             const winner = activeHybrid(source.id)?.winner;
-            if (winner) {
+            if (winner && !seenProviders.has(source.id)) {
                 const effectiveId = String(winner.detail?.effectiveRemoteId || winner.media?.remoteId || "");
                 const media = effectiveId && effectiveId !== winner.media?.remoteId
                     ? Object.assign({}, winner.media, { remoteId: effectiveId })
@@ -884,7 +886,10 @@ Item {
             detailTab = pendingTab === "artist" ? "artist" : "library";
             store.pendingArtistTab = "";
             if (pendingTab === "artist") {
-                Qt.callLater(() => root.scrollDetailToSection("albums"));
+                Qt.callLater(() => {
+                    if (root && typeof root.scrollDetailToSection === "function")
+                        root.scrollDetailToSection("albums");
+                });
             }
         }
         const prime = store.pendingArtistPrime;
@@ -1362,17 +1367,43 @@ Item {
                 font.pixelSize: 14
                 text: qsTr("Usa el corazón de una ficha para guardar el artista aquí.")
             }
-            LabelText {
+            Column {
+                id: emptyArtistsBlock
                 objectName: "artistCollectionEmpty"
-                visible: details.browsing && !root.savedOnly && !root.artistEntries.length
+                visible: details.browsing && !root.savedOnly && !root.hiddenOnly && !root.artistEntries.length
                 x: details.sideInset
                 width: parent.width - x * 2
-                topPadding: 14
-                bottomPadding: 14
-                wrapMode: Text.WordWrap
-                color: Theme.textSecondary
-                font.pixelSize: 14
-                text: qsTr("Añade carpetas de música para ver tus artistas aquí.")
+                topPadding: 20
+                bottomPadding: 20
+                spacing: 14
+
+                LabelText {
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    color: Theme.textSecondary
+                    font.pixelSize: 14
+                    text: qsTr("Añade carpetas de música para ver tus artistas aquí.")
+                }
+
+                Flow {
+                    width: parent.width
+                    spacing: 10
+
+                    CollectionDiscoveryButton {
+                        id: artistDiscoverBtn
+                        store: root.store
+                        allowed: emptyArtistsBlock.visible
+                    }
+
+                    ActionButton {
+                        objectName: "artistAddFolder"
+                        visible: !root.store.scanning
+                        primary: !artistDiscoverBtn.visible
+                        icon: "folder"
+                        text: qsTr("Añadir música")
+                        onClicked: root.store.requestMusicFolder()
+                    }
+                }
             }
 
             Item {

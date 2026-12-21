@@ -95,7 +95,7 @@ FolderCase {
         const name = "pluginExplore-" + sourceId
         tryVerify(() => !!itemNamed(name))
         const action = itemNamed(name)
-        verify(action.enabled && action.primary, "Browsing a ready source is the primary action")
+        verify(action.enabled && action.actionStyle, "Browsing a ready source is a secondary management action")
         waitForRendering(action, 500)
         verify(!itemNamed("sourcesScroll"))
         action.forceActiveFocus(Qt.TabFocusReason)
@@ -248,7 +248,8 @@ FolderCase {
     function test_global_search_includes_all_sources_but_filters_stay_local() {
         enableSource()
         win.focusSearch()
-        tryVerify(() => !!itemNamed("pluginHomeItem0-1"))
+        // Empty global search stays calm (no duplicate plugin home shelves inside Search).
+        verify(!itemNamed("pluginHomeItem0-1"))
         const field = itemNamed("railSearchField")
         tryVerify(() => field.activeFocus)
         keyClick(Qt.Key_B)
@@ -263,7 +264,7 @@ FolderCase {
             verify(!app.pluginSearching && !app.pluginSearchQuery)
         }
         app.searchQuery = ""
-        tryVerify(() => !!itemNamed("pluginHomeItem0-1"))
+        verify(!itemNamed("pluginHomeItem0-1"))
     }
 
     function test_retained_feed_and_retry_then_disable() {

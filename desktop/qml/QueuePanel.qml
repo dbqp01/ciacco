@@ -541,9 +541,12 @@ FocusScope {
             text: emptyQueue.canSearch ? qsTr("Buscar música")
                 : emptyQueue.canBrowse ? qsTr("Explorar música") : qsTr("Ver fuentes")
             onClicked: {
-                root.store.queueOpen = false;
-                if (emptyQueue.canSearch) root.searchRequested();
-                else root.store.go(emptyQueue.canBrowse ? "home" : "sources");
+                const canSearch = emptyQueue.canSearch;
+                const canBrowse = emptyQueue.canBrowse;
+                const targetStore = root.store;
+                if (canSearch) root.searchRequested();
+                else targetStore.go(canBrowse ? "home" : "sources");
+                targetStore.queueOpen = false;
             }
         }
 
@@ -554,8 +557,9 @@ FocusScope {
             primary: !emptyQueue.canSearch && !emptyQueue.canBrowse
             icon: "list"; text: qsTr("Ver canciones")
             onClicked: {
-                root.store.queueOpen = false;
-                root.store.setLibraryTab("songs");
+                const targetStore = root.store;
+                targetStore.setLibraryTab("songs");
+                targetStore.queueOpen = false;
             }
         }
 
@@ -566,9 +570,10 @@ FocusScope {
             primary: !root.store.internetEnabled
             icon: "folder"; text: qsTr("Añadir carpeta de música")
             onClicked: {
-                root.store.queueOpen = false;
-                root.store.setLibraryTab("songs");
-                root.store.requestMusicFolder();
+                const targetStore = root.store;
+                targetStore.setLibraryTab("songs");
+                targetStore.requestMusicFolder();
+                targetStore.queueOpen = false;
             }
         }
     }

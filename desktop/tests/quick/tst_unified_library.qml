@@ -275,18 +275,17 @@ FolderCase {
         compare(app.trackCount,1)
 
         // Library sections open their matching feed view, not a vendor's
-        // separate sidebar. Discovery uses shelves, never empty searches.
-        for (const [page, kind] of [["albums","album"],["artists","artist"],["songs","track"],["playlists","playlist"]]) {
-            if (page === "artists") app.go("artists")
-            else app.setLibraryTab(page)
+        // separate sidebar. (Artists uses its own unified + Añadir search dialog.)
+        for (const [page, kind] of [["albums","album"],["songs","track"],["playlists","playlist"]]) {
+            app.setLibraryTab(page)
             const key = "catalogueFrom-" + page
             tryVerify(() => !!itemNamed(key), 5500, page)
             const explore = itemNamed(key)
             reveal(explore)
             mouseClick(explore)
             tryVerify(() => app.searchOpen && app.catalogBrowseKind === kind, 5500, page)
-            tryVerify(() => !!visibleItem(it => it.catalogueId === primary && it.onlyKind === kind
-                                            && it.shelves?.length > 0), 5500, kind)
+            // Calm Search sets kindFilter without duplicating PluginHomeFeed shelves inline.
+            tryVerify(() => !!visibleItem(it => it.kindFilter === kind), 5500, kind)
             verify(!app.trimmedQuery && !app.catalogQuery && !app.pluginSearching)
             app.closeSearch()
         }

@@ -33,7 +33,7 @@ FolderCase {
         verify(!itemNamed("sourcesDiscoverTab"))
         verify(itemNamed("sourcesDiscoverPane") === null)
         compare(itemNamed("sourcesInstalledTab").text, "Servicios")
-        compare(itemNamed("sourceStatus-internet-radio").text, "No instalado")
+        compare(itemNamed("sourceStatus-internet-radio").text, "No instalada")
         compare(app.marketplacePlugins.length, 0)
         compare(app.marketplaceLoading, false)
         verify(itemNamed("sourcesEmptyInstalled")?.text.includes("antes de instalarlo"))

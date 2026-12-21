@@ -1155,6 +1155,7 @@ Window {
                 if (app.searchOpen && viewLoader.item)
                     viewLoader.item.choose("", false);
                 app.clearSourceResults();
+                app.queueOpen = false;
                 win.focusSearch();
             }
         }
@@ -1359,16 +1360,18 @@ Window {
             function onNowPlayingOpenChanged() {
                 if (app.nowPlayingOpen) {
                     nowPlayingReleaseTimer.stop();
-                    nowPlayingLoader.settling = false;
-                } else if (nowPlayingLoader.item) {
                     nowPlayingLoader.settling = true;
+                } else if (nowPlayingLoader.item) {
                     nowPlayingReleaseTimer.restart();
+                } else {
+                    nowPlayingLoader.settling = false;
                 }
             }
         }
         onLoaded: {
             instantiated = true;
             if (app.nowPlayingOpen) {
+                settling = true;
                 item.replayFirstEntry();
                 Qt.callLater(restoreInitialPlayerFocus);
             }
@@ -1414,16 +1417,20 @@ Window {
             function onStudioOpenChanged() {
                 if (app.studioOpen) {
                     studioReleaseTimer.stop();
-                    studioLoader.settling = false;
-                } else if (studioLoader.item) {
                     studioLoader.settling = true;
+                } else if (studioLoader.item) {
                     studioReleaseTimer.restart();
+                } else {
+                    studioLoader.settling = false;
                 }
             }
         }
         onLoaded: {
             instantiated = true;
-            if (app.studioOpen) item.replayFirstEntry();
+            if (app.studioOpen) {
+                settling = true;
+                item.replayFirstEntry();
+            }
         }
         anchors.fill: parent
         z: 55

@@ -500,6 +500,8 @@ Item {
         onTriggered: root.flushEq()
     }
 
+    Component.onDestruction: flushEq()
+
     onVisibleChanged: {
         if (!visible) {
             flushEq();
