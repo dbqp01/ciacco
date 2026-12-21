@@ -20,15 +20,19 @@ Column {
     readonly property var shelf: {
         const seen = new Set();
         const items = [];
-        for (const track of recent) {
-            if (!track) continue;
-            const key = track.id > 0 ? "local:" + track.id
-                    : track.uri || track.path || track.fileName || track;
-
-            if (seen.has(key)) continue;
-            seen.add(key);
-            items.push(track);
-        }
+        const add = function(list) {
+            for (const track of (list || [])) {
+                if (!track) continue;
+                const key = track.id > 0 ? "local:" + track.id
+                        : track.uri || track.path || track.fileName || track;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                items.push(track);
+            }
+        };
+        add(recent);
+        if (items.length < 6) add(store.mostPlayedTracks);
+        if (items.length < 6) add(store.recentlyAdded);
         return items;
     }
     // Group only the preview. Track actions use the original index so all
@@ -36,16 +40,22 @@ Column {
     readonly property var recentPreview: {
         const seenAlbums = new Set();
         const indices = [];
-        for (let i = 0; i < shelf.length && indices.length < 3; ++i) {
+        const used = new Set();
+        for (let i = 0; i < shelf.length && indices.length < 6; ++i) {
             const album = shelf[i].albumKey;
-            if (shelf.length > 3 && album) {
+            if (shelf.length > 6 && album) {
                 if (seenAlbums.has(album)) continue;
                 seenAlbums.add(album);
             }
             indices.push(i);
+            used.add(i);
+        }
+        for (let i = 0; i < shelf.length && indices.length < 6; ++i) {
+            if (!used.has(i)) indices.push(i);
         }
         return indices;
     }
+    readonly property var localAlbums: localVisible ? (store.homeAlbums || []).slice(0, 10) : []
     readonly property var ranked: localVisible ? (store.mostPlayedTracks || []).slice(0, 10) : []
     readonly property var loved: localVisible ? (store.favoriteTracks || []) : []
 
@@ -292,10 +302,11 @@ Column {
             width: parent.width
             columnSpacing: 18
             rowSpacing: 4
-            // Each row keeps its play affordance nearby even with one result.
-            columns: Math.max(1, Math.min(3, Math.floor((width + columnSpacing) / 290)))
+            readonly property int itemCount: recents.expanded ? root.shelf.length : root.recentPreview.length
+            // Balance columns to the actual item count so short rows never leave a dead half-screen gap.
+            columns: Math.max(1, Math.min(Math.min(3, Math.max(1, itemCount)), Math.floor((width + columnSpacing) / 290)))
             Repeater {
-                model: recents.expanded ? root.shelf.length : root.recentPreview.length
+                model: recentGrid.itemCount
                 TrackTarget {
                     id: entry
                     objectName: "homeRecent" + index
@@ -364,6 +375,111 @@ Column {
                         filled: true
                         gesture: entry.gesture
                         color: entry.highlighted ? Theme.text : Theme.textSecondary
+                    }
+                }
+            }
+        }
+    }
+
+    // Local album shelf gives Home immediate visual presence and real artwork
+    // right below Continue Listening, with or without streaming plugins.
+    Column {
+        id: localAlbumsShelf
+        objectName: "homeLocalAlbums"
+        width: parent.width
+        visible: root.localVisible && root.localAlbums.length > 0
+        spacing: 10
+
+        Heading {
+            title: qsTr("Tus álbumes")
+            height: 34
+            ActionButton {
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                small: true
+                text: qsTr("Ver todos")
+                onClicked: root.store.setLibraryTab("albums")
+            }
+        }
+
+        Flickable {
+            id: albumCarousel
+            width: parent.width
+            height: 204
+            contentWidth: albumRow.implicitWidth
+            contentHeight: height
+            flickableDirection: Flickable.HorizontalFlick
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+
+            Row {
+                id: albumRow
+                spacing: 14
+                Repeater {
+                    model: root.localAlbums
+                    GestureButton {
+                        id: albumCard
+                        required property int index
+                        required property var modelData
+                        objectName: "homeAlbumCard-" + index
+                        width: 148
+                        height: 202
+                        padding: 0
+                        hoverEnabled: true
+                        textCue: false
+                        Accessible.role: Accessible.Button
+                        Accessible.name: (modelData.title || "") + " · " + (modelData.artist || "")
+                        Keys.onReturnPressed: clicked()
+                        onActiveFocusChanged: {
+                            if (!activeFocus) return;
+                            const left = x;
+                            const right = x + width;
+                            if (left < albumCarousel.contentX) albumCarousel.contentX = left;
+                            else if (right > albumCarousel.contentX + albumCarousel.width)
+                                albumCarousel.contentX = Math.max(0, right - albumCarousel.width);
+                        }
+                        onClicked: root.store.openAlbum(modelData.albumKey)
+                        background: Rectangle {
+                            radius: Theme.radiusMd
+                            color: albumCard.hovered ? Theme.hover : "transparent"
+                            border.width: albumCard.visualFocus ? 2 : 0
+                            border.color: Theme.focusRing
+                            Behavior on color { ColorAnimation { duration: Theme.durFast } }
+                        }
+                        contentItem: Column {
+                            anchors.fill: parent
+                            anchors.margins: 4
+                            spacing: 6
+                            CoverArt {
+                                width: parent.width
+                                height: width
+                                radius: Theme.radiusMd
+                                masked: true
+                                title: albumCard.modelData.title || ""
+                                source: typeof root.store.coverUrlForTrack === "function"
+                                    ? root.store.coverUrlForTrack(albumCard.modelData)
+                                    : (albumCard.modelData.artworkId ? root.store.fileUrl(albumCard.modelData.artworkId) : "")
+                            }
+                            Text {
+                                width: parent.width
+                                text: albumCard.modelData.title || ""
+                                textFormat: Text.PlainText
+                                font.family: Theme.font
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                                color: Theme.text
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                width: parent.width
+                                text: albumCard.modelData.artist || (albumCard.modelData.artists ? albumCard.modelData.artists.join(", ") : "")
+                                textFormat: Text.PlainText
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                                color: Theme.textSecondary
+                                elide: Text.ElideRight
+                            }
+                        }
                     }
                 }
             }

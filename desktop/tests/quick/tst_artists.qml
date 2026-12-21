@@ -309,6 +309,20 @@ FolderCase {
         verify(!dislike.visible)
     }
 
+    function test_deduplicates_case_punctuation_and_followed_plugin_artists() {
+        const page = pageWith(["Sol", "Sól", "Absa G.", "Absa G", "el cuarteto de nos", "El Cuarteto de Nos", "Merida"])
+        const app = page.store
+        compare(app.findLocalArtistMatch("Mérida"), "Merida")
+        compare(app.findLocalArtistMatch("Absa G"), "Absa G")
+        compare(app.findLocalArtistMatch("Absa G.."), "Absa G.")
+        app.core.settings = Object.assign({}, app.core.settings, {
+            savedArtists: [{ name: "Mérida", providerId: "ytm-bridge", remoteId: "UC-merida" }]
+        })
+        const names = page.artistEntries.map(row => row.name)
+        compare(names.join("|"), "Sol|Sól|Absa G.|el cuarteto de nos|Merida")
+        compare(page.savedEntries.length, 1)
+    }
+
     function test_artist_library_uses_indexed_identity_not_the_search_key() {
         const page = pageWith(["Sol", "Sól", "山海"])
         const app = page.store
@@ -323,7 +337,7 @@ FolderCase {
         compare(page.artistEntries.length, app.artistCount)
         app.openArtist("Sol")
         tryCompare(page, "artist", "Sol")
-        compare(part(page, "artistIndex").count, app.artistCount)
+        verify(!visibleItem(i => i.objectName === "artistIndex", page))
     }
 
     function test_paused_portrait_permission_drops_waiting_requests() {
@@ -446,9 +460,7 @@ FolderCase {
         compare(part(another, "artistTilePortrait").libraryArtwork, "")
         app.openArtist("Invitada")
         compare(page.artist, "Invitada")
-        const indexRow = visibleItem(i => i.objectName.startsWith("artistRow-") && i.text === "Invitada", page)
-        verify(indexRow)
-        tryCompare(part(indexRow, "artistIndexPortrait"), "hasSleeve", true)
+        verify(!visibleItem(i => i.objectName === "artistIndex", page))
         compare(page.albumGroups.main.length, 0)
         compare(page.summary, "1 participación")
         compare(page.songs.guest.map(row => row.title).join(","), "Pulso de prueba")
@@ -488,7 +500,9 @@ FolderCase {
         verify(!sol.visible && !luna.visible)
         compare(sol.hasSleeve, true)
         compare(luna.hasPhoto, true)
-        mouseClick(part(page, "artistAll"))
+        waitForPolish(win)
+        const backBtn = part(page, "artistBack")
+        mouseClick(backBtn, backBtn.width / 2, backBtn.height / 2)
         compare(page.artist, "")
         compare(part(part(page, "artistTile-0"), "artistTilePortrait"), sol)
         compare(part(part(page, "artistTile-1"), "artistTilePortrait"), luna)
@@ -536,49 +550,30 @@ FolderCase {
         verify(!visibleItem(i => i.objectName === "artistIndex", page))
         mouseClick(part(page, "artistTile-0"))
         tryCompare(page, "artist", "Sol")
-        const directory = part(page, "artistIndex")
-        const list = part(page, "artistList")
-        compare(directory.width, 284)
-        compare(directory.directory.jumps.map(j => j.letter).join(""), "#BCDLS")
-        compare(directory.directory.rows[2].entry.name, "8 bits")
-        compare(directory.directory.rows[3].entry.name, "Árbol")
-        compare(list.itemAtIndex(0).height, 56)
-        compare(list.itemAtIndex(1).height, 38)
-        const all = part(page, "artistAll")
-        all.forceActiveFocus(Qt.TabFocusReason)
-        keyClick(Qt.Key_Down)
-        const first = part(page, "artistRow-2")
-        tryCompare(first, "activeFocus", true)
-        keyClick(Qt.Key_Return)
-        compare(page.artist, "8 bits")
-        keyClick(Qt.Key_Down)
-        keyClick(Qt.Key_Space)
-        compare(page.artist, "Árbol")
-        compare(page.store.core.plays.length, 0)
-        keyClick(Qt.Key_Up)
-        keyClick(Qt.Key_Up)
-        tryCompare(all, "activeFocus", true)
+        verify(!visibleItem(i => i.objectName === "artistIndex", page))
+        compare(part(page, "artistDetails").width, page.width)
+        const back = part(page, "artistBack")
+        back.forceActiveFocus(Qt.TabFocusReason)
         keyClick(Qt.Key_Return)
         compare(page.artist, "")
 
-        mouseClick(part(page, "artistTile-0"))
-        tryCompare(page, "artist", "Sol")
-        mouseClick(part(page, "artistJump-S"))
-        tryVerify(() => list.atYEnd)
-        const sol = part(page, "artistRow-" + (list.count - 1))
-        compare(sol.text, "Sol")
-        mouseDoubleClickSequence(sol)
-        compare(page.artist, "Sol")
-        compare(page.store.core.plays.length, 1)
-        compare(page.store.core.plays[0].ids.join(","), "7,6")
+        const moon = part(page, "artistTile-1")
+        moon.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        compare(page.artist, "Luna")
+        waitForPolish(win)
+        const backAgain = part(page, "artistBack")
+        backAgain.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        compare(page.artist, "")
         compare(page.store.core.requests.length, 0)
     }
 
     function test_grid_data() {
         return [
             {tag: "wide", w: 1400, columns: 7, edge: 188},
-            {tag: "compact", w: 960, columns: 5, edge: 144},
-            {tag: "narrow-pane", w: 1001, columns: 4, edge: 112}
+            {tag: "compact", w: 960, columns: 5, edge: 188},
+            {tag: "narrow-pane", w: 1001, columns: 4, edge: 144}
         ]
     }
 
@@ -1152,7 +1147,7 @@ FolderCase {
         more.forceActiveFocus(Qt.TabFocusReason)
         tryVerify(() => more.mapToItem(page, more.width, 0).x <= page.width)
         first.forceActiveFocus(Qt.TabFocusReason)
-        tryVerify(() => first.mapToItem(page, 0, 0).x >= 300)
+        tryVerify(() => first.mapToItem(page, 0, 0).x >= 20)
         waitForPolish(win)
         mouseMove(first, 30, 30)
         verify(waitForRendering(first))
@@ -1175,7 +1170,10 @@ FolderCase {
         waitForPolish(win)
         compare(Math.round(details.contentY - details.originY), Math.round(position))
         compare(part(page, "artistTrack-245").track.playCount, 1)
-        mouseClick(part(page, "artistAll"))
+        details.positionViewAtBeginning()
+        waitForPolish(win)
+        const backBtn = part(page, "artistBack")
+        mouseClick(backBtn, backBtn.width / 2, backBtn.height / 2)
         waitForPolish(win)
         const overview = part(page, "artistDetails")
         compare(overview.count, 1)
@@ -1267,12 +1265,15 @@ FolderCase {
         tryVerify(() => itemNamed("artistHeroName") !== null)
         compare(itemNamed("artistHeroName").text, "Darsena")
         compare(itemNamed("artistsView").albumKey, "")
+        itemNamed("artistDetails").positionViewAtBeginning()
+        waitForPolish(win)
         tryVerify(() => itemNamed("artistSave")?.enabled)
-        mouseClick(itemNamed("artistSave"))
+        const saveBtn = itemNamed("artistSave")
+        mouseClick(saveBtn, saveBtn.width / 2, saveBtn.height / 2)
         tryVerify(() => store.artistIsSaved("Darsena", "", ""))
         tryVerify(() => itemNamed("artistSave").filledIcon)
         compare(store.currentId, tracks[1].id)
-        mouseClick(itemNamed("artistAll"))
+        mouseClick(itemNamed("artistBack"))
         tryCompare(store, "selectedArtist", "")
         tryVerify(() => itemNamed("artistProvider-saved")?.visible)
         const savedChip = itemNamed("artistProvider-saved")

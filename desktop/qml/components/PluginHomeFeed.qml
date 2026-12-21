@@ -209,6 +209,10 @@ Column {
             if (card.kind === "track") {
                 if (typeof root.store.playPluginTrack === "function")
                     root.store.playPluginTrack(card.pluginId, card.item, true);
+            } else if (card.kind === "artist" && typeof root.store.openUnifiedArtist === "function"
+                    && root.store.openUnifiedArtist(card.item.name || card.item.title || "",
+                        card.pluginId, card.item.remoteId || "", card.item.artworkUrl || "", true)) {
+                card.leaving(keyboard === true);
             } else if (typeof root.store.openPluginHomeDetail === "function") {
                 card.leaving(keyboard === true);
                 root.store.openPluginHomeDetail(card.pluginId, card.item);

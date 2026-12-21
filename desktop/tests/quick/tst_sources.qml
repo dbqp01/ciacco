@@ -212,14 +212,14 @@ FolderCase {
             if (data.w === 1917) {
                 const view = itemNamed("sourcesView")
                 const left = inventory.mapToItem(view, 0, 0).x
-                verify(inventory.width <= 960 && left >= 100)
+                verify(inventory.width <= 1240 && left >= 20)
                 fuzzyCompare(left, view.width - left - inventory.width, 1)
                 compare(inventory.pageCount, 1, "All twelve services fit without scrolling")
             }
             compare(itemNamed("sourceStatus-fixture-home").text, "Solo esta sesión")
             verify(itemNamed("sourceTile-fixture-home").ready)
-            verify(itemNamed("pluginExplore-fixture-home").filled,
-                   "Listening should have stronger hierarchy than the review controls")
+            verify(itemNamed("pluginExplore-fixture-home").actionStyle,
+                   "Browsing stays a secondary outlined action so Plugins leads with management")
             compare(itemNamed("sourceStatus-yt-music").text, "No instalada")
             verify(!!itemNamed("sourceTile-internet-radio"))
             const radioTile = itemNamed("sourceTile-internet-radio")

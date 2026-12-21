@@ -17,6 +17,7 @@ const MAX_CONTROLS: usize = 32;
 const MAX_CONTROL_ID_LEN: usize = 64;
 const MAX_PLUGIN_REGISTRIES: usize = 16;
 const MAX_SAVED_ARTISTS: usize = 256;
+const MAX_PLUGIN_ARTIST_PHOTOS: usize = 250;
 
 pub struct SettingsStore {
     paths: AppPaths,
@@ -242,6 +243,40 @@ fn sanitize_app_settings(settings: &mut AppSettings) {
         }
     }
     settings.saved_artists = saved;
+    let mut hidden = Vec::new();
+    for raw in std::mem::take(&mut settings.hidden_artists) {
+        let name = raw.trim().to_owned();
+        if name.is_empty() || name.len() > 480 || name.chars().any(char::is_control) {
+            continue;
+        }
+        if !hidden
+            .iter()
+            .any(|prior: &String| prior.eq_ignore_ascii_case(&name))
+        {
+            hidden.push(name);
+        }
+        if hidden.len() >= MAX_SAVED_ARTISTS {
+            break;
+        }
+    }
+    settings.hidden_artists = hidden;
+    let mut photos = std::collections::BTreeMap::new();
+    for (raw_key, raw_url) in std::mem::take(&mut settings.plugin_artist_photos) {
+        let key = raw_key.trim().to_owned();
+        let url = raw_url.trim().to_owned();
+        if key.is_empty()
+            || key.len() > 240
+            || key.chars().any(char::is_control)
+            || !is_safe_cached_photo_url(&url)
+        {
+            continue;
+        }
+        photos.insert(key, url);
+        if photos.len() >= MAX_PLUGIN_ARTIST_PHOTOS {
+            break;
+        }
+    }
+    settings.plugin_artist_photos = photos;
     normalize_eq_settings(&mut settings.equalizer);
     for profile in settings.eq_profiles_by_device.values_mut() {
         normalize_eq_settings(profile);
@@ -295,6 +330,31 @@ fn sanitize_controls_layout(layout: Vec<String>) -> Vec<String> {
         }
     }
     out
+}
+
+fn is_safe_cached_photo_url(raw: &str) -> bool {
+    if raw.is_empty() || raw.len() > 1024 || raw.chars().any(char::is_control) {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.fragment().is_some()
+    {
+        return false;
+    }
+    !parsed.query_pairs().any(|(k, _)| {
+        let lower = k.to_ascii_lowercase();
+        lower.contains("token")
+            || lower.contains("auth")
+            || lower.contains("cookie")
+            || lower.contains("secret")
+            || lower.contains("pass")
+            || lower.contains("sig")
+    })
 }
 
 fn sanitize_plugin_registries(urls: Vec<String>) -> Vec<String> {
@@ -552,6 +612,39 @@ mod tests {
                 self.count.fetch_add(1, Ordering::Relaxed);
             }
         }
+    }
+
+    #[test]
+    fn plugin_artist_photos_persist_and_reject_unsafe_urls() {
+        let temp = TempDir::new("plugin-artist-photos");
+        let paths = temp.paths();
+        let sink = Arc::new(RecordingSink::new());
+        let store = SettingsStore::load_or_default(&paths, sink.clone());
+        let mut settings = store.get();
+        settings.plugin_artist_photos.insert(
+            "ajay prasanna".into(),
+            "http://127.0.0.1:47910/v1/artwork/abc?v=2".into(),
+        );
+        settings
+            .plugin_artist_photos
+            .insert("bad-scheme".into(), "file:///etc/passwd".into());
+        settings.plugin_artist_photos.insert(
+            "bad-token".into(),
+            "https://cdn.example/a.jpg?token=secret123".into(),
+        );
+        settings.plugin_artist_photos.insert(
+            "bad-user".into(),
+            "https://user:pass@cdn.example/a.jpg".into(),
+        );
+        store.replace(settings).expect("save settings");
+
+        let reopened = SettingsStore::load_or_default(&paths, sink);
+        let photos = &reopened.get().plugin_artist_photos;
+        assert_eq!(photos.len(), 1);
+        assert_eq!(
+            photos.get("ajay prasanna").map(String::as_str),
+            Some("http://127.0.0.1:47910/v1/artwork/abc?v=2")
+        );
     }
 
     #[test]

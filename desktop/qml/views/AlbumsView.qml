@@ -218,7 +218,7 @@ Item {
             objectName: "albumProviders"
             visible: root.unified && root.providerChoices.length > 1
             x: 20
-            y: 63
+            y: 66
             width: Math.max(0, parent.width - 40 - (sort.width + 12))
             height: visible ? 28 : 0
             spacing: 6
@@ -251,17 +251,17 @@ Item {
                     onClicked: root.providerFilter = modelData.id
                     background: Rectangle {
                         radius: 14
-                        color: providerChip.selected ? Theme.accentSoft
-                            : providerChip.hovered ? Theme.hover : Theme.glassCard
+                        color: providerChip.selected ? Theme.hover
+                            : providerChip.hovered ? Theme.glassCardHover : "transparent"
                         border.width: 1
                         border.color: providerChip.showKeyFocus ? Theme.focusRing
-                            : providerChip.selected ? Theme.accentGlow : Theme.glassBorder
+                            : providerChip.selected ? Theme.glassBorderStrong : Theme.glassBorder
                     }
                     contentItem: LabelText {
                         text: providerChip ? providerChip.text : ""
                         font.pixelSize: 12
-                        font.weight: providerChip.selected ? Font.DemiBold : Font.Medium
-                        color: providerChip.selected ? Theme.text : Theme.textSecondary
+                        font.weight: providerChip.selected ? Font.DemiBold : Font.Normal
+                        color: providerChip.selected ? Theme.text : Theme.muted
                         horizontalAlignment: Text.AlignHCenter
                     }
                 }
@@ -381,16 +381,16 @@ Item {
         }
 
         Rectangle {
-            x: 20; y: providerBar.visible ? 96 : 69
+            x: 20; y: providerBar.visible ? 102 : 69
             width: parent.width - 40
             height: 1
-            color: Theme.border
+            color: Theme.glassBorder
         }
 
         GridView {
             id: grid
             objectName: "albumGrid"
-            x: 24; y: providerBar.visible ? 102 : 74
+            x: 24; y: providerBar.visible ? 110 : 74
             width: parent.width - 48 + gap
             height: parent.height - y
             readonly property int gap: 20
@@ -501,6 +501,13 @@ Item {
         width: Math.max(320, parent.width * 0.4)
         height: parent.height
         color: Theme.accentWash(Theme.side, Theme.ambientColor, Theme.dark ? 0.22 : 0.14, 0.9)
+
+        Rectangle {
+            anchors.left: parent.left
+            width: 1
+            height: parent.height
+            color: Theme.glassBorder
+        }
 
         LabelText {
             anchors.centerIn: parent
@@ -618,6 +625,41 @@ Item {
                     }
                 }
 
+                IconButton {
+                    id: albumAddPlaylist
+                    objectName: "albumAddToPlaylist"
+                    visible: root.tracks.length > 0 && (root.store.customPlaylists || []).length > 0
+                        && parent.width >= 242
+                    x: Math.min(parent.width - width, 215)
+                    y: 97
+                    buttonSize: 28
+                    iconSize: 14
+                    icon: "plus"
+                    panelOpen: albumPlaylistMenu.opened
+                    tooltip: qsTr("Añadir álbum a una lista")
+                    onClicked: albumPlaylistMenu.popup(albumAddPlaylist, albumAddPlaylist.width - albumPlaylistMenu.width, albumAddPlaylist.height + 4)
+                }
+
+                Menu {
+                    id: albumPlaylistMenu
+                    width: 210
+                    padding: 4
+                    background: Rectangle { radius: Theme.radiusSm; color: Theme.elevated; border.color: Theme.borderStrong }
+                    Instantiator {
+                        model: root.store.customPlaylists || []
+                        onObjectAdded: (index, item) => albumPlaylistMenu.insertItem(index, item)
+                        onObjectRemoved: (index, item) => albumPlaylistMenu.removeItem(item)
+                        delegate: GestureMenuItem {
+                            required property var modelData
+                            text: modelData.name || ""
+                            onTriggered: {
+                                for (const track of root.tracks)
+                                    root.store.addToPlaylist(modelData.id, track);
+                            }
+                        }
+                    }
+                }
+
                 AlbumAction {
                     objectName: "albumSave"
                     visible: root.remoteAlbum
@@ -633,12 +675,21 @@ Item {
             }
         }
 
+        Rectangle {
+            visible: !!root.album
+            x: 18
+            y: hero.y + hero.height + 2
+            width: parent.width - 36
+            height: 1
+            color: Theme.glassBorder
+        }
+
         ListView {
             id: songs
             objectName: "albumTrackList"
             transform: Translate { y: 8 * sleeveTurn.remaining }
             opacity: 1 - .14 * sleeveTurn.remaining
-            x: 10; y: hero.y + hero.height + 8
+            x: 10; y: hero.y + hero.height + 10
             width: parent.width - 20
             height: parent.height - y
             bottomMargin: 16

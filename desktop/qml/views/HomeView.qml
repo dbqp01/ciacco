@@ -559,10 +559,10 @@ Item {
 
                         Repeater {
                             model: [
-                                { key: "albums", label: qsTr("Álbumes"), icon: "albums", count: Number(root.store.albumCount || 0) },
-                                { key: "artists", label: qsTr("Artistas"), icon: "artists", count: Number(root.store.artistCount || 0) },
-                                { key: "tracks", label: qsTr("Canciones"), icon: "music", count: Number(root.store.trackCount || 0) },
-                                { key: "playlists", label: qsTr("Listas"), icon: "list", count: (root.store.customPlaylists || []).length }
+                                { key: "albums", tab: "albums", label: qsTr("Álbumes"), icon: "album", count: Number(root.store.albumCount || 0) },
+                                { key: "artists", tab: "", label: qsTr("Artistas"), icon: "artists", count: Number(root.store.artistCount || 0) },
+                                { key: "tracks", tab: "songs", label: qsTr("Canciones"), icon: "music", count: Number(root.store.trackCount || 0) },
+                                { key: "playlists", tab: "playlists", label: qsTr("Listas"), icon: "list", count: (root.store.customPlaylists || []).length + (root.store.playlists || []).length }
                             ]
 
                             GestureButton {
@@ -577,7 +577,7 @@ Item {
                                 Accessible.role: Accessible.Button
                                 Accessible.name: qsTr("%1: %2").arg(modelData.label).arg(modelData.count)
                                 Keys.onReturnPressed: clicked()
-                                onClicked: root.store.go(modelData.key)
+                                onClicked: modelData.tab ? root.store.setLibraryTab(modelData.tab) : root.store.go(modelData.key)
                                 background: Rectangle {
                                     radius: Theme.radiusMd
                                     color: jumpTile.hovered ? Theme.hover : Theme.glassCard

@@ -199,6 +199,7 @@ mod ffi {
         fn start_local_align_library_json(core: &DesktopCore) -> String;
         fn output_devices_json() -> String;
         fn cover_palette_json(core: &DesktopCore, artwork_path: &str) -> String;
+        fn cover_palette_request(core: &DesktopCore, artwork_path: &str) -> String;
         fn similar_tracks_json(core: &DesktopCore, track_id: i64, limit: usize) -> String;
         fn lyrics_request(core: &DesktopCore, track_id: i64, force: bool) -> String;
         fn compare_lyrics_request(core: &DesktopCore, track_id: i64, expected_path: &str)
@@ -242,6 +243,18 @@ mod ffi {
             expected_path: &str,
         ) -> String;
         fn artist_info_request(core: &DesktopCore, artist: &str, refresh_days: i32) -> String;
+        fn artist_catalog_request(
+            core: &DesktopCore,
+            artist_name: &str,
+            local_albums_json: &str,
+            force_refresh: bool,
+        ) -> String;
+        fn cached_artist_photos_json(core: &DesktopCore) -> String;
+        fn warm_artist_photos_request(
+            core: &DesktopCore,
+            artist_names_json: &str,
+            limit: usize,
+        ) -> String;
         fn autoeq_search_request(core: &DesktopCore, query: &str) -> String;
         fn autoeq_profile_request(core: &DesktopCore, model_path: &str) -> String;
         fn autoeq_import_profile_text_json(name: &str, text: &str) -> String;
@@ -1879,6 +1892,29 @@ pub fn cover_palette_json(core: &DesktopCore, artwork_path: &str) -> String {
     }
 }
 
+pub fn cover_palette_request(core: &DesktopCore, artwork_path: &str) -> String {
+    let path = artwork_path.trim().to_string();
+    if path.is_empty() {
+        return err_json("La ruta de portada no puede estar vacía");
+    }
+    let integrations = Arc::clone(&core.inner.integrations);
+    let result = spawn_async(core, "coverPalette", async move {
+        let palette =
+            tokio::task::spawn_blocking(move || integrations.extract_accent_palette(&path))
+                .await
+                .map_err(|err| err.to_string())?
+                .map_err(|err| err.to_string())?;
+        match palette {
+            Some(value) => serde_json::to_value(value).map_err(|err| err.to_string()),
+            None => Ok(serde_json::Value::Null),
+        }
+    });
+    match result {
+        Ok(id) => request_started(id, "coverPalette"),
+        Err(err) => err_json(err),
+    }
+}
+
 pub fn similar_tracks_json(core: &DesktopCore, track_id: i64, limit: usize) -> String {
     match core
         .inner
@@ -2731,6 +2767,71 @@ pub fn artist_info_request(core: &DesktopCore, artist: &str, refresh_days: i32) 
     });
     match result {
         Ok(id) => request_started(id, "artistInfo"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn artist_catalog_request(
+    core: &DesktopCore,
+    artist_name: &str,
+    local_albums_json: &str,
+    force_refresh: bool,
+) -> String {
+    let name = artist_name.trim().to_string();
+    if name.is_empty() {
+        return err_json("El artista no puede estar vacío");
+    }
+    let local_albums: Vec<String> = if local_albums_json.trim().is_empty() {
+        Vec::new()
+    } else {
+        match serde_json::from_str(local_albums_json) {
+            Ok(albums) => albums,
+            Err(err) => return err_json(format!("Lista de álbumes locales inválida: {err}")),
+        }
+    };
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "artistCatalog", async move {
+        let catalog = inner
+            .resolve_artist_catalog(&name, &local_albums, force_refresh)
+            .await
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(catalog).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "artistCatalog"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn cached_artist_photos_json(core: &DesktopCore) -> String {
+    serde_json::to_string(&core.inner.cached_artist_photos_map())
+        .unwrap_or_else(|_| "{}".to_string())
+}
+
+pub fn warm_artist_photos_request(
+    core: &DesktopCore,
+    artist_names_json: &str,
+    limit: usize,
+) -> String {
+    let artist_names: Vec<String> = if artist_names_json.trim().is_empty() {
+        Vec::new()
+    } else {
+        match serde_json::from_str(artist_names_json) {
+            Ok(names) => names,
+            Err(err) => return err_json(format!("Lista de artistas inválida: {err}")),
+        }
+    };
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "warmArtistPhotos", async move {
+        let warmed = inner.warm_artist_photos(&artist_names, limit).await;
+        let photos = inner.cached_artist_photos_map();
+        Ok(serde_json::json!({
+            "warmed": warmed,
+            "photos": photos,
+        }))
+    });
+    match result {
+        Ok(id) => request_started(id, "warmArtistPhotos"),
         Err(err) => err_json(err),
     }
 }

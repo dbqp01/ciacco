@@ -771,6 +771,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_artwork_path(
     ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_cached_artist_photos_json(
+    ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_cancel_job(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_clear_queue(
@@ -839,6 +841,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_replace_settings_json(
     ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_resolve_artist_catalog_json(
+    ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_save_lyrics_lrc(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_scan_library(
@@ -887,6 +891,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_uninstall_plugin(
     ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_warm_artist_photos(
+    ): Int
     external fun uniffi_ciacco_android_ffi_checksum_constructor_corehandle_boot(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_androideventsink_on_event(
@@ -930,6 +936,8 @@ internal object UniffiLib {
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_artist_info_json(`ptr`: Long,`artistName`: RustBuffer.ByValue,`refreshDays`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_artwork_path(`ptr`: Long,`artworkId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_cached_artist_photos_json(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_cancel_job(`ptr`: Long,`jobId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
@@ -999,6 +1007,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_replace_settings_json(`ptr`: Long,`settingsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_resolve_artist_catalog_json(`ptr`: Long,`artistName`: RustBuffer.ByValue,`localAlbumsJson`: RustBuffer.ByValue,`forceRefresh`: Byte,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_save_lyrics_lrc(`ptr`: Long,`trackId`: Long,`lrc`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_scan_library(`ptr`: Long,uniffi_out_err: Pointer, 
@@ -1047,6 +1057,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_uninstall_plugin(`ptr`: Long,`pluginId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_warm_artist_photos(`ptr`: Long,`artistNamesJson`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer, 
+    ): Int
     external fun uniffi_ciacco_android_ffi_fn_init_callback_vtable_androideventsink(`vtable`: UniffiVTableCallbackInterfaceAndroidEventSink,
     ): Unit
     external fun uniffi_ciacco_android_ffi_fn_func_core_version(uniffi_out_err: Pointer, 
@@ -1191,6 +1203,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_artwork_path() and 0xFFFF) != 1703) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_cached_artist_photos_json() and 0xFFFF) != 10566) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_cancel_job() and 0xFFFF) != 33157) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1293,6 +1308,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_replace_settings_json() and 0xFFFF) != 47029) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_resolve_artist_catalog_json() and 0xFFFF) != 50303) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_save_lyrics_lrc() and 0xFFFF) != 23355) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1363,6 +1381,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_uninstall_plugin() and 0xFFFF) != 28202) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_warm_artist_photos() and 0xFFFF) != 49394) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ciacco_android_ffi_checksum_constructor_corehandle_boot() and 0xFFFF) != 64392) {
@@ -1870,6 +1891,8 @@ public interface CoreHandleInterface {
      */
     fun `artworkPath`(`artworkId`: kotlin.String): kotlin.String?
     
+    fun `cachedArtistPhotosJson`(): kotlin.String
+    
     fun `cancelJob`(`jobId`: kotlin.String)
     
     fun `clearQueue`(): kotlin.String
@@ -1957,6 +1980,8 @@ public interface CoreHandleInterface {
      */
     fun `replaceSettingsJson`(`settingsJson`: kotlin.String): kotlin.String
     
+    fun `resolveArtistCatalogJson`(`artistName`: kotlin.String, `localAlbumsJson`: kotlin.String, `forceRefresh`: kotlin.Boolean): kotlin.String
+    
     /**
      * Stores manually edited LRC in the app-private lyrics table. Local tracks
      * may not have an audio hash yet, so compute the same partial hash the sync
@@ -2019,6 +2044,8 @@ public interface CoreHandleInterface {
     fun `trackAnalysisJson`(`trackId`: kotlin.Long): kotlin.String?
     
     fun `uninstallPlugin`(`pluginId`: kotlin.String)
+    
+    fun `warmArtistPhotos`(`artistNamesJson`: kotlin.String, `limit`: kotlin.UInt): kotlin.UInt
     
     companion object
 }
@@ -2217,6 +2244,20 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
         it,
         
         FfiConverterString.lower(`artworkId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `cachedArtistPhotosJson`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_cached_artist_photos_json(
+        it,
+        _status)
 }
     }
     )
@@ -2761,6 +2802,23 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
     
 
     
+    @Throws(FfiException::class)override fun `resolveArtistCatalogJson`(`artistName`: kotlin.String, `localAlbumsJson`: kotlin.String, `forceRefresh`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_resolve_artist_catalog_json(
+        it,
+        
+        FfiConverterString.lower(`artistName`),
+        FfiConverterString.lower(`localAlbumsJson`),
+        FfiConverterBoolean.lower(`forceRefresh`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     /**
      * Stores manually edited LRC in the app-private lyrics table. Local tracks
      * may not have an audio hash yet, so compute the same partial hash the sync
@@ -3122,6 +3180,22 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
 }
     }
     
+    
+
+    
+    @Throws(FfiException::class)override fun `warmArtistPhotos`(`artistNamesJson`: kotlin.String, `limit`: kotlin.UInt): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_warm_artist_photos(
+        it,
+        
+        FfiConverterString.lower(`artistNamesJson`),
+        FfiConverterUInt.lower(`limit`),_status)
+}
+    }
+    )
+    }
     
 
     

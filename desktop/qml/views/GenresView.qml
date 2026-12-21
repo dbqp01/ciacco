@@ -413,6 +413,12 @@ Item {
                 }
             }
         }
+        Rectangle {
+            anchors.right: parent.right
+            width: 1
+            height: parent.height
+            color: Theme.glassBorder
+        }
     }
 
     Item {
@@ -503,6 +509,12 @@ Item {
         x: shelves.x + shelves.width
         width: Math.max(0, parent.width - x); height: parent.height
         color: Theme.side
+        Rectangle {
+            anchors.left: parent.left
+            width: 1
+            height: parent.height
+            color: Theme.glassBorder
+        }
         Heading { id: songHead; label: qsTr("Canciones"); count: root.songs.length }
         Row {
             visible: root.songs.length > 0

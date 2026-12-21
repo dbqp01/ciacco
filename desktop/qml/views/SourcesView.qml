@@ -13,9 +13,9 @@ Item {
     required property string appDataDir
     objectName: "sourcesView"
     property real chromeClearance: 0
-    // Keep each service name and action together instead of adding columns
-    // as the desktop grows. The header and detail share the inventory rail.
-    readonly property real readingWidth: Math.max(1, Math.min(960, width - Theme.pagePadding * 2))
+    // Match the reading measure and page padding of Home, Albums, and Artists
+    // so Plugins feels integrated into the same desktop shell.
+    readonly property real readingWidth: Math.max(1, Math.min(1240, width - Theme.pagePadding * 2))
     property string pane: "installed"
     property int requestedPage: 0
     property string detailId: ""
@@ -643,7 +643,9 @@ Item {
         property bool fromCatalogue: false
         readonly property bool canRetry: !!feedState?.error
         readonly property bool offersBrowse: browseAllowed && !canRetry
-        readonly property bool hasDetailsLink: offersBrowse || canRetry
+        readonly property bool offersQuickActivate: installed && !managedService && !isActive
+            && !busy && manifest.sessionOnly !== true
+        readonly property bool hasDetailsLink: offersBrowse || offersQuickActivate || canRetry
         readonly property alias primaryAction: tileAction
         readonly property Item detailsAction: hasDetailsLink ? labelAction : tileAction
         readonly property var auth: serviceConnected && root.internetEnabled && capabilities.includes("auth")
@@ -756,21 +758,28 @@ Item {
 
         QuietButton {
             id: tileAction
-            filled: tile.offersBrowse
+            // Keep management ("Activar ahora") as the dominant primary action;
+            // browsing ("Explorar") stays secondary/outlined so Plugins leads with management.
+            filled: tile.offersQuickActivate
+            actionStyle: tile.offersBrowse
             objectName: tile.offersBrowse ? "pluginExplore-" + tile.manifest.id
+                : tile.offersQuickActivate ? "pluginActivate-" + tile.manifest.id
                 : tile.canRetry ? "sourceRetry-" + tile.manifest.id : "sourceDetails-" + tile.manifest.id
             anchors.right: parent.right
             anchors.rightMargin: inventoryPane.roomy ? 16 : 10
             anchors.verticalCenter: parent.verticalCenter
             text: tile.offersBrowse
                 ? (tile.capabilities.includes("home") ? qsTr("Explorar") : qsTr("Buscar"))
+                : tile.offersQuickActivate ? qsTr("Activar ahora")
                 : tile.canRetry ? qsTr("Reintentar") : !tile.installed ? qsTr("Revisar") : qsTr("Detalles")
-            primary: tile.offersBrowse
+            primary: tile.offersQuickActivate
             enabled: !tile.canRetry || (root.internetEnabled && !tile.feedState?.loading)
             Accessible.name: qsTr("%1: %2").arg(tileTitle.text).arg(text)
             onClicked: {
                 if (tile.offersBrowse)
                     root.catalogueRequested(tile.manifest.id, tile.capabilities.includes("home"), visualFocus);
+                else if (tile.offersQuickActivate)
+                    root.store.setPluginEnabled(tile.manifest.id, true);
                 else if (tile.canRetry)
                     root.store.refreshPluginHome(true, false, tile.manifest.id);
                 else
@@ -982,6 +991,17 @@ Item {
                 statusColor: card.statusInk
                 description: root.serviceSummary(card.manifest)
                 actions: [
+                    ActionButton {
+                        objectName: "sourceActivate-" + card.manifest.id
+                        visible: card.installed && !card.managedService && !card.isActive
+                            && card.manifest.sessionOnly !== true
+                        text: card.busy ? qsTr("Activando…") : qsTr("Activar ahora")
+                        icon: "check"
+                        primary: true
+                        small: false
+                        enabled: !card.busy
+                        onClicked: root.store.setPluginEnabled(card.manifest.id, true)
+                    },
                     ActionButton {
                         objectName: "sourceServiceConnect-" + card.manifest.id
                         visible: card.installed && card.managedService && !card.serviceConnected
@@ -1838,22 +1858,30 @@ Item {
             spacing: 4
 
             Text {
+                text: qsTr("SERVICIOS")
+                color: Theme.accentInk
+                font.family: Theme.font
+                font.pixelSize: 10
+                font.weight: Font.DemiBold
+                font.letterSpacing: 1.6
+            }
+            Text {
                 objectName: "sourcesTitle"
                 text: qsTr("Plugins")
                 color: Theme.text
                 font.family: Theme.display
-                font.pixelSize: header.wide ? 44 : 30
-                font.weight: 750
-                font.letterSpacing: -0.7
+                font.pixelSize: header.wide ? 34 : 28
+                font.weight: 700
+                font.letterSpacing: -0.6
             }
             Text {
                 objectName: "sourcesIntroduction"
                 width: parent.width
-                text: qsTr("Escucha música de otros servicios sin salir de Ciacco.")
+                text: qsTr("Instala, activa y gestiona los permisos de los servicios conectados a Ciacco.")
                 textFormat: Text.PlainText
                 color: Theme.textSecondary
                 font.family: Theme.font
-                font.pixelSize: header.wide ? 15 : 13
+                font.pixelSize: header.wide ? 14 : 13
                 wrapMode: Text.WordWrap
             }
         }

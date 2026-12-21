@@ -312,6 +312,9 @@ Item {
                 objectName: "catalogueFrom-playlists"
                 visible: root.hasCatalogue
                 text: qsTr("Listas del catálogo")
+                ToolTip.visible: hovered
+                ToolTip.delay: 420
+                ToolTip.text: qsTr("Explora listas públicas sin modificar tu biblioteca local")
                 icon: "search"
                 small: true
                 onClicked: root.store.browseCatalogue("playlist")
@@ -321,11 +324,14 @@ Item {
                 objectName: "pluginPersonalPlaylists"
                 visible: root.hasAccountLists
                 text: qsTr("Mis listas")
+                ToolTip.visible: hovered
+                ToolTip.delay: 420
+                ToolTip.text: qsTr("Listas de tu cuenta conectada (solo lectura)")
                 small: true
                 onClicked: root.accountListsOpen = true
             }
         }
-        Rectangle { x: 10; y: 68 + root.sourceActionsSpace; width: pane.width - 20; height: 1; color: Theme.border }
+        Rectangle { x: 10; y: 68 + root.sourceActionsSpace; width: pane.width - 20; height: 1; color: Theme.glassBorder }
         Field {
             id: input
             objectName: "playlistCreateName"
@@ -490,6 +496,12 @@ Item {
                 }
             }
         }
+        Rectangle {
+            anchors.right: parent.right
+            width: 1
+            height: parent.height
+            color: Theme.glassBorder
+        }
     }
 
     Item {
@@ -595,7 +607,7 @@ Item {
                     onClicked: root.playList(root.songs, -1, true)
                 }
             }
-            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.glassBorder }
         }
 
         Rectangle {
@@ -750,8 +762,8 @@ Item {
                 || (root.custom?.trackPaths || []).length > 0
             title: !root.current ? (root.entries.length ? qsTr("Elige una lista") : qsTr("No hay listas aquí"))
                 : missingSongs ? qsTr("No se encontraron las canciones") : qsTr("Esta lista está vacía")
-            body: !root.current ? (root.entries.length ? qsTr("Selecciona una lista para abrirla.")
-                : qsTr("Ponle nombre a tu lista y añade canciones de tu equipo."))
+            body: !root.current ? (root.entries.length ? qsTr("Selecciona una lista local para abrirla. Tus listas de Ciacco nunca modifican cuentas externas.")
+                : qsTr("Las listas que crees aquí se guardan localmente en Ciacco, sin modificar tus cuentas externas."))
                 : missingSongs ? qsTr("Añade la carpeta donde guardas las canciones de esta lista.")
                 : root.store.tracks.length === 0 ? (root.hasOnlineSources
                     ? qsTr("Busca música y usa Guardar en lista. No necesitas descargarla.")

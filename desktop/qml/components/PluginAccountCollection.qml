@@ -25,7 +25,13 @@ FocusScope {
     property var nextPage: null
     property real failedPage: -1
     property bool loaded: false
+    property bool initialAutoLoadChecked: false
+    property bool componentReady: false
+    property bool accessChangedSinceOpen: false
     readonly property bool loading: request !== null
+    readonly property bool canAutoLoad: providers.length === 1 && !!sourceId
+        && selectedSource?.sessionOnly !== true && access === "ready"
+        && !loaded && !loading && failedPage < 0
 
     function clear() {
         request = null;
@@ -36,9 +42,30 @@ FocusScope {
         shelf?.positionViewAtBeginning();
     }
 
+    function maybeAutoLoad() {
+        if (initialAutoLoadChecked || !visible) return;
+        initialAutoLoadChecked = true;
+        if (!accessChangedSinceOpen && canAutoLoad) fetch(0);
+    }
+
+    Component.onCompleted: {
+        // Capture initial access synchronously so a mid-visit signed-out -> ready
+        // transition before Qt.callLater drains never triggers an auto-load.
+        if (access !== "ready") initialAutoLoadChecked = true;
+        componentReady = true;
+        Qt.callLater(maybeAutoLoad);
+    }
+    onVisibleChanged: if (visible) Qt.callLater(maybeAutoLoad)
+
     // A provider losing its connection, permission or account invalidates what
     // this visit saw. Do not fetch under a new connection without another click.
-    onAccessChanged: if (access !== "ready") clear()
+    onAccessChanged: {
+        if (componentReady) accessChangedSinceOpen = true;
+        if (access !== "ready") {
+            initialAutoLoadChecked = true;
+            clear();
+        }
+    }
     onCollectionChanged: clear()
     onSourceIdChanged: clear()
 
@@ -261,6 +288,15 @@ FocusScope {
                 primary: true
                 small: true
                 onClicked: root.fetch(root.failedPage)
+            }
+            ActionButton {
+                objectName: "accountCollectionRefresh"
+                visible: root.loaded && root.access === "ready" && !root.loading
+                    && root.failedPage < 0
+                text: qsTr("Actualizar")
+                icon: "refresh"
+                small: true
+                onClicked: root.fetch(0)
             }
             Copy {
                 objectName: "accountCollectionNoPlaylistDetail"

@@ -75,6 +75,16 @@ Item {
         && !needsInternetForAudio && selectedModel?.allowed !== false
     readonly property bool timed: store.hasSyncedLyrics === true
     readonly property bool words: store.lyricsData?.hasWordTiming === true
+    readonly property string syncBlockedHint: {
+        if (!available || !hasReference || words || canGenerate) return "";
+        if (!canAlign) return qsTr("Esta pista no se puede sincronizar automáticamente.");
+        if (install.supported === false) return qsTr("La sincronización automática está disponible solo en Windows.");
+        if (install.supported !== true) return qsTr("Comprobando si puedes sincronizar esta letra…");
+        if (!sourceHasAudio) return qsTr("Ciacco no tiene acceso al audio de esta fuente para sincronizar esta letra.");
+        if (needsInternetForAudio) return qsTr("Necesitas Internet para obtener el audio de esta fuente y sincronizar esta letra.");
+        if (selectedModel?.allowed === false) return qsTr("El modelo elegido no es compatible con este equipo. Puedes elegir otro en Modelos y ajustes.");
+        return "";
+    }
     // Keep the bridge's original error for diagnostics; its category is
     // not part of the message a listener needs to act on.
     readonly property string fetchError: String(store.lyricsError || "").replace(/^conflict: /, "")
@@ -281,9 +291,11 @@ Item {
 
     readonly property var actions: {
         const result = [];
-        if (canGenerate && !words && hasReference && (!remote || timed))
-            result.push({id: "sync", icon: "sparkle", label: qsTr("Sincronizar letra"),
+        if (canGenerate && !words && hasReference)
+            result.push({id: "sync", icon: "sparkle", label: qsTr("Sincronizar esta letra"),
                          description: qsTr("Conserva la letra y ajusta cuándo aparece.")});
+        if (!words && hasReference && canAlign && !canGenerate && needsInternetForAudio)
+            result.push({id: "internet", icon: "settings", label: qsTr("Abrir ajustes de Internet")});
         if (timed)
             result.push({id: "studio", icon: "edit", label: qsTr("Ajustar tiempos en Studio")});
         if (words && canGenerate)
@@ -337,6 +349,11 @@ Item {
             return;
         }
         if (phase || !actions.some(item => item.id === action)) return;
+        if (action === "internet") {
+            assistantPanel.close();
+            store.openInternetSettings();
+            return;
+        }
         if (action === "lrclib" || action === "restore-source") {
             assistantPanel.close();
             if (action === "lrclib") store.compareCurrentLyrics();
@@ -375,9 +392,11 @@ Item {
         }
     }
 
+    readonly property string fullTitleText: qsTr("Asistente de letras")
+    readonly property bool fitsFullTitle: fullTitle.advanceWidth <= Math.max(0, width - 50)
     TextMetrics {
         id: fullTitle
-        text: qsTr("Asistente de letras")
+        text: root.fullTitleText
         font.family: Theme.font
         font.pixelSize: 12
         font.weight: 550
@@ -390,16 +409,16 @@ Item {
         objectName: "lyricsAssistantTrigger"
         anchors.fill: parent
         enabled: root.available
-        visible: root.available && width > 30 && (!!root.stateLabel || root.offeredActions.length > 0)
+        visible: root.available && width > 30 && (!!root.stateLabel || root.offeredActions.length > 0 || !!root.syncBlockedHint)
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
         text: root.width <= 164 && root.processing ? qsTr("En curso")
               : root.width <= 164 && root.searching ? qsTr("Buscando…")
-              : root.stateLabel || (fullTitle.advanceWidth <= Math.max(0, root.width - 50) ? fullTitle.text : qsTr("Asistente"))
-        Accessible.name: qsTr("Asistente de letras")
+              : root.stateLabel || (root.fitsFullTitle ? root.fullTitleText : qsTr("Asistente"))
+        Accessible.name: root.fullTitleText
         Accessible.description: root.phaseLabel || root.stateLabel || qsTr("Buscar, generar o ajustar la letra de esta pista")
-        ToolTip.visible: hovered && fullTitle.advanceWidth > Math.max(0, root.width - 50) && !root.stateLabel
-        ToolTip.text: root.stateLabel ? qsTr("Asistente de letras · %1").arg(root.stateLabel) : qsTr("Asistente de letras")
+        ToolTip.visible: hovered && !root.fitsFullTitle && !root.stateLabel
+        ToolTip.text: root.stateLabel ? qsTr("Asistente de letras · %1").arg(root.stateLabel) : root.fullTitleText
         ToolTip.delay: 500
         Keys.onReturnPressed: clicked()
         Keys.onEnterPressed: clicked()
@@ -702,6 +721,17 @@ Item {
                         : root.store.localAlignActionError || (root.store.internetEnabled === false
                           ? qsTr("El acceso a Internet está apagado.")
                           : qsTr("El motor se guarda en este equipo, en los datos de Ciacco. Puedes editar sin instalarlo."))
+                }
+                Text {
+                    objectName: "lyricsAssistantSyncBlockedHint"
+                    width: parent.width - 9
+                    visible: !!root.syncBlockedHint && !(root.downloadIntent && (root.needsModel || !!root.store.localAlignActionError))
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                    color: root.menuTextInk
+                    text: root.syncBlockedHint
                 }
                 Repeater {
                     id: rows

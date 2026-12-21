@@ -739,6 +739,12 @@ pub struct AppSettings {
     /// Per-profile bookmarks, separate from provider accounts and track votes.
     #[serde(default)]
     pub saved_artists: Vec<SavedArtist>,
+    /// Local artists hidden from the Artists collection without deleting audio files.
+    #[serde(default)]
+    pub hidden_artists: Vec<String>,
+    /// Cached public/loopback artist portrait URLs resolved from connected plugins.
+    #[serde(default)]
+    pub plugin_artist_photos: std::collections::BTreeMap<String, String>,
 }
 
 impl AppSettings {
@@ -820,6 +826,8 @@ impl Default for AppSettings {
             plugin_registries: Vec::new(),
             plugin_nudge_last_shown_ms: 0,
             saved_artists: Vec::new(),
+            hidden_artists: Vec::new(),
+            plugin_artist_photos: std::collections::BTreeMap::new(),
         }
     }
 }

@@ -243,4 +243,33 @@ TestCase {
         keyClick(Qt.Key_Escape)
         tryCompare(page, "closed", true)
     }
+
+    function test_single_ready_provider_autoloads_once_and_refreshes() {
+        const store = createTemporaryObject(fixtureStore, null)
+        store.sources = [{id: "alpha", name: "Fuente A de prueba", sessionOnly: false}]
+        store.access = {alpha: "ready"}
+        const page = visit("playlists", 960, store)
+        tryVerify(() => store.requests.length === 1, 1500, "Single ready non-sessionOnly provider should auto-load page 0")
+        compare(store.requests[0].id, "alpha")
+        compare(store.requests[0].collection, "playlists")
+        compare(store.requests[0].page, 0)
+        store.respond(0, {playlists: [{remoteId: "p1", title: "Mi lista", trackCount: 3}], nextPage: null})
+        tryCompare(page, "loaded", true)
+        compare(page.rows.length, 1)
+
+        const refresh = button(page, "accountCollectionRefresh")
+        mouseClick(refresh)
+        tryVerify(() => store.requests.length === 2, 1500)
+        compare(store.requests[1].page, 0)
+        store.respond(1, {playlists: [{remoteId: "p1", title: "Mi lista", trackCount: 4}], nextPage: null})
+        tryVerify(() => page.rows[0].trackCount === 4, 1500)
+
+        const sessionStore = createTemporaryObject(fixtureStore, null)
+        sessionStore.sources = [{id: "session", name: "Solo sesión", sessionOnly: true}]
+        sessionStore.access = {session: "ready"}
+        const sessionPage = visit("playlists", 960, sessionStore)
+        waitForPolish(frame)
+        compare(sessionStore.requests.length, 0, "sessionOnly provider must never auto-load")
+        verify(button(sessionPage, "accountCollectionLoad").visible)
+    }
 }

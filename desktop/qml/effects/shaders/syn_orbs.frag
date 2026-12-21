@@ -101,15 +101,15 @@ vec4 rorschach(vec2 uv) {
                   inkNoise(flow * 1.85 + vec2(q.y, -q.x) * 1.65 + vec2(6.7, 3.1 + t * 0.16)));
     vec2 wp = sp + (r - 0.44) * (0.30 + mid * 0.18);
     // Fine capillaries travel with the low-frequency flow, never screen noise.
-    vec2 fibres = sp * vec2(13.0, 10.0) + 4.8 * r + vec2(-0.17, 0.24) * t;
+    vec2 fibres = sp * vec2(10.5, 8.2) + 4.2 * r + vec2(-0.17, 0.24) * t;
     float grain = inkNoise(fibres);
-    float fleck = vnoise(fibres * 3.8 + q * 5.0);
-    wp += vec2(grain - 0.44, fleck - 0.5) * vec2(0.085, 0.026);
+    float fleck = vnoise(fibres * 2.4 + q * 4.2);
+    wp += vec2(grain - 0.44, fleck - 0.5) * vec2(0.068, 0.022);
     vec2 paper = vec2(abs(wp.x) / uAspect, wp.y + 0.5);
-    float pressure = 0.29 + 0.31 * low + 0.13 * uInkView.w;
+    float pressure = 0.48 + 0.26 * low + 0.14 * uInkView.w;
     float plate = 0.0;
     for (int i = 0; i < 6; ++i)
-        plate += stain(paper, uInkPlate[i], i < 3 ? pressure : 0.35);
+        plate += stain(paper, uInkPlate[i], i < 3 ? pressure : 0.50);
     float cut = stain(paper, uInkPlate[6], 1.3);
     wp.x /= 1.0 + 0.08 * uInkView.z;
     float density = 0.53 * plate;
@@ -140,25 +140,25 @@ vec4 rorschach(vec2 uv) {
     float n = 0.5 * (r.x + r.y);
     float falloff = 1.0 - smoothstep(0.22, 0.98, length(sp * vec2(0.74, 1.08)) / uAspect);
     density *= (0.76 + 0.58 * n) * (1.0 - smoothstep(0.18, 0.82, cut));
-    float fringe = smoothstep(0.004, 0.11, density);
-    float dry = (grain - 0.44) * 0.50 + (fleck - 0.5) * 0.095;
+    float fringe = smoothstep(0.004, 0.12, density);
+    float dry = (grain - 0.44) * 0.42 + (fleck - 0.5) * 0.065;
     density += ((n - 0.46) * 0.26 + dry) * falloff * fringe;
     // Thin paper breaks survive the fold even when two bass clouds overlap.
     float vein = abs(grain + 0.32 * n - 0.57);
-    density *= mix(0.35 + 0.35 * low, 1.0, smoothstep(0.01, 0.07, vein));
-    float contour = pow(0.5 + 0.5 * sin(length(r) * 16.0 + density * 7.5 - t * 1.4), 2.8);
+    density *= mix(0.42 + 0.30 * low, 1.0, smoothstep(0.015, 0.085, vein));
+    float contour = pow(0.5 + 0.5 * sin(length(r) * 14.0 + density * 7.0 - t * 1.4), 2.4);
     vec3 body = mix(uInkBase.rgb * 0.15, tint * (0.72 + mid * 0.35), 0.39 + 0.61 * contour);
     body = mix(body, uInkBase.rgb * 0.06, smoothstep(0.44, 0.92, density) * 0.42);
-    float wet = smoothstep(0.23, 0.29, density) * (1.0 - smoothstep(0.29, 0.37, density));
-    float dots = smoothstep(0.82, 0.97, fleck) * fringe * (1.0 - smoothstep(0.22, 0.35, density));
-    vec3 light = mix(tint, uInkEdge.rgb, 0.24) * wet * (0.52 + high * 0.21);
-    light += uInkEdge.rgb * (0.38 * dots + sparks * smoothstep(0.06, 0.32, density) * (0.75 + 0.15 * uInkBands.w));
+    float wet = smoothstep(0.20, 0.30, density) * (1.0 - smoothstep(0.30, 0.41, density));
+    float dots = smoothstep(0.84, 0.98, fleck) * fringe * (1.0 - smoothstep(0.22, 0.36, density));
+    vec3 light = mix(tint, uInkEdge.rgb, 0.24) * wet * (0.48 + high * 0.20);
+    light += uInkEdge.rgb * (0.20 * dots + sparks * smoothstep(0.06, 0.32, density) * (0.75 + 0.15 * uInkBands.w));
 
     // Composite over the existing album wash and protect the actual lyric pane.
     float reading = uInkView.x < 0.0 ? 0.0 :
         smoothstep(uInkView.x - 0.042, uInkView.x + 0.19, uv.x) *
         smoothstep(uInkView.y - 0.025, uInkView.y + 0.135, uv.y);
-    vec3 rgb = body * smoothstep(0.24, 0.36, density) + light * (1.0 - 0.75 * reading);
+    vec3 rgb = body * smoothstep(0.21, 0.39, density) + light * (1.0 - 0.75 * reading);
     float peak = max(rgb.r, max(rgb.g, rgb.b));
     rgb *= 1.12 / (peak + 0.50);
     rgb = mix(vec3(dot(rgb, vec3(0.2126, 0.7152, 0.0722))), rgb, 1.38);

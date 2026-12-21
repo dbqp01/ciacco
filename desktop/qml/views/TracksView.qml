@@ -405,6 +405,11 @@ Item {
             anchors.right: parent.right
             y: transport.y; width: 158; height: 32
             onClicked: providerMenu.popup(providerButton, providerButton.width - providerMenu.width, providerButton.height + 4)
+            background: Rectangle {
+                radius: Theme.radiusSm
+                color: providerButton.hovered ? Theme.hover : Theme.glassCard
+                border.color: providerButton.showKeyFocus ? Theme.focusRing : Theme.glassBorder
+            }
             contentItem: LabelText {
                 leftPadding: 10; rightPadding: 22
                 text: providerButton.text; font.pixelSize: 12
@@ -497,6 +502,12 @@ Item {
         width: parent.width - 2 * x
         height: 30
 
+        Rectangle {
+            anchors.fill: parent
+            radius: Theme.radiusSm
+            color: Theme.dark ? Qt.rgba(1, 1, 1, 0.025) : Qt.rgba(0, 0, 0, 0.025)
+        }
+
         LabelText {
             x: 12; width: columns.numberWidth; height: parent.height
             text: "#"; color: root.muted
@@ -587,7 +598,7 @@ Item {
             OrderItem { id: byArtist; text: qsTr("Artista"); mode: "artist" }
             onClosed: extra.forceActiveFocus(Qt.TabFocusReason)
         }
-        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.glassBorder }
     }
 
     ListView {

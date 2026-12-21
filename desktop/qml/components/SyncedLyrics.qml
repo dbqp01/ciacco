@@ -645,20 +645,21 @@ Item {
                     // Fixed geometry and no automatic padding per frame.
                     Item {
                         id: lensTexture
-                        readonly property int padding: 24
+                        readonly property int padding: 16
                         anchors.fill: parent
                         anchors.margins: -padding
-                        layer.enabled: line.blurAmount > 0.012
+                        layer.enabled: line.blurAmount > 0.06
                         layer.smooth: true
                         layer.effect: MultiEffect {
                             blurEnabled: true
-                            blurMax: 29
+                            blurMax: 16
                             blur: 1
                             blurMultiplier: {
                                 const depth = Math.max(0, (line.blurAmount - 0.30) / 0.70);
                                 // Real optical falloff (not just lower ink
                                 // opacity), with a modest floor for nearby verses.
-                                return depth > 0 ? 0.77 * depth * (0.28 + 0.72 * depth) : 0;
+                                const raw = depth > 0 ? 0.77 * depth * (0.28 + 0.72 * depth) : 0;
+                                return Math.round(raw * 25) / 25;
                             }
                             autoPaddingEnabled: false
                         }

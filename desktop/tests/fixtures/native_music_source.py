@@ -141,6 +141,17 @@ class NativeFixture(BaseHTTPRequestHandler):
             self.result({"artist": {"remoteId": "cuarteto-homonym", "name": "El Cuartéto de Nos"},
                          "tracks": [{"remoteId": "different-artist", "title": "Proyecto distinto"}],
                          "albums": [self.artist_release_evidence()[0][0]]})
+        elif self.server.unified and path == "/v1/artists/UC-ajay":
+            # Simulate real ytm-bridge artist stub: canonicalized remoteId, no inline tracks, artwork only on search item.
+            self.result({"artist": {"remoteId": "UC-ajay-canon", "name": "Ajay Prasanna"},
+                         "tracks": [],
+                         "albums": [{"remoteId": "alb-ajay-live", "title": "Live Bansuri", "year": 2024,
+                                     "artworkUrl": f"{self.origin()}/art.svg"}]})
+        elif self.server.unified and path == "/v1/artists/UC-ajay-canon/tracks":
+            self.result({"tracks": [{"remoteId": "ajay-yaman", "title": "Raga Yaman",
+                                     "artists": ["Ajay Prasanna"], "durationMs": 240000,
+                                     "artworkUrl": f"{self.origin()}/art.svg"}],
+                         "nextPage": None, "coverage": "popular", "incomplete": True})
         elif self.server.unified and path.startswith("/v1/artists/cuarteto-"):
             artist, song = self.cuarteto()
             if path == "/v1/artists/" + artist["remoteId"]:
@@ -219,6 +230,14 @@ class NativeFixture(BaseHTTPRequestHandler):
                     items.append({"kind": "track", "remoteId": "phrase-related",
                                   "title": "Patio de papel (En vivo)", "durationMs": 8000})
                 self.result({"items": [item for item in items if kind in ("all", "main", item["kind"])]})
+                return
+            if self.server.unified and query.lower() == "ajay prasanna":
+                if kind == "artist":
+                    self.result({"items": []})
+                else:
+                    self.result({"items": [{"kind": "artist", "remoteId": "UC-ajay",
+                                            "name": "Pandit Ajay Prasanna - Topic",
+                                            "artworkUrl": f"{self.origin()}/art.svg?v=2"}]})
                 return
             if self.server.unified and query.lower().removeprefix("el ") == "cuarteto de nos":
                 artist, song = self.cuarteto()

@@ -962,21 +962,12 @@ Window {
         width: Math.min(1600, win.width - sidebar.width)
         height: Math.max(0, win.height - y - footer.height)
         z: 1
-        // Reuse expensive repeat destinations. Cold routes (search, lyrics,
-        // sources) continue to release their views on departure. Hidden pages
-        // cannot take input.
-        property bool genresVisited: false
-        property bool settingsVisited: false
-        property bool libraryVisited: false
-        property bool artistsVisited: false
-        property bool highlightsVisited: false
-        // QA-only: settle 3 s after the last route change, then ignore the latches.
-        property bool qaSettled: false
-        readonly property bool latchesOff: win.qaDropLatches && qaSettled
+        // Release closed overlays and invoke GC briefly after navigation settles
+        // so switching tabs never accumulates multiple heavy views in RAM.
         Timer {
-            id: qaSettleTimer
-            interval: 3000
-            onTriggered: viewLoader.qaSettled = true
+            id: viewReleaseTimer
+            interval: 350
+            onTriggered: gc()
         }
         readonly property bool searchActive: app.searchOpen || app.section === "search"
         readonly property bool libraryActive: !searchActive && app.section === "library"
@@ -992,18 +983,10 @@ Window {
                                    : artistsActive ? artistsSlot.item
                                    : highlightsActive ? highlightsSlot.item
                                    : normalSlot.item
-        Component.onCompleted: {
-            if (libraryActive) libraryVisited = true;
-            if (artistsActive) artistsVisited = true;
-            if (highlightsActive) highlightsVisited = true;
-            if (genresActive) genresVisited = true;
-            if (settingsActive) settingsVisited = true;
-        }
         Loader {
             id: librarySlot
             anchors.fill: parent
             active: viewLoader.libraryActive
-                    || (viewLoader.libraryVisited && !viewLoader.latchesOff)
             visible: viewLoader.libraryActive
             enabled: visible
             sourceComponent: libraryViewComponent
@@ -1012,7 +995,6 @@ Window {
             id: artistsSlot
             anchors.fill: parent
             active: viewLoader.artistsActive
-                    || (viewLoader.artistsVisited && !viewLoader.latchesOff)
             visible: viewLoader.artistsActive
             enabled: visible
             sourceComponent: artistsViewComponent
@@ -1021,7 +1003,6 @@ Window {
             id: highlightsSlot
             anchors.fill: parent
             active: viewLoader.highlightsActive
-                    || (viewLoader.highlightsVisited && !viewLoader.latchesOff)
             visible: viewLoader.highlightsActive
             enabled: visible
             sourceComponent: highlightsViewComponent
@@ -1030,7 +1011,6 @@ Window {
             id: genreSlot
             anchors.fill: parent
             active: viewLoader.genresActive
-                    || (viewLoader.genresVisited && !viewLoader.latchesOff)
             visible: viewLoader.genresActive
             enabled: visible
             sourceComponent: genresViewComponent
@@ -1040,7 +1020,6 @@ Window {
             asynchronous: true
             anchors.fill: parent
             active: viewLoader.settingsActive
-                    || (viewLoader.settingsVisited && !viewLoader.latchesOff)
             visible: viewLoader.settingsActive
             enabled: visible
             sourceComponent: settingsViewComponent
@@ -1066,13 +1045,7 @@ Window {
         onRouteChanged: {
             const previous = lastRoute;
             lastRoute = route;
-            viewLoader.qaSettled = false;
-            if (win.qaDropLatches) qaSettleTimer.restart();
-            if (libraryActive) libraryVisited = true;
-            if (artistsActive) artistsVisited = true;
-            if (highlightsActive) highlightsVisited = true;
-            if (genresActive) genresVisited = true;
-            if (settingsActive) settingsVisited = true;
+            viewReleaseTimer.restart();
             if (!previous || previous === route) return;
             nowPlayingLoader.item?.finishDeparture();
             if (previous === "artists" && route !== "artists" && artistsSlot.item)
@@ -1167,7 +1140,7 @@ Window {
         // actual drawer only on first use and retain its scroll/editor state.
         property bool instantiated: false
         readonly property Item entryFocus: item?.entryFocus ?? null
-        active: app.queueOpen || (instantiated && !viewLoader.latchesOff)
+        active: app.queueOpen
         onLoaded: {
             instantiated = true;
             if (app.queueOpen && previousFocus && !activeFocus)
@@ -1287,7 +1260,7 @@ Window {
         // Keep the mixer out of the cold start. Once opened, retain its
         // in-memory editing and focus state for the rest of the session.
         property bool mixerLoaded: false
-        active: app.eqOpen || (mixerLoaded && !viewLoader.latchesOff)
+        active: app.eqOpen
         onLoaded: {
             mixerLoaded = true;
             Qt.callLater(restoreMixerFocus);
@@ -1374,7 +1347,25 @@ Window {
         id: nowPlayingLoader
         objectName: "nowLayer"
         property bool instantiated: false
-        active: app.nowPlayingOpen || (instantiated && !viewLoader.latchesOff)
+        property bool settling: false
+        active: app.nowPlayingOpen || settling
+        Timer {
+            id: nowPlayingReleaseTimer
+            interval: 450
+            onTriggered: { nowPlayingLoader.settling = false; gc(); }
+        }
+        Connections {
+            target: app
+            function onNowPlayingOpenChanged() {
+                if (app.nowPlayingOpen) {
+                    nowPlayingReleaseTimer.stop();
+                    nowPlayingLoader.settling = false;
+                } else if (nowPlayingLoader.item) {
+                    nowPlayingLoader.settling = true;
+                    nowPlayingReleaseTimer.restart();
+                }
+            }
+        }
         onLoaded: {
             instantiated = true;
             if (app.nowPlayingOpen) {
@@ -1411,7 +1402,25 @@ Window {
         id: studioLoader
         objectName: "studioSlot"
         property bool instantiated: false
-        active: app.studioOpen || (instantiated && !viewLoader.latchesOff)
+        property bool settling: false
+        active: app.studioOpen || settling
+        Timer {
+            id: studioReleaseTimer
+            interval: 450
+            onTriggered: { studioLoader.settling = false; gc(); }
+        }
+        Connections {
+            target: app
+            function onStudioOpenChanged() {
+                if (app.studioOpen) {
+                    studioReleaseTimer.stop();
+                    studioLoader.settling = false;
+                } else if (studioLoader.item) {
+                    studioLoader.settling = true;
+                    studioReleaseTimer.restart();
+                }
+            }
+        }
         onLoaded: {
             instantiated = true;
             if (app.studioOpen) item.replayFirstEntry();

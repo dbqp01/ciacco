@@ -374,6 +374,11 @@ Item {
             startSource(item, origin, null, 0, entry.source.id);
             return;
         }
+        if (kind === "artist" && typeof store.openUnifiedArtist === "function"
+                && store.openUnifiedArtist(item.name || item.title || "",
+                    entry.source.id, item.remoteId || "", item.artworkUrl || "", true)) {
+            return;
+        }
         detailFromCombined = true;
         combinedReturnY = scroller.contentY;
         if (store.openPluginDetail(entry.source.id, kind, item.remoteId, item.title || item.name || "") === false
@@ -1940,9 +1945,9 @@ Item {
                             visible: !!text
                             text: topResult.local ? qsTr("En tu biblioteca") : topHit.providerLabel
                             textFormat: Text.PlainText
-                            color: Theme.textSecondary
+                            color: Theme.muted
                             font.family: Theme.font
-                            font.pixelSize: 12
+                            font.pixelSize: 11
                             elide: Text.ElideRight
                         }
                     }

@@ -593,7 +593,14 @@ Item {
 
             openPopup(false)
             compare(assistant.offeredActions.map(x=>x.id).join(","),
-                    "search,lrclib,generate")
+                    "sync,search,lrclib,generate")
+            compare(row("sync").text, "Sincronizar esta letra")
+            mouseClick(row("sync"))
+            tryCompare(menu, "opened", false)
+            compare(mock.command, "align")
+            compare(mock.alignmentStarts, 1)
+            mock.command = ""
+            openPopup(false)
             compare(row("search").text, "Buscar mejor letra")
             mouseClick(row("search"))
             tryCompare(menu, "opened", false)
@@ -603,6 +610,23 @@ Item {
             mouseClick(row("generate"))
             tryCompare(menu, "opened", false)
             compare(mock.command, "regenerate")
+
+            mock.lyricsSourceHasAudio = false
+            openPopup(false)
+            const blocked = findChild(menu.contentItem, "lyricsAssistantSyncBlockedHint")
+            verify(blocked && blocked.visible && blocked.text.includes("no tiene acceso al audio"))
+            verify(!row("sync"))
+            keyClick(Qt.Key_Escape)
+            tryCompare(menu, "opened", false)
+            mock.lyricsSourceHasAudio = true
+            mock.internetEnabled = false
+            openPopup(false)
+            verify(blocked.visible && blocked.text.includes("Necesitas Internet"))
+            verify(row("internet") && row("internet").visible)
+            mouseClick(row("internet"))
+            tryCompare(menu, "opened", false)
+            compare(mock.command, "internet")
+            mock.internetEnabled = true
 
             mock.lyricsError = "Respuesta temporal de la fuente"
             mouseClick(trigger)

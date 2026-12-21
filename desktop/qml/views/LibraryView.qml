@@ -68,174 +68,68 @@ Item {
         enterMs: root.store.libraryTab === "albums" ? 230 : 185
     }
 
-    readonly property var tabModel: [
-        { id: "albums", label: qsTr("Álbumes") },
-        { id: "songs", label: qsTr("Canciones") },
-        { id: "playlists", label: qsTr("Listas") },
-        { id: "favorites", label: qsTr("Favoritas") },
-        { id: "genres", label: qsTr("Géneros") },
-        { id: "folders", label: qsTr("Archivos locales") }
-    ]
-
-    // Sub-navigation stays visible across all library shelves so secondary
-    // sections (Géneros, Archivos locales) remain one click away without
-    // crowding the primary sidebar.
-    Item {
-        id: subNav
-        objectName: "librarySubNav"
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        height: 42
-        z: 2
-
-        Flickable {
-            id: tabFlick
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            anchors.leftMargin: Theme.pagePadding - 8
-            anchors.rightMargin: 148
-            contentWidth: tabs.implicitWidth
-            contentHeight: height
-            flickableDirection: Flickable.HorizontalFlick
-            boundsBehavior: Flickable.StopAtBounds
-            clip: true
-
-            Row {
-                id: tabs
-                height: parent.height
-                spacing: 2
-
-                Repeater {
-                    model: root.tabModel
-
-                    Item {
-                        id: tabButton
-                        required property var modelData
-                        objectName: "libraryTab-" + modelData.id
-                        readonly property bool selected: root.store.libraryTab === modelData.id
-                        width: tabLabel.implicitWidth + 20
-                        height: 30
-                        anchors.verticalCenter: parent.verticalCenter
-                        activeFocusOnTab: true
-                        Accessible.role: Accessible.PageTab
-                        Accessible.name: modelData.label
-                        Accessible.selected: selected
-                        Accessible.onPressAction: selectTab()
-                        function selectTab() {
-                            tabScore.activate();
-                            root.store.setLibraryTab(modelData.id);
-                        }
-
-                        ButtonGesture {
-                            id: tabScore
-                            hovered: tabMouse.containsMouse
-                            held: tabMouse.pressed
-                        }
-
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: Theme.radiusSm
-                            color: tabButton.selected || tabMouse.containsMouse ? Theme.hover : "transparent"
-                        }
-
-                        Text {
-                            id: tabLabel
-                            transform: Translate { y: 1.5 * tabScore.press - 1.8 * tabScore.approach }
-                            anchors.centerIn: parent
-                            text: tabButton.modelData.label
-                            color: tabButton.selected ? Theme.text : Theme.textSecondary
-                            font.family: Theme.font
-                            font.pixelSize: 12
-                            font.weight: tabButton.selected ? 600 : 500
-                        }
-
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            height: 2
-                            radius: 1
-                            color: Theme.accent
-                            scale: tabButton.selected ? 1 : 0
-                            Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic } }
-                        }
-
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: Theme.radiusSm
-                            color: "transparent"
-                            border.width: 2
-                            border.color: Theme.focusRing
-                            visible: tabButton.activeFocus
-                        }
-
-                        MouseArea {
-                            id: tabMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: tabButton.selectTab()
-                        }
-
-                        Keys.onPressed: function (event) {
-                            if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                tabButton.selectTab();
-                                event.accepted = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: 1
-            color: Theme.border
-        }
-    }
-
     Item {
         id: header
         visible: root.store.libraryTab === "favorites"
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: subNav.bottom
+        anchors.top: parent.top
+        anchors.topMargin: root.topControlInset
         height: 82
 
-        Text {
-            x: Theme.pagePadding - 1
+        Column {
+            x: Theme.pagePadding
             y: 12
-            text: qsTr("Favoritas")
-            color: Theme.text
-            font.family: Theme.display
-            font.pixelSize: 28
-            font.weight: 700
-            font.letterSpacing: -0.6
-        }
+            width: Math.max(0, parent.width - Theme.pagePadding * 2 - favActions.width - 16)
+            spacing: 2
 
-        Text {
-            anchors.left: parent.left
-            anchors.leftMargin: Theme.pagePadding
-            anchors.top: parent.top
-            anchors.topMargin: 50
-            width: parent.width - Theme.pagePadding * 2 - 300
-            text: store.librarySummary + (store.busy ? qsTr("   /   Trabajando") : "")
-            textFormat: Text.PlainText
-            elide: Text.ElideMiddle
-            color: Theme.muted
-            font.family: Theme.font
-            font.pixelSize: 12
+            Text {
+                text: qsTr("TU MÚSICA")
+                color: Theme.accentInk
+                font.family: Theme.font
+                font.pixelSize: 10
+                font.weight: Font.DemiBold
+                font.letterSpacing: 1.6
+            }
+
+            Row {
+                spacing: 8
+                Text {
+                    text: qsTr("Favoritas")
+                    color: Theme.text
+                    font.family: Theme.display
+                    font.pixelSize: 24
+                    font.weight: 700
+                    font.letterSpacing: -0.5
+                }
+                Text {
+                    y: 7
+                    text: String(root.favoriteContext.length)
+                    color: Theme.muted
+                    font.family: Theme.editorial
+                    font.italic: true
+                    font.pixelSize: 14
+                }
+            }
+
+            Text {
+                width: parent.width
+                text: root.favoriteContext.length > 0
+                    ? (root.favoriteContext.length === 1
+                        ? qsTr("1 canción marcada con corazón")
+                        : qsTr("%1 canciones marcadas con corazón").arg(root.favoriteContext.length))
+                        + (store.busy ? qsTr(" · Trabajando") : "")
+                    : store.librarySummary + (store.busy ? qsTr(" · Trabajando") : "")
+                textFormat: Text.PlainText
+                elide: Text.ElideMiddle
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 12
+            }
         }
 
         Row {
+            id: favActions
             anchors.right: parent.right
             anchors.rightMargin: Theme.pagePadding
             anchors.verticalCenter: parent.verticalCenter
@@ -260,11 +154,11 @@ Item {
         Rectangle {
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.leftMargin: 20
-            anchors.rightMargin: 20
+            anchors.leftMargin: Theme.pagePadding
+            anchors.rightMargin: Theme.pagePadding
             anchors.bottom: parent.bottom
             height: 1
-            color: Theme.border
+            color: Theme.glassBorder
         }
     }
 
@@ -282,7 +176,8 @@ Item {
         opacity: 1 - .24 * shelfMotion.remaining
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: header.visible ? header.bottom : subNav.bottom
+        anchors.top: header.visible ? header.bottom : parent.top
+        anchors.topMargin: header.visible ? 0 : root.topControlInset
         anchors.bottom: parent.bottom
 
         Loader {
@@ -303,7 +198,7 @@ Item {
             Row {
                 id: songToolbar
                 visible: trackList.count > 0 || root.accountLikesSources.length > 0
-                x: Theme.pagePadding + 8
+                x: Theme.pagePadding
                 y: 12
                 spacing: 8
 
@@ -339,7 +234,9 @@ Item {
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
                     visible: trackList.count > 0
-                    text: root.favoriteContext.length + qsTr(" favoritas")
+                    text: root.favoriteContext.length === 1
+                        ? qsTr("1 favorita")
+                        : qsTr("%1 favoritas").arg(root.favoriteContext.length)
                     color: Theme.muted
                     font.family: Theme.font
                     font.pixelSize: 12
@@ -407,10 +304,16 @@ Item {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: songToolbar.bottom
-                anchors.topMargin: 6
+                anchors.topMargin: 10
                 anchors.leftMargin: Theme.pagePadding
                 anchors.rightMargin: Theme.pagePadding
-                height: 24
+                height: 28
+
+                Rectangle {
+                    anchors.fill: parent
+                    radius: Theme.radiusSm
+                    color: Theme.dark ? Qt.rgba(1, 1, 1, 0.025) : Qt.rgba(0, 0, 0, 0.025)
+                }
 
                 Text {
                     x: 10
@@ -464,7 +367,7 @@ Item {
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     height: 1
-                    color: Theme.border
+                    color: Theme.glassBorder
                 }
             }
 

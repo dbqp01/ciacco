@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Effects
 import Ciacco.Desktop
 
 // Search, the Home feed and collection details share the same native rail.
@@ -197,6 +198,11 @@ ListView {
             return;
         }
         if (loading && detail || !capabilities.includes("search")) return;
+        if (kind === "artist" && typeof store.openUnifiedArtist === "function"
+                && store.openUnifiedArtist(item.name || item.title || "",
+                    sourceId, item.remoteId || "", item.artworkUrl || "", true)) {
+            return;
+        }
         const keyboard = origin.showGlyphKeyFocus;
         remember(line, col, keyboard);
         store.openPluginDetail(sourceId, kind, item.remoteId, item.title || item.name || "");
@@ -331,6 +337,7 @@ ListView {
                     }
                 }
                 CoverArt {
+                    visible: browser.detail?.kind !== "artist"
                     width: jacket.size
                     height: width
                     anchors.verticalCenter: parent.verticalCenter
@@ -340,6 +347,68 @@ ListView {
                     source: browser.detail?.artworkUrl || browser.tracks[0]?.artworkUrl || ""
                     animateReveal: true
                     HoverHandler { id: sleeveHover }
+                }
+                // Remote-only artist hero portrait: full-bleed circular framing
+                // (no PreserveAspectFit horizontal strip on wide banners).
+                Item {
+                    id: artistHeroArt
+                    visible: browser.detail?.kind === "artist"
+                    width: jacket.size
+                    height: width
+                    anchors.verticalCenter: parent.verticalCenter
+                    readonly property string artUrl: browser.detail?.artworkUrl || browser.tracks[0]?.artworkUrl || ""
+                    readonly property real naturalRatio: heroFg.status === Image.Ready && heroFg.implicitHeight > 0
+                        ? heroFg.implicitWidth / heroFg.implicitHeight : 1.0
+                    readonly property bool isTallPortrait: naturalRatio < 0.78
+                    readonly property bool useEffect: Theme.glassBlur && GraphicsInfo.api !== GraphicsInfo.Software
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: width / 2
+                        color: Theme.coverBg
+                        border.width: 1
+                        border.color: Theme.glassBorder
+                        visible: heroFg.status !== Image.Ready
+                    }
+                    Item {
+                        anchors.fill: parent
+                        visible: heroFg.status === Image.Ready
+                        layer.enabled: artistHeroArt.useEffect
+                        layer.effect: MultiEffect {
+                            maskEnabled: true
+                            maskSource: heroCircleMask
+                        }
+                        Image {
+                            id: heroFg
+                            anchors.fill: parent
+                            source: artistHeroArt.visible ? artistHeroArt.artUrl : ""
+                            fillMode: Image.PreserveAspectCrop
+                            verticalAlignment: artistHeroArt.isTallPortrait ? Image.AlignTop : Image.AlignVCenter
+                            asynchronous: true
+                            sourceSize: Qt.size(Math.max(128, Math.round(artistHeroArt.width * 2)),
+                                                Math.max(128, Math.round(artistHeroArt.height * 2)))
+                        }
+                    }
+                    Item {
+                        id: heroCircleMask
+                        z: -1
+                        anchors.fill: parent
+                        visible: artistHeroArt.useEffect
+                        layer.enabled: artistHeroArt.useEffect
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: width / 2
+                            color: "black"
+                        }
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: width / 2
+                        color: "transparent"
+                        border.width: 1
+                        border.color: Theme.dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.08)
+                        visible: heroFg.status === Image.Ready
+                    }
                 }
                 Column {
                     id: description

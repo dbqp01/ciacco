@@ -531,6 +531,20 @@ Item {
                 onClicked: root.store.setLibraryTab("favorites")
             }
 
+            Destination {
+                route: "genres"
+                text: qsTr("Géneros")
+                glyph: "genres"
+                onClicked: root.store.setLibraryTab("genres")
+            }
+
+            Destination {
+                route: "folders"
+                text: qsTr("Carpetas")
+                glyph: "folder"
+                onClicked: root.store.setLibraryTab("folders")
+            }
+
             // In compact mode the Listas destination still exposes the full collection.
             Heading {
                 text: qsTr("Mis listas")

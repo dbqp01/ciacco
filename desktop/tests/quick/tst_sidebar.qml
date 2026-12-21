@@ -61,8 +61,9 @@ FolderCase {
         compare(!!itemNamed("railSearchButton"), compact)
         compare(!!itemNamed("railSearchField"), !compact)
         verify(!itemNamed("rail-highlights"))
-        verify(!itemNamed("rail-genres"))
-        verify(!itemNamed("rail-folders"))
+        verify(itemNamed("rail-genres"))
+        verify(itemNamed("rail-folders"))
+        compare(itemNamed("rail-genres").glyph, "genres")
         verify(!itemNamed("rail-lyrics"))
         verify(!itemNamed("railServicesHeading"))
         const home = itemNamed("rail-home")
@@ -82,7 +83,8 @@ FolderCase {
         verify(settingsY + settings.height <= rail.height)
         const scrollbar = findChild(viewport, "railScrollbar")
         verify(scrollbar)
-        compare(scrollbar.policy, ScrollBar.AlwaysOff)
+        compare(scrollbar.policy,
+            viewport.contentHeight > viewport.height + 1 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff)
         const marker = itemNamed("railIndicator")
         tryVerify(() => Math.abs(point(marker).y - point(home).y) < 0.5)
         verify(itemNamed("homeAddFolder").visible)
@@ -91,7 +93,7 @@ FolderCase {
     }
 
     function test_routes_data() {
-        return ["home", "albums", "artists", "songs", "playlists", "favorites", "sources", "settings"]
+        return ["home", "albums", "artists", "songs", "playlists", "favorites", "genres", "folders", "sources", "settings"]
             .map(route => ({ tag: route, route: route }))
     }
 
@@ -100,7 +102,7 @@ FolderCase {
         const button = itemNamed("rail-" + data.route)
         verify(button && button.enabled && button.visible)
         mouseClick(button)
-        const tab = ["favorites", "albums", "songs", "playlists"].includes(data.route)
+        const tab = ["favorites", "albums", "songs", "playlists", "genres", "folders"].includes(data.route)
         compare(store.section, tab ? "library" : data.route)
         if (tab) compare(store.libraryTab, data.route)
         if (data.route === "sources") {
@@ -128,16 +130,17 @@ FolderCase {
         tryCompare(store, "libraryTab", "folders")
         tryVerify(() => itemNamed("foldersView") !== null)
 
-        // Library sub-navigation keeps Géneros and Archivos locales accessible from any tab.
+        // Single navigation: no duplicate library top bar; Géneros and Carpetas live in the sidebar.
         store.setLibraryTab("albums")
-        tryVerify(() => itemNamed("librarySubNav") !== null)
-        const genresTab = itemNamed("libraryTab-genres")
-        const foldersTab = itemNamed("libraryTab-folders")
-        verify(genresTab && foldersTab && genresTab.visible && foldersTab.visible)
-        mouseClick(genresTab)
+        waitForPolish(win)
+        verify(!itemNamed("librarySubNav"))
+        const genresRail = itemNamed("rail-genres")
+        const foldersRail = itemNamed("rail-folders")
+        verify(genresRail && foldersRail && genresRail.visible && foldersRail.visible)
+        mouseClick(genresRail)
         tryCompare(store, "libraryTab", "genres")
         tryVerify(() => itemNamed("genresView") !== null)
-        mouseClick(foldersTab)
+        mouseClick(foldersRail)
         tryCompare(store, "libraryTab", "folders")
         tryVerify(() => itemNamed("foldersView") !== null)
     }
@@ -199,7 +202,7 @@ FolderCase {
         const home = itemNamed("rail-home")
         home.forceActiveFocus(Qt.TabFocusReason)
         tryCompare(home, "activeFocus", true)
-        for (const route of ["albums", "artists", "songs", "playlists", "favorites", "sources", "settings"]) {
+        for (const route of ["albums", "artists", "songs", "playlists", "favorites", "genres", "folders", "sources", "settings"]) {
             keyClick(Qt.Key_Tab)
             const button = itemNamed("rail-" + route)
             tryCompare(button, "activeFocus", true)
@@ -212,10 +215,10 @@ FolderCase {
         keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
         tryCompare(itemNamed("rail-sources"), "activeFocus", true)
         keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
-        tryCompare(itemNamed("rail-favorites"), "activeFocus", true)
+        tryCompare(itemNamed("rail-folders"), "activeFocus", true)
         keyClick(Qt.Key_Space)
         compare(win.store.section, "library")
-        compare(win.store.libraryTab, "favorites")
+        compare(win.store.libraryTab, "folders")
         verify(!win.store.playing)
     }
 

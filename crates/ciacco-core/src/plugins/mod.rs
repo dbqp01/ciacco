@@ -2,6 +2,7 @@
 
 pub mod bundled;
 pub mod downloader;
+pub mod enricher;
 pub mod importer;
 pub mod manifest;
 pub mod registry;
@@ -25,6 +26,10 @@ use crate::contracts::{CoreError, CoreResult};
 use crate::db::{Database, PluginStateRow};
 use crate::settings::SettingsStore;
 
+pub use enricher::{
+    artist_keys_match, normalize_artist_key, PluginEnricher, ResolvedArtistCatalog,
+    ARTIST_CACHE_MAX_ENTRIES, ARTIST_CACHE_TTL_SECS,
+};
 pub use manifest::{
     is_url_allowed, redact_config, validate_plugin_id, PluginAccountRequirements, PluginCapability,
     PluginConfigField, PluginManifest, PluginRuntimeKind, PluginServiceArtifact, PluginServiceSpec,

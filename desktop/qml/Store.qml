@@ -1286,6 +1286,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 const failed = Object.assign({}, store.artistPrefetchFailed);
                 failed[key] = Date.now() + 30000;
                 store.artistPrefetchFailed = failed;
+                store.requestPluginArtistPhotoFallback(artist);
             }
             store.finishArtistPrefetch(artist);
             if (store.artistInfoLoading.toLowerCase() === key) {
@@ -1300,6 +1301,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 const failed = Object.assign({}, store.artistPrefetchFailed);
                 failed[key] = Date.now() + 30000;
                 store.artistPrefetchFailed = failed;
+            }
+            if (store.internetEnabled) {
+                store.requestPluginArtistPhotoFallback(artist);
             }
             store.finishArtistPrefetch(artist);
             // Biography is optional. A late failure may arrive after the listener
@@ -1538,7 +1542,21 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         target: typeof core.searchPluginCatalog === "function" ? core : null
 
         function onPluginCatalogSearchFinished(request, pluginId, result, error) {
+            if (store.handlePluginArtistPhotoReply(request, result, error)) return;
             store.acceptCatalogReply(request, pluginId, result, error);
+        }
+    }
+
+    Connections {
+        target: core
+        ignoreUnknownSignals: true
+
+        function onArtistCatalogReady(artist, payload) {
+            store.acceptArtistCatalogReply(artist, payload);
+        }
+
+        function onArtistPhotosWarmed(photos) {
+            store.mergeCachedArtistPhotos(photos);
         }
     }
 
@@ -1805,6 +1823,10 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
 
     onIsReadyChanged: if (isReady) {
         loadBundledCatalog();
+        if (typeof core.cachedArtistPhotos === "function") {
+            mergeCachedArtistPhotos(core.cachedArtistPhotos());
+            pluginArtistPhotosHydrated = true;
+        }
         Qt.callLater(reconcilePluginHomeSource);
         Qt.callLater(resumeEnabledServices);
         Qt.callLater(syncPluginAuthChecks);
@@ -1981,6 +2003,49 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         libraryTab = "albums";
         nowPlayingOpen = false;
         searchOpen = false;
+    }
+
+    property var pendingArtistPrime: null
+    property string pendingArtistTab: ""
+
+    // Accent/punctuation-insensitive match against local library artists
+    // (e.g. "Mérida" -> "Merida", "Absa G." -> "Absa G").
+    function findLocalArtistMatch(name) {
+        const raw = String(name || "").trim();
+        if (!raw) return "";
+        const exact = raw.toLowerCase();
+        const hitExact = (artists || []).find(a => String(a.name || "").trim().toLowerCase() === exact);
+        if (hitExact) return hitExact.name;
+        const target = artistPhotoKey(raw);
+        if (!target) return "";
+        const hitFolded = (artists || []).find(a => artistPhotoKey(a.name) === target);
+        return hitFolded ? hitFolded.name : "";
+    }
+
+    // Unified artist route: when a plugin artist matches a local library artist
+    // (even across diacritics like "Mérida" vs "Merida"), open the single unified
+    // ArtistsView primed with that plugin's remoteId & artworkUrl instead of
+    // opening a separate plugin-only artist screen.
+    // Returns true if routed to the unified local view, false if remote-only.
+    function openUnifiedArtist(name, pluginId, remoteId, artworkUrl, openCatalogTab) {
+        const localName = findLocalArtistMatch(name);
+        if (!localName) return false;
+        const cleanPlugin = String(pluginId || "").trim();
+        const cleanId = String(remoteId || "").trim();
+        const cleanArt = String(artworkUrl || "").trim();
+        if (cleanArt) rememberPluginArtistPhoto(localName, cleanArt);
+        if (cleanPlugin && cleanId) {
+            pendingArtistPrime = {
+                localName: localName,
+                pluginId: cleanPlugin,
+                remoteId: cleanId,
+                name: String(name || localName),
+                artworkUrl: cleanArt
+            };
+        }
+        pendingArtistTab = openCatalogTab === true ? "artist" : "library";
+        openArtist(localName);
+        return true;
     }
 
     function openArtist(name) {
@@ -2676,6 +2741,40 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     readonly property var savedArtists: Array.from(settings.savedArtists || [])
+    readonly property var hiddenArtists: Array.from(settings.hiddenArtists || [])
+
+    function isArtistHidden(name) {
+        const key = String(name || "").trim().toLowerCase();
+        return !!key && hiddenArtists.some(item => String(item || "").trim().toLowerCase() === key);
+    }
+
+    function hideArtist(name) {
+        const clean = String(name || "").trim();
+        const key = clean.toLowerCase();
+        if (!key || isArtistHidden(clean)) return false;
+        const next = hiddenArtists.concat([clean]);
+        if (!setSetting("hiddenArtists", next)) return false;
+        if (String(selectedArtist || "").trim().toLowerCase() === key) {
+            selectedArtist = "";
+        }
+        showToast(qsTr("Artista ocultado de tu lista"));
+        return true;
+    }
+
+    function unhideArtist(name) {
+        const key = String(name || "").trim().toLowerCase();
+        if (!key) return false;
+        const next = hiddenArtists.filter(item => String(item || "").trim().toLowerCase() !== key);
+        if (next.length === hiddenArtists.length) return false;
+        return setSetting("hiddenArtists", next);
+    }
+
+    function restoreHiddenArtists() {
+        if (!hiddenArtists.length) return false;
+        if (!setSetting("hiddenArtists", [])) return false;
+        showToast(qsTr("Artistas ocultos restaurados"));
+        return true;
+    }
 
     function artistIsSaved(name, providerId, remoteId) {
         const provider = String(providerId || "");
@@ -2708,16 +2807,18 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     function openSavedArtist(ref) {
         if (!ref?.name) return;
         if (!ref.providerId) {
-            const local = artists.find(item => item.name.toLowerCase() === ref.name.toLowerCase());
-            if (local) openArtist(local.name);
+            const local = findLocalArtistMatch(ref.name);
+            if (local) openArtist(local);
             else showToast(qsTr("Este artista ya no está en tu biblioteca."));
             return;
         }
         if (internetEnabled && searchSources.some(item => item.id === ref.providerId)
-                && preparePluginSource(ref.providerId))
-            openPluginArtist(ref.providerId, ref.remoteId, ref.name);
-        else
+                && preparePluginSource(ref.providerId)) {
+            if (!openUnifiedArtist(ref.name, ref.providerId, ref.remoteId, "", true))
+                openPluginArtist(ref.providerId, ref.remoteId, ref.name);
+        } else {
             showToast(qsTr("Activa la fuente para abrir este artista."));
+        }
     }
 
     function setSetting(key, value) {
@@ -4907,6 +5008,194 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         }
     }
 
+    property var pluginArtistPhotos: ({})
+    property bool pluginArtistPhotosHydrated: false
+    property bool pluginArtistPhotosDirty: false
+    property var pluginPhotoTokens: ({})
+    property var pluginPhotoFailed: ({})
+    property var artistCatalogCache: ({})
+    property var artistCatalogLoading: ({})
+
+    function mergeCachedArtistPhotos(rawMap) {
+        if (!rawMap || typeof rawMap !== "object") return;
+        const merged = Object.assign({}, rawMap, pluginArtistPhotos);
+        const same = Object.keys(merged).length === Object.keys(pluginArtistPhotos).length
+            && Object.keys(merged).every(k => pluginArtistPhotos[k] === merged[k]);
+        if (!same) pluginArtistPhotos = capCacheMap(merged, 500);
+    }
+
+    function hydratePluginArtistPhotos() {
+        if (typeof core.cachedArtistPhotos === "function") {
+            const sqlitePhotos = core.cachedArtistPhotos();
+            if (sqlitePhotos && typeof sqlitePhotos === "object") {
+                mergeCachedArtistPhotos(sqlitePhotos);
+            }
+            pluginArtistPhotosHydrated = true;
+            return;
+        }
+        const persisted = settings?.pluginArtistPhotos;
+        if (!persisted || typeof persisted !== "object") return;
+        mergeCachedArtistPhotos(persisted);
+        pluginArtistPhotosHydrated = true;
+    }
+
+    onSettingsChanged: {
+        if (!pluginArtistPhotosHydrated) hydratePluginArtistPhotos();
+    }
+
+    Timer {
+        id: pluginPhotoSaveTimer
+        interval: 800
+        onTriggered: store.flushPluginArtistPhotos()
+    }
+
+    function flushPluginArtistPhotos() {
+        if (!pluginArtistPhotosDirty || !isReady || typeof setSetting !== "function") return;
+        pluginArtistPhotosDirty = false;
+        // When ciacco-core's SQLite plugin_artist_cache is active, persistence is handled in Rust.
+        if (typeof core.cachedArtistPhotos === "function") return;
+        setSetting("pluginArtistPhotos", capCacheMap(pluginArtistPhotos, 250));
+    }
+
+    function artistCatalogFor(name) {
+        if (internetEnabled === false || !name) return null;
+        const key = artistPhotoKey(name);
+        return key ? (artistCatalogCache[key] || null) : null;
+    }
+
+    function artistCatalogLoadingFor(name) {
+        const key = artistPhotoKey(name);
+        return !!key && artistCatalogLoading[key] === true;
+    }
+
+    function requestArtistCatalog(name, localAlbums, forceRefresh) {
+        if (internetEnabled !== true || typeof core.requestArtistCatalog !== "function") return -1;
+        const clean = String(name || "").trim();
+        const key = artistPhotoKey(clean);
+        if (!key) return -1;
+        if (!forceRefresh && artistCatalogCache[key]?.resolved === true) return 0;
+        const token = core.requestArtistCatalog(clean, localAlbums || [], !!forceRefresh);
+        if (token > 0) {
+            const loading = Object.assign({}, artistCatalogLoading);
+            loading[key] = true;
+            artistCatalogLoading = loading;
+        }
+        return token;
+    }
+
+    function acceptArtistCatalogReply(artist, payload) {
+        const key = artistPhotoKey(artist || payload?.artistName || "");
+        if (!key) return;
+        if (artistCatalogLoading[key]) {
+            const loading = Object.assign({}, artistCatalogLoading);
+            delete loading[key];
+            artistCatalogLoading = loading;
+        }
+        if (!payload || typeof payload !== "object") return;
+        if (payload.resolved === true) {
+            const next = Object.assign({}, artistCatalogCache);
+            delete next[key];
+            next[key] = payload;
+            artistCatalogCache = capCacheMap(next, 60);
+            if (payload.artworkUrl) {
+                rememberPluginArtistPhoto(artist || payload.artistName || "", payload.artworkUrl);
+            }
+        }
+    }
+
+    function artistPhotoKey(name) {
+        return String(name || "").trim().toLowerCase().normalize("NFD")
+            .replace(/([a-z])[\u0300-\u036f]+/g, "$1")
+            .replace(/\s*-\s*topic$/i, "")
+            .replace(/[.,·]+/g, " ").replace(/\s+/g, " ").trim();
+    }
+
+    function pluginArtistPhotoFor(name) {
+        if (internetEnabled === false || !name) return "";
+        const key = artistPhotoKey(name);
+        return key ? (pluginArtistPhotos[key] || "") : "";
+    }
+
+    function rememberPluginArtistPhoto(name, url) {
+        const key = artistPhotoKey(name);
+        const clean = String(url || "").trim();
+        if (!key || !/^https?:\/\//i.test(clean) || pluginArtistPhotos[key] === clean) return;
+        const next = Object.assign({}, pluginArtistPhotos);
+        delete next[key];
+        next[key] = clean;
+        pluginArtistPhotos = capCacheMap(next, 500);
+        if (typeof core.cachedArtistPhotos !== "function") {
+            pluginArtistPhotosDirty = true;
+            pluginPhotoSaveTimer.restart();
+        }
+    }
+
+    function requestPluginArtistPhotoFallback(name) {
+        if (internetEnabled !== true || settings.downloadArtistInformation !== true) return;
+        const clean = String(name || "").trim();
+        const key = artistPhotoKey(clean);
+        if (!key || pluginArtistPhotos[key] || pluginPhotoFailed[key] > Date.now()) return;
+        if (typeof core.warmArtistPhotos === "function") {
+            core.warmArtistPhotos([clean], 1);
+            return;
+        }
+        if (typeof core.searchPluginCatalog !== "function") return;
+        for (const pending of Object.values(pluginPhotoTokens)) {
+            if (pending?.key === key) return;
+        }
+        const candidates = (searchSources || []).filter(source =>
+            !source.sessionOnly && source.capabilities?.includes("search")
+            && (!pluginAuthBusy || !pluginAuthBusy[source.id]));
+        const source = candidates.find(row => row.id === "yt-music" || row.id === "ytm-bridge") || candidates[0];
+        if (!source) return;
+        const token = core.searchPluginCatalog(source.id, clean, "artist", 0);
+        if (token > 0) {
+            const next = Object.assign({}, pluginPhotoTokens);
+            next[String(token)] = { key: key, name: clean, sourceId: source.id,
+                searchKind: "artist", canFallbackAll: source.runtime === "http" && (source.capabilities || []).includes("home") };
+            pluginPhotoTokens = next;
+        }
+    }
+
+    function handlePluginArtistPhotoReply(token, result, error) {
+        const tokenKey = String(token);
+        const entry = pluginPhotoTokens[tokenKey];
+        if (!entry) return false;
+        const pending = Object.assign({}, pluginPhotoTokens);
+        delete pending[tokenKey];
+        if (!error && result?.items?.length) {
+            const artistsWithArt = result.items.filter(item =>
+                item?.kind === "artist" && /^https?:\/\//i.test(String(item.artworkUrl || "")));
+            let matches = artistsWithArt.filter(item => artistPhotoKey(item.name) === entry.key);
+            if (!matches.length && entry.key.length >= 4) {
+                matches = artistsWithArt.filter(item => {
+                    const candidate = artistPhotoKey(item.name);
+                    return candidate.length >= 4
+                        && ((" " + candidate + " ").includes(" " + entry.key + " ")
+                            || (" " + entry.key + " ").includes(" " + candidate + " "));
+                });
+            }
+            if (matches.length >= 1) {
+                pluginPhotoTokens = pending;
+                rememberPluginArtistPhoto(entry.name, matches[0].artworkUrl);
+                return true;
+            }
+        }
+        if (entry.searchKind !== "all" && entry.canFallbackAll && typeof core.searchPluginCatalog === "function") {
+            const fallbackToken = core.searchPluginCatalog(entry.sourceId, entry.name, "all", 0);
+            if (fallbackToken > 0) {
+                pending[String(fallbackToken)] = Object.assign({}, entry, { searchKind: "all" });
+                pluginPhotoTokens = pending;
+                return true;
+            }
+        }
+        pluginPhotoTokens = pending;
+        const failed = Object.assign({}, pluginPhotoFailed);
+        failed[entry.key] = Date.now() + 60000;
+        pluginPhotoFailed = failed;
+        return true;
+    }
+
     function artistInfoFor(name) {
         return name ? (artistInfoCache[name.trim().toLowerCase()] || null) : null;
     }
@@ -5123,8 +5412,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             return;
         }
         const palette = core.coverPalette(key);
-        // The native bridge normally emits coverPaletteReady synchronously.
-        if (!Object.prototype.hasOwnProperty.call(coverPaletteCache, key))
+        // The native bridge resolves palettes asynchronously via coverPaletteReady.
+        // Keep the previous palette until it arrives; only apply immediately if cached/mocked.
+        if (palette && palette.accent && !Object.prototype.hasOwnProperty.call(coverPaletteCache, key))
             cachePalette(key, palette);
     }
 

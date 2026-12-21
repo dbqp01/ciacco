@@ -53,6 +53,7 @@ Item {
     readonly property bool inkVisible: useGpu && sceneEnabled && rorschach
     readonly property bool lavaVisible: useGpu && sceneEnabled && lava && !rorschach
     readonly property bool bokehVisible: useGpu && sceneEnabled && !lava && !rorschach
+    property bool inkFrameReady: false
     onBokehVisibleChanged: if (bokehVisible) { fboA.scheduleUpdate(); fboB.scheduleUpdate(); }
     onLavaVisibleChanged: if (lavaVisible) fluidSource.scheduleUpdate()
     property real blurPxX: 0
@@ -135,6 +136,7 @@ Item {
         if (f.rorschach) {
             gpuPass1.syncFrame(f, aspect, inkReadingOrigin);
             fboA.scheduleUpdate();
+            inkFrameReady = true;
             return;
         }
         if (f.lava) {
@@ -259,6 +261,7 @@ Item {
     onSceneEnabledChanged: {
         if (!sceneEnabled) {
             moving = false;
+            inkFrameReady = false;
             recompose.stop();
         } else {
             refresh.start();
@@ -334,12 +337,22 @@ Item {
         id: fboA
         anchors.fill: parent
         sourceItem: field.bokehVisible || field.inkVisible ? gpuPass1 : null
-        textureSize: field.inkVisible ? (field.immersive ? Qt.size(768, 432) : Qt.size(320, 180))
-                                      : Qt.size(field.bufferWidth, field.bufferHeight)
+        textureSize: field.inkVisible
+            ? (field.immersive
+                ? Qt.size(Math.min(1280, Math.max(768, Math.round(field.width * 0.75))),
+                          Math.min(720, Math.max(432, Math.round(field.height * 0.75))))
+                : Qt.size(Math.min(960, Math.max(512, Math.round(field.width * 0.5))),
+                          Math.min(540, Math.max(288, Math.round(field.height * 0.5)))))
+            : Qt.size(field.bufferWidth, field.bufferHeight)
         hideSource: true
         live: false
         smooth: true
         visible: field.inkVisible
+        opacity: field.inkVisible ? (field.inkFrameReady ? 1 : 0) : 1
+        Behavior on opacity {
+            enabled: Theme.motion
+            NumberAnimation { duration: 280; easing.type: Easing.OutCubic }
+        }
     }
 
     ShaderEffect {

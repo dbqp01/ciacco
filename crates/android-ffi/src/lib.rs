@@ -453,6 +453,50 @@ impl CoreHandle {
         to_json(&info)
     }
 
+    pub fn resolve_artist_catalog_json(
+        &self,
+        artist_name: String,
+        local_albums_json: String,
+        force_refresh: bool,
+    ) -> Result<String, FfiError> {
+        let local_albums: Vec<String> = if local_albums_json.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(&local_albums_json).map_err(to_ffi_err)?
+        };
+        let catalog = self
+            .core
+            .block_on(self.core.resolve_artist_catalog(
+                artist_name.trim(),
+                &local_albums,
+                force_refresh,
+            ))
+            .map_err(to_ffi_err)?
+            .map_err(to_ffi_err)?;
+        to_json(&catalog)
+    }
+
+    pub fn cached_artist_photos_json(&self) -> Result<String, FfiError> {
+        to_json(&self.core.cached_artist_photos_map())
+    }
+
+    pub fn warm_artist_photos(
+        &self,
+        artist_names_json: String,
+        limit: u32,
+    ) -> Result<u32, FfiError> {
+        let names: Vec<String> = if artist_names_json.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(&artist_names_json).map_err(to_ffi_err)?
+        };
+        let warmed = self
+            .core
+            .block_on(self.core.warm_artist_photos(&names, limit as usize))
+            .map_err(to_ffi_err)?;
+        Ok(u32::try_from(warmed).unwrap_or(u32::MAX))
+    }
+
     // --- Lyrics -------------------------------------------------------------
 
     /// Loads DB/sidecar/embedded lyrics and, when allowed, LRCLIB. Mobile has no

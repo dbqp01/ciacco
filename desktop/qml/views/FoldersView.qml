@@ -379,7 +379,7 @@ Item {
             }
             Keys.onEscapePressed: root.closeFilter()
         }
-        Rectangle { x: 16; y: root.activeRoot ? 98 : 68; width: parent.width - 30; height: 1; color: Theme.border }
+        Rectangle { x: 16; y: root.activeRoot ? 98 : 68; width: parent.width - 30; height: 1; color: Theme.glassBorder }
 
         Item {
             id: form
@@ -621,7 +621,7 @@ Item {
             id: split
             visible: !!root.activeRoot
             y: roots.y + roots.height + 10
-            width: parent.width; height: 1; color: Theme.border
+            width: parent.width; height: 1; color: Theme.glassBorder
         }
         Section {
             visible: !!root.activeRoot
@@ -696,6 +696,13 @@ Item {
                 color: root.muted; font.pixelSize: 12
                 width: childrenList.width; height: visible ? 36 : 0; leftPadding: 8
             }
+        }
+        Rectangle {
+            visible: !!root.activeRoot
+            anchors.right: parent.right
+            width: 1
+            height: parent.height
+            color: Theme.glassBorder
         }
     }
 

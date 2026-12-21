@@ -2313,11 +2313,29 @@ Item {
                     }
 
                     Card {
+                        id: connectDeviceCard
+                        property bool advancedOpen: false
                         width: parent.width
-                        heading: qsTr("Servidor en la red local")
+                        heading: qsTr("Conectar otro dispositivo")
                         detail: root.sync.running
-                                ? (qsTr("Activo en el puerto ") + (root.sync.port || root.settings.syncPort))
-                                : qsTr("Detenido. Si lo activas, se iniciará al abrir Ciacco.")
+                                ? qsTr("Listo para vincular. Abre Ciacco en tu móvil y escanea el código QR.")
+                                : qsTr("Escucha y controla tu biblioteca desde tu móvil o tablet en la misma red Wi-Fi.")
+
+                        Column {
+                            width: parent.width
+                            spacing: 6
+                            Text {
+                                width: parent.width
+                                text: root.sync.running
+                                    ? qsTr("● Conectividad activa · %1 pistas disponibles").arg(root.sync.trackCount || 0)
+                                    : qsTr("1. Pulsa «Activar conexión»   ·   2. Muestra el código QR   ·   3. Escanéalo con tu móvil")
+                                color: root.sync.running ? Theme.success : Theme.textSecondary
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                                font.weight: root.sync.running ? Font.DemiBold : Font.Normal
+                                wrapMode: Text.WordWrap
+                            }
+                        }
 
                         Flow {
                             width: parent.width
@@ -2325,7 +2343,7 @@ Item {
 
                             ActionButton {
                                 objectName: "settingsSyncServer"
-                                text: root.sync.running ? qsTr("Detener servidor") : qsTr("Iniciar servidor")
+                                text: root.sync.running ? qsTr("Desactivar conexión") : qsTr("Activar conexión")
                                 icon: root.sync.running ? "close" : "sync"
                                 primary: !root.sync.running
                                 onClicked: {
@@ -2337,97 +2355,127 @@ Item {
                                 }
                             }
 
-                            Rectangle {
-                                width: 96
-                                height: 30
-                                radius: Theme.radiusSm
-                                color: Theme.searchBg
-                                border.width: 1
-                                border.color: portField.activeFocus ? Theme.accentRing : Theme.borderStrong
-
-                                TextInput {
-                                    id: portField
-                                    objectName: "settingsSyncPort"
-                                    Accessible.name: qsTr("Puerto de sincronización")
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 9
-                                    anchors.rightMargin: 9
-                                    verticalAlignment: TextInput.AlignVCenter
-                                    text: root.portDraft
-                                    color: Theme.text
-                                    font.family: Theme.mono
-                                    font.pixelSize: 12
-                                    selectByMouse: true
-                                    validator: IntValidator { bottom: 1024; top: 65535 }
-                                    onTextEdited: root.portDraft = text
-                                }
+                            ActionButton {
+                                objectName: "settingsPairingDetails"
+                                visible: root.sync.running === true || root.pairingToken.length > 0
+                                text: root.pairingVisible ? qsTr("Ocultar QR y código")
+                                      : (root.sync.running ? qsTr("Mostrar QR y código") : qsTr("Mostrar código"))
+                                small: false
+                                onClicked: root.pairingVisible = !root.pairingVisible
                             }
 
                             ActionButton {
-                                text: qsTr("Aplicar puerto")
+                                text: connectDeviceCard.advancedOpen ? qsTr("Ocultar ajustes de red") : qsTr("Ajustes de red")
                                 small: true
-                                onClicked: {
-                                    const port = parseInt(root.portDraft, 10);
-                                    if (isNaN(port) || port < 1024 || port > 65535) {
-                                        root.store.showToast(qsTr("Puerto no válido (1024–65535)."));
-                                        return;
-                                    }
-                                    const wasRunning = root.sync.running === true;
-                                    root.save("syncPort", port);
-                                    if (wasRunning) {
-                                        root.store.stopSync();
-                                        root.store.startSync();
-                                    }
-                                }
+                                onClicked: connectDeviceCard.advancedOpen = !connectDeviceCard.advancedOpen
                             }
                         }
 
-                        Flow {
+                        Column {
+                            visible: connectDeviceCard.advancedOpen
                             width: parent.width
-                            spacing: 5
+                            spacing: 10
+                            topPadding: 6
 
-                            Repeater {
-                                model: [
-                                    { id: "original", label: qsTr("Original") },
-                                    { id: "compact192", label: qsTr("192 kbps") },
-                                    { id: "compact256", label: qsTr("256 kbps") }
-                                ]
+                            Rectangle { width: parent.width; height: 1; color: Theme.glassBorder }
+
+                            Flow {
+                                width: parent.width
+                                spacing: 8
+
+                                Text {
+                                    height: 30
+                                    verticalAlignment: Text.AlignVCenter
+                                    text: qsTr("Puerto local")
+                                    color: Theme.textSecondary
+                                    font.family: Theme.font
+                                    font.pixelSize: 12
+                                }
+
+                                Rectangle {
+                                    width: 96
+                                    height: 30
+                                    radius: Theme.radiusSm
+                                    color: Theme.searchBg
+                                    border.width: 1
+                                    border.color: portField.activeFocus ? Theme.accentRing : Theme.borderStrong
+
+                                    TextInput {
+                                        id: portField
+                                        objectName: "settingsSyncPort"
+                                        Accessible.name: qsTr("Puerto de sincronización")
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 9
+                                        anchors.rightMargin: 9
+                                        verticalAlignment: TextInput.AlignVCenter
+                                        text: root.portDraft
+                                        color: Theme.text
+                                        font.family: Theme.mono
+                                        font.pixelSize: 12
+                                        selectByMouse: true
+                                        validator: IntValidator { bottom: 1024; top: 65535 }
+                                        onTextEdited: root.portDraft = text
+                                    }
+                                }
 
                                 ActionButton {
-                                    text: modelData.label
-                                    primary: (root.settings.syncProfile || "original") === modelData.id
+                                    text: qsTr("Aplicar puerto")
                                     small: true
-                                    onClicked: root.save("syncProfile", modelData.id)
+                                    onClicked: {
+                                        const port = parseInt(root.portDraft, 10);
+                                        if (isNaN(port) || port < 1024 || port > 65535) {
+                                            root.store.showToast(qsTr("Puerto no válido (1024–65535)."));
+                                            return;
+                                        }
+                                        const wasRunning = root.sync.running === true;
+                                        root.save("syncPort", port);
+                                        if (wasRunning) {
+                                            root.store.stopSync();
+                                            root.store.startSync();
+                                        }
+                                    }
                                 }
                             }
-                        }
 
-                        Text {
-                            width: parent.width - 4
-                            visible: (root.settings.syncProfile || "original") !== "original"
-                            text: qsTr("El perfil compacto transcodifica antes de enviar; el original conserva el archivo.")
-                            color: Theme.textSecondary
-                            font.family: Theme.font
-                            font.pixelSize: 11
-                            wrapMode: Text.WordWrap
+                            Flow {
+                                width: parent.width
+                                spacing: 5
+
+                                Repeater {
+                                    model: [
+                                        { id: "original", label: qsTr("Original") },
+                                        { id: "compact192", label: qsTr("192 kbps") },
+                                        { id: "compact256", label: qsTr("256 kbps") }
+                                    ]
+
+                                    ActionButton {
+                                        text: modelData.label
+                                        primary: (root.settings.syncProfile || "original") === modelData.id
+                                        small: true
+                                        onClicked: root.save("syncProfile", modelData.id)
+                                    }
+                                }
+                            }
+
+                            Text {
+                                width: parent.width - 4
+                                visible: (root.settings.syncProfile || "original") !== "original"
+                                text: qsTr("El perfil compacto transcodifica antes de enviar; el original conserva el archivo.")
+                                color: Theme.textSecondary
+                                font.family: Theme.font
+                                font.pixelSize: 11
+                                wrapMode: Text.WordWrap
+                            }
                         }
                     }
 
                     Card {
                         width: parent.width
-                        heading: qsTr("Emparejamiento")
+                        visible: root.pairingVisible || root.sync.running === true || root.pairingToken.length > 0
+                        heading: qsTr("Código QR y credenciales")
                         detail: root.sync.running
-                              ? qsTr("Escanea el QR con el móvil o introduce la URL y el token. Compártelos solo con tus dispositivos.")
-                              : qsTr("Inicia el servidor para vincular un móvil con tu biblioteca.")
-
-                        ActionButton {
-                            objectName: "settingsPairingDetails"
-                            visible: root.sync.running === true || root.pairingToken.length > 0
-                            text: root.pairingVisible ? qsTr("Ocultar credenciales")
-                                  : (root.sync.running ? qsTr("Mostrar QR y token") : qsTr("Mostrar token"))
-                            small: true
-                            onClicked: root.pairingVisible = !root.pairingVisible
-                        }
+                              ? qsTr("Escanea el QR con el móvil o copia los datos manualmente. Compártelos solo con tus dispositivos.")
+                              : qsTr("Activa la conexión arriba para generar un QR nuevo.")
 
                         Flow {
                             width: parent.width

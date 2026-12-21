@@ -244,6 +244,7 @@ Item {
                                 artist: tile.text
                                 store: root.store
                                 accent: Theme.accent
+                                libraryArtwork: tile.modelData.artworkId || ""
                             }
                             Column {
                                 y: face.y + face.height + 6

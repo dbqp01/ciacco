@@ -59,7 +59,11 @@ FolderCase {
         tryVerify(() => portrait?.verifiedProviderPhoto.startsWith("http://127.0.0.1:"));
         tryCompare(portrait, "hasPhoto", true);
         verify(!!itemNamed("artistOnlinePartial"), "Paging support still exposes the source coverage");
-        tryVerify(() => !!itemNamed("artistJumpOnlineTracks") && !!itemNamed("artistJumpOnlineAlbums"));
+        tryVerify(() => !!itemNamed("artistTabLibrary") && !!itemNamed("artistTabCatalog"));
+        tryVerify(() => !!itemNamed("artistOnlineSongs") && !!itemNamed("artistOnlineAlbums"));
+        mouseClick(itemNamed("artistTabCatalog"));
+        tryVerify(() => !!itemNamed("artistOnlineSongs") && !!itemNamed("artistOnlineAlbums"));
+        mouseClick(itemNamed("artistTabLibrary"));
         tryCompare(app, "selectedArtist", artistName);
         verify(!app.searchOpen, "Showing the linked catalogue must not leave the artist page");
 
@@ -109,5 +113,40 @@ FolderCase {
         tryVerify(() => itemNamed("artistHeroPortrait")?.hasPhoto === true);
         verify(!app.localArtistHasMappedSource("fixture-nube", artistName), "No download or mapping was created.");
         verify(!app.searchOpen);
+    }
+
+    function test_ytm_bridge_stub_artist_falls_back_to_all_search_and_probes_tracks_page() {
+        const local = fixture.createSingleArtistFixture("Collab Song", "Ajay Prasanna", "Other Album");
+        const source = fixture.createUnifiedLibraryFixture(false);
+        if (!local || !source) {
+            skip("Requires isolated loopback catalogue fixture.");
+            return;
+        }
+        verify(app.isReady, app.bootError);
+        app.finishOnboarding();
+        verify(app.setSetting("internetEnabled", true));
+        verify(app.setSetting("downloadArtistInformation", false));
+        verify(app.setSetting("downloadLyricsOnline", false));
+        verify(app.setSetting("reducedMotion", true));
+        verify(app.addFolder(local));
+        tryVerify(() => app.artists.some(row => row.name === "Ajay Prasanna"), 12000);
+        verify(app.installPluginPath(source));
+        tryCompare(app, "pluginInstalling", false, 10000);
+        verify(app.setPluginEnabled("fixture-nube", true));
+        tryVerify(() => app.searchSources.some(row => row.id === "fixture-nube"), 8000);
+        app.go("artists");
+        win.width = 1400;
+        win.height = 900;
+        win.requestActivate();
+        app.openArtist("Ajay Prasanna");
+        tryCompare(app, "selectedArtist", "Ajay Prasanna");
+        const page = itemNamed("artistsView");
+        tryVerify(() => page.onlineSources.length === 1, 12000,
+                  "Fallback kind=all search + canonicalized remoteId + artist_tracks page 0 should resolve.");
+        compare(page.onlineSources[0].media.remoteId, "UC-ajay-canon");
+        tryVerify(() => page.onlineAlbums.some(row => row.media.remoteId === "alb-ajay-live"), 5000);
+        tryVerify(() => page.onlineSongs.some(row => row.media.remoteId === "ajay-yaman"), 5000);
+        verify(page.verifiedArtistArtwork.includes("/art.svg?v=2"));
+        compare(app.pluginArtistPhotoFor("Ajay Prasanna"), page.verifiedArtistArtwork);
     }
 }

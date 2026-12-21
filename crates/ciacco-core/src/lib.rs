@@ -350,6 +350,49 @@ impl CiaccoCore {
         plugins::importer::import_all_subscriptions(&self.plugins, &self.db, plugin_id)
     }
 
+    pub async fn resolve_artist_catalog(
+        &self,
+        artist_name: &str,
+        local_albums: &[String],
+        force_refresh: bool,
+    ) -> CoreResult<plugins::ResolvedArtistCatalog> {
+        plugins::PluginEnricher::new(
+            Arc::clone(&self.plugins),
+            Arc::clone(&self.db),
+            Arc::clone(&self.settings),
+        )
+        .resolve_artist_catalog(artist_name, local_albums, force_refresh)
+        .await
+    }
+
+    pub fn cached_artist_photo(&self, artist_name: &str) -> Option<String> {
+        plugins::PluginEnricher::new(
+            Arc::clone(&self.plugins),
+            Arc::clone(&self.db),
+            Arc::clone(&self.settings),
+        )
+        .cached_artist_photo(artist_name)
+    }
+
+    pub fn cached_artist_photos_map(&self) -> std::collections::BTreeMap<String, String> {
+        plugins::PluginEnricher::new(
+            Arc::clone(&self.plugins),
+            Arc::clone(&self.db),
+            Arc::clone(&self.settings),
+        )
+        .cached_artist_photos_map()
+    }
+
+    pub async fn warm_artist_photos(&self, artist_names: &[String], limit: usize) -> usize {
+        plugins::PluginEnricher::new(
+            Arc::clone(&self.plugins),
+            Arc::clone(&self.db),
+            Arc::clone(&self.settings),
+        )
+        .warm_artist_photos(artist_names, limit)
+        .await
+    }
+
     /// Explicit user action only; ordinary imports can always run offline with DSP.
     #[cfg(target_os = "windows")]
     pub fn install_mood_model(&self) -> CoreResult<()> {

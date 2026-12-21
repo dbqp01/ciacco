@@ -2,7 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
-import QtQuick.Shapes
+import QtQuick.Effects
 import Ciacco.Desktop
 
 Item {
@@ -41,11 +41,27 @@ Item {
         if (!data?.name || data.name.trim().toLowerCase() !== artist.trim().toLowerCase()) return "";
         return fileSource(data?.imagePath);
     }
+    readonly property string pluginPhoto: localPhoto && artist && store && store.internetEnabled !== false
+        && typeof store.pluginArtistPhotoFor === "function"
+        ? store.pluginArtistPhotoFor(artist) : ""
     readonly property string photo: cachedPhoto
-        || (localPhoto && store?.internetEnabled !== false && /^https?:\/\//i.test(verifiedProviderPhoto)
-            ? verifiedProviderPhoto : "")
-    readonly property bool hasPhoto: picture.item?.ready === true
-    readonly property bool hasSleeve: record.item?.loaded === true
+        || (localPhoto && store?.internetEnabled !== false
+            ? (/^https?:\/\//i.test(verifiedProviderPhoto) ? verifiedProviderPhoto : pluginPhoto)
+            : "")
+    readonly property bool useGpuMask: GraphicsInfo.api !== GraphicsInfo.Software
+        && GraphicsInfo.api !== GraphicsInfo.Unknown
+    readonly property real portraitDpr: Math.max(1, Screen.devicePixelRatio || 1)
+    readonly property size gpuDecodeSize: Qt.size(
+        Theme.rasterPixels(Math.max(1, width), portraitDpr, 1.0),
+        Theme.rasterPixels(Math.max(1, height), portraitDpr, 1.0))
+    readonly property bool hasPhoto: useGpuMask
+        ? (gpuPicture.item?.ready === true)
+        : (picture.item?.ready === true)
+    readonly property bool hasSleeve: useGpuMask
+        ? (gpuRecord.item?.loaded === true)
+        : (record.item?.loaded === true)
+    readonly property bool fullyOpaque: (hasPhoto && ((useGpuMask ? gpuPicture.item?.opacity : picture.item?.opacity) ?? 0) >= 0.99)
+        || (hasSleeve && ((useGpuMask ? gpuRecord.item?.opacity : record.item?.opacity) ?? 0) >= 0.99)
     Accessible.description: hasSleeve ? qsTr("Portada de una canción acreditada, no un retrato") : ""
     ToolTip.visible: hasSleeve && width < 72 && sleeveHover.hovered
     ToolTip.text: Accessible.description
@@ -53,29 +69,34 @@ Item {
     implicitWidth: 42
     implicitHeight: width
 
-    Shape {
-        visible: !portrait.hasSleeve && !portrait.hasPhoto
+    function seedHue(text) {
+        let hash = 0;
+        const value = (text || "ciacco").toLowerCase();
+        for (let i = 0; i < value.length; ++i)
+            hash = (hash * 31 + value.charCodeAt(i)) % 360;
+        return hash / 360;
+    }
+
+    Rectangle {
+        visible: !portrait.fullyOpaque
         id: disk
         anchors.fill: parent
-        preferredRendererType: Shape.CurveRenderer
-        ShapePath {
-            strokeWidth: -1
-            fillGradient: LinearGradient {
-                x1: disk.width * 0.047; y1: -disk.height * 0.04
-                x2: disk.width * 0.953; y2: disk.height * 1.04
-                GradientStop {
-                    position: 0
-                    color: Qt.tint(Theme.ambientColor,
-                                   Qt.rgba(portrait.accent.r, portrait.accent.g, portrait.accent.b,
-                                           portrait.hero ? 0.34 : 0.24))
-                }
-                GradientStop { position: 1; color: Theme.ambient2Color }
+        radius: width / 2
+        readonly property real hue: portrait.seedHue(portrait.artist)
+        gradient: Gradient {
+            GradientStop {
+                position: 0.0
+                color: Qt.hsla(disk.hue, Theme.dark ? 0.44 : 0.38,
+                               Theme.dark ? (portrait.hero ? 0.30 : 0.25) : 0.84, 1.0)
             }
-            PathAngleArc {
-                centerX: disk.width / 2; centerY: disk.height / 2
-                radiusX: centerX; radiusY: centerY; sweepAngle: 360
+            GradientStop {
+                position: 1.0
+                color: Qt.hsla((disk.hue + 0.08) % 1.0, Theme.dark ? 0.36 : 0.30,
+                               Theme.dark ? (portrait.hero ? 0.16 : 0.14) : 0.73, 1.0)
             }
         }
+        border.width: 1
+        border.color: Theme.dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.08)
     }
     Text {
         objectName: "artistPortraitInitial"
@@ -95,107 +116,124 @@ Item {
         name: "artists"; strokeWidth: 1.3
     }
 
-    // Give an unphotographed artist a record of their own. Even a single
-    // sleeve stays recognisable as an album, including on the software backend.
+    // Shared circular/rounded mask source for hardware-accelerated portraits.
+    // Avoids Canvas HiDPI createImageData/drawImage coordinate zoom on Windows.
+    Rectangle {
+        id: shapeMask
+        width: Math.max(1, portrait.width)
+        height: Math.max(1, portrait.height)
+        radius: portrait.sleeve ? portrait.corner : width / 2
+        color: "#000000"
+        visible: false
+        layer.enabled: portrait.useGpuMask && (!!portrait.photo || !!portrait.sleeveSource)
+        layer.smooth: true
+    }
+
+    // GPU circular portrait for library artwork (no DPR zoom, crisp edges).
     Loader {
-        id: record
+        id: gpuRecord
         anchors.fill: parent
-        // The artist name and fallback are already interactive; incubate only
-        // this decorative sleeve instead of blocking the entire route for it.
         asynchronous: !portrait.hero
-        property string loadedSource: ""
-        active: !!portrait.sleeveSource && !portrait.hasPhoto
+        active: portrait.useGpuMask && !!portrait.sleeveSource && !portrait.hasPhoto
             && (portrait.visible || (portrait.retainSleeve && loadedSource === portrait.sleeveSource))
+        property string loadedSource: ""
         onActiveChanged: if (!active) loadedSource = ""
-        visible: portrait.hasSleeve
+        opacity: portrait.hasSleeve ? 1 : 0
         sourceComponent: Item {
-            id: art
-            readonly property bool loaded: jacket.status === Image.Ready
-            readonly property bool decorative: portrait.width >= 72
-            readonly property color pigment: Theme.accentWash(portrait.accent, Theme.text, .25, 1)
-            readonly property int key: {
-                let value = 0;
-                for (const ch of portrait.artist) value = (value * 31 + ch.charCodeAt(0)) % 359;
-                return value;
-            }
-            Rectangle {
-                id: vinyl
-                visible: art.decorative
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                width: art.loaded ? parent.width * .74 : parent.width
-                height: width; radius: width / 2
-                color: "#101014"
-                border.color: Theme.accentWash(color, art.pigment, .54, 1)
-                rotation: art.key + portrait.lift * 22
-                Repeater {
-                    model: art.decorative ? 5 : 0
-                    Rectangle {
-                        required property int index
-                        anchors.centerIn: parent
-                        width: vinyl.width * (.9 - index * .105)
-                        height: width; radius: width / 2
-                        color: "transparent"; border.color: art.pigment
-                        opacity: index % 2 ? .14 : .32
-                    }
-                }
-                Rectangle {
-                    anchors.centerIn: parent
-                    width: parent.width * .35; height: width; radius: width / 2
-                    color: art.pigment
-                    Rectangle {
-                        anchors.centerIn: parent
-                        width: parent.width * .22; height: width; radius: width / 2
-                        color: vinyl.color
-                    }
-                }
-                // Off-axis reflections make the disc turn during a single gesture.
-                Repeater {
-                    model: art.decorative ? 2 : 0
-                    Rectangle {
-                        required property int index
-                        x: (parent.width - width) / 2
-                        y: parent.width * (index ? .71 : .06)
-                        width: Math.max(2, parent.width * .025)
-                        height: parent.width * .23; radius: width / 2
-                        color: "#44ffffff"
-                    }
-                }
+            id: gpuSleeveWrap
+            readonly property bool loaded: gpuSleeveImg.status === Image.Ready
+            opacity: loaded ? 1 : 0
+            Behavior on opacity {
+                enabled: Theme.motion && portrait.visible
+                NumberAnimation { duration: 220; easing.type: Easing.OutQuart }
             }
             Image {
-                id: jacket
-                anchors.verticalCenter: parent.verticalCenter
-                width: parent.width * (art.decorative ? .78 : 1); height: width
-                asynchronous: true
-                fillMode: Image.PreserveAspectCrop
-                sourceSize: Qt.size(Theme.rasterPixels(width, Screen.devicePixelRatio, 1.06),
-                                    Theme.rasterPixels(height, Screen.devicePixelRatio, 1.06))
+                id: gpuSleeveImg
+                anchors.fill: parent
                 source: portrait.sleeveSource
-                onStatusChanged: if (status === Image.Ready) record.loadedSource = portrait.sleeveSource
-                visible: art.loaded
-                rotation: art.decorative ? -4 - 4 * portrait.lift : 0
-                transform: Translate { x: art.decorative ? -3 * portrait.lift : 0 }
+                sourceSize: portrait.gpuDecodeSize
+                fillMode: Image.PreserveAspectCrop
+                asynchronous: true
+                smooth: true
+                visible: false
+                onStatusChanged: if (status === Image.Ready) gpuRecord.loadedSource = portrait.sleeveSource
+            }
+            MultiEffect {
+                anchors.fill: parent
+                source: gpuSleeveImg
+                maskEnabled: true
+                maskSource: shapeMask
+                maskThresholdMin: 0.5
+                maskSpreadAtMin: 1.0
+                visible: gpuSleeveWrap.loaded
             }
         }
     }
 
-    // Only allocate a surface for actual photos. Draw once on load/resize,
-    // including on the software renderer where a shader mask is unavailable.
+    // GPU circular portrait for verified/cached/plugin artist photos.
+    // Always uses full-bleed PreserveAspectCrop so wide panoramic banners
+    // never collapse into a horizontal strip between blurred letterbox bars.
     Loader {
-        id: picture
+        id: gpuPicture
         anchors.fill: parent
         asynchronous: !portrait.hero
-        active: !!portrait.photo
+        active: portrait.useGpuMask && !!portrait.photo
         opacity: portrait.hasPhoto ? 1 : 0
+        sourceComponent: Item {
+            id: gpuPhotoWrap
+            readonly property bool ready: gpuPhotoImg.status === Image.Ready
+            readonly property real naturalRatio: gpuPhotoImg.implicitHeight > 0
+                ? gpuPhotoImg.implicitWidth / gpuPhotoImg.implicitHeight : 1.0
+            readonly property bool isTallPortrait: ready && naturalRatio < 0.78
+            opacity: ready ? 1 : 0
+            Behavior on opacity {
+                enabled: Theme.motion && portrait.visible
+                NumberAnimation { duration: 220; easing.type: Easing.OutQuart }
+            }
+            Image {
+                id: gpuPhotoImg
+                anchors.fill: parent
+                source: portrait.photo
+                sourceSize: portrait.gpuDecodeSize
+                fillMode: Image.PreserveAspectCrop
+                verticalAlignment: gpuPhotoWrap.isTallPortrait ? Image.AlignTop : Image.AlignVCenter
+                asynchronous: true
+                smooth: true
+                visible: false
+            }
+            MultiEffect {
+                anchors.fill: parent
+                source: gpuPhotoImg
+                maskEnabled: true
+                maskSource: shapeMask
+                maskThresholdMin: 0.5
+                maskSpreadAtMin: 1.0
+                visible: gpuPhotoWrap.ready
+            }
+        }
+    }
+
+    // Software-backend fallback: render library artwork in the same circular
+    // portrait framing when shader masks are unavailable.
+    Loader {
+        id: record
+        anchors.fill: parent
+        asynchronous: !portrait.hero
+        property string loadedSource: ""
+        active: !portrait.useGpuMask && !!portrait.sleeveSource && !portrait.hasPhoto
+            && (portrait.visible || (portrait.retainSleeve && loadedSource === portrait.sleeveSource))
+        onActiveChanged: if (!active) loadedSource = ""
+        opacity: portrait.hasSleeve ? 1 : 0
         sourceComponent: Canvas {
-            id: canvas
-            readonly property string path: portrait.photo
+            id: sleeveCanvas
+            readonly property string path: portrait.sleeveSource
             property string requested: ""
             property string paintedUrl: ""
             property size decoded
-            readonly property bool ready: paintedUrl === path && !!path
+            readonly property bool loaded: paintedUrl === path && !!path
             antialiasing: true
-            onPathChanged: {
+            function syncPath() {
+                if (requested === path) return;
                 if (requested) unloadImage(requested);
                 requested = path;
                 paintedUrl = "";
@@ -205,10 +243,76 @@ Item {
                     loadImage(path, Qt.size(size, size));
                 }
             }
+            onPathChanged: syncPath()
+            Component.onCompleted: syncPath()
+            Component.onDestruction: if (requested) unloadImage(requested)
             onImageLoaded: requestPaint()
             onPaint: {
                 const ctx = getContext("2d");
                 ctx.reset();
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                if (!path || !isImageLoaded(path)) return;
+                if (paintedUrl !== path) {
+                    const pixels = ctx.createImageData(path);
+                    decoded = Qt.size(pixels.width, pixels.height);
+                }
+                const w = decoded.width, h = decoded.height;
+                const edge = Math.min(w, h);
+                if (edge <= 0) return;
+                ctx.beginPath();
+                if (portrait.sleeve)
+                    ctx.roundedRect(0, 0, width, height, portrait.corner, portrait.corner);
+                else
+                    ctx.arc(width / 2, height / 2, width / 2, 0, 2 * Math.PI);
+                ctx.clip();
+                ctx.drawImage(path, (w - edge) / 2, (h - edge) / 2, edge, edge, 0, 0, width, height);
+                if (paintedUrl !== path && Theme.motion && portrait.visible) sleeveReveal.restart();
+                paintedUrl = path;
+                record.loadedSource = path;
+            }
+            NumberAnimation on opacity {
+                id: sleeveReveal
+                running: false
+                from: 0; to: 1; duration: 220
+                easing.type: Easing.OutQuart
+            }
+        }
+    }
+
+    // Software-backend fallback for actual photos.
+    Loader {
+        id: picture
+        anchors.fill: parent
+        asynchronous: !portrait.hero
+        active: !portrait.useGpuMask && !!portrait.photo
+        opacity: portrait.hasPhoto ? 1 : 0
+        sourceComponent: Canvas {
+            id: canvas
+            readonly property string path: portrait.photo
+            property string requested: ""
+            property string paintedUrl: ""
+            property size decoded
+            readonly property bool ready: paintedUrl === path && !!path
+            antialiasing: true
+            function syncPath() {
+                if (requested === path) return;
+                if (requested) unloadImage(requested);
+                requested = path;
+                paintedUrl = "";
+                requestPaint();
+                if (path) {
+                    const size = portrait.hero ? 400 : (portrait.width <= 42 ? 84 : 336);
+                    loadImage(path, Qt.size(size, size));
+                }
+            }
+            onPathChanged: syncPath()
+            Component.onCompleted: syncPath()
+            Component.onDestruction: if (requested) unloadImage(requested)
+            onImageLoaded: requestPaint()
+            onPaint: {
+                const ctx = getContext("2d");
+                ctx.reset();
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
                 if (!path || !isImageLoaded(path)) return;
                 if (paintedUrl !== path) {
                     const pixels = ctx.createImageData(path);
@@ -234,5 +338,15 @@ Item {
                 easing.type: Easing.OutQuart
             }
         }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        visible: portrait.hasPhoto || portrait.hasSleeve
+        radius: portrait.sleeve ? portrait.corner : width / 2
+        color: "transparent"
+        border.width: 1
+        border.color: Theme.dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.08)
+        Accessible.ignored: true
     }
 }

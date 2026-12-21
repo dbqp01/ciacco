@@ -157,6 +157,11 @@ public:
     Q_INVOKABLE int compareLyrics(qint64 trackId, const QString &expectedPath);
     Q_INVOKABLE bool exportLyricsCopy(qint64 trackId, const QUrl &destination, const QString &lrc);
     Q_INVOKABLE int requestArtistInfo(const QString &artist, int refreshDays);
+    Q_INVOKABLE int requestArtistCatalog(const QString &artistName,
+                                         const QStringList &localAlbums = QStringList(),
+                                         bool forceRefresh = false);
+    Q_INVOKABLE QVariantMap cachedArtistPhotos() const;
+    Q_INVOKABLE int warmArtistPhotos(const QStringList &artistNames, int limit = 24);
     Q_INVOKABLE QVariantMap previewAutoEqFile(const QUrl &url) const;
     Q_INVOKABLE int searchAutoEq(const QString &query);
     Q_INVOKABLE int loadAutoEqProfile(const QString &modelPath);
@@ -244,6 +249,8 @@ signals:
     void lyricsSaved(qint64 trackId, const QString &savedPath);
     void artistInfoReady(const QString &artist, const QVariantMap &info);
     void artistInfoFailed(const QString &artist, const QString &error);
+    void artistCatalogReady(const QString &artist, const QVariantMap &payload);
+    void artistPhotosWarmed(const QVariantMap &photos);
     void autoEqSearchReady(const QVariantList &models);
     void autoEqSearchFailed(const QString &error);
     void autoEqProfileReady(const QVariantMap &profile);
@@ -378,6 +385,8 @@ private:
     bool m_pluginPreviousPending = false;
     QHash<QString, qint64> m_pluginHomeRequests;
     QHash<QString, qint64> m_pluginHealthRequests;
+    QHash<QString, QVariantMap> m_coverPaletteCache;
+    QHash<QString, qint64> m_coverPaletteInFlight;
     qint64 m_pluginSearchRequestId = 0;
     qint64 m_pluginDetailRequestId = 0;
     QByteArray m_lastPlayerJson;

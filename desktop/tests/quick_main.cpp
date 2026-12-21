@@ -164,6 +164,12 @@ public:
 
     Q_INVOKABLE QUrl createHighlightsFixture() const { return createAlbumFixture(false); }
     Q_INVOKABLE QUrl createGenreFixture() const { return createAlbumFixture(true); }
+    Q_INVOKABLE QUrl createSingleArtistFixture(const QString &title, const QString &artist,
+                                                 const QString &album) const
+    {
+        return createAlbumFixture(false, title.toUtf8(), artist.toUtf8(), album.toUtf8(),
+                                  title.toUtf8() + " II", QStringLiteral("single-artist"), true);
+    }
     Q_INVOKABLE QUrl createCuartetoSearchFixture() const
     {
         if (createAlbumFixture(false, "Patio de papel", "El Cuarteto de Nos", "Cuaderno norte",

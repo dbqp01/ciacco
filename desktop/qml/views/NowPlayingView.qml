@@ -265,7 +265,7 @@ Item {
             Behavior on opacity { NumberAnimation { duration: Theme.motion ? Theme.durSlow : 0 } }
             layer.enabled: source.toString().length > 0
             layer.effect: MultiEffect {
-                blurEnabled: true; blur: 1; blurMax: 48
+                blurEnabled: true; blur: 1; blurMax: 32
                 saturation: Theme.dark ? 0.55 : 0.65; brightness: -0.04
             }
         }
@@ -583,7 +583,7 @@ Item {
                                 fillColor: Theme.elevated
                                 blur: 0.8
                                 verticalOffset: 22
-                                blurMax: 56
+                                blurMax: 32
                                 opacity: root.contentReveal
                             }
 

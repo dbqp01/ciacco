@@ -560,6 +560,25 @@ void CoreBridge::handleResponse(qint64 requestId,
         } else {
             emit artistInfoReady(pending.subject, data.toObject().toVariantMap());
         }
+    } else if (kind == QStringLiteral("artistCatalog") && pending.kind == kind) {
+        if (!error.isEmpty()) {
+            emit artistCatalogReady(pending.subject,
+                                    QVariantMap {
+                                        { QStringLiteral("artistName"), pending.subject },
+                                        { QStringLiteral("resolved"), false },
+                                        { QStringLiteral("fromCache"), false },
+                                        { QStringLiteral("error"), error },
+                                    });
+        } else {
+            emit artistCatalogReady(pending.subject, data.toObject().toVariantMap());
+        }
+    } else if (kind == QStringLiteral("warmArtistPhotos") && pending.kind == kind) {
+        if (!error.isEmpty()) {
+            emit artistPhotosWarmed(cachedArtistPhotos());
+        } else {
+            emit artistPhotosWarmed(
+                data.toObject().value(QStringLiteral("photos")).toObject().toVariantMap());
+        }
     } else if (kind == QStringLiteral("autoeqSearch")) {
         if (!error.isEmpty()) {
             emit autoEqSearchFailed(error);
@@ -572,6 +591,16 @@ void CoreBridge::handleResponse(qint64 requestId,
         } else {
             emit autoEqProfileReady(data.toObject().toVariantMap());
         }
+    } else if (kind == QStringLiteral("coverPalette") && pending.kind == kind) {
+        m_coverPaletteInFlight.remove(pending.subject);
+        const QVariantMap palette = error.isEmpty() && data.isObject()
+            ? data.toObject().toVariantMap()
+            : QVariantMap {};
+        if (m_coverPaletteCache.size() >= 120) {
+            m_coverPaletteCache.clear();
+        }
+        m_coverPaletteCache.insert(pending.subject, palette);
+        emit coverPaletteReady(pending.subject, palette);
     } else if (kind == QStringLiteral("moodInstall")) {
         refreshJobs();
         emit moodInstallFinished(data.toObject().value(QStringLiteral("analysisJobId")).toString(), error);
@@ -1830,6 +1859,63 @@ int CoreBridge::requestArtistInfo(const QString &artist, int refreshDays)
     return int(requestId);
 }
 
+int CoreBridge::requestArtistCatalog(const QString &artistName,
+                                     const QStringList &localAlbums,
+                                     bool forceRefresh)
+{
+    const QString trimmed = artistName.trimmed();
+    if (!m_ready || trimmed.isEmpty()) {
+        return -1;
+    }
+    const QByteArray artistUtf8 = trimmed.toUtf8();
+    const QByteArray albumsUtf8 =
+        QJsonDocument(QJsonArray::fromStringList(localAlbums)).toJson(QJsonDocument::Compact);
+    const QString raw = rustString(artist_catalog_request(
+        **m_core->core, rustStr(artistUtf8), rustStr(albumsUtf8), forceRefresh));
+    QJsonValue data;
+    // The artist view owns feedback and offline fallback, including start failures.
+    if (!applyEnvelope(raw, &data, nullptr, false)) {
+        return -1;
+    }
+    const qint64 requestId = qint64(data.toObject().value(QStringLiteral("requestId")).toDouble());
+    if (requestId <= 0) {
+        return -1;
+    }
+    m_pending.insert(requestId, PendingRequest { QStringLiteral("artistCatalog"), -1, trimmed });
+    return int(requestId);
+}
+
+QVariantMap CoreBridge::cachedArtistPhotos() const
+{
+    if (!m_ready) {
+        return {};
+    }
+    const rust::String raw = cached_artist_photos_json(**m_core->core);
+    return parseMapBytes(copyRaw(raw));
+}
+
+int CoreBridge::warmArtistPhotos(const QStringList &artistNames, int limit)
+{
+    if (!m_ready || artistNames.isEmpty() || limit <= 0) {
+        return -1;
+    }
+    const QByteArray namesUtf8 =
+        QJsonDocument(QJsonArray::fromStringList(artistNames)).toJson(QJsonDocument::Compact);
+    const QString raw = rustString(
+        warm_artist_photos_request(**m_core->core, rustStr(namesUtf8), size_t(limit)));
+    QJsonValue data;
+    // Background photo warming must never surface global error toasts.
+    if (!applyEnvelope(raw, &data, nullptr, false)) {
+        return -1;
+    }
+    const qint64 requestId = qint64(data.toObject().value(QStringLiteral("requestId")).toDouble());
+    if (requestId <= 0) {
+        return -1;
+    }
+    m_pending.insert(requestId, PendingRequest { QStringLiteral("warmArtistPhotos"), -1, QString() });
+    return int(requestId);
+}
+
 // Parse a local preview only. Do not pass a path to Rust, claim a device,
 // install a model or update settings when the chooser returns.
 QVariantMap CoreBridge::previewAutoEqFile(const QUrl &url) const
@@ -1934,16 +2020,27 @@ QVariantMap CoreBridge::coverPalette(const QString &artworkPath)
     if (!m_ready || artworkPath.isEmpty()) {
         return {};
     }
+    const auto cached = m_coverPaletteCache.constFind(artworkPath);
+    if (cached != m_coverPaletteCache.cend()) {
+        return cached.value();
+    }
+    if (m_coverPaletteInFlight.contains(artworkPath)) {
+        return {};
+    }
     const QByteArray pathUtf8 = artworkPath.toUtf8();
-    const QString raw = rustString(cover_palette_json(**m_core->core, rustStr(pathUtf8)));
+    const QString raw = rustString(cover_palette_request(**m_core->core, rustStr(pathUtf8)));
     QJsonValue data;
     QString error;
     if (!applyEnvelope(raw, &data, &error, false)) {
         return {};
     }
-    const QVariantMap palette = data.toObject().toVariantMap();
-    emit coverPaletteReady(artworkPath, palette);
-    return palette;
+    const qint64 requestId = qint64(data.toObject().value(QStringLiteral("requestId")).toDouble());
+    if (requestId <= 0) {
+        return {};
+    }
+    m_pending.insert(requestId, PendingRequest { QStringLiteral("coverPalette"), -1, artworkPath });
+    m_coverPaletteInFlight.insert(artworkPath, requestId);
+    return {};
 }
 
 QVariantMap CoreBridge::trackEqOverride(qint64 trackId)

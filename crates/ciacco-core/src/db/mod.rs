@@ -67,6 +67,22 @@ pub struct PluginStateRow {
     pub installed_at: i64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PluginArtistCacheRow {
+    pub artist_key: String,
+    pub plugin_id: String,
+    pub remote_id: String,
+    pub display_name: String,
+    pub artwork_url: String,
+    pub description: String,
+    pub subscriber_count: Option<u64>,
+    pub albums_json: String,
+    pub tracks_json: String,
+    pub playlists_json: String,
+    pub similar_artists_json: String,
+    pub fetched_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginTrackMapRow {
     pub plugin_uri: String,
@@ -247,6 +263,7 @@ impl Database {
         }
         let conn = Connection::open(&db_path)?;
         initialize_database(&conn)?;
+        ensure_plugin_artist_cache_table_if_supported(&conn)?;
         Ok(Self {
             paths: paths.clone(),
             conn: Arc::new(Mutex::new(conn)),
@@ -327,6 +344,7 @@ impl Database {
         let paths = AppPaths::from_root(app_data_dir, playlists_dir);
         let conn = Connection::open_in_memory()?;
         initialize_database(&conn)?;
+        ensure_plugin_artist_cache_table_if_supported(&conn)?;
         Ok(Self {
             paths,
             conn: Arc::new(Mutex::new(conn)),
@@ -1245,6 +1263,163 @@ impl Database {
         self.lock_conn()?
             .execute("DELETE FROM PluginState WHERE PluginID = ?1", params![id])?;
         Ok(())
+    }
+
+    pub fn get_cached_artist_enrichment(
+        &self,
+        artist_key: &str,
+    ) -> DbResult<Option<PluginArtistCacheRow>> {
+        let key = artist_key.trim();
+        if key.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.lock_conn()?;
+        ensure_plugin_artist_cache_table(&conn)?;
+        conn.query_row(
+            "SELECT artist_key, plugin_id, remote_id, display_name, artwork_url,
+                    description, subscriber_count, albums_json, tracks_json,
+                    playlists_json, similar_artists_json, fetched_at
+             FROM plugin_artist_cache
+             WHERE artist_key = ?1
+             ORDER BY fetched_at DESC, rowid DESC
+             LIMIT 1",
+            params![key],
+            |row| {
+                let raw_artwork = col_string(row, 4)?;
+                let artwork_url = validate_cached_artwork_url(&raw_artwork).unwrap_or_default();
+                let subscriber_count: Option<i64> = row.get(6)?;
+                Ok(PluginArtistCacheRow {
+                    artist_key: col_string(row, 0)?,
+                    plugin_id: col_string(row, 1)?,
+                    remote_id: col_string(row, 2)?,
+                    display_name: col_string(row, 3)?,
+                    artwork_url,
+                    description: col_string(row, 5)?,
+                    subscriber_count: subscriber_count.filter(|&v| v > 0).map(|v| v as u64),
+                    albums_json: col_string(row, 7)?,
+                    tracks_json: col_string(row, 8)?,
+                    playlists_json: col_string(row, 9)?,
+                    similar_artists_json: col_string(row, 10)?,
+                    fetched_at: col_i64(row, 11)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    pub fn upsert_artist_enrichment(&self, row: &PluginArtistCacheRow) -> DbResult<()> {
+        let key = row.artist_key.trim();
+        let plugin_id = row.plugin_id.trim();
+        if key.is_empty() {
+            return Err(DbError::Message("Artist key cannot be empty".into()));
+        }
+        if plugin_id.is_empty() {
+            return Err(DbError::Message("Plugin ID cannot be empty".into()));
+        }
+        let artwork_url = validate_cached_artwork_url(&row.artwork_url).unwrap_or_default();
+        let fetched_at = if row.fetched_at > 0 {
+            row.fetched_at
+        } else {
+            now_secs()
+        };
+        let subscriber_count = row
+            .subscriber_count
+            .filter(|&v| v > 0)
+            .map(|v| v.min(i64::MAX as u64) as i64);
+        let albums_json = if row.albums_json.trim().is_empty() {
+            "[]"
+        } else {
+            row.albums_json.as_str()
+        };
+        let tracks_json = if row.tracks_json.trim().is_empty() {
+            "[]"
+        } else {
+            row.tracks_json.as_str()
+        };
+        let playlists_json = if row.playlists_json.trim().is_empty() {
+            "[]"
+        } else {
+            row.playlists_json.as_str()
+        };
+        let similar_artists_json = if row.similar_artists_json.trim().is_empty() {
+            "[]"
+        } else {
+            row.similar_artists_json.as_str()
+        };
+        let conn = self.lock_conn()?;
+        ensure_plugin_artist_cache_table(&conn)?;
+        conn.execute(
+            "INSERT INTO plugin_artist_cache (
+                 artist_key, plugin_id, remote_id, display_name, artwork_url,
+                 description, subscriber_count, albums_json, tracks_json,
+                 playlists_json, similar_artists_json, fetched_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(artist_key, plugin_id) DO UPDATE SET
+                 remote_id = excluded.remote_id,
+                 display_name = excluded.display_name,
+                 artwork_url = excluded.artwork_url,
+                 description = excluded.description,
+                 subscriber_count = excluded.subscriber_count,
+                 albums_json = excluded.albums_json,
+                 tracks_json = excluded.tracks_json,
+                 playlists_json = excluded.playlists_json,
+                 similar_artists_json = excluded.similar_artists_json,
+                 fetched_at = excluded.fetched_at",
+            params![
+                key,
+                plugin_id,
+                row.remote_id.trim(),
+                row.display_name.trim(),
+                artwork_url,
+                row.description.trim(),
+                subscriber_count,
+                albums_json,
+                tracks_json,
+                playlists_json,
+                similar_artists_json,
+                fetched_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_cached_artist_photos(&self) -> DbResult<BTreeMap<String, String>> {
+        let conn = self.lock_conn()?;
+        ensure_plugin_artist_cache_table(&conn)?;
+        let mut stmt = conn.prepare(
+            "SELECT artist_key, artwork_url
+             FROM plugin_artist_cache
+             WHERE artwork_url <> ''
+             ORDER BY fetched_at ASC, rowid ASC",
+        )?;
+        let mut map = BTreeMap::new();
+        let rows = stmt.query_map([], |row| Ok((col_string(row, 0)?, col_string(row, 1)?)))?;
+        for row in rows {
+            let (key, raw_url) = row?;
+            if let Some(url) = validate_cached_artwork_url(&raw_url) {
+                map.insert(key, url);
+            }
+        }
+        Ok(map)
+    }
+
+    pub fn prune_stale_artist_enrichment(&self, max_entries: usize) -> DbResult<usize> {
+        let conn = self.lock_conn()?;
+        ensure_plugin_artist_cache_table(&conn)?;
+        if max_entries == 0 {
+            return Ok(conn.execute("DELETE FROM plugin_artist_cache", [])?);
+        }
+        let deleted = conn.execute(
+            "DELETE FROM plugin_artist_cache
+             WHERE rowid NOT IN (
+                 SELECT rowid FROM plugin_artist_cache
+                 ORDER BY fetched_at DESC, rowid DESC
+                 LIMIT ?1
+             )",
+            params![max_entries.min(i64::MAX as usize) as i64],
+        )?;
+        Ok(deleted)
     }
 
     pub fn set_recommendation_exclusion(
@@ -3006,6 +3181,71 @@ fn col_opt_string(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<Optio
         ValueRef::Real(v) => Ok(Some(v.to_string())),
         ValueRef::Blob(bytes) => Ok(Some(String::from_utf8_lossy(bytes).into_owned())),
     }
+}
+
+fn ensure_plugin_artist_cache_table_if_supported(conn: &Connection) -> DbResult<()> {
+    let user_version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if user_version > schema::CURRENT_SCHEMA_VERSION {
+        return Ok(());
+    }
+    ensure_plugin_artist_cache_table(conn)
+}
+
+fn ensure_plugin_artist_cache_table(conn: &Connection) -> DbResult<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS plugin_artist_cache (
+            artist_key TEXT NOT NULL,
+            plugin_id TEXT NOT NULL,
+            remote_id TEXT NOT NULL DEFAULT '',
+            display_name TEXT NOT NULL DEFAULT '',
+            artwork_url TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            subscriber_count INTEGER,
+            albums_json TEXT NOT NULL DEFAULT '[]',
+            tracks_json TEXT NOT NULL DEFAULT '[]',
+            playlists_json TEXT NOT NULL DEFAULT '[]',
+            similar_artists_json TEXT NOT NULL DEFAULT '[]',
+            fetched_at INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (artist_key, plugin_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_plugin_artist_cache_fetched
+            ON plugin_artist_cache (fetched_at DESC);",
+    )?;
+    Ok(())
+}
+
+/// Validates a public HTTP/HTTPS artwork URL suitable for persistence in SQLite
+/// and display by presentation shells without provider credentials.
+pub(crate) fn validate_cached_artwork_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let url = reqwest::Url::parse(trimmed).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none_or(str::is_empty)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    if url.query_pairs().any(|(key, _)| {
+        !matches!(
+            key.as_ref(),
+            "w" | "h" | "width" | "height" | "size" | "quality" | "fit" | "format" | "crop" | "v"
+        )
+    }) {
+        return None;
+    }
+    Some(url.to_string())
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 fn now_millis() -> i64 {

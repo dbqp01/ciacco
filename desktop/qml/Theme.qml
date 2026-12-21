@@ -22,8 +22,8 @@ QtObject {
     readonly property color elevated: dark ? "#141416" : "#ffffff"
     readonly property color hero: dark ? "#0c0c0e" : "#ffffff"
     readonly property color text: dark ? "#f5f5f7" : "#14151a"
-    readonly property color textSecondary: dark ? "#a6a7b0" : "#52535c"
-    readonly property color muted: dark ? "#94949a" : "#6b6c75"
+    readonly property color textSecondary: dark ? "#b8b9c2" : "#4b4c56"
+    readonly property color muted: dark ? "#a3a4ad" : "#5e5f6a"
     readonly property color faint: muted
     readonly property color accent: accentColor
     // Solid roles must remain legible even when the artwork changes the accent.
