@@ -40,6 +40,7 @@ Item {
     readonly property bool retryable: !playbackBusy && !!store.pluginPlaybackRetry
         && (sourceId ? store.pluginPlaybackRetry.pluginId === sourceId : combined)
     readonly property int inset: width < 550 ? 16 : Theme.pagePadding
+    readonly property bool compactShell: (root.Window.window ? root.Window.window.width : root.width) <= 1000
     readonly property bool resultWorkspace: !remote && !store.commandQuery && !!store.trimmedQuery
     readonly property real resultMeasure: Math.max(0, Math.min(1120, width - inset * 2))
     readonly property color accentInk: Theme.foregroundOn(Theme.accent,
@@ -50,7 +51,7 @@ Item {
     property real combinedReturnY: -1
     property string kindFilter: store.catalogBrowseKind || ""
     readonly property bool combined: !remote && !libraryOnly && !store.commandQuery && !localFilter
-    readonly property var catalogHomes: combined && !store.trimmedQuery ? (store.homeSources || []) : []
+    readonly property var catalogHomes: []
     readonly property bool catalogSubmitted: combined && !!store.trimmedQuery && store.catalogQuery === store.trimmedQuery
     readonly property var catalogStates: catalogSubmitted && typeof store.catalogRecord === "function"
         ? services.filter(source => !providerFilter || source.id === providerFilter)
@@ -616,12 +617,16 @@ Item {
             } else {
                 browser.first();
             }
+        } else if (topResult.visible && topAction.enabled
+                && (topResult.localPlayback && topResult.kind === "track"
+                    || !(visibleTracks.length > 0 && trackResults.count > 0 && visibleTracks[0]?.local))) {
+            topAction.forceActiveFocus(Qt.TabFocusReason);
+        } else if (visibleTracks.length > 0 && trackResults.count > 0) {
+            trackResults.itemAt(0).focusFirst();
         } else if (topResult.visible && topAction.enabled) {
             topAction.forceActiveFocus(Qt.TabFocusReason);
         } else if (priorityResults.count > 0) {
             priorityResults.itemAt(0).focusFirst();
-        } else if (visibleTracks.length > 0 && trackResults.count > 0) {
-            trackResults.itemAt(0).focusFirst();
         } else if (visibleAlbums.length > 0 && albumResults.count > 0) {
             albumResults.itemAt(0).focusFirst();
         } else if (visibleArtists.length > 0 && artistResults.count > 0) {
@@ -869,11 +874,11 @@ Item {
                     text: localEntry.choice
                         ? (localEntry.track || localEntry.album
                             ? [root.kindLabel(localEntry.row.kind), (localEntry.media.artists || []).join(", "),
-                               qsTr("Biblioteca")].filter(Boolean).join(" · ")
-                            : qsTr("%1 de tu biblioteca").arg(root.kindLabel(localEntry.row.kind)))
+                               qsTr("Local")].filter(Boolean).join(" · ")
+                            : qsTr("%1 · Local").arg(root.kindLabel(localEntry.row.kind)))
                         : localEntry.album
                         ? [(localEntry.media.artists || []).join(", "), localEntry.row.qualityLabel || qsTr("Local")].filter(Boolean).join(" · ")
-                        : qsTr("Lista de tu biblioteca")
+                        : qsTr("Lista · Local")
                     textFormat: Text.PlainText; elide: Text.ElideRight
                     color: Theme.textSecondary; font.family: Theme.font; font.pixelSize: 12
                 }
@@ -935,7 +940,7 @@ Item {
                 text: albumDelegate.row.qualityLabel || qsTr("Lossless")
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 9
+                font.pixelSize: 10
                 font.weight: 650
             }
         }
@@ -1077,7 +1082,7 @@ Item {
                 anchors.right: controls.left
                 anchors.rightMargin: 10
                 text: root.pluginDetail ? root.serviceName
-                    : root.store.trimmedQuery || (root.libraryOnly ? qsTr("Tu biblioteca") : qsTr("Explorar"))
+                    : root.store.trimmedQuery || (root.libraryOnly ? qsTr("Tu biblioteca") : qsTr("Buscar"))
                 textFormat: Text.PlainText
                 color: root.pluginDetail ? Theme.textSecondary : Theme.text
                 font.family: Theme.display
@@ -1144,7 +1149,7 @@ Item {
                     ? qsTr("Solo se busca en tu biblioteca.")
                 : root.selectedProvider
                     ? qsTr("Buscar en %1.").arg(root.selectedProvider.name || root.selectedProvider.id)
-                    : qsTr("Buscar en tu biblioteca y tus fuentes.")
+                    : qsTr("Buscar en tu biblioteca y tus plugins.")
             color: Theme.textSecondary
             font.family: Theme.font
             font.pixelSize: 13
@@ -1165,27 +1170,17 @@ Item {
             }
             readonly property var caps: root.usableCapabilities(source)
 
-            Item {
+            Flow {
                 id: facets
                 width: parent.width
-                readonly property int gap: 24
-                readonly property bool oneLine: root.resultWorkspace && width >= 1000
-                    && root.services.length <= 3 && scopeChoices.visible && typeChoices.visible
-                height: Math.max(scopeChoices.visible ? scopeChoices.implicitHeight : 0,
-                    typeChoices.visible ? typeChoices.y + typeChoices.implicitHeight : 0)
+                readonly property bool showTypes: (!root.remote && !!root.store.trimmedQuery)
+                    || (root.remote && !!root.store.trimmedQuery && browser.submitted && sources.caps.includes("home"))
+                readonly property bool oneLine: scopeChoices.visible && showTypes
+                    && root.services.length <= 3 && width >= 760
+                spacing: 10
 
-                Rectangle {
-                    visible: facets.oneLine
-                    x: scopeChoices.width + Math.floor(facets.gap / 2)
-                    y: 7
-                    width: 1
-                    height: 22
-                    color: Theme.borderStrong
-                }
-
-                Flow {
+                Row {
                     id: scopeChoices
-                    width: facets.oneLine ? Math.floor((facets.width - facets.gap) * 0.54) : facets.width
                     visible: root.services.length > 0
                     spacing: 6
                     Choice {
@@ -1197,7 +1192,7 @@ Item {
                     }
                     Choice {
                         objectName: "searchLibraryScope"
-                        text: qsTr("Biblioteca")
+                        text: qsTr("Local")
                         selected: root.libraryOnly
                         onClicked: root.choose("", true)
                     }
@@ -1216,16 +1211,23 @@ Item {
                         }
                     }
                 }
-                Flow {
+                Item {
+                    visible: facets.oneLine
+                    width: 1
+                    height: root.resultWorkspace ? 36 : 32
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 1
+                        height: 20
+                        color: Theme.borderStrong
+                    }
+                }
+                Row {
                     id: typeChoices
-                    x: facets.oneLine ? scopeChoices.width + facets.gap : 0
-                    y: facets.oneLine || !scopeChoices.visible ? 0 : scopeChoices.implicitHeight + 4
-                    width: facets.width - x
-                    spacing: 8
-                    visible: (!root.remote && (root.catalogHomes.length > 0 || !!root.store.trimmedQuery))
-                        || (root.remote && !!root.store.trimmedQuery && browser.submitted && sources.caps.includes("home"))
+                    spacing: 4
+                    visible: facets.showTypes
                     Repeater {
-                        model: (!root.remote ? [{ kind: "", label: qsTr("Todos los tipos") }] : []).concat([
+                        model: (!root.remote ? [{ kind: "", label: qsTr("Todos") }] : []).concat([
                             { kind: "track", label: qsTr("Canciones") },
                             { kind: "album", label: qsTr("Álbumes") },
                             { kind: "artist", label: qsTr("Artistas") },
@@ -1411,7 +1413,7 @@ Item {
                         id: hintText
                         width: parent.width - hintIcon.width - hintButton.width - 20
                         anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Agrega plugins en Fuentes para buscar en más catálogos.")
+                        text: qsTr("Activa plugins para buscar en más catálogos.")
                         textFormat: Text.PlainText
                         color: Theme.textSecondary
                         font.family: Theme.font
@@ -1423,7 +1425,7 @@ Item {
                         id: hintButton
                         anchors.verticalCenter: parent.verticalCenter
                         small: true
-                        text: qsTr("Ver fuentes")
+                        text: qsTr("Ver plugins")
                         icon: "radio"
                         onClicked: root.store.go("sources")
                     }
@@ -1580,11 +1582,33 @@ Item {
                     }
                     Text {
                         width: parent.width
-                        text: qsTr("Escribe en la búsqueda lateral. Usa artist:, album: o genre: para acotar los resultados.")
+                        text: root.compactShell
+                            ? qsTr("Escribe en el buscador de arriba. Usa artist:, album: o genre: para acotar los resultados.")
+                            : qsTr("Escribe en el buscador lateral. Usa artist:, album: o genre: para acotar los resultados.")
                         color: Theme.textSecondary
                         font.family: Theme.font
                         font.pixelSize: 13
                         wrapMode: Text.WordWrap
+                    }
+                    Flow {
+                        width: parent.width
+                        spacing: 6
+                        topPadding: 4
+                        Repeater {
+                            model: [
+                                { prefix: "artist:", label: qsTr("artist:") },
+                                { prefix: "album:", label: qsTr("album:") },
+                                { prefix: "genre:", label: qsTr("genre:") },
+                                { prefix: ">", label: qsTr("> comandos") }
+                            ]
+                            ActionButton {
+                                required property var modelData
+                                small: true
+                                text: modelData.label
+                                Accessible.name: qsTr("Filtrar con %1").arg(modelData.label)
+                                onClicked: root.store.searchQuery = modelData.prefix
+                            }
+                        }
                     }
                 }
             }
@@ -1627,32 +1651,57 @@ Item {
                         Rectangle {
                             id: shortcutRow
                             required property var modelData
+                            property bool pointerFocus: false
+                            readonly property bool showKeyFocus: activeFocus && !pointerFocus
                             width: results.width
                             height: 38
                             radius: Theme.radiusSm
-                            color: shortcutPointer.containsMouse ? Theme.hover : "transparent"
-                            Behavior on color { ColorAnimation { duration: Theme.durFast } }
-
-                            Text {
-                                x: 10
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: "> " + shortcutRow.modelData.id
-                                color: Theme.text
-                                font.family: Theme.mono
-                                font.pixelSize: 12
-                                transform: Translate {
-                                    x: Theme.motion && shortcutPointer.containsMouse ? 2 : 0
-                                    Behavior on x { NumberAnimation { duration: Theme.motion ? 180 : 0; easing.type: Easing.OutCubic } }
+                            color: shortcutPointer.containsMouse || showKeyFocus ? Theme.hover : "transparent"
+                            border.width: showKeyFocus ? 1 : 0
+                            border.color: Theme.focusRing
+                            activeFocusOnTab: true
+                            onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+                            Accessible.role: Accessible.Button
+                            Accessible.name: modelData.title
+                            Accessible.onPressAction: root.store.searchQuery = ">" + modelData.id
+                            Keys.onPressed: function (event) {
+                                pointerFocus = false;
+                                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                                    root.store.searchQuery = ">" + modelData.id;
+                                    event.accepted = true;
                                 }
                             }
+                            Behavior on color { ColorAnimation { duration: Theme.durFast } }
 
-                            Text {
-                                x: 180
+                            Row {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: shortcutRow.modelData.title
-                                color: Theme.textSecondary
-                                font.family: Theme.font
-                                font.pixelSize: 12
+                                spacing: 12
+
+                                Text {
+                                    width: Math.min(156, Math.max(96, shortcutRow.width * 0.34))
+                                    text: "> " + shortcutRow.modelData.id
+                                    color: Theme.text
+                                    font.family: Theme.mono
+                                    font.pixelSize: 12
+                                    elide: Text.ElideRight
+                                    transform: Translate {
+                                        x: Theme.motion && shortcutPointer.containsMouse ? 2 : 0
+                                        Behavior on x { NumberAnimation { duration: Theme.motion ? 180 : 0; easing.type: Easing.OutCubic } }
+                                    }
+                                }
+
+                                Text {
+                                    width: Math.max(0, parent.width - Math.min(156, Math.max(96, shortcutRow.width * 0.34)) - 12)
+                                    text: shortcutRow.modelData.title
+                                    color: Theme.textSecondary
+                                    font.family: Theme.font
+                                    font.pixelSize: 12
+                                    elide: Text.ElideRight
+                                }
                             }
 
                             MouseArea {
@@ -1660,7 +1709,9 @@ Item {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
+                                onPressed: shortcutRow.pointerFocus = true
                                 onClicked: {
+                                    shortcutRow.pointerFocus = true;
                                     root.store.searchQuery = ">" + shortcutRow.modelData.id;
                                 }
                             }
@@ -1904,6 +1955,12 @@ Item {
                         ActionButton {
                             id: topAction
                             objectName: "SearchTopAction"
+                            readonly property var track: topResult.kind === "track" && topResult.localPlayback
+                                ? (topResult.row?.localMatch || topResult.row?.track || topResult.media) : null
+                            function play(replaceQueue = true) {
+                                if (!topResult.row) return;
+                                root.fromUnified(topResult.row, topResult.media, topResult.kind, topAction, replaceQueue);
+                            }
                             enabled: !!topResult.row && topResult.canActivate && (topResult.kind !== "track"
                                 || topResult.localPlayback || !root.playbackBusy)
                             primary: true
@@ -2263,23 +2320,6 @@ Item {
                         small: true
                         text: status.info.error ? qsTr("Reintentar") : qsTr("Ver más")
                         onClicked: root.store.continueCatalogSearch(status.modelData.source.id)
-                    }
-                }
-            }
-
-            Repeater {
-                model: root.catalogHomes
-                PluginHomeFeed {
-                    required property var modelData
-                    width: results.width
-                    store: root.store
-                    catalogueId: modelData.id
-                    onlyKind: root.kindFilter
-                    compactLoading: true
-                    showExplore: false
-                    onLeaving: {
-                        root.detailFromCombined = true;
-                        root.combinedReturnY = scroller.contentY;
                     }
                 }
             }

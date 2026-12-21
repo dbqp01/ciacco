@@ -241,12 +241,37 @@ Rectangle {
     function providerMonogram(provider) {
         if (root.store && typeof root.store.pluginMonogram === "function")
             return root.store.pluginMonogram(provider?.name || provider?.id || "");
-        const words = String(provider?.name || provider?.id || "?").trim().split(/\s+/).filter(Boolean);
+        const raw = String(provider?.name || provider?.id || "?").trim();
+        const cleaned = raw.replace(/\([^)]*\)/g, " ").trim();
+        const words = (cleaned || raw.replace(/[()]/g, " ").trim()).split(/\s+/).filter(Boolean);
         if (words.length === 0) return "?";
         if (words.length === 1) return Array.from(words[0]).slice(0, 2).join("").toUpperCase();
         return (Array.from(words[0])[0] + Array.from(words[1])[0]).toUpperCase();
     }
+    function providerMark(provider) {
+        const id = String(provider?.id || "");
+        if (id === "internet-radio") return Qt.resolvedUrl("../marks/internet-radio.svg");
+        if (id === "yt-music") return Qt.resolvedUrl("../marks/community-bridge.svg");
+        return "";
+    }
+    function providerSummary(provider) {
+        if (!provider) return "";
+        const id = String(provider.id || "");
+        const caps = provider.capabilities || [];
+        if (id === "internet-radio") return qsTr("Busca emisoras y escucha radio en directo.");
+        if (caps.includes("home") && caps.includes("search") && !caps.includes("stream"))
+            return qsTr("Explora el catálogo y busca música.");
+        const verbs = [];
+        if (caps.includes("search")) verbs.push(qsTr("buscar"));
+        if (caps.includes("stream")) verbs.push(qsTr("escuchar"));
+        if (caps.includes("download")) verbs.push(qsTr("descargar"));
+        if (verbs.length > 1) return qsTr("Puedes %1 y %2 música.").arg(verbs.slice(0, -1).join(", ")).arg(verbs[verbs.length - 1]);
+        if (verbs.length) return qsTr("Puedes %1 música.").arg(verbs[0]);
+        if (caps.includes("home")) return qsTr("Explora el catálogo de este servicio.");
+        return provider.description || "";
+    }
     function providerAccent(provider) {
+        if (String(provider?.id || "") === "yt-music") return Theme.textSecondary;
         const color = String(provider?.accentColor || "");
         return /^#[0-9a-fA-F]{6}/.test(color) ? color : root.violet;
     }
@@ -703,36 +728,51 @@ Rectangle {
                 anchors.rightMargin: 12
                 spacing: 10
 
-                Rectangle {
+                Item {
                     id: providerDisc
                     width: 40
                     height: 40
-                    radius: 20
                     anchors.verticalCenter: parent.verticalCenter
+                    readonly property string markSource: streamingCard.offline ? "" : root.providerMark(streamingCard.provider)
                     readonly property color accent: streamingCard.offline
                         ? Theme.textSecondary : root.providerAccent(streamingCard.provider)
-                    color: streamingCard.offline
-                        ? Theme.hover : Qt.rgba(accent.r, accent.g, accent.b, 0.20)
-                    border.width: 1
-                    border.color: streamingCard.offline
-                        ? Theme.glassBorder : Qt.rgba(accent.r, accent.g, accent.b, 0.55)
 
-                    Text {
-                        visible: !streamingCard.offline
-                        anchors.centerIn: parent
-                        text: root.providerMonogram(streamingCard.provider)
-                        color: providerDisc.accent
-                        font.family: Theme.font
-                        font.pixelSize: 13
-                        font.weight: 700
+                    Image {
+                        id: providerMarkImage
+                        anchors.fill: parent
+                        source: providerDisc.markSource
+                        sourceSize.width: 80
+                        sourceSize.height: 80
+                        fillMode: Image.PreserveAspectFit
+                        visible: !streamingCard.offline && providerDisc.markSource.length > 0 && status === Image.Ready
                     }
-                    AppIcon {
-                        visible: streamingCard.offline
-                        anchors.centerIn: parent
-                        width: 18
-                        height: 18
-                        name: "wifi"
-                        color: Theme.textSecondary
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 20
+                        visible: streamingCard.offline || providerMarkImage.status !== Image.Ready
+                        color: streamingCard.offline
+                            ? Theme.hover : Qt.rgba(providerDisc.accent.r, providerDisc.accent.g, providerDisc.accent.b, 0.20)
+                        border.width: 1
+                        border.color: streamingCard.offline
+                            ? Theme.glassBorder : Qt.rgba(providerDisc.accent.r, providerDisc.accent.g, providerDisc.accent.b, 0.55)
+
+                        Text {
+                            visible: !streamingCard.offline
+                            anchors.centerIn: parent
+                            text: root.providerMonogram(streamingCard.provider)
+                            color: providerDisc.accent
+                            font.family: Theme.font
+                            font.pixelSize: 13
+                            font.weight: 700
+                        }
+                        AppIcon {
+                            visible: streamingCard.offline
+                            anchors.centerIn: parent
+                            width: 18
+                            height: 18
+                            name: "wifi"
+                            color: Theme.textSecondary
+                        }
                     }
                 }
 
@@ -1057,9 +1097,9 @@ Rectangle {
                 chapter: root.step
                 settings: root.settings
                 strong: root.strong
-                tracks: root.store.trackCount
-                albums: root.store.albumCount
-                artists: root.store.artistCount
+                tracks: root.store.trackCount ?? 0
+                albums: root.store.albumCount ?? 0
+                artists: root.store.artistCount ?? 0
             }
             Loader {
                 anchors.left: parent.left
@@ -1511,37 +1551,52 @@ Rectangle {
                 width: parent.width
                 spacing: 12
 
-                Rectangle {
+                Item {
                     id: selectedDisc
                     width: 46
                     height: 46
-                    radius: 23
                     anchors.verticalCenter: parent.verticalCenter
+                    readonly property string markSource: streamingStep.focusOffline ? "" : root.providerMark(streamingStep.focusProvider)
                     readonly property color accent: streamingStep.focusOffline
                         ? Theme.textSecondary
                         : root.providerAccent(streamingStep.focusProvider)
-                    color: streamingStep.focusOffline
-                        ? Theme.hover : Qt.rgba(accent.r, accent.g, accent.b, 0.20)
-                    border.width: 1
-                    border.color: streamingStep.focusOffline
-                        ? Theme.glassBorder : Qt.rgba(accent.r, accent.g, accent.b, 0.55)
 
-                    Text {
-                        visible: !streamingStep.focusOffline && !!streamingStep.focusProvider
-                        anchors.centerIn: parent
-                        text: root.providerMonogram(streamingStep.focusProvider)
-                        color: selectedDisc.accent
-                        font.family: Theme.font
-                        font.pixelSize: 15
-                        font.weight: 700
+                    Image {
+                        id: selectedMarkImage
+                        anchors.fill: parent
+                        source: selectedDisc.markSource
+                        sourceSize.width: 92
+                        sourceSize.height: 92
+                        fillMode: Image.PreserveAspectFit
+                        visible: !streamingStep.focusOffline && selectedDisc.markSource.length > 0 && status === Image.Ready
                     }
-                    AppIcon {
-                        visible: streamingStep.focusOffline
-                        anchors.centerIn: parent
-                        width: 20
-                        height: 20
-                        name: "wifi"
-                        color: Theme.textSecondary
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 23
+                        visible: streamingStep.focusOffline || selectedMarkImage.status !== Image.Ready
+                        color: streamingStep.focusOffline
+                            ? Theme.hover : Qt.rgba(selectedDisc.accent.r, selectedDisc.accent.g, selectedDisc.accent.b, 0.20)
+                        border.width: 1
+                        border.color: streamingStep.focusOffline
+                            ? Theme.glassBorder : Qt.rgba(selectedDisc.accent.r, selectedDisc.accent.g, selectedDisc.accent.b, 0.55)
+
+                        Text {
+                            visible: !streamingStep.focusOffline && !!streamingStep.focusProvider
+                            anchors.centerIn: parent
+                            text: root.providerMonogram(streamingStep.focusProvider)
+                            color: selectedDisc.accent
+                            font.family: Theme.font
+                            font.pixelSize: 15
+                            font.weight: 700
+                        }
+                        AppIcon {
+                            visible: streamingStep.focusOffline
+                            anchors.centerIn: parent
+                            width: 20
+                            height: 20
+                            name: "wifi"
+                            color: Theme.textSecondary
+                        }
                     }
                 }
 
@@ -1669,14 +1724,22 @@ Rectangle {
                         Text {
                             visible: text.length > 0
                             width: parent.width
-                            text: streamingStep.focusProvider?.description || ""
+                            text: root.providerSummary(streamingStep.focusProvider)
                             textFormat: Text.PlainText
                             color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 12
                             wrapMode: Text.WordWrap
-                            maximumLineCount: 3
-                            elide: Text.ElideRight
+                        }
+                        Text {
+                            visible: streamingStep.focusProvider?.id === "yt-music"
+                            width: parent.width
+                            text: qsTr("Conector comunitario para YT Music. No es una integración oficial.")
+                            textFormat: Text.PlainText
+                            color: Theme.warning
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
                         }
                         Text {
                             width: parent.width

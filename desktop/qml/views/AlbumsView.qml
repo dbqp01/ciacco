@@ -402,6 +402,9 @@ Item {
             WheelFlow { view: grid }
             boundsBehavior: Flickable.StopAtBounds
             clip: true
+            // Qt's software Shape renderer can paint transformed glyph paths past
+            // GridView's clip onto PlaybackBar. Composite only on software API.
+            layer.enabled: root.visible && GraphicsInfo.api === GraphicsInfo.Software
             bottomMargin: 26
             ScrollBar.vertical: ScrollBar {}
             delegate: Item {
@@ -645,6 +648,9 @@ Item {
             WheelFlow { view: songs }
             boundsBehavior: Flickable.StopAtBounds
             clip: true
+            // Qt's software Shape renderer can paint transformed glyph paths past
+            // GridView's clip onto PlaybackBar. Composite only on software API.
+            layer.enabled: root.visible && GraphicsInfo.api === GraphicsInfo.Software
             ScrollBar.vertical: ScrollBar {}
             Connections {
                 target: root

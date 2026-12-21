@@ -1215,6 +1215,22 @@ Item {
         }
     }
 
+    function eqPresetLabel(key) {
+        switch (key) {
+        case "":
+        case undefined:
+        case null:
+        case "Flat": return qsTr("Plano");
+        case "Bass Boost": return qsTr("Más graves");
+        case "Electronic": return qsTr("Electrónica");
+        case "Acoustic": return qsTr("Acústica");
+        case "Vocal": return qsTr("Voces");
+        case "Custom":
+        case "Personalizada": return qsTr("Personalizado");
+        default: return String(key);
+        }
+    }
+
     Flickable {
         id: content
         objectName: "settingsContent"
@@ -1226,6 +1242,9 @@ Item {
         width: Math.max(1, parent.width - 2 * x)
         height: Math.max(1, parent.height - y)
         clip: true
+        // Qt's software Shape renderer can paint transformed glyph paths past
+        // Flickable's clip. Composite the viewport only on the software API.
+        layer.enabled: root.visible && GraphicsInfo.api === GraphicsInfo.Software
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: width
         contentHeight: panels.y + panels.height
@@ -1668,7 +1687,7 @@ Item {
                             width: parent.width
                             bands: root.eq.bands || []
                             applied: root.eq.enabled === true
-                            preset: root.eq.preset || qsTr("Flat")
+                            preset: root.eqPresetLabel(root.eq.preset)
                             motion: root.motion
                             playing: root.store.playing
                             liteMode: root.store.settings?.liteMode === true
@@ -3018,6 +3037,7 @@ Item {
         anchors.fill: content
         visible: root.finding
         clip: true
+        layer.enabled: root.visible && GraphicsInfo.api === GraphicsInfo.Software
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: width
         contentHeight: resultList.height + 20

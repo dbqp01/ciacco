@@ -14,8 +14,9 @@ Item {
     readonly property color muted: Theme.muted
     readonly property color vividAccent: Theme.vividAccent(Theme.accent, Theme.dark)
 
+    readonly property bool compact: !sheet && ((root.Window.window?.height ?? 864) <= 680)
     implicitWidth: 640
-    implicitHeight: Math.ceil(controls.implicitHeight + (sheet ? 35 : 39))
+    implicitHeight: Math.ceil(controls.implicitHeight + (sheet ? 35 : (compact ? 22 : 39)))
     Accessible.role: Accessible.Dialog
     Accessible.name: qsTr("Ecualizador")
 
@@ -207,9 +208,10 @@ Item {
         id: tone
         required property string title
         required property string detail
+        property real bodyHeight: root.sheet ? 44 : 24
         default property alias widgets: body.data
         width: parent.width
-        height: root.sheet ? note.y + note.height + 4 + 44 : Math.max(note.y + note.height, 24)
+        height: root.sheet ? note.y + note.height + 4 + bodyHeight : Math.max(note.y + note.height, bodyHeight)
 
         Text {
             id: label
@@ -220,9 +222,9 @@ Item {
         Text {
             id: note
             x: root.sheet ? label.width + 8 : 0
-            y: root.sheet ? 1 : 19
+            y: root.sheet ? 1 : 17
             width: root.sheet ? parent.width - x : 130
-            height: lineCount * 16
+            height: lineCount * 15
             horizontalAlignment: root.sheet ? Text.AlignRight : Text.AlignLeft
             wrapMode: Text.WordWrap
             text: tone.detail
@@ -234,7 +236,7 @@ Item {
             x: root.sheet ? 0 : 142
             y: root.sheet ? note.y + note.height + 4 : Math.round((tone.height - height) / 2)
             width: parent.width - x
-            height: root.sheet ? 44 : 24
+            height: tone.bodyHeight
         }
     }
 
@@ -528,9 +530,9 @@ Item {
         Column {
             id: controls
             x: root.sheet ? 14 : 21
-            y: root.sheet ? 15 : 18
+            y: root.sheet ? 15 : (root.compact ? 10 : 18)
             width: scroll.width - 2 * x
-            spacing: 16
+            spacing: root.compact ? 8 : 16
 
             Item {
                 objectName: "eqHeader"
@@ -578,7 +580,7 @@ Item {
                 id: autoSection
                 objectName: "eqAuto"
                 width: parent.width
-                height: autoActions.y + autoActions.height + 13
+                height: autoActions.y + autoActions.height + (root.compact ? 8 : 13)
                         + (root.searchOpen ? searchBox.implicitHeight + 8 : 0)
                         + (previewRow.visible ? previewRow.implicitHeight + 8 : 0)
                 readonly property var profile: root.currentEq.autoEq
@@ -1073,7 +1075,7 @@ Item {
                 id: bandStage
                 objectName: "eqBands"
                 width: parent.width
-                height: root.sheet ? 231 : 193
+                height: root.sheet ? 231 : (root.compact ? 182 : 193)
                 contentWidth: root.sheet ? Math.max(width, 526) : width
                 contentHeight: height
                 flickableDirection: Flickable.HorizontalFlick
@@ -1092,7 +1094,7 @@ Item {
                         required property int index
                         required property string modelData
                         width: 35
-                        y: 33 + index * 60
+                        y: (root.compact ? 24 : 33) + index * 60
                         text: modelData
                         horizontalAlignment: Text.AlignRight
                         color: root.muted
@@ -1102,7 +1104,7 @@ Item {
                 Row {
                     id: bandGrid
                     x: root.sheet ? 10 : 47
-                    y: root.sheet ? 15 : 13
+                    y: root.sheet ? 15 : (root.compact ? 4 : 13)
                     spacing: root.sheet ? 6 : 4
                     Repeater {
                         model: root.frequencies.length
@@ -1128,34 +1130,59 @@ Item {
                 Column {
                     id: toneControls
                     width: parent.width
-                    y: 5
-                    spacing: 10
+                    y: root.compact ? 4 : 5
+                    spacing: root.compact ? 6 : 10
 
                     ToneRow {
                         title: qsTr("Bass Tuner")
                         detail: root.formatDb(bass.value) + " · " + frequency.valueText
-                        ValueSlider {
-                            id: bass
-                            objectName: "eqBassGain"
-                            width: (parent.width - 14) / 2; height: parent.height
-                            compact: true
-                            minimum: -12; maximum: 12; stepSize: 1
-                            value: root.currentEq.bassGainDb ?? 0
-                            label: qsTr("Ganancia del Bass Tuner")
-                            valueText: root.formatDb(value)
-                            onMoved: value => root.setBass(value)
+                        bodyHeight: root.sheet ? 58 : 40
+                        Column {
+                            width: (parent.width - 14) / 2
+                            height: parent.height
+                            spacing: 2
+                            Text {
+                                text: qsTr("Ganancia")
+                                color: root.muted
+                                font.family: Theme.font
+                                font.pixelSize: 10
+                            }
+                            ValueSlider {
+                                id: bass
+                                objectName: "eqBassGain"
+                                width: parent.width
+                                height: root.sheet ? 42 : 24
+                                compact: true
+                                minimum: -12; maximum: 12; stepSize: 1
+                                value: root.currentEq.bassGainDb ?? 0
+                                label: qsTr("Ganancia del Bass Tuner")
+                                valueText: root.formatDb(value)
+                                onMoved: value => root.setBass(value)
+                            }
                         }
-                        ValueSlider {
-                            id: frequency
-                            objectName: "eqBassFrequency"
+                        Column {
                             anchors.right: parent.right
-                            width: (parent.width - 14) / 2; height: parent.height
-                            compact: true
-                            minimum: 40; maximum: 250; stepSize: 5
-                            value: root.currentEq.bassFrequencyHz ?? 105
-                            label: qsTr("Frecuencia del Bass Tuner")
-                            valueText: Math.round(value) + " Hz"
-                            onMoved: value => root.editEq({ bassFrequencyHz: value })
+                            width: (parent.width - 14) / 2
+                            height: parent.height
+                            spacing: 2
+                            Text {
+                                text: qsTr("Frecuencia")
+                                color: root.muted
+                                font.family: Theme.font
+                                font.pixelSize: 10
+                            }
+                            ValueSlider {
+                                id: frequency
+                                objectName: "eqBassFrequency"
+                                width: parent.width
+                                height: root.sheet ? 42 : 24
+                                compact: true
+                                minimum: 40; maximum: 250; stepSize: 5
+                                value: root.currentEq.bassFrequencyHz ?? 105
+                                label: qsTr("Frecuencia del Bass Tuner")
+                                valueText: Math.round(value) + " Hz"
+                                onMoved: value => root.editEq({ bassFrequencyHz: value })
+                            }
                         }
                     }
 

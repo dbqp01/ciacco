@@ -55,38 +55,34 @@ FolderCase {
         tryCompare(rail, "width", compact ? 64 : 216)
         tryCompare(rail, "height", 532)
         const viewport = itemNamed("railScroll")
-        tryCompare(viewport, "height", compact ? 364 : 362)
+        tryCompare(viewport, "height", compact ? 319 : 322)
         waitForPolish(win)
         compare(rail.compact, compact)
         compare(!!itemNamed("railSearchButton"), compact)
         compare(!!itemNamed("railSearchField"), !compact)
+        verify(!itemNamed("rail-highlights"))
+        verify(!itemNamed("rail-genres"))
+        verify(!itemNamed("rail-folders"))
+        verify(!itemNamed("rail-lyrics"))
+        verify(!itemNamed("railServicesHeading"))
         const home = itemNamed("rail-home")
-        const highlights = itemNamed("rail-highlights")
         const album = itemNamed("rail-albums")
-        const lyrics = itemNamed("rail-lyrics")
+        const plugins = itemNamed("rail-sources")
+        const settings = itemNamed("rail-settings")
+        verify(home && album && plugins && settings)
         compare(home.width, compact ? 60 : 191)
         compare(home.height, compact ? 44 : 38)
         fuzzyCompare(point(home).y, compact ? 112 : 143.4, 1)
-        fuzzyCompare(point(highlights).y, point(home).y + home.height + (compact ? 1 : 2), 0.5)
-        verify(point(album).y > point(highlights).y + highlights.height)
-        const services = itemNamed("railServicesHeading")
-        const plugins = itemNamed("rail-sources")
-        verify(plugins)
-        compare(!!services, !compact)
-        if (!compact) {
-            verify(point(services).y >= point(highlights).y + highlights.height)
-            verify(point(plugins).y >= point(services).y + services.height - 1)
-        }
-        verify(point(album).y >= point(plugins).y + plugins.height)
-        const settings = itemNamed("rail-settings")
-        const pinnedY = point(settings).y
-        verify(settings.glyphVisible)
-        verify(pinnedY >= point(viewport).y + viewport.height && pinnedY + settings.height <= rail.height)
-        compare(itemNamed("railScrollbar").policy, ScrollBar.AlwaysOn)
-        rail.reveal(itemNamed("rail-favorites"))
-        verify(viewport.contentY > 0 && lyrics.glyphVisible)
-        fuzzyCompare(point(settings).y, pinnedY, 0.1)
-        viewport.contentY = 0
+        verify(point(album).y > point(home).y + home.height)
+        const footerY = point(viewport).y + viewport.height
+        const pluginsY = point(plugins).y
+        const settingsY = point(settings).y
+        verify(plugins.glyphVisible && settings.glyphVisible)
+        verify(pluginsY >= footerY && settingsY > pluginsY)
+        verify(settingsY + settings.height <= rail.height)
+        const scrollbar = findChild(viewport, "railScrollbar")
+        verify(scrollbar)
+        compare(scrollbar.policy, ScrollBar.AlwaysOff)
         const marker = itemNamed("railIndicator")
         tryVerify(() => Math.abs(point(marker).y - point(home).y) < 0.5)
         verify(itemNamed("homeAddFolder").visible)
@@ -95,7 +91,7 @@ FolderCase {
     }
 
     function test_routes_data() {
-        return ["home", "highlights", "albums", "artists", "songs", "genres", "folders", "playlists", "lyrics", "favorites", "sources", "settings"]
+        return ["home", "albums", "artists", "songs", "playlists", "favorites", "sources", "settings"]
             .map(route => ({ tag: route, route: route }))
     }
 
@@ -104,14 +100,9 @@ FolderCase {
         const button = itemNamed("rail-" + data.route)
         verify(button && button.enabled && button.visible)
         mouseClick(button)
-        const tab = ["favorites", "albums", "songs", "folders", "playlists"].includes(data.route)
+        const tab = ["favorites", "albums", "songs", "playlists"].includes(data.route)
         compare(store.section, tab ? "library" : data.route)
         if (tab) compare(store.libraryTab, data.route)
-        if (data.route === "highlights") {
-            compare(win.sectionLabel, "Destacados")
-            verify(itemNamed("highlightsView") !== null)
-        }
-        if (data.route === "lyrics") compare(win.sectionLabel, "Letras")
         if (data.route === "sources") {
             compare(win.sectionLabel, "Plugins")
             verify(itemNamed("sourcesView") !== null)
@@ -119,6 +110,51 @@ FolderCase {
         tryCompare(button, "active", true)
         tryVerify(() => Math.abs(point(itemNamed("railIndicator")).y - point(button).y) < 0.5)
         verify(!store.searchOpen && !store.nowPlayingOpen)
+    }
+
+    function test_deep_links_and_library_subnav() {
+        const store = win.store
+        store.go("highlights")
+        tryVerify(() => itemNamed("highlightsView") !== null)
+        compare(win.sectionLabel, "Destacados")
+        store.go("lyrics")
+        compare(store.section, "lyrics")
+        compare(win.sectionLabel, "Letras")
+        store.go("genres")
+        tryVerify(() => itemNamed("genresView") !== null)
+        compare(win.sectionLabel, "Géneros")
+        store.go("folders")
+        tryCompare(store, "section", "library")
+        tryCompare(store, "libraryTab", "folders")
+        tryVerify(() => itemNamed("foldersView") !== null)
+
+        // Library sub-navigation keeps Géneros and Archivos locales accessible from any tab.
+        store.setLibraryTab("albums")
+        tryVerify(() => itemNamed("librarySubNav") !== null)
+        const genresTab = itemNamed("libraryTab-genres")
+        const foldersTab = itemNamed("libraryTab-folders")
+        verify(genresTab && foldersTab && genresTab.visible && foldersTab.visible)
+        mouseClick(genresTab)
+        tryCompare(store, "libraryTab", "genres")
+        tryVerify(() => itemNamed("genresView") !== null)
+        mouseClick(foldersTab)
+        tryCompare(store, "libraryTab", "folders")
+        tryVerify(() => itemNamed("foldersView") !== null)
+    }
+
+    function test_leaving_search_clears_sidebar_query() {
+        win.width = 1280
+        tryCompare(itemNamed("collectionRail"), "compact", false)
+        const field = itemNamed("railSearchField")
+        verify(field)
+        win.focusSearch()
+        keyClick("x")
+        compare(win.store.searchQuery, "x")
+        compare(field.text, "x")
+        mouseClick(itemNamed("rail-home"))
+        tryCompare(win.store, "searchOpen", false)
+        compare(win.store.searchQuery, "")
+        compare(field.text, "")
     }
 
     function test_settings_focus_after_pointer_data() {
@@ -131,7 +167,7 @@ FolderCase {
         waitForPolish(win)
         const rail = itemNamed("collectionRail")
         const button = itemNamed("rail-settings")
-        const previousRoute = itemNamed("rail-favorites")
+        const previousRoute = itemNamed("rail-sources")
         const cue = findChild(button, "railSettingsKeyCue")
         const previous = rail.preferHighContrast
         try {
@@ -163,7 +199,7 @@ FolderCase {
         const home = itemNamed("rail-home")
         home.forceActiveFocus(Qt.TabFocusReason)
         tryCompare(home, "activeFocus", true)
-        for (const route of ["highlights", "sources", "albums", "artists", "songs", "genres", "folders", "playlists", "lyrics", "favorites", "settings"]) {
+        for (const route of ["albums", "artists", "songs", "playlists", "favorites", "sources", "settings"]) {
             keyClick(Qt.Key_Tab)
             const button = itemNamed("rail-" + route)
             tryCompare(button, "activeFocus", true)
@@ -174,11 +210,12 @@ FolderCase {
         keyClick(Qt.Key_Return)
         compare(win.store.section, "settings")
         keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
-        tryCompare(itemNamed("rail-favorites"), "activeFocus", true)
+        tryCompare(itemNamed("rail-sources"), "activeFocus", true)
         keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
-        tryCompare(itemNamed("rail-lyrics"), "activeFocus", true)
+        tryCompare(itemNamed("rail-favorites"), "activeFocus", true)
         keyClick(Qt.Key_Space)
-        compare(win.store.section, "lyrics")
+        compare(win.store.section, "library")
+        compare(win.store.libraryTab, "favorites")
         verify(!win.store.playing)
     }
 
@@ -232,6 +269,8 @@ FolderCase {
         }
         verify(!findChild(rail, "rail-stream-abc"))
         verify(!findChild(rail, "rail-import-abc"))
+        compare(rail.hasConnectedPlugin, true)
+        compare(findChild(rail, "rail-sources").showDot, true)
         click("sources")
         compare(rail.store.section, "sources")
         for (const key of ["saved", "disk"]) {

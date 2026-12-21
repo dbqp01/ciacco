@@ -86,8 +86,9 @@ Item {
         property bool pluginHomeLoading: false
         property string pluginHomeError: ""
         property var capabilities: ["home", "stream", "search"]
+        property var extraHomeSources: []
         readonly property bool canBrowseStreamableMusic: capabilities.includes("home") && capabilities.includes("stream")
-        readonly property var homeSources: [{ id: "demo-music", name: "Demo Music", capabilities: capabilities }]
+        readonly property var homeSources: [{ id: "demo-music", name: "Demo Music", capabilities: capabilities }].concat(extraHomeSources)
 
         function playPluginTrack(pluginId, item) {
             action = "plugin-play:" + pluginId + ":" + item.remoteId;
@@ -137,6 +138,7 @@ Item {
             fixture.currentTrack = null;
             fixture.action = "";
             fixture.refreshCalls = 0;
+            fixture.extraHomeSources = [];
             fixture.pluginHomeSourceId = "demo-music";
             fixture.capabilities = ["home", "stream", "search"];
             fixture.pluginHomeLoading = false;
@@ -203,8 +205,10 @@ Item {
             mouseClick(recent);
             compare(fixture.action, "play:" + fixture.first.id);
             verify(findChild(view, "homeCollections").visible);
-            verify(findChild(view, "homeLibraryProviders").visible);
+            verify(!findChild(view, "homeLibraryProviders").visible);
             compare(findChild(view, "homeEmpty"), null);
+            fixture.extraHomeSources = [{ id: "peer-music", name: "Peer Music", capabilities: ["home", "stream"] }];
+            tryCompare(findChild(view, "homeLibraryProviders"), "visible", true);
             mouseClick(findChild(view, "homeLibraryProvider-local"));
             tryCompare(findChild(view, "homePluginFeed"), "visible", false);
             verify(findChild(view, "homeRecent0").visible);

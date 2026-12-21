@@ -36,6 +36,18 @@ Item {
         return store.libraryTab;
     }
 
+    readonly property bool hasConnectedPlugin: {
+        if (!store) return false;
+        if (typeof store.pluginServiceConnected === "function" && Array.isArray(store.plugins)) {
+            for (let i = 0; i < store.plugins.length; ++i) {
+                if (store.pluginServiceConnected(store.plugins[i])) return true;
+            }
+        }
+        return (store.streamingSources || []).length > 0
+            || (store.searchSources || []).length > 0
+            || (store.homeSources || []).length > 0;
+    }
+
     function reveal(entry) {
         if (!entry || !entry.visible || entry.pinned) return;
         const y = entry.mapToItem(viewport.contentItem, 0, 0).y;
@@ -175,8 +187,8 @@ Item {
         height: root.compact ? 44 : 36
         visible: !root.compact || root.searchInset > 0
         radius: Theme.radiusSm
-        color: searchField.activeFocus || searchHover.hovered ? Theme.glassCardHover : Theme.glassInput
-        border.color: searchField.activeFocus ? Theme.accentRing : Theme.glassBorder
+        color: searchField.activeFocus || searchHover.hovered || root.store.searchOpen ? Theme.glassCardHover : Theme.glassInput
+        border.color: searchField.activeFocus || root.store.searchOpen ? Theme.accentRing : Theme.glassBorder
         Behavior on color { ColorAnimation { duration: Theme.durFast } }
         Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
 
@@ -187,7 +199,7 @@ Item {
             width: root.compact ? 17 : 14
             height: width
             name: "search"
-            color: searchField.activeFocus ? Theme.vividAccent(Theme.accent, Theme.dark) : root.secondary
+            color: searchField.activeFocus || root.store.searchOpen ? Theme.vividAccent(Theme.accent, Theme.dark) : root.secondary
             scale: Theme.motion && searchField.activeFocus ? 1.14 : (Theme.motion && searchHover.hovered ? 1.06 : 1.0)
             Behavior on scale {
                 NumberAnimation { duration: Theme.motion ? 200 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.5 }
@@ -255,6 +267,12 @@ Item {
             target: root.store
             function onSearchQueryChanged() {
                 if (searchField.text !== root.store.searchQuery)
+                    searchField.text = root.store.searchQuery;
+            }
+            function onSearchOpenChanged() {
+                if (!root.store.searchOpen && root.store.searchQuery.length > 0)
+                    root.store.searchQuery = "";
+                else if (root.store.searchOpen && searchField.text !== root.store.searchQuery)
                     searchField.text = root.store.searchQuery;
             }
         }
@@ -476,33 +494,6 @@ Item {
                 onClicked: root.store.go("home")
             }
 
-            Destination {
-                route: "highlights"
-                text: qsTr("Destacados")
-                glyph: "sparkle"
-                onClicked: root.store.go("highlights")
-            }
-
-            Heading {
-                objectName: "railServicesHeading"
-                visible: !root.compact
-                text: qsTr("Servicios de música")
-            }
-            Destination {
-                route: "sources"
-                // On the compact rail, separate the group within the existing
-                // gap rather than pushing the last whole destination offscreen.
-                Rectangle {
-                    visible: root.compact
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    width: 24; height: 1
-                    color: Theme.glassBorder
-                }
-                text: qsTr("Plugins")
-                glyph: "radio"
-                onClicked: root.store.go("sources")
-            }
-
             Heading { text: qsTr("Tu música") }
 
             Destination {
@@ -527,34 +518,10 @@ Item {
             }
 
             Destination {
-                route: "genres"
-                text: qsTr("Géneros")
-                glyph: "genres"
-                onClicked: root.store.go("genres")
-            }
-
-            Destination {
-                route: "folders"
-                text: compact ? qsTr("Archivos") : qsTr("Archivos locales")
-                Accessible.name: qsTr("Archivos locales")
-                glyph: "folder"
-                onClicked: root.store.setLibraryTab("folders")
-            }
-
-            Destination {
                 route: "playlists"
                 text: qsTr("Listas")
                 glyph: "list"
                 onClicked: root.store.setLibraryTab("playlists")
-            }
-
-            Destination {
-                route: "lyrics"
-                text: qsTr("Letras")
-                glyph: "lyrics"
-                badge: "IA"
-                showDot: root.store.lyricsAligning || root.store.analyzing || root.store.installingMood
-                onClicked: root.store.go("lyrics")
             }
 
             Destination {
@@ -583,13 +550,13 @@ Item {
 
     }
 
-    // Settings belong to the application, not to the scrolling collection.
+    // Services and Settings belong to the application, not to the scrolling collection.
     Item {
         id: fixedFooter
         objectName: "railFixedFooter"
         anchors.bottom: parent.bottom
         width: parent.width
-        height: settingsNav.height + 14
+        height: sourcesNav.height + settingsNav.height + (root.compact ? 1 : 2) + 14
 
         Rectangle {
             x: root.navInset + 4
@@ -599,15 +566,34 @@ Item {
         }
 
         RouteMarker {
+            selected: sourcesNav.active
+            x: sourcesNav.x
+            y: sourcesNav.y
+        }
+
+        RouteMarker {
             selected: settingsNav.active
             x: settingsNav.x
             y: settingsNav.y
         }
 
         Destination {
-            id: settingsNav
+            id: sourcesNav
             x: root.navInset
             y: 6
+            route: "sources"
+            pinned: true
+            text: qsTr("Plugins")
+            Accessible.description: root.hasConnectedPlugin ? qsTr("Servicio conectado") : ""
+            glyph: "radio"
+            showDot: root.hasConnectedPlugin
+            onClicked: root.store.go("sources")
+        }
+
+        Destination {
+            id: settingsNav
+            x: root.navInset
+            y: sourcesNav.y + sourcesNav.height + (root.compact ? 1 : 2)
             route: "settings"
             pinned: true
             text: qsTr("Ajustes")

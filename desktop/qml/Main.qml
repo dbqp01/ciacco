@@ -1,9 +1,7 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Effects
 import QtQuick.Dialogs
 import QtCore
-import QtQuick.Window
 import Ciacco.Desktop
 
 Window {
@@ -45,6 +43,10 @@ Window {
     Connections {
         target: app
         function onSectionChanged() {
+            if (app.section === "folders") {
+                app.setLibraryTab("folders");
+                return;
+            }
             if (win.artistSourceDetour && app.section !== "search"
                     && (app.section !== "artists" || app.selectedArtist !== win.localSearchReturn?.key)) {
                 win.artistSourceDetour = false;
@@ -139,6 +141,7 @@ Window {
         case "library": return qsTr("Biblioteca");
         case "artists": return qsTr("Artistas");
         case "genres": return qsTr("Géneros");
+        case "folders": return qsTr("Biblioteca");
         case "lyrics": return qsTr("Letras");
         case "sources": return qsTr("Plugins");
         case "settings": return qsTr("Ajustes");
@@ -803,6 +806,7 @@ Window {
             focusPolicy: Qt.StrongFocus
             Accessible.name: text
             background: Rectangle {
+                anchors.fill: parent
                 anchors.margins: 4
                 radius: 7
                 color: action.down ? Theme.active : action.hovered ? Theme.hover : "transparent"
@@ -1080,7 +1084,7 @@ Window {
                 if (route !== "songs" && librarySlot.item && typeof librarySlot.item.resetSongsBrowsing === "function")
                     librarySlot.item.resetSongsBrowsing();
             }
-            const shelves = ["albums", "songs", "folders", "playlists", "favorites"];
+            const shelves = ["albums", "songs", "playlists", "favorites", "genres", "folders"];
             // LibraryView keeps its own loader and scroll state between shelves.
             if (shelves.includes(previous) && shelves.includes(route)) {
                 pageMotion.finish();

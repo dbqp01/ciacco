@@ -175,20 +175,6 @@ Item {
                 visible: art.loaded
                 rotation: art.decorative ? -4 - 4 * portrait.lift : 0
                 transform: Translate { x: art.decorative ? -3 * portrait.lift : 0 }
-                Rectangle {
-                    visible: art.decorative
-                    anchors.bottom: parent.bottom; width: parent.width
-                    height: caption.height + 5
-                    color: "#db0c0c10"
-                    Text {
-                        id: caption
-                        anchors.centerIn: parent
-                        text: qsTr("Portada").toUpperCase()
-                        color: "white"; font.family: Theme.font
-                        font.pixelSize: jacket.width < 90 ? 9 : 10
-                        font.weight: Font.DemiBold; font.letterSpacing: .9
-                    }
-                }
             }
         }
     }

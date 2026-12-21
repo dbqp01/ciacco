@@ -322,23 +322,36 @@ Item {
         }
         return rows;
     }
-    readonly property var providers: typeof store.unifiedLibraryProviders === "function"
-        ? store.unifiedLibraryProviders() : []
-    readonly property bool unified: (store.streamingSources || []).length > 0
-        || providers.length > 1
+    readonly property string onlineProviderTitle: {
+        const labels = [];
+        for (const source of onlineSources) {
+            const label = String(source.providerLabel || source.providerId || "").trim();
+            if (label && !labels.includes(label)) labels.push(label);
+        }
+        return labels.length === 1 ? labels[0] : "";
+    }
+    readonly property string discoverProviderTitle: {
+        if (availableArtistSources.length !== 1) return "";
+        return String(availableArtistSources[0].name || availableArtistSources[0].id || "").trim();
+    }
     readonly property string savedFilter: ":saved-artists"
     readonly property var savedEntries: typeof store.savedArtistEntries === "function"
         ? store.savedArtistEntries() : []
     readonly property bool savedOnly: providerFilter === savedFilter
-    readonly property var providerChoices: {
-        const base = [{ id: "", name: qsTr("Todo"), lossless: false }];
-        if (savedEntries.length || savedOnly)
-            base.push({ id: savedFilter, name: qsTr("Guardados"), lossless: false });
-        return unified ? base.concat(providers) : base;
+    readonly property bool showSavedToggle: savedEntries.length > 0 || savedOnly
+    readonly property var artistEntries: {
+        if (savedOnly) return savedEntries;
+        const local = Array.from(store.artists || []).map(a => Object.assign({}, a, { local: true }));
+        const remoteSaved = savedEntries.filter(entry => entry.local === false);
+        return local.concat(remoteSaved);
     }
-    readonly property var artistEntries: savedOnly ? savedEntries
-        : typeof store.unifiedLibraryCollections === "function"
-            ? store.unifiedLibraryCollections("artist", providerFilter) : store.artists
+    onShowSavedToggleChanged: if (!showSavedToggle && savedOnly) providerFilter = ""
+    function collectionEntryMeta(entry) {
+        if (!entry) return "";
+        if (entry.local === false) return entry._metaLabel || "";
+        const count = Number(entry.trackCount || 0);
+        return count === 1 ? qsTr("1 canción") : qsTr("%1 canciones").arg(count);
+    }
 
     readonly property string artist: {
         const key = (store.selectedArtist || "").toLowerCase();
@@ -465,11 +478,13 @@ Item {
         return {main, guest, rows};
     }
     readonly property var primary: songs.main.length ? songs.main : songs.guest
-    readonly property int libraryAlbumCount: typeof store.unifiedLibraryCollections === "function"
-        ? store.unifiedLibraryCollections("album", "").length : store.albums.length
-    readonly property int libraryTrackCount: typeof store.unifiedLibraryTracks === "function"
-        ? store.unifiedLibraryTracks("").length : store.tracks.length
+    readonly property int libraryAlbumCount: store.albums ? store.albums.length : 0
+    readonly property int libraryTrackCount: store.tracks ? store.tracks.length : 0
     readonly property string librarySummary: albumCount(libraryAlbumCount) + "  ·  " + songCount(libraryTrackCount)
+    readonly property string collectionCountLabel: {
+        const n = artistEntries.length;
+        return n === 1 ? qsTr("1 artista") : qsTr("%1 artistas").arg(n);
+    }
     readonly property int albums: artist ? albumGroups.main.length : libraryAlbumCount
     readonly property int tracks: artist ? songs.main.length : libraryTrackCount
     readonly property string summary: {
@@ -649,9 +664,19 @@ Item {
         }
     }
 
+    Keys.onEscapePressed: event => {
+        if (root.artist) {
+            root.choose("");
+            event.accepted = true;
+        }
+    }
+
+    // Master-detail only when an artist is selected. Browsing all artists uses
+    // a single full-width collection canvas so names are never listed twice.
     ArtistIndex {
         id: directory
-        width: 300
+        visible: !!root.artist && root.width > 720
+        width: root.width <= 960 ? 248 : 284
         height: parent.height
         store: root.store; artist: root.artist
         artists: root.artistEntries
@@ -667,7 +692,7 @@ Item {
     // and flashed the initials on every return.
     Loader {
         id: overviewPane
-        anchors.left: directory.right; anchors.right: parent.right
+        anchors.left: parent.left; anchors.right: parent.right
         height: parent.height
         property bool visited: false
         active: visible || visited
@@ -679,7 +704,8 @@ Item {
 
     Loader {
         id: detailPane
-        anchors.left: directory.right; anchors.right: parent.right
+        anchors.left: directory.visible ? directory.right : parent.left
+        anchors.right: parent.right
         height: parent.height
         active: !!root.artist
         visible: active
@@ -695,8 +721,10 @@ Item {
         WheelFlow { view: details }
         cacheBuffer: browsing ? 0 : 320
         readonly property bool stacked: width <= 560
-        readonly property int columns: Math.max(1, Math.floor((width - 36 + 14) / (124 + 14)))
-        readonly property real cardWidth: Math.max(1, (width - 36 - 14 * (columns - 1)) / columns)
+        readonly property real sideInset: browsing ? (width <= 560 ? 20 : Theme.pagePadding) : 18
+        readonly property real tileGap: browsing ? (width <= 560 ? 16 : 22) : 14
+        readonly property int columns: Math.max(browsing ? 2 : 1, Math.floor((width - sideInset * 2 + tileGap) / ((browsing ? 136 : 124) + tileGap)))
+        readonly property real cardWidth: Math.max(1, (width - sideInset * 2 - tileGap * (columns - 1)) / columns)
         readonly property int gridRows: Math.ceil(root.artistEntries.length / columns)
         model: browsing ? gridRows : root.songs.rows.length
         keyNavigationEnabled: false
@@ -745,17 +773,176 @@ Item {
                 if (lastHeight > 0 && details.showingHero) details.contentY = details.originY;
                 lastHeight = height;
             }
+
+            // Single-canvas collection header when browsing all artists.
+            Item {
+                id: overviewHeader
+                objectName: "artistOverviewHeader"
+                visible: details.browsing
+                width: parent.width
+                readonly property real inset: details.sideInset
+                readonly property real topPad: Math.max(16, 40 - Theme.titlebarHeight * 0.5)
+                height: visible ? overviewContent.height + topPad + 18 : 0
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    height: parent.height + 64
+                    Accessible.ignored: true
+                    gradient: Gradient {
+                        GradientStop { position: 0; color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, Theme.light ? 0.08 : 0.10) }
+                        GradientStop { position: 1; color: "transparent" }
+                    }
+                }
+
+                Column {
+                    id: overviewContent
+                    x: overviewHeader.inset
+                    y: overviewHeader.topPad
+                    width: Math.max(1, overviewHeader.width - overviewHeader.inset * 2)
+                    spacing: 6
+
+                    Row {
+                        spacing: 7
+                        LabelText {
+                            text: qsTr("Tu música").toUpperCase()
+                            height: 16; font.pixelSize: 10; font.weight: Font.Bold
+                            font.letterSpacing: 1.6; color: root.ink
+                        }
+                        LabelText {
+                            text: "02"; height: 16
+                            font.pixelSize: 12; font.family: Theme.editorial; font.italic: true
+                            color: root.ink
+                        }
+                    }
+
+                    Item {
+                        width: parent.width
+                        height: Math.max(overviewTitleRow.implicitHeight, savedTabs.visible ? savedTabs.implicitHeight : 0)
+
+                        Row {
+                            id: overviewTitleRow
+                            anchors.left: parent.left
+                            anchors.right: savedTabs.visible ? savedTabs.left : parent.right
+                            anchors.rightMargin: savedTabs.visible ? 12 : 0
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 10
+
+                            LabelText {
+                                id: overviewTitle
+                                objectName: "artistOverviewTitle"
+                                text: root.savedOnly ? qsTr("Artistas guardados") : qsTr("Artistas")
+                                font.family: Theme.display
+                                font.pixelSize: details.stacked ? 26 : 30
+                                font.bold: true
+                                font.letterSpacing: -0.7
+                                width: Math.min(implicitWidth, Math.max(1, parent.width))
+                            }
+                            LabelText {
+                                visible: overviewTitle.width + implicitWidth + 10 <= parent.width
+                                y: 6
+                                text: root.collectionCountLabel
+                                font.family: Theme.editorial; font.italic: true; font.pixelSize: 15
+                                font.features: { "tnum": 1 }
+                                color: Theme.textSecondary
+                            }
+                        }
+
+                        Row {
+                            id: savedTabs
+                            objectName: "artistSavedTabs"
+                            visible: root.showSavedToggle
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 6
+
+                            Repeater {
+                                model: [
+                                    { id: "", name: qsTr("Todos") },
+                                    { id: root.savedFilter, name: qsTr("Guardados") }
+                                ]
+                                ArtistButton {
+                                    id: collectionTab
+                                    required property var modelData
+                                    readonly property bool selected: root.providerFilter === modelData.id
+                                    objectName: modelData.id === root.savedFilter ? "artistProvider-saved" : "artistProvider-all"
+                                    text: modelData.name
+                                    height: 28
+                                    horizontalPadding: 12
+                                    Accessible.role: Accessible.PageTab
+                                    Accessible.selected: selected
+                                    onClicked: root.providerFilter = modelData.id
+                                    background: Rectangle {
+                                        radius: 14
+                                        color: collectionTab.selected ? Theme.accentSoft
+                                            : collectionTab.hovered ? Theme.hover : "transparent"
+                                        border.width: (!collectionTab.pointerFocus && collectionTab.visualFocus) ? 2 : 1
+                                        border.color: (!collectionTab.pointerFocus && collectionTab.visualFocus) ? Theme.focusRing
+                                            : collectionTab.selected ? Theme.accentGlow : Theme.border
+                                    }
+                                    contentItem: LabelText {
+                                        text: collectionTab.text
+                                        font.pixelSize: 12
+                                        font.weight: collectionTab.selected ? Font.DemiBold : Font.Medium
+                                        color: collectionTab.selected ? Theme.text : Theme.textSecondary
+                                        horizontalAlignment: Text.AlignHCenter
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    LabelText {
+                        objectName: "artistOverviewSummary"
+                        width: parent.width
+                        text: root.savedOnly
+                            ? qsTr("Locales y seguidos en este perfil")
+                            : root.librarySummary
+                        font.pixelSize: 12
+                        color: Theme.textSecondary
+                    }
+
+                    Item { width: 1; height: 8 }
+                    Rectangle { width: parent.width; height: 1; color: Theme.border; Accessible.ignored: true }
+                }
+            }
+
+            LabelText {
+                objectName: "artistSavedEmpty"
+                visible: details.browsing && root.savedOnly && !root.savedEntries.length
+                x: details.sideInset
+                width: parent.width - x * 2
+                height: visible ? implicitHeight + 28 : 0
+                wrapMode: Text.WordWrap
+                color: Theme.textSecondary
+                font.pixelSize: 14
+                text: qsTr("Usa el corazón de una ficha para guardar el artista aquí.")
+            }
+            LabelText {
+                objectName: "artistCollectionEmpty"
+                visible: details.browsing && !root.savedOnly && !root.artistEntries.length
+                x: details.sideInset
+                width: parent.width - x * 2
+                height: visible ? implicitHeight + 28 : 0
+                wrapMode: Text.WordWrap
+                color: Theme.textSecondary
+                font.pixelSize: 14
+                text: qsTr("Añade carpetas de música para ver tus artistas aquí.")
+            }
+
             Item {
                 id: hero
                 objectName: "artistHero"
+                visible: !details.browsing
                 readonly property real inset: details.stacked ? 20 : 32
-                readonly property real topInset: details.stacked ? 6 : 72 - Theme.titlebarHeight
+                readonly property real topInset: (details.stacked ? 6 : 64 - Theme.titlebarHeight) + backButton.height + 10
                 readonly property real base: details.stacked ? 20 : 28
                 readonly property bool canBlur: GraphicsInfo.api !== GraphicsInfo.Software
                                                 && GraphicsInfo.api !== GraphicsInfo.Unknown
                 width: parent.width
-                height: topInset + base + (details.stacked ? portrait.width + 16 + copy.height
-                                                        : Math.max(portrait.width, copy.height))
+                height: visible ? topInset + base + (details.stacked ? portrait.width + 16 + copy.height
+                                                                     : Math.max(portrait.width, copy.height)) : 0
                 clip: true
                 HoverHandler { id: heroHover }
                 Rectangle {
@@ -804,6 +991,41 @@ Item {
                         brightness: -0.04
                     }
                 }
+                ArtistButton {
+                    id: backButton
+                    objectName: "artistBack"
+                    x: hero.inset - 8
+                    y: details.stacked ? 8 : Math.max(10, 26 - Theme.titlebarHeight * 0.4)
+                    height: 30
+                    width: backRow.implicitWidth + 16
+                    text: qsTr("Artistas")
+                    textCue: false
+                    Accessible.name: qsTr("Volver a todos los artistas")
+                    onClicked: root.choose("")
+                    background: Rectangle {
+                        radius: Theme.radiusSm
+                        color: backButton.hovered ? Theme.hover : "transparent"
+                        border.width: (!backButton.pointerFocus && backButton.visualFocus) ? 2 : 0
+                        border.color: (!backButton.pointerFocus && backButton.visualFocus) ? Theme.focusRing : "transparent"
+                    }
+                    contentItem: Row {
+                        id: backRow
+                        anchors.centerIn: parent
+                        spacing: 5
+                        AppIcon {
+                            name: "chevron-left"
+                            width: 14; height: 14
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: backButton.hovered ? Theme.text : Theme.textSecondary
+                        }
+                        LabelText {
+                            text: backButton.text
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            color: backButton.hovered ? Theme.text : Theme.textSecondary
+                        }
+                    }
+                }
                 Repeater {
                     model: portrait.hasSleeve ? 0 : 2
                     Rectangle {
@@ -843,7 +1065,7 @@ Item {
                 StageMotion {
                     id: portraitArrival
                     objectName: "artistPortraitArrival"
-                    enabled: root.visible
+                    enabled: root.visible && !details.browsing
                     enterMs: 410
                     curve: Easing.OutCubic
                     readonly property real crest: Math.sin(Math.PI * progress)
@@ -863,7 +1085,7 @@ Item {
                     store: root.store; artist: details.displayArtist; accent: root.accent
                     x: hero.inset
                     y: details.stacked ? hero.topInset : hero.height - hero.base - width
-                    width: details.stacked ? 112 : details.width <= 860 ? 150 : 200
+                    width: details.stacked ? 112 : details.width <= 860 ? 144 : 188
                     height: width
                 }
                 Column {
@@ -885,7 +1107,7 @@ Item {
                     LabelText {
                         opacity: kickerRise.progress
                         transform: Rise { id: kickerRise; delay: 30 }
-                        text: (details.browsing ? qsTr("Biblioteca") : qsTr("Artista")).toUpperCase()
+                        text: qsTr("Artista").toUpperCase()
                         color: root.ink
                         height: 15; font.pixelSize: 11; font.letterSpacing: 1.7; font.weight: Font.Bold
                     }
@@ -895,12 +1117,11 @@ Item {
                         transform: Rise { id: titleRise; delay: 70 }
                         objectName: "artistHeroName"
                         width: parent.width
-                        text: details.browsing && root.savedOnly
-                            ? qsTr("Artistas guardados") : details.displayArtist || qsTr("Todos los artistas")
+                        text: details.displayArtist
                         height: Math.ceil(font.pixelSize * 1.02) * Math.max(1, lineCount)
                         wrapMode: Text.Wrap
                         maximumLineCount: 2
-                        readonly property int titleSize: details.stacked ? 30 : details.width <= 860 ? 44 : 56
+                        readonly property int titleSize: details.stacked ? 30 : details.width <= 860 ? 40 : 52
                         font.pixelSize: titleSize; font.bold: true; font.letterSpacing: -0.035 * titleSize
                         ToolTip.visible: truncated && titleHover.hovered
                         ToolTip.text: text
@@ -911,8 +1132,7 @@ Item {
                         transform: Rise { id: summaryRise; delay: 110 }
                         objectName: "artistHeroSummary"
                         width: parent.width; height: 15 * Math.max(1, lineCount)
-                        text: (details.browsing ? (root.savedOnly
-                            ? qsTr("En este perfil") : root.librarySummary) : root.summary).toUpperCase()
+                        text: root.summary.toUpperCase()
                         font.pixelSize: 11; font.letterSpacing: 0.95; font.weight: Font.Bold
                         wrapMode: Text.WordWrap
                         color: Theme.accentWash(Theme.text, Theme.bg, .16, 1)
@@ -936,14 +1156,6 @@ Item {
                                 visible: root.primary.length > 0
                                 text: qsTr("Aleatorio"); glyph: "shuffle"
                                 onClicked: root.store.shuffleTracksList(root.primary)
-                            }
-                            HeroAction {
-                                objectName: "artistFindOnline"
-                                visible: root.primary.length > 0 && root.onlineSources.length === 0
-                                    && root.store.internetEnabled !== false && root.availableArtistSources.length > 0
-                                text: qsTr("Buscar en fuentes"); glyph: "search"
-                                width: Math.min(actions.width, 174)
-                                onClicked: root.findOnline(root.artist)
                             }
                             IconButton {
                                 objectName: "artistSave"
@@ -1001,7 +1213,8 @@ Item {
                                     // Reach the liner notes even after hundreds of virtual rows.
                                     details.positionViewAtEnd();
                                     details.forceLayout();
-                                    const y = details.footerItem.y;
+                                    if (!details.footerItem) return;
+                                    const y = details.footerItem.notesY();
                                     details.contentY = Math.max(details.originY, Math.min(details.contentY, y));
                                     if (visualFocus) details.footerItem.focusNotes();
                                 }
@@ -1010,73 +1223,12 @@ Item {
                     }
                 }
             }
-            ActionButton {
-                objectName: "catalogueFrom-artists"
-                x: details.stacked ? 20 : 32
-                visible: details.browsing && (root.store.streamingSources || []).length > 0
-                text: qsTr("Explorar")
-                Accessible.name: qsTr("Explorar artistas de tus plugins")
-                icon: "search"
-                small: true
-                onClicked: root.store.browseCatalogue("artist")
-            }
-            Flow {
-                objectName: "artistProviders"
-                visible: details.browsing && root.providerChoices.length > 1
-                x: details.stacked ? 20 : 32
-                width: parent.width - x * 2
-                height: visible ? 32 : 0
-                spacing: 6
-
-                Repeater {
-                    model: root.providerChoices
-
-                    ArtistButton {
-                        id: providerChip
-                        required property var modelData
-                        readonly property bool selected: root.providerFilter === modelData.id
-                        objectName: modelData.id === root.savedFilter ? "artistProvider-saved"
-                            : "artistProvider-" + (modelData.id || "all")
-                        text: (modelData.name || qsTr("Plugin")) + (modelData.lossless ? "  Lossless" : "")
-                        height: 28
-                        horizontalPadding: 11
-                        Accessible.selected: selected
-                        onClicked: root.providerFilter = modelData.id
-                        background: Rectangle {
-                            radius: 14
-                            color: providerChip.selected ? Theme.accentSoft
-                                : providerChip.hovered ? Theme.hover : Theme.glassCard
-                            border.width: 1
-                            border.color: (!providerChip.pointerFocus && providerChip.visualFocus) ? Theme.focusRing
-                                : providerChip.selected ? Theme.accentGlow : Theme.glassBorder
-                        }
-                        contentItem: LabelText {
-                            text: providerChip.text
-                            font.pixelSize: 12
-                            font.weight: providerChip.selected ? Font.DemiBold : Font.Medium
-                            color: providerChip.selected ? Theme.text : Theme.textSecondary
-                            horizontalAlignment: Text.AlignHCenter
-                        }
-                    }
-                }
-            }
-            Item { width: 1; height: 8; visible: details.browsing }
-            LabelText {
-                objectName: "artistSavedEmpty"
-                visible: details.browsing && root.savedOnly && !root.savedEntries.length
-                x: details.stacked ? 20 : 32
-                width: parent.width - x * 2
-                height: implicitHeight + 18
-                wrapMode: Text.WordWrap
-                color: Theme.textSecondary
-                text: qsTr("Usa el corazón de una ficha para guardar el artista aquí.")
-            }
             Flow {
                 objectName: "artistQuickSections"
                 visible: !details.browsing && !!details.displayArtist
                 x: details.stacked ? 20 : 32
                 width: parent.width - x * 2
-                height: implicitHeight
+                height: visible ? implicitHeight : 0
                 spacing: 8
 
                 ActionButton {
@@ -1101,24 +1253,6 @@ Item {
                     }
                 }
                 ActionButton {
-                    objectName: "artistJumpOnlineAlbums"
-                    visible: onlineAlbumsSection.visible
-                    text: qsTr("Álbumes en tus fuentes")
-                    small: true
-                    onClicked: details.contentY = Math.max(details.originY,
-                        Math.min(details.originY + details.contentHeight - details.height,
-                            onlineAlbumsSection.mapToItem(details.contentItem, 0, 0).y))
-                }
-                ActionButton {
-                    objectName: "artistJumpOnlineTracks"
-                    visible: onlineSongsSection.visible
-                    text: qsTr("Canciones en tus fuentes")
-                    small: true
-                    onClicked: details.contentY = Math.max(details.originY,
-                        Math.min(details.originY + details.contentHeight - details.height,
-                            onlineSongsSection.mapToItem(details.contentItem, 0, 0).y))
-                }
-                ActionButton {
                     objectName: "artistJumpGuestTracks"
                     visible: root.songs.main.length > 0 && root.songs.guest.length > 0
                     text: qsTr("Colaboraciones")
@@ -1127,6 +1261,36 @@ Item {
                     onClicked: {
                         const first = root.songs.rows.findIndex(row => row.featured && !row.track);
                         if (first >= 0) details.positionViewAtIndex(first, ListView.Beginning);
+                    }
+                }
+                ActionButton {
+                    objectName: "artistJumpOnlineAlbums"
+                    visible: !root.filteredAlbum && root.onlineAlbums.length > 0
+                    text: root.onlineProviderTitle ? qsTr("Álbumes en %1").arg(root.onlineProviderTitle)
+                        : qsTr("Álbumes en plugins")
+                    small: true
+                    onClicked: {
+                        details.positionViewAtEnd();
+                        details.forceLayout();
+                        if (!details.footerItem) return;
+                        const y = details.footerItem.onlineY("albums");
+                        details.contentY = Math.max(details.originY,
+                            Math.min(details.originY + details.contentHeight - details.height, y));
+                    }
+                }
+                ActionButton {
+                    objectName: "artistJumpOnlineTracks"
+                    visible: !root.filteredAlbum && root.onlineSources.length > 0
+                    text: root.onlineProviderTitle ? qsTr("En %1").arg(root.onlineProviderTitle)
+                        : qsTr("Más en plugins")
+                    small: true
+                    onClicked: {
+                        details.positionViewAtEnd();
+                        details.forceLayout();
+                        if (!details.footerItem) return;
+                        const y = details.footerItem.onlineY("songs");
+                        details.contentY = Math.max(details.originY,
+                            Math.min(details.originY + details.contentHeight - details.height, y));
                     }
                 }
             }
@@ -1145,155 +1309,6 @@ Item {
                 albums: details.browsing ? [] : root.albumGroups.guest; featured: true
                 selectedKey: root.albumKey; selection: directory.selected
                 onToggle: key => root.toggleAlbum(key)
-            }
-            LabelText {
-                objectName: "artistOnlineLinkStatus"
-                x: details.stacked ? 20 : 32
-                width: parent.width - x * 2; height: visible ? implicitHeight + 8 : 0
-                visible: !details.browsing && !root.filteredAlbum
-                    && (root.checkingArtistSources || root.unverifiedArtistSources)
-                text: root.checkingArtistSources ? qsTr("Comprobando grabaciones en tus fuentes…")
-                    : qsTr("No se pudo verificar otra ficha. Puedes buscarla en su fuente sin mezclar artistas.")
-                wrapMode: Text.WordWrap
-                color: Theme.textSecondary
-                font.pixelSize: 13
-            }
-            Column {
-                objectName: "artistOnlineAlbums"
-                id: onlineAlbumsSection
-                x: details.stacked ? 20 : 32
-                width: parent.width - x * 2
-                spacing: 6
-                visible: !details.browsing && !root.filteredAlbum && root.onlineAlbums.length > 0
-
-                LabelText {
-                    width: parent.width; height: 38
-                    text: qsTr("Álbumes de tus fuentes")
-                    font.pixelSize: 20; font.bold: true
-                }
-                Flow {
-                    width: parent.width
-                    spacing: 8
-                    ActionButton {
-                        objectName: "artistOnlineRecentAlbums"
-                        visible: root.recentOnlineAlbums.length > 0
-                        text: root.sortOnlineAlbumsByYear ? qsTr("Ver todos los álbumes") : qsTr("Más recientes")
-                        small: true
-                        onClicked: root.sortOnlineAlbumsByYear = !root.sortOnlineAlbumsByYear
-                    }
-                    LabelText {
-                        text: root.sortOnlineAlbumsByYear ? qsTr("Solo fechas conocidas · orden por año")
-                            : qsTr("Selección disponible en la fuente")
-                        color: Theme.textSecondary
-                        font.pixelSize: 12
-                    }
-                }
-                ListView {
-                    width: parent.width
-                    height: 76
-                    orientation: ListView.Horizontal
-                    spacing: 10
-                    clip: true
-                    model: parent.visible
-                        ? (root.sortOnlineAlbumsByYear ? root.recentOnlineAlbums : root.onlineAlbums) : []
-                    ScrollBar.horizontal: ScrollBar {}
-                    delegate: PluginEntry {
-                        required property var modelData
-                        objectName: "artistOnlineAlbum-" + modelData.providerId + "-" + modelData.media.remoteId
-                        width: Math.min(270, ListView.view.width)
-                        store: root.store
-                        sourceId: modelData.providerId
-                        providerLabel: modelData.providerLabel
-                        media: modelData.media
-                        kind: "album"
-                        busy: false
-                        tile: true; number: 0
-                        capabilities: modelData.source.capabilities || []
-                        onActivated: root.openArtistSource(modelData)
-                    }
-                }
-            }
-            Column {
-                objectName: "artistOnlineSongs"
-                id: onlineSongsSection
-                x: details.stacked ? 20 : 32
-                width: parent.width - x * 2
-                spacing: 6
-                visible: !details.browsing && !root.filteredAlbum && root.onlineSources.length > 0
-
-                LabelText {
-                    width: parent.width; height: 38
-                    text: qsTr("Canciones de tus fuentes")
-                    font.pixelSize: 20; font.bold: true
-                }
-                LabelText {
-                    objectName: "artistOnlinePartial"
-                    width: parent.width
-                    height: visible ? implicitHeight + 6 : 0
-                    visible: root.onlineSources.some(source => {
-                        const page = onlinePages.record(source);
-                        return page.coverage !== "published" || page.incomplete
-                            || page.failed || Number.isInteger(page.next);
-                    })
-                    text: qsTr("Selección parcial del catálogo. La disponibilidad depende de cada fuente.")
-                    color: Theme.textSecondary
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-                Repeater {
-                    model: parent.visible ? root.onlineSongs.slice(0, root.onlineVisibleCount) : []
-                    PluginEntry {
-                        id: onlineEntry
-                        required property var modelData
-                        objectName: "artistOnlineTrack-" + modelData.provider.providerId + "-" + modelData.media.remoteId
-                        width: parent.width
-                        store: root.store
-                        sourceId: modelData.provider.providerId
-                        providerLabel: modelData.provider.providerLabel
-                        media: modelData.media
-                        kind: "track"
-                        busy: root.store.pluginPlayPending === true
-                        tile: false; number: 0
-                        capabilities: (modelData.provider.source.capabilities || []).filter(cap =>
-                            cap !== "download" || modelData.provider.source.sessionOnly !== true)
-                        onActivated: item => root.store.playPluginTrack(sourceId, item, true)
-                        onDownload: item => root.store.downloadPluginTrack(sourceId, item)
-                    }
-                }
-                Flow {
-                    width: parent.width
-                    spacing: 8
-                    ActionButton {
-                        objectName: "artistOnlineMore"
-                        visible: root.onlineSongs.length > root.onlineVisibleCount
-                        small: true; text: qsTr("Mostrar más canciones")
-                        onClicked: root.onlineVisibleCount += 12
-                    }
-                    Repeater {
-                        model: onlinePages.paged
-                        ActionButton {
-                            required property var modelData
-                            readonly property var page: onlinePages.record(modelData)
-                            objectName: "artistOnlineNextPage-" + modelData.providerId
-                            visible: page.loading || page.failed || Number.isInteger(page.next)
-                            enabled: !page.loading
-                            small: true
-                            text: page.loading ? qsTr("Cargando canciones de %1…").arg(modelData.providerLabel)
-                                : page.failed ? qsTr("Reintentar en %1").arg(modelData.providerLabel)
-                                : qsTr("Cargar más de %1").arg(modelData.providerLabel)
-                            onClicked: { root.onlineVisibleCount += 12; onlinePages.more(modelData); }
-                        }
-                    }
-                    Repeater {
-                        model: root.onlineSources
-                        ActionButton {
-                            required property var modelData
-                            small: true
-                            text: qsTr("Ver en %1").arg(modelData.providerLabel)
-                            onClicked: root.openArtistSource(modelData)
-                        }
-                    }
-                }
             }
             Row {
                 x: details.stacked ? 20 : 32
@@ -1340,10 +1355,11 @@ Item {
             Component.onCompleted: if (portraitRow && details.visible) root.schedulePortraitWindow()
             width: details.width
             readonly property bool songRow: !!modelData
-            height: songRow ? (modelData.track ? 48 : 60) : Math.min(details.cardWidth, 168) + 64
+            height: songRow ? (modelData.track ? 48 : 60) : Math.min(details.cardWidth, 168) + 66
 
             Row {
-                x: 18; spacing: 14
+                x: details.sideInset; spacing: details.tileGap
+                y: details.browsing ? 12 : 0
                 Repeater {
                     model: details.browsing ? Math.max(0, Math.min(details.columns, root.artistEntries.length - line.offset)) : 0
                     ArtistButton {
@@ -1411,7 +1427,7 @@ Item {
                             LabelText {
                                 y: photo.height + 29
                                 width: parent.width; height: 17
-                                text: tile.entry ? directory.entryMeta(tile.entry) : ""
+                                text: root.collectionEntryMeta(tile.entry)
                                 horizontalAlignment: Text.AlignHCenter
                                 font.pixelSize: 12; color: directory.muted
                             }
@@ -1505,24 +1521,272 @@ Item {
             }
         }
 
-        // The library already shows the artist and record sleeves above.
-        // Keep the editorial page below the songs, in the same scroller.
+        // Local albums and songs come first; connected streaming plugins
+        // extend the artist natively below, right before the editorial profile.
         footer: Item {
+            id: detailFooter
             width: details.width
-            height: details.browsing ? 0 : profile.height + 18
+            height: details.browsing ? 0 : footerStack.implicitHeight + 24
             visible: !details.browsing
             function focusNotes() { profile.focusSource(); }
-            ArtistProfile {
-                id: profile
-                objectName: "artistNotesBody"
+            function notesY() { return profile.mapToItem(details.contentItem, 0, 0).y; }
+            function onlineY(part) {
+                const target = part === "albums" && onlineAlbumsSection.visible
+                    ? onlineAlbumsSection : onlineSection;
+                return target.mapToItem(details.contentItem, 0, 0).y;
+            }
+
+            Column {
+                id: footerStack
                 x: details.stacked ? 20 : 32
                 y: 18
                 width: Math.max(1, parent.width - 2 * x)
-                viewport: details
-                store: root.store
-                artist: details.displayArtist
-                info: details.browsing ? null : root.info
-                onChoose: name => root.choose(name)
+                spacing: 24
+
+                Column {
+                    id: onlineSection
+                    objectName: "artistOnlineSection"
+                    width: parent.width
+                    spacing: 14
+                    visible: !details.browsing && !root.filteredAlbum
+                        && root.store.internetEnabled !== false
+                        && (root.onlineSources.length > 0 || root.availableArtistSources.length > 0)
+
+                    Rectangle { width: parent.width; height: 1; color: Theme.border; Accessible.ignored: true }
+
+                    // Connected plugin with corroborated artist catalog.
+                    Column {
+                        width: parent.width
+                        spacing: 14
+                        visible: root.onlineSources.length > 0
+
+                        Item {
+                            width: parent.width
+                            height: Math.max(onlineHeading.implicitHeight, singleSourceLink.visible ? singleSourceLink.height : 0)
+
+                            Row {
+                                id: onlineHeading
+                                anchors.left: parent.left
+                                anchors.right: singleSourceLink.visible ? singleSourceLink.left : parent.right
+                                anchors.rightMargin: singleSourceLink.visible ? 12 : 0
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 10
+                                LabelText {
+                                    text: root.onlineProviderTitle
+                                        ? qsTr("Más en %1").arg(root.onlineProviderTitle)
+                                        : qsTr("Más en tus plugins")
+                                    font.pixelSize: 20; font.bold: true; font.letterSpacing: -0.4
+                                    width: Math.min(implicitWidth, parent.width)
+                                }
+                            }
+                            ActionButton {
+                                id: singleSourceLink
+                                objectName: "artistOpenPrimarySource"
+                                visible: root.onlineSources.length === 1
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                small: true
+                                text: root.onlineProviderTitle
+                                    ? qsTr("Ver en %1").arg(root.onlineProviderTitle)
+                                    : qsTr("Ver todo")
+                                onClicked: root.openArtistSource(root.onlineSources[0])
+                            }
+                        }
+
+                        Column {
+                            objectName: "artistOnlineAlbums"
+                            id: onlineAlbumsSection
+                            width: parent.width
+                            spacing: 8
+                            visible: root.onlineAlbums.length > 0
+
+                            Row {
+                                width: parent.width
+                                spacing: 10
+                                LabelText {
+                                    height: 28
+                                    text: qsTr("Lanzamientos")
+                                    font.pixelSize: 13; font.weight: Font.DemiBold
+                                    color: Theme.textSecondary
+                                }
+                                ActionButton {
+                                    objectName: "artistOnlineRecentAlbums"
+                                    visible: root.recentOnlineAlbums.length > 0
+                                    text: root.sortOnlineAlbumsByYear ? qsTr("Ver todos") : qsTr("Más recientes")
+                                    small: true
+                                    onClicked: root.sortOnlineAlbumsByYear = !root.sortOnlineAlbumsByYear
+                                }
+                            }
+                            ListView {
+                                width: parent.width
+                                height: 76
+                                orientation: ListView.Horizontal
+                                spacing: 10
+                                clip: true
+                                model: onlineAlbumsSection.visible
+                                    ? (root.sortOnlineAlbumsByYear ? root.recentOnlineAlbums : root.onlineAlbums) : []
+                                ScrollBar.horizontal: ScrollBar {}
+                                delegate: PluginEntry {
+                                    required property var modelData
+                                    objectName: "artistOnlineAlbum-" + modelData.providerId + "-" + modelData.media.remoteId
+                                    width: Math.min(270, ListView.view.width)
+                                    store: root.store
+                                    sourceId: modelData.providerId
+                                    providerLabel: modelData.providerLabel
+                                    media: modelData.media
+                                    kind: "album"
+                                    busy: false
+                                    tile: true; number: 0
+                                    capabilities: modelData.source.capabilities || []
+                                    onActivated: root.openArtistSource(modelData)
+                                }
+                            }
+                        }
+
+                        Column {
+                            objectName: "artistOnlineSongs"
+                            id: onlineSongsSection
+                            width: parent.width
+                            spacing: 6
+
+                            LabelText {
+                                objectName: "artistOnlinePartial"
+                                width: parent.width
+                                height: visible ? implicitHeight + 2 : 0
+                                visible: root.onlineSources.some(source => {
+                                    const page = onlinePages.record(source);
+                                    return page.coverage !== "published" || page.incomplete
+                                        || page.failed || Number.isInteger(page.next);
+                                })
+                                text: qsTr("Selección parcial del catálogo. La disponibilidad depende de cada plugin.")
+                                color: Theme.textSecondary
+                                font.pixelSize: 12
+                                wrapMode: Text.WordWrap
+                            }
+                            Repeater {
+                                model: onlineSongsSection.visible ? root.onlineSongs.slice(0, root.onlineVisibleCount) : []
+                                PluginEntry {
+                                    id: onlineEntry
+                                    required property var modelData
+                                    objectName: "artistOnlineTrack-" + modelData.provider.providerId + "-" + modelData.media.remoteId
+                                    width: parent.width
+                                    store: root.store
+                                    sourceId: modelData.provider.providerId
+                                    providerLabel: modelData.provider.providerLabel
+                                    media: modelData.media
+                                    kind: "track"
+                                    busy: root.store.pluginPlayPending === true
+                                    tile: false; number: 0
+                                    capabilities: (modelData.provider.source.capabilities || []).filter(cap =>
+                                        cap !== "download" || modelData.provider.source.sessionOnly !== true)
+                                    onActivated: item => root.store.playPluginTrack(sourceId, item, true)
+                                    onDownload: item => root.store.downloadPluginTrack(sourceId, item)
+                                }
+                            }
+                            Flow {
+                                width: parent.width
+                                spacing: 8
+                                topPadding: 4
+                                ActionButton {
+                                    objectName: "artistOnlineMore"
+                                    visible: root.onlineSongs.length > root.onlineVisibleCount
+                                    small: true; text: qsTr("Mostrar más canciones")
+                                    onClicked: root.onlineVisibleCount += 12
+                                }
+                                Repeater {
+                                    model: onlinePages.paged
+                                    ActionButton {
+                                        required property var modelData
+                                        readonly property var page: onlinePages.record(modelData)
+                                        objectName: "artistOnlineNextPage-" + modelData.providerId
+                                        visible: page.loading || page.failed || Number.isInteger(page.next)
+                                        enabled: !page.loading
+                                        small: true
+                                        text: page.loading ? qsTr("Cargando de %1…").arg(modelData.providerLabel)
+                                            : page.failed ? qsTr("Reintentar en %1").arg(modelData.providerLabel)
+                                            : qsTr("Cargar más de %1").arg(modelData.providerLabel)
+                                        onClicked: { root.onlineVisibleCount += 12; onlinePages.more(modelData); }
+                                    }
+                                }
+                                Repeater {
+                                    model: root.onlineSources.length > 1 ? root.onlineSources : []
+                                    ActionButton {
+                                        required property var modelData
+                                        small: true
+                                        text: qsTr("Ver en %1").arg(modelData.providerLabel)
+                                        onClicked: root.openArtistSource(modelData)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Active plugin not yet verified for this artist: calm, native discovery row.
+                    Item {
+                        id: discoverRow
+                        width: parent.width
+                        visible: root.onlineSources.length === 0 && root.availableArtistSources.length > 0
+                        readonly property bool narrow: width < 480
+                        height: visible ? (narrow
+                            ? discoverCopy.implicitHeight + (discoverBtn.visible ? discoverBtn.height + 12 : 0) + 8
+                            : Math.max(discoverCopy.implicitHeight, discoverBtn.visible ? discoverBtn.height : 0) + 8) : 0
+
+                        Column {
+                            id: discoverCopy
+                            anchors.left: parent.left
+                            anchors.right: (!discoverRow.narrow && discoverBtn.visible) ? discoverBtn.left : parent.right
+                            anchors.rightMargin: (!discoverRow.narrow && discoverBtn.visible) ? 16 : 0
+                            y: discoverRow.narrow ? 4 : (parent.height - height) / 2
+                            spacing: 4
+
+                            LabelText {
+                                width: parent.width
+                                text: root.discoverProviderTitle
+                                    ? qsTr("Más en %1").arg(root.discoverProviderTitle)
+                                    : qsTr("Más en tus plugins")
+                                font.pixelSize: 18; font.bold: true; font.letterSpacing: -0.3
+                            }
+                            LabelText {
+                                objectName: "artistOnlineLinkStatus"
+                                width: parent.width
+                                wrapMode: Text.WordWrap
+                                font.pixelSize: 13
+                                color: Theme.textSecondary
+                                text: root.checkingArtistSources
+                                    ? qsTr("Buscando grabaciones verificadas…")
+                                    : root.discoverProviderTitle
+                                        ? qsTr("Explora más lanzamientos en %1 sin mezclar tu biblioteca.").arg(root.discoverProviderTitle)
+                                        : qsTr("Explora más lanzamientos en tus plugins sin mezclar tu biblioteca.")
+                            }
+                        }
+
+                        ActionButton {
+                            id: discoverBtn
+                            objectName: "artistFindOnline"
+                            visible: root.primary.length > 0
+                            x: discoverRow.narrow ? 0 : Math.max(0, parent.width - width)
+                            y: discoverRow.narrow ? discoverCopy.y + discoverCopy.implicitHeight + 10
+                                                  : (parent.height - height) / 2
+                            small: true
+                            icon: "search"
+                            text: root.discoverProviderTitle
+                                ? qsTr("Buscar en %1").arg(root.discoverProviderTitle)
+                                : qsTr("Buscar en plugins")
+                            onClicked: root.findOnline(root.artist)
+                        }
+                    }
+                }
+
+                ArtistProfile {
+                    id: profile
+                    objectName: "artistNotesBody"
+                    width: parent.width
+                    viewport: details
+                    store: root.store
+                    artist: details.displayArtist
+                    info: details.browsing ? null : root.info
+                    onChoose: name => root.choose(name)
+                }
             }
         }
     }

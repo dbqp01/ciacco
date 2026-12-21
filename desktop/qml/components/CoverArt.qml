@@ -26,18 +26,6 @@ Item {
     implicitWidth: 60
     implicitHeight: 60
 
-    readonly property string initials: {
-        const text = (title || "").trim();
-        if (text.length === 0) {
-            return "–";
-        }
-        const words = text.split(/\s+/).filter(function (word) { return word.length > 0; });
-        if (words.length > 1) {
-            return (String(words[0]).charAt(0) + String(words[1]).charAt(0)).toUpperCase();
-        }
-        return text.substring(0, 2).toUpperCase();
-    }
-
     function seedHue(text) {
         let hash = 0;
         const value = text || "ciacco";
@@ -82,25 +70,65 @@ Item {
             gradient: Gradient {
                 GradientStop {
                     position: 0.0
-                    color: Qt.hsla(root.seedHue(root.title), 0.24, Theme.dark ? 0.18 : 0.84, 1.0)
+                    color: Qt.hsla(root.seedHue(root.title), 0.18, Theme.dark ? 0.17 : 0.87, 1.0)
                 }
                 GradientStop {
                     position: 1.0
-                    color: Qt.hsla((root.seedHue(root.title) + 0.08) % 1.0, 0.20, Theme.dark ? 0.10 : 0.74, 1.0)
+                    color: Qt.hsla((root.seedHue(root.title) + 0.08) % 1.0, 0.14, Theme.dark ? 0.10 : 0.78, 1.0)
                 }
             }
             visible: cover.status !== Image.Ready
         }
 
-        Text {
+        // Neutral vinyl-disc emblem avoids misleading album initials (e.g. "PV")
+        // and keeps software-rendered list/grid scrolling free of Shape artifacts.
+        Item {
+            id: placeholderMark
+            readonly property real d: Math.max(12, Math.min(root.width, root.height) * 0.52)
+            readonly property color ink: Theme.dark ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(0, 0, 0, 0.16)
+            readonly property color innerInk: Theme.dark ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.10)
             anchors.centerIn: parent
-            text: root.initials
+            width: d
+            height: d
             visible: cover.status !== Image.Ready
-            color: Theme.textSecondary
-            font.family: Theme.font
-            font.pixelSize: Math.round(Math.max(12, Math.min(root.height * 0.3, 64)))
-            font.weight: 600
-            font.letterSpacing: 0
+            Accessible.ignored: true
+
+            Rectangle {
+                anchors.fill: parent
+                radius: width / 2
+                color: "transparent"
+                border.width: Math.max(1, Math.round(placeholderMark.d * 0.045))
+                border.color: placeholderMark.ink
+            }
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: Math.round(placeholderMark.d * 0.66)
+                height: width
+                radius: width / 2
+                color: "transparent"
+                visible: placeholderMark.d >= 26
+                border.width: 1
+                border.color: placeholderMark.innerInk
+            }
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: Math.max(6, Math.round(placeholderMark.d * 0.34))
+                height: width
+                radius: width / 2
+                color: "transparent"
+                border.width: Math.max(1, Math.round(placeholderMark.d * 0.04))
+                border.color: placeholderMark.ink
+            }
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: Math.max(3, Math.round(placeholderMark.d * 0.10))
+                height: width
+                radius: width / 2
+                color: placeholderMark.ink
+            }
         }
 
         Image {

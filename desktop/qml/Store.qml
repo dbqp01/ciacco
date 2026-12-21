@@ -2855,7 +2855,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     function pluginMonogram(name) {
-        const words = String(name || "").trim().split(/\s+/).filter(Boolean);
+        const raw = String(name || "").trim();
+        const cleaned = raw.replace(/\([^)]*\)/g, " ").trim();
+        const words = (cleaned || raw.replace(/[()]/g, " ").trim()).split(/\s+/).filter(Boolean);
         if (words.length === 0) return "?";
         if (words.length === 1) return Array.from(words[0]).slice(0, 2).join("").toUpperCase();
         return (Array.from(words[0])[0] + Array.from(words[1])[0]).toUpperCase();
@@ -6032,15 +6034,6 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     // ----- Library lookups -----
-    function trackById(id) {
-        for (let i = 0; i < tracks.length; ++i) {
-            if (tracks[i].id === id) {
-                return tracks[i];
-            }
-        }
-        return null;
-    }
-
     function albumFor(key) {
         for (let i = 0; i < albums.length; ++i) {
             if (albums[i].albumKey === key) {
@@ -6198,10 +6191,17 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     function formatHours(hours) {
-        if (hours >= 10) {
-            return Math.round(hours) + " h";
+        const value = Number(hours) || 0;
+        if (value <= 0) {
+            return "0 min";
         }
-        return hours.toFixed(1).replace(".", ",") + " h";
+        if (value < 1) {
+            return Math.max(1, Math.round(value * 60)) + " min";
+        }
+        if (value >= 10) {
+            return Math.round(value) + " h";
+        }
+        return value.toFixed(1).replace(".", ",") + " h";
     }
 
     function formatSampleRate(rate) {

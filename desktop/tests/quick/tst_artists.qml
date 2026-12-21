@@ -320,6 +320,9 @@ FolderCase {
             compare(rows.map(row => row.name).join("|"), "Sol|Sól|山海")
             verify(rows.every(row => row.local))
         }
+        compare(page.artistEntries.length, app.artistCount)
+        app.openArtist("Sol")
+        tryCompare(page, "artist", "Sol")
         compare(part(page, "artistIndex").count, app.artistCount)
     }
 
@@ -438,14 +441,14 @@ FolderCase {
         const tilePhoto = part(tile, "artistTilePortrait")
         tryCompare(tilePhoto, "hasSleeve", true)
         verify(tilePhoto.Accessible.description.includes("no un retrato"))
-        const indexRow = visibleItem(i => i.objectName.startsWith("artistRow-") && i.text === "Invitada", page)
-        verify(indexRow)
-        tryCompare(part(indexRow, "artistIndexPortrait"), "hasSleeve", true)
         const another = visibleItem(i => i.objectName.startsWith("artistTile-") && i.text === "Otra persona", page)
         verify(another)
         compare(part(another, "artistTilePortrait").libraryArtwork, "")
         app.openArtist("Invitada")
         compare(page.artist, "Invitada")
+        const indexRow = visibleItem(i => i.objectName.startsWith("artistRow-") && i.text === "Invitada", page)
+        verify(indexRow)
+        tryCompare(part(indexRow, "artistIndexPortrait"), "hasSleeve", true)
         compare(page.albumGroups.main.length, 0)
         compare(page.summary, "1 participación")
         compare(page.songs.guest.map(row => row.title).join(","), "Pulso de prueba")
@@ -530,9 +533,12 @@ FolderCase {
 
     function test_index_keyboard_and_credits() {
         const page = pageWith(["Sol", "Luna", "8 bits", "Árbol", "Dársena", "Cielo", "Bruma"])
+        verify(!visibleItem(i => i.objectName === "artistIndex", page))
+        mouseClick(part(page, "artistTile-0"))
+        tryCompare(page, "artist", "Sol")
         const directory = part(page, "artistIndex")
         const list = part(page, "artistList")
-        compare(directory.width, 300)
+        compare(directory.width, 284)
         compare(directory.directory.jumps.map(j => j.letter).join(""), "#BCDLS")
         compare(directory.directory.rows[2].entry.name, "8 bits")
         compare(directory.directory.rows[3].entry.name, "Árbol")
@@ -555,6 +561,8 @@ FolderCase {
         keyClick(Qt.Key_Return)
         compare(page.artist, "")
 
+        mouseClick(part(page, "artistTile-0"))
+        tryCompare(page, "artist", "Sol")
         mouseClick(part(page, "artistJump-S"))
         tryVerify(() => list.atYEnd)
         const sol = part(page, "artistRow-" + (list.count - 1))
@@ -568,9 +576,9 @@ FolderCase {
 
     function test_grid_data() {
         return [
-            {tag: "wide", w: 1400, columns: 6, edge: 200},
-            {tag: "compact", w: 960, columns: 4, edge: 150},
-            {tag: "narrow-pane", w: 1001, columns: 3, edge: 112}
+            {tag: "wide", w: 1400, columns: 7, edge: 188},
+            {tag: "compact", w: 960, columns: 5, edge: 144},
+            {tag: "narrow-pane", w: 1001, columns: 4, edge: 112}
         ]
     }
 
@@ -579,13 +587,12 @@ FolderCase {
         const details = part(page, "artistDetails")
         compare(details.columns, data.columns)
         compare(details.count, 1)
-        verify(!findChild(page, "artistJumps").visible)
-        const overview = part(page, "artistHeroPortrait")
-        compare(overview.width, data.edge)
-        compare(overview.artist, "")
+        verify(!visibleItem(i => i.objectName === "artistIndex", page))
+        compare(part(page, "artistOverviewTitle").text, "Artistas")
         mouseClick(part(page, "artistTile-0"))
         compare(page.artist, "Sol")
         const portrait = part(page, "artistHeroPortrait")
+        compare(portrait.width, data.edge)
         compare(portrait.initial, "S")
         compare(portrait.photo, "")
         compare(page.store.core.plays.length, 0)
@@ -603,7 +610,7 @@ FolderCase {
         keyClick(Qt.Key_Return)
         compare(page.store.core.plays.length, 2)
         compare(page.store.core.commands[0].kind, "set_shuffle")
-        mouseClick(part(page, "artistAll"))
+        mouseClick(part(page, "artistBack"))
         compare(page.artist, "")
         tryVerify(() => !!visibleItem(i => i.objectName === "artistTile-1", page))
         const moon = part(page, "artistTile-1")
@@ -1081,7 +1088,11 @@ FolderCase {
         mouseClick(play)
         compare(api.plays[2].ids.join(","), "2,3,7")
         compare(page.albumKey, "b")
-        mouseClick(part(page, "artistClearFilter"))
+        const clearFilter = part(page, "artistClearFilter")
+        const clearY = clearFilter.mapToItem(details.contentItem, 0, 0).y
+        details.contentY = Math.max(details.originY, Math.min(details.originY + details.contentHeight - details.height, clearY - 40))
+        waitForPolish(win)
+        mouseClick(clearFilter)
         compare(page.albumKey, "")
         compare(page.songs.main.length, 3)
         compare(app.selectedAlbumKey, "c")

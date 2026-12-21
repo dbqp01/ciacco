@@ -652,9 +652,9 @@ Item {
             if (fromCatalogue && !busy) return qsTr("Disponible en el catálogo");
             if (busy || !root.internetEnabled || !serviceConnected || feedState?.error
                     || feedState?.loading || feedState?.health === "degraded") return !installed && !busy
-                        ? qsTr("No instalado") : connectionLabel;
+                        ? qsTr("No instalada") : connectionLabel;
             if (auth?.method === "guest") return qsTr("Invitado");
-            if (auth?.authenticated === true) return qsTr("Conectado");
+            if (auth?.authenticated === true) return qsTr("Conectada");
             return manifest.sessionOnly === true ? qsTr("Solo esta sesión") : connectionLabel;
         }
         objectName: "sourceTile-" + manifest.id
@@ -866,11 +866,11 @@ Item {
         objectName: "sourceCard-" + manifest.id
         property bool consent: false
         property bool updateReviewOpen: false
-        // ToggleSwitch owns its visual checked state on activation. Keep it
-        // synchronized when Cancel or a changed offer resets the consent.
+        // ToggleSwitch owns its visual checked state on activation. Restore the
+        // declarative binding when Cancel or a changed offer resets the consent.
         onConsentChanged: {
-            if (consentSwitch && consentSwitch.checked !== consent)
-                consentSwitch.checked = consent;
+            if (consentSwitch)
+                consentSwitch.checked = Qt.binding(() => card.consent);
         }
         readonly property bool verifiedCurrent: installed && root.catalogueOnline
             && !root.store.marketplaceLoading && !root.store.marketplaceError && !root.store.marketplaceNotice
@@ -1109,7 +1109,10 @@ Item {
                                   + (card.manifest.name || card.manifest.id)
                                 : qsTr("Acepto usar el catálogo externo de ")
                                   + (card.manifest.name || card.manifest.id)
-                        onToggled: function (value) { card.consent = value; }
+                        onToggled: function (value) {
+                            card.consent = value;
+                            consentSwitch.checked = Qt.binding(() => card.consent);
+                        }
                     }
 
                     Column {
@@ -1508,6 +1511,14 @@ Item {
                                 verticalAlignment: TextInput.AlignVCenter
                                 clip: true
                                 echoMode: modelData.secret === true ? TextInput.Password : TextInput.Normal
+                                Accessible.role: Accessible.EditableText
+                                Accessible.name: modelData.label + (modelData.required ? qsTr(" (obligatorio)") : "")
+                                Accessible.description: modelData.secret === true
+                                    ? (card.currentConfig[modelData.key] === "********"
+                                       ? qsTr("Guardado; dejar vacío para mantener")
+                                       : qsTr("Introducir secreto"))
+                                    : (modelData.type === "json" ? qsTr("JSON") : "")
+                                Accessible.passwordEdit: modelData.secret === true
                                 color: Theme.text
                                 font.family: Theme.mono
                                 font.pixelSize: 11
@@ -1685,7 +1696,10 @@ Item {
                         checked: listing.consent
                         label: (listing.outdated ? qsTr("Acepto actualizar ") : qsTr("Acepto instalar "))
                             + (listing.entry.name || listing.entry.id)
-                        onToggled: function (value) { listing.consent = value; }
+                        onToggled: function (value) {
+                            listing.consent = value;
+                            listingConsentSwitch.checked = Qt.binding(() => listing.consent);
+                        }
                     }
 
                     Column {
@@ -1820,7 +1834,7 @@ Item {
 
         Column {
             id: heading
-            width: header.wide ? parent.width - tabs.width - 20 : parent.width
+            width: header.wide ? Math.max(1, parent.width - tabs.implicitWidth - 20) : parent.width
             spacing: 4
 
             Text {
@@ -1846,8 +1860,7 @@ Item {
 
         Row {
             id: tabs
-            anchors.left: header.wide ? undefined : parent.left
-            anchors.right: header.wide ? parent.right : undefined
+            x: header.wide ? Math.max(0, parent.width - width) : 0
             anchors.bottom: parent.bottom
             spacing: 12
             Accessible.role: Accessible.PageTabList

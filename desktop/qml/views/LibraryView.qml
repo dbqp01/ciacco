@@ -27,6 +27,7 @@ Item {
 
     property bool songsVisited: false
     property bool albumsVisited: false
+    property bool genresVisited: false
     readonly property bool latchesOff: typeof win !== "undefined" && win.qaDropLatches === true
         && (parent?.parent?.latchesOff === true)
     readonly property string activeTab: store.libraryTab
@@ -34,10 +35,12 @@ Item {
         lastShelf = shelfIndex;
         if (activeTab === "songs") songsVisited = true;
         if (activeTab === "albums") albumsVisited = true;
+        if (activeTab === "genres") genresVisited = true;
     }
     onActiveTabChanged: {
         if (activeTab === "songs") songsVisited = true;
         if (activeTab === "albums") albumsVisited = true;
+        if (activeTab === "genres") genresVisited = true;
         if (activeTab !== "favorites") accountLikesOpen = false;
     }
     onVisibleChanged: if (!visible) accountLikesOpen = false
@@ -47,9 +50,8 @@ Item {
         ? store.pluginAccountSources("likes") : []
     property bool accountLikesOpen: false
 
-    // Move one shelf, not thousands of delegates. The rail order is not
-    // the same as the compact tab strip (albums precede songs there).
-    readonly property int shelfIndex: ["albums", "songs", "folders", "playlists", "favorites"].indexOf(store.libraryTab)
+    // Move one shelf, not thousands of delegates.
+    readonly property int shelfIndex: ["albums", "songs", "playlists", "favorites", "genres", "folders"].indexOf(store.libraryTab)
     property int lastShelf: -1
     property int shelfDirection: 1
     onShelfIndexChanged: {
@@ -67,38 +69,163 @@ Item {
     }
 
     readonly property var tabModel: [
-        { id: "songs", label: qsTr("Canciones") },
         { id: "albums", label: qsTr("Álbumes") },
-        { id: "favorites", label: qsTr("Favoritas") },
+        { id: "songs", label: qsTr("Canciones") },
         { id: "playlists", label: qsTr("Listas") },
+        { id: "favorites", label: qsTr("Favoritas") },
+        { id: "genres", label: qsTr("Géneros") },
         { id: "folders", label: qsTr("Archivos locales") }
     ]
 
+    // Sub-navigation stays visible across all library shelves so secondary
+    // sections (Géneros, Archivos locales) remain one click away without
+    // crowding the primary sidebar.
     Item {
-        id: header
-        visible: root.store.libraryTab !== "albums" && root.store.libraryTab !== "songs"
-                 && root.store.libraryTab !== "folders" && root.store.libraryTab !== "playlists"
+        id: subNav
+        objectName: "librarySubNav"
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        height: 128
+        height: 42
+        z: 2
+
+        Flickable {
+            id: tabFlick
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: Theme.pagePadding - 8
+            anchors.rightMargin: 148
+            contentWidth: tabs.implicitWidth
+            contentHeight: height
+            flickableDirection: Flickable.HorizontalFlick
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+
+            Row {
+                id: tabs
+                height: parent.height
+                spacing: 2
+
+                Repeater {
+                    model: root.tabModel
+
+                    Item {
+                        id: tabButton
+                        required property var modelData
+                        objectName: "libraryTab-" + modelData.id
+                        readonly property bool selected: root.store.libraryTab === modelData.id
+                        width: tabLabel.implicitWidth + 20
+                        height: 30
+                        anchors.verticalCenter: parent.verticalCenter
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.PageTab
+                        Accessible.name: modelData.label
+                        Accessible.selected: selected
+                        Accessible.onPressAction: selectTab()
+                        function selectTab() {
+                            tabScore.activate();
+                            root.store.setLibraryTab(modelData.id);
+                        }
+
+                        ButtonGesture {
+                            id: tabScore
+                            hovered: tabMouse.containsMouse
+                            held: tabMouse.pressed
+                        }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: Theme.radiusSm
+                            color: tabButton.selected || tabMouse.containsMouse ? Theme.hover : "transparent"
+                        }
+
+                        Text {
+                            id: tabLabel
+                            transform: Translate { y: 1.5 * tabScore.press - 1.8 * tabScore.approach }
+                            anchors.centerIn: parent
+                            text: tabButton.modelData.label
+                            color: tabButton.selected ? Theme.text : Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                            font.weight: tabButton.selected ? 600 : 500
+                        }
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            height: 2
+                            radius: 1
+                            color: Theme.accent
+                            scale: tabButton.selected ? 1 : 0
+                            Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic } }
+                        }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: Theme.radiusSm
+                            color: "transparent"
+                            border.width: 2
+                            border.color: Theme.focusRing
+                            visible: tabButton.activeFocus
+                        }
+
+                        MouseArea {
+                            id: tabMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: tabButton.selectTab()
+                        }
+
+                        Keys.onPressed: function (event) {
+                            if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                tabButton.selectTab();
+                                event.accepted = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: 1
+            color: Theme.border
+        }
+    }
+
+    Item {
+        id: header
+        visible: root.store.libraryTab === "favorites"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: subNav.bottom
+        height: 82
 
         Text {
             x: Theme.pagePadding - 1
-            y: 15
-            text: qsTr("Biblioteca")
+            y: 12
+            text: qsTr("Favoritas")
             color: Theme.text
             font.family: Theme.display
-            font.pixelSize: 30
+            font.pixelSize: 28
             font.weight: 700
-            font.letterSpacing: -0.7
+            font.letterSpacing: -0.6
         }
 
         Text {
             anchors.left: parent.left
             anchors.leftMargin: Theme.pagePadding
             anchors.top: parent.top
-            anchors.topMargin: 56
+            anchors.topMargin: 50
             width: parent.width - Theme.pagePadding * 2 - 300
             text: store.librarySummary + (store.busy ? qsTr("   /   Trabajando") : "")
             textFormat: Text.PlainText
@@ -111,8 +238,7 @@ Item {
         Row {
             anchors.right: parent.right
             anchors.rightMargin: Theme.pagePadding
-            anchors.top: parent.top
-            anchors.topMargin: 30
+            anchors.verticalCenter: parent.verticalCenter
             spacing: 8
 
             ActionButton {
@@ -128,96 +254,6 @@ Item {
                 text: qsTr("Aleatorio")
                 icon: "shuffle"
                 onClicked: store.shuffleTracksList(root.favoriteContext)
-            }
-        }
-
-        Row {
-            id: tabs
-            anchors.left: parent.left
-            anchors.leftMargin: Theme.pagePadding
-            anchors.bottom: parent.bottom
-            spacing: 2
-
-            Repeater {
-                model: root.tabModel
-
-                Item {
-                    id: tabButton
-                    required property var modelData
-                    width: tabLabel.implicitWidth + 24
-                    height: 34
-                    activeFocusOnTab: true
-                    Accessible.role: Accessible.PageTab
-                    Accessible.name: modelData.label
-                    Accessible.selected: root.store.libraryTab === modelData.id
-                    Accessible.onPressAction: selectTab()
-                    function selectTab() {
-                        tabScore.activate();
-                        root.store.setLibraryTab(modelData.id);
-                    }
-
-                    ButtonGesture {
-                        id: tabScore
-                        hovered: tabMouse.containsMouse
-                        held: tabMouse.pressed
-                    }
-
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: Theme.radiusSm
-                        color: root.store.libraryTab === modelData.id
-                               ? Theme.hover
-                               : (tabMouse.containsMouse ? Theme.hover : "transparent")
-                    }
-
-                    Text {
-                        id: tabLabel
-                        transform: Translate { y: 1.5 * tabScore.press - 1.8 * tabScore.approach }
-                        anchors.centerIn: parent
-                        text: modelData.label
-                        color: root.store.libraryTab === modelData.id ? Theme.text : Theme.textSecondary
-                        font.family: Theme.font
-                        font.pixelSize: 13
-                        font.weight: root.store.libraryTab === modelData.id ? 600 : 500
-                    }
-
-                    Rectangle {
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        anchors.margins: 4
-                        height: 2
-                        color: Theme.accent
-                        scale: root.store.libraryTab === modelData.id ? 1 : 0
-                        Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic } }
-                    }
-
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: Theme.radiusSm
-                        color: "transparent"
-                        border.width: 1
-                        border.color: Theme.accentRing
-                        visible: tabButton.activeFocus
-                    }
-
-                    MouseArea {
-                        id: tabMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            tabButton.selectTab();
-                        }
-                    }
-
-                    Keys.onPressed: function (event) {
-                        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                            tabButton.selectTab();
-                            event.accepted = true;
-                        }
-                    }
-                }
             }
         }
 
@@ -246,7 +282,7 @@ Item {
         opacity: 1 - .24 * shelfMotion.remaining
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: header.visible ? header.bottom : parent.top
+        anchors.top: header.visible ? header.bottom : subNav.bottom
         anchors.bottom: parent.bottom
 
         Loader {
@@ -256,7 +292,7 @@ Item {
                     || (root.songsVisited && !root.latchesOff)
             visible: root.store.libraryTab === "songs"
             enabled: visible
-            sourceComponent: TracksView { store: root.store; topControlInset: root.topControlInset }
+            sourceComponent: TracksView { store: root.store; topControlInset: 0 }
         }
 
         // ----- Favorites -----
@@ -513,7 +549,7 @@ Item {
             enabled: visible
             sourceComponent: AlbumsView {
                 store: root.store
-                chromeClearance: root.albumChromeClearance
+                chromeClearance: 0
             }
         }
 
@@ -523,13 +559,24 @@ Item {
             sourceComponent: PlaylistsView { store: root.store }
         }
 
+        // ----- Genres -----
+        Loader {
+            id: genresLoader
+            anchors.fill: parent
+            active: root.store.libraryTab === "genres"
+                    || (root.genresVisited && !root.latchesOff)
+            visible: root.store.libraryTab === "genres"
+            enabled: visible
+            sourceComponent: GenresView { store: root.store }
+        }
+
         // ----- Folders -----
         Loader {
             anchors.fill: parent
             active: root.store.libraryTab === "folders"
             sourceComponent: FoldersView {
                 store: root.store
-                topControlInset: root.topControlInset
+                topControlInset: 0
             }
         }
     }

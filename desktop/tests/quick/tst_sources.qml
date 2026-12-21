@@ -220,7 +220,7 @@ FolderCase {
             verify(itemNamed("sourceTile-fixture-home").ready)
             verify(itemNamed("pluginExplore-fixture-home").filled,
                    "Listening should have stronger hierarchy than the review controls")
-            compare(itemNamed("sourceStatus-yt-music").text, "No instalado")
+            compare(itemNamed("sourceStatus-yt-music").text, "No instalada")
             verify(!!itemNamed("sourceTile-internet-radio"))
             const radioTile = itemNamed("sourceTile-internet-radio")
             const bridgeTile = itemNamed("sourceTile-yt-music")

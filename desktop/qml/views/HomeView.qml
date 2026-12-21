@@ -90,14 +90,14 @@ Item {
     readonly property bool empty: store.trackCount === 0
     readonly property bool canSearchMusic: store.internetEnabled !== false && store.canFindStreamableMusic === true
     readonly property bool canBrowseMusic: store.internetEnabled !== false && store.canBrowseStreamableMusic === true
+    readonly property var remoteHomeSources: store.internetEnabled === false ? [] : (store.homeSources || [])
+    readonly property bool hasMultipleRemoteSources: remoteHomeSources.length > 1
     // A Home filter can promise a shelf only if the source actually provides
     // one. Search-only services remain available in the global search.
     readonly property var libraryProviders: {
-        if (store.internetEnabled === false) return [];
-        const homes = store.homeSources || [];
-        if (!homes.length) return [];
+        if (!hasMultipleRemoteSources) return [];
         const local = root.empty ? [] : [{ id: "local", name: qsTr("Local") }];
-        return local.concat(homes);
+        return local.concat(remoteHomeSources);
     }
     readonly property bool unifiedLibrary: libraryProviders.length > 0
     readonly property var libraryProviderChoices: unifiedLibrary
@@ -106,9 +106,23 @@ Item {
     readonly property bool showLocalCollections: !root.libraryFilter || root.libraryFilter === "local"
     readonly property string pluginHomeSourceId: (root.store && root.store.pluginHomeSourceId) || ""
     readonly property var homePluginIds: typeof store.pluginHomeFor === "function"
-        ? (store.homeSources || []).map(source => source.id) : pluginHomeSourceId ? [pluginHomeSourceId] : []
+        ? remoteHomeSources.map(source => source.id) : pluginHomeSourceId ? [pluginHomeSourceId] : []
     readonly property bool showPluginHome: store.internetEnabled !== false && homePluginIds.length > 0
     readonly property bool showRemoteHome: showPluginHome && root.libraryFilter !== "local"
+    readonly property bool showLibraryOverview: !root.empty && root.showLocalCollections
+        && !root.showRemoteHome
+        && (root.store.favoriteTracks || []).length === 0
+        && (root.store.mostPlayedTracks || []).length === 0
+    readonly property string librarySummary: {
+        const tracks = Number(root.store.trackCount || 0);
+        const albums = Number(root.store.albumCount || 0);
+        const artists = Number(root.store.artistCount || 0);
+        const parts = [];
+        if (tracks > 0) parts.push(tracks === 1 ? qsTr("1 canción") : qsTr("%1 canciones").arg(tracks));
+        if (albums > 0) parts.push(albums === 1 ? qsTr("1 álbum") : qsTr("%1 álbumes").arg(albums));
+        if (artists > 0) parts.push(artists === 1 ? qsTr("1 artista") : qsTr("%1 artistas").arg(artists));
+        return parts.join(" · ");
+    }
     readonly property var installedPlugins: store.plugins || []
     readonly property bool hasActivePlugin: installedPlugins.some(plugin => plugin && plugin.enabled === true)
     readonly property bool pluginNudgeSupported: typeof store.setSetting === "function"
@@ -164,6 +178,10 @@ Item {
                 && !root.libraryProviders.some(provider => provider.id === root.libraryFilter))
             root.libraryFilter = "";
     }
+    onHasMultipleRemoteSourcesChanged: {
+        if (!root.hasMultipleRemoteSources && root.libraryFilter)
+            root.libraryFilter = "";
+    }
 
     Connections {
         target: root.store && root.store.onboardingOpen !== undefined ? root.store : null
@@ -199,6 +217,14 @@ Item {
             if (root.visible && !scroller.moving) restoreY();
         });
     }
+    // Soften ambient/Rorschach canvas wash behind Home so cards and type stay calm.
+    Rectangle {
+        anchors.fill: parent
+        visible: root.store.settings?.bloomIntensity !== "off"
+        color: Qt.rgba(Theme.bg.r, Theme.bg.g, Theme.bg.b, Theme.dark ? 0.42 : 0.34)
+        Accessible.ignored: true
+    }
+
     Flickable {
         id: scroller
         objectName: "homeScroll"
@@ -228,7 +254,7 @@ Item {
                 Column {
                     id: heading
                     width: Math.max(0, parent.width - masthead.utilityWidth)
-                    spacing: 8
+                    spacing: 4
                     Text {
                         objectName: "homeGreeting"
                         width: parent.width
@@ -245,7 +271,17 @@ Item {
                         height: lineCount * lineHeight
                         verticalAlignment: Text.AlignVCenter
                     }
-
+                    Text {
+                        objectName: "homeLibrarySummary"
+                        visible: !root.empty && root.librarySummary.length > 0
+                        width: parent.width
+                        text: root.librarySummary
+                        textFormat: Text.PlainText
+                        color: Theme.textSecondary
+                        font.family: Theme.font
+                        font.pixelSize: 13
+                        elide: Text.ElideRight
+                    }
                 }
 
                 Row {
@@ -444,24 +480,37 @@ Item {
                     recent: localVisible ? root.recent : []
                     compactTitle: root.compactTitle
                     artistLabel: root.artistLabel
-                    discovery: PluginHomeFeed {
-                        id: unifiedHomeFeed
-                        objectName: "homePluginFeed"
-                        visible: root.showRemoteHome
-                        height: visible ? implicitHeight : 0
+                    discovery: Column {
                         width: parent ? parent.width : 0
-                        store: root.store
-                        catalogueId: ""
-                        combinedSources: typeof root.store.pluginHomeFor === "function"
-                        externallyFiltered: root.unifiedLibrary
-                        combinedSourceFilter: root.libraryFilter === "local" ? "__local__" : root.libraryFilter
-                        onSourceFilterRequested: sourceId => { root.libraryFilter = sourceId }
-                        compactLoading: true
-                        showExplore: false
-                        onShelvesChanged: Qt.callLater(root.resumeSource)
-                        onLeaving: location => {
-                            if (root.store.pluginHomeBookmark !== undefined)
-                                root.store.pluginHomeBookmark = Object.assign({ y: scroller.contentY }, location);
+                        visible: root.showRemoteHome
+                        spacing: 14
+
+                        Rectangle {
+                            width: parent.width
+                            height: 1
+                            visible: !root.empty && root.showLocalCollections
+                            color: root.hairline
+                        }
+
+                        PluginHomeFeed {
+                            id: unifiedHomeFeed
+                            objectName: "homePluginFeed"
+                            visible: root.showRemoteHome
+                            height: visible ? implicitHeight : 0
+                            width: parent.width
+                            store: root.store
+                            catalogueId: ""
+                            combinedSources: typeof root.store.pluginHomeFor === "function"
+                            externallyFiltered: root.hasMultipleRemoteSources
+                            combinedSourceFilter: root.libraryFilter === "local" ? "__local__" : root.libraryFilter
+                            onSourceFilterRequested: sourceId => { root.libraryFilter = sourceId }
+                            compactLoading: true
+                            showExplore: false
+                            onShelvesChanged: Qt.callLater(root.resumeSource)
+                            onLeaving: location => {
+                                if (root.store.pluginHomeBookmark !== undefined)
+                                    root.store.pluginHomeBookmark = Object.assign({ y: scroller.contentY }, location);
+                            }
                         }
                     }
                     context: HomeContext {
@@ -473,6 +522,120 @@ Item {
                         compactTitle: root.compactTitle
                         artistLabel: root.artistLabel
                         onShowArtists: root.showArtists()
+                    }
+                }
+
+                // When Home only has a small local collection and no online feed yet,
+                // offer calm quick-jump tiles so wide screens feel intentionally balanced.
+                Column {
+                    id: libraryOverview
+                    objectName: "homeLibraryOverview"
+                    visible: root.showLibraryOverview
+                    width: parent.width
+                    spacing: 12
+
+                    Rectangle {
+                        width: parent.width
+                        height: 1
+                        color: root.hairline
+                    }
+
+                    Text {
+                        width: parent.width
+                        text: qsTr("Tu biblioteca")
+                        color: Theme.text
+                        font.family: Theme.font
+                        font.pixelSize: 18
+                        font.weight: 650
+                        font.letterSpacing: -0.3
+                    }
+
+                    Grid {
+                        id: quickJumpGrid
+                        width: parent.width
+                        columnSpacing: 12
+                        rowSpacing: 12
+                        columns: width >= 680 ? 4 : 2
+
+                        Repeater {
+                            model: [
+                                { key: "albums", label: qsTr("Álbumes"), icon: "albums", count: Number(root.store.albumCount || 0) },
+                                { key: "artists", label: qsTr("Artistas"), icon: "artists", count: Number(root.store.artistCount || 0) },
+                                { key: "tracks", label: qsTr("Canciones"), icon: "music", count: Number(root.store.trackCount || 0) },
+                                { key: "playlists", label: qsTr("Listas"), icon: "list", count: (root.store.customPlaylists || []).length }
+                            ]
+
+                            GestureButton {
+                                id: jumpTile
+                                required property var modelData
+                                objectName: "homeQuickJump-" + modelData.key
+                                width: Math.floor((quickJumpGrid.width - (quickJumpGrid.columns - 1) * quickJumpGrid.columnSpacing) / quickJumpGrid.columns)
+                                height: 68
+                                padding: 0
+                                hoverEnabled: true
+                                textCue: false
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("%1: %2").arg(modelData.label).arg(modelData.count)
+                                Keys.onReturnPressed: clicked()
+                                onClicked: root.store.go(modelData.key)
+                                background: Rectangle {
+                                    radius: Theme.radiusMd
+                                    color: jumpTile.hovered ? Theme.hover : Theme.glassCard
+                                    border.width: jumpTile.visualFocus ? 2 : 1
+                                    border.color: jumpTile.visualFocus ? Theme.focusRing : Theme.glassBorder
+                                    Behavior on color { ColorAnimation { duration: Theme.durFast } }
+                                }
+                                contentItem: Row {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.leftMargin: 14
+                                    anchors.rightMargin: 14
+                                    spacing: 12
+
+                                    Rectangle {
+                                        width: 34
+                                        height: 34
+                                        radius: 9
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: Theme.accentSoft
+                                        border.width: 1
+                                        border.color: Theme.accentRing
+                                        AppIcon {
+                                            anchors.centerIn: parent
+                                            width: 16
+                                            height: 16
+                                            name: jumpTile.modelData.icon
+                                            color: Theme.accentInk
+                                        }
+                                    }
+
+                                    Column {
+                                        width: Math.max(0, parent.width - 46)
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 1
+                                        Text {
+                                            width: parent.width
+                                            text: jumpTile.modelData.label
+                                            textFormat: Text.PlainText
+                                            color: Theme.text
+                                            font.family: Theme.font
+                                            font.pixelSize: 14
+                                            font.weight: 600
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            width: parent.width
+                                            text: String(jumpTile.modelData.count)
+                                            color: Theme.textSecondary
+                                            font.family: Theme.mono
+                                            font.features: ({ "tnum": 1 })
+                                            font.pixelSize: 12
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 

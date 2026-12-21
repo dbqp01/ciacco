@@ -579,6 +579,7 @@ FocusScope {
         }
         width: Math.min(1040, Math.round(parent.width * 0.94))
         height: Math.min(760, Math.round(parent.height * 0.86))
+        readonly property bool compact: height < 600
         color: Theme.elevated
         radius: 16
         border.color: Theme.borderStrong
@@ -591,7 +592,7 @@ FocusScope {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
-            height: Math.max(78, heading.height + 28)
+            height: Math.max(panel.compact ? 60 : 78, heading.height + (panel.compact ? 18 : 28))
             Column {
                 id: heading
                 x: 19
@@ -779,16 +780,16 @@ FocusScope {
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 8
             contentWidth: width
-            contentHeight: stack.implicitHeight + 34
+            contentHeight: stack.implicitHeight + (panel.compact ? 24 : 34)
             boundsBehavior: Flickable.StopAtBounds
             clip: true
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
             WheelFlow { view: editor }
             Column {
                 id: stack
-                y: 18
+                y: panel.compact ? 10 : 18
                 width: editor.width
-                spacing: 12
+                spacing: panel.compact ? 8 : 12
 
                 Caption {
                     objectName: "studioStatus"
@@ -895,9 +896,9 @@ FocusScope {
                     visible: !!root.line
                     enabled: root.editable
                     width: parent.width
-                    height: root.advanced ? 436 : 356
+                    height: root.advanced ? (panel.compact ? 378 : 436) : (panel.compact ? 290 : 356)
                     Row {
-                        height: 38
+                        height: panel.compact ? 34 : 38
                         spacing: 6
                         SkipButton { objectName: "studioRewind"; back: true }
                         GestureButton {
@@ -941,7 +942,7 @@ FocusScope {
                     }
 
                     Item {
-                        y: 50
+                        y: panel.compact ? 40 : 50
                         width: parent.width
                         height: 24
                         Repeater {
@@ -971,9 +972,9 @@ FocusScope {
                     Rectangle {
                         id: ruler
                         objectName: "studioRuler"
-                        y: 82
+                        y: panel.compact ? 66 : 82
                         width: parent.width
-                        height: 96
+                        height: panel.compact ? 68 : 96
                         radius: 10
                         clip: true
                         border.color: Theme.border
@@ -1022,7 +1023,7 @@ FocusScope {
                                     : (root.words[index + 1]?.timeMs ?? Math.min(root.windowEnd, word.timeMs + 1200))
                                 x: (word.timeMs - root.windowStart) * ruler.width / root.spanMs
                                 width: Math.max(4, (visualEnd - word.timeMs) * ruler.width / root.spanMs - 2)
-                                y: 29; height: 34; radius: 5
+                                y: panel.compact ? 18 : 29; height: panel.compact ? 30 : 34; radius: 5
                                 color: hasEnd ? root.selection : "transparent"
                                 border.color: root.selectedWord === index ? root.accent : Theme.borderStrong
                                 Text {
@@ -1047,7 +1048,7 @@ FocusScope {
                             objectName: "studioEndGrip"
                             visible: root.selectedWord >= 0 && root.marker?.endMs != null
                             x: ((root.marker?.endMs ?? 0) - root.windowStart) * ruler.width / root.spanMs - width / 2
-                            y: 53; width: 17; height: 40; z: 3
+                            y: panel.compact ? 36 : 53; width: 17; height: panel.compact ? 30 : 40; z: 3
                             preventStealing: true
                             cursorShape: Qt.SizeHorCursor
                             activeFocusOnTab: true
@@ -1129,7 +1130,7 @@ FocusScope {
                     }
 
                     Row {
-                        y: 194
+                        y: panel.compact ? 142 : 194
                         width: parent.width
                         spacing: 10
                         Caption {
@@ -1137,7 +1138,7 @@ FocusScope {
                             objectName: "studioTime"
                             text: root.editingEnd && root.marker?.endMs == null ? qsTr("Sin fin") : root.clock(root.boundTime)
                             color: Theme.text
-                            font.pixelSize: 26
+                            font.pixelSize: panel.compact ? 22 : 26
                             font.weight: 600
                             font.letterSpacing: -0.6
                         }
@@ -1150,7 +1151,7 @@ FocusScope {
 
                     Row {
                         id: precision
-                        y: 282
+                        y: panel.compact ? 222 : 282
                         visible: root.advanced
                         spacing: 6
                         Repeater {
@@ -1181,7 +1182,7 @@ FocusScope {
                         objectName: "studioSetEnd"
                         visible: root.selectedWord >= 0
                         x: Math.min(parent.width - width, markNowAction.width + 8)
-                        y: 244
+                        y: panel.compact ? 180 : 244
                         text: root.editingEnd ? qsTr("Editar inicio") : qsTr("Editar fin")
                         onClicked: root.editingEnd = !root.editingEnd
                     }
@@ -1189,7 +1190,7 @@ FocusScope {
                         id: markNowAction
                         objectName: "studioMarkNow"
                         x: 0
-                        y: 244
+                        y: panel.compact ? 180 : 244
                         primary: true
                         text: root.editingEnd ? qsTr("Marcar fin aquí") : qsTr("Marcar aquí")
                         onClicked: root.markNow()
@@ -1197,15 +1198,15 @@ FocusScope {
 
                     Caption {
                         id: fieldLabel
-                        y: root.advanced ? 329 : 291
+                        y: root.advanced ? (panel.compact ? 264 : 329) : (panel.compact ? 226 : 291)
                         text: root.selectedWord < 0 ? qsTr("Texto de la línea") : qsTr("Texto de la palabra")
                     }
                     TextField {
                         id: textField
                         objectName: "studioText"
-                        y: root.advanced ? 352 : 314
+                        y: root.advanced ? (panel.compact ? 286 : 352) : (panel.compact ? 248 : 314)
                         width: parent.width
-                        height: 38
+                        height: panel.compact ? 36 : 38
                         leftPadding: 12
                         rightPadding: 12
                         Accessible.name: fieldLabel.text
@@ -1227,7 +1228,7 @@ FocusScope {
                     Tool {
                         id: wordAction
                         objectName: "studioWordAction"
-                        y: 406
+                        y: panel.compact ? 336 : 406
                         visible: root.advanced
                         height: 30
                         subtle: true
