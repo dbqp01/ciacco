@@ -568,6 +568,67 @@ fn custom_playlists_round_trip_through_m3u8_files() {
 }
 
 #[test]
+fn replacing_a_deleted_playlist_never_recreates_it() {
+    let tmp = unique_temp_dir("playlist-stale-set");
+    let db = Database::open_in_memory(tmp.clone(), tmp.join("Playlists")).unwrap();
+    let list = db.create_custom_playlist("Mix", &[], None).unwrap();
+    db.delete_custom_playlist(&list.path).unwrap();
+    assert!(db
+        .set_custom_playlist_tracks(&list.path, &["later.wav".into()])
+        .is_err());
+    assert!(!Path::new(&list.path).exists());
+    drop(db);
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn playlist_create_and_replace_preserve_occurrences_and_their_annotations() {
+    let tmp = unique_temp_dir("playlist-occurrences");
+    let db = Database::open_in_memory(tmp.clone(), tmp.join("Playlists")).unwrap();
+    let a = "plugin://fixture/A";
+    let b = "plugin://fixture/a";
+    let entries = [a.to_owned(), b.to_owned(), a.to_owned()];
+    let list = db
+        .create_custom_playlist("Mix", &entries, Some(42))
+        .unwrap();
+    assert_eq!(list.track_paths, entries);
+    fs::write(
+        &list.path,
+        format!("#EXTM3U\n#EXTINF:5,First\n{a}\n{b}\n#EXTINF:7,Second\n{a}\n"),
+    )
+    .unwrap();
+    let reordered = [a.to_owned(), a.to_owned(), b.to_owned(), a.to_owned()];
+    db.set_custom_playlist_tracks(&list.path, &reordered)
+        .unwrap();
+    assert_eq!(db.get_custom_playlists().unwrap()[0].track_paths, reordered);
+    assert!(fs::read_to_string(&list.path).unwrap().ends_with(&format!(
+        "#EXTINF:5,First\n{a}\n#EXTINF:7,Second\n{a}\n{b}\n{a}\n"
+    )));
+    assert!(!db.add_custom_playlist_track(&list.path, a).unwrap());
+    drop(db);
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn playlist_rewrite_keeps_extinf_for_equivalent_local_paths() {
+    let tmp = unique_temp_dir("playlist-path-annotations");
+    let db = Database::open_in_memory(tmp.clone(), tmp.join("Playlists")).unwrap();
+    let list = db.create_custom_playlist("Mix", &[], None).unwrap();
+    fs::write(
+        &list.path,
+        "#EXTM3U\n#EXTINF:12,First\nDisc/../track.wav\n#EXTINF:13,Second\ntrack.wav\n",
+    )
+    .unwrap();
+    db.set_custom_playlist_tracks(&list.path, &["track.wav".into(), "track.wav".into()])
+        .unwrap();
+    assert!(fs::read_to_string(&list.path)
+        .unwrap()
+        .ends_with("#EXTINF:12,First\ntrack.wav\n#EXTINF:13,Second\ntrack.wav\n"));
+    drop(db);
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
 fn custom_playlist_appends_are_serialized_and_do_not_revive_deleted_lists() {
     let tmp = unique_temp_dir("playlist-append");
     let db = Database::open_in_memory(tmp.clone(), tmp.join("Playlists")).unwrap();

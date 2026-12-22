@@ -5,6 +5,8 @@ Sigue la [regla de documentación](README.md#qué-documentar). Los [resultados d
 
 ## Después de v5.0.1 · 22 de diciembre de 2026
 
+- **Listas locales.** Al crear o reemplazar una lista, los identificadores repetidos conservan el orden y sus anotaciones M3U por aparición. Añadir una pista que ya está en la lista sigue sin duplicarla; **Guardar cola** conserva solo la primera aparición de cada ruta exacta. Ver el [contrato de listas](integraciones/api-local.md#listas-y-ocurrencias).
+- **Verificación de rendimiento.** El [banco de biblioteca visible](../bench/README.md#scroll-y-latencia-del-escritorio-visible-sin-audio) permite repetir la medición de arranque, memoria, portadas y scroll en Windows Release con perfiles sintéticos. La [línea base de tres rondas](verificacion/rendimiento-ola2.md) distingue los cuadros de Qt de la presentación física.
 - **Teclado de escritorio.** Tab y Mayús+Tab no recorren controles de la ventana principal. Espacio pausa o reanuda también después de clicar Letra o Cola; en un editor sigue escribiendo. La [prueba de atajos](../desktop/tests/quick/tst_shortcuts.qml) cubre búsqueda y ecualizador. El icono nativo de Windows se incorpora al ejecutable y el empaquetador comprueba su presencia. Ambos cambios están en `main`, no en el instalador de v5.0.1.
 - **Publicación.** El [workflow nativo](../.github/workflows/ci.yml) indica a GitHub CLI el repositorio de destino sin depender de un checkout en el job de publicación. El CI de `main` no publica de nuevo ni vuelve a probar el paso exclusivo de tags.
 

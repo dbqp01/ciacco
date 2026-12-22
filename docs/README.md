@@ -12,6 +12,7 @@
 | Encontrar código y depurar un cambio | [MCP de desarrollo e iteración local](desarrollo/flujo.md) · [Arquitectura](desarrollo/arquitectura.md) |
 | Compilar | [Windows](../desktop/README.md) · [Android](../devices/README.md) · [CLI](../cli/README.md) |
 | Integrar un servicio | [Plugins](integraciones/plugins.md) · [Proveedores instalables](integraciones/proveedores.md) |
+| Planificar la ficha de artista híbrida | [Ola 3: biblioteca y fuentes](desarrollo/biblioteca-y-fuentes.md) (propuesta) |
 | Automatizar el reproductor | [API local, CLI y MCP del reproductor](integraciones/api-local.md) |
 | Investigar la reproducción compartida | [Sala experimental](desarrollo/sala-lan.md) |
 | Verificar un cambio | [Comandos por tipo de cambio](verificacion-v5.md) · [Resultados por revisión](verificacion/resultados.md) |

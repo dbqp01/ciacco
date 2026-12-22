@@ -126,6 +126,15 @@ La API v1 **no puede** (y el agente no debe intentarlo por fuera):
     reintenta POSTs justamente para evitar duplicados. Consultá el estado y
     decidí.
 
+### Listas y ocurrencias
+
+Al crear una lista o reemplazar sus pistas, `"trackIds": [12, 7, 12]` conserva
+ese orden y ambas apariciones de la pista 12. Si la lista tenía anotaciones `#EXTINF`, cada
+aparición conserva la suya por orden; las apariciones nuevas no heredan una
+anotación anterior. En cambio, la operación `add` añade solo pistas ausentes.
+En el escritorio, **Guardar cola** también es distinto de reemplazar una lista:
+conserva la primera aparición de cada ruta exacta en el orden mostrado.
+
 ## 9. Errores y diagnóstico
 
 - Códigos de salida de la CLI: `0` ok, `1` error de API, `2` uso incorrecto,

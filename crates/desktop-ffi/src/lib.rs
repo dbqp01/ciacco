@@ -3244,10 +3244,14 @@ pub fn save_queue_playlist_json(core: &DesktopCore, name: &str) -> String {
     // Clone the queue under the Player's state lock once; then let edits and
     // playback continue while we save the displayed order under the DB lock.
     let queue = core.inner.player.queue();
+    // Saving a queue keeps the first occurrence of each exact path. Ordinary
+    // playlists and imported track lists may intentionally contain repeats.
+    let mut seen = HashSet::new();
     let paths: Vec<_> = queue
         .iter()
-        .map(|row| row.path.clone())
-        .filter(|path| !path.is_empty())
+        .map(|row| row.path.as_str())
+        .filter(|path| !path.is_empty() && seen.insert(*path))
+        .map(str::to_owned)
         .collect();
     if paths.is_empty() {
         return err_json("No hay canciones en la cola para guardar.");
@@ -3271,7 +3275,6 @@ pub fn save_queue_playlist_json(core: &DesktopCore, name: &str) -> String {
     }) {
         return err_json("La cola incluye una referencia de plugin que no se puede guardar.");
     }
-    // The managed writer deduplicates exact paths in first-occurrence order.
     // No TrackID lookup: local unindexed tracks and durable plugin URIs stay in the list.
     let playlist = match core.inner.db.create_custom_playlist(name, &paths, None) {
         Ok(playlist) => playlist,

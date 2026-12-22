@@ -887,21 +887,24 @@ async fn run_lan_sync_client_inner(
         .build()
         .map_err(|e| format!("Failed creating HTTP client: {e}"))?;
 
-    let _ = client
-        .post(format!("{base_url}/sync-request"))
-        .header(AUTHORIZATION, format!("Bearer {token}"))
-        .header("content-type", "application/json")
-        .body("{}")
-        .send()
-        .await; // Older peers may advertise WAN; this client stays LAN-only.
+    let send = |req: reqwest::RequestBuilder| cancellable_sync_io(cancel_flag, req.send());
+    let _ = send(
+        client
+            .post(format!("{base_url}/sync-request"))
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body("{}"),
+    )
+    .await?; // Older peers may advertise WAN; this client stays LAN-only.
 
     check_cancelled(cancel_flag)?;
     let manifest_url = format!("{base_url}/manifest");
-    let mut resp = match client
-        .get(&manifest_url)
-        .header(AUTHORIZATION, format!("Bearer {token}"))
-        .send()
-        .await
+    let mut resp = match send(
+        client
+            .get(&manifest_url)
+            .header(AUTHORIZATION, format!("Bearer {token}")),
+    )
+    .await?
     {
         Ok(resp) => resp,
         Err(err) => {
@@ -913,12 +916,13 @@ async fn run_lan_sync_client_inner(
             match fallback {
                 Some(remote) => {
                     base_url = remote;
-                    client
-                        .get(format!("{base_url}/manifest"))
-                        .header(AUTHORIZATION, format!("Bearer {token}"))
-                        .send()
-                        .await
-                        .map_err(|e| format!("Failed connecting to sync server {base_url}: {e}"))?
+                    send(
+                        client
+                            .get(format!("{base_url}/manifest"))
+                            .header(AUTHORIZATION, format!("Bearer {token}")),
+                    )
+                    .await?
+                    .map_err(|e| format!("Failed connecting to sync server {base_url}: {e}"))?
                 }
                 None => {
                     return Err(format!(
@@ -945,9 +949,8 @@ async fn run_lan_sync_client_inner(
         ));
     }
     let mut manifest_bytes: Vec<u8> = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
+    while let Some(chunk) = cancellable_sync_io(cancel_flag, resp.chunk())
+        .await?
         .map_err(|e| format!("Failed reading sync manifest response: {e}"))?
     {
         if manifest_bytes.len() + chunk.len() > MAX_MANIFEST_BYTES {
@@ -1506,7 +1509,7 @@ pub(super) async fn download_file_resumable<F: FnMut(u64)>(
             req = req.header(RANGE, format!("bytes={attempt_resume}-"));
         }
 
-        let mut resp = match req.send().await {
+        let mut resp = match cancellable_sync_io(cancel_flag, req.send()).await? {
             Ok(resp) if resp.status().is_server_error() && attempt < 2 => continue,
             Ok(resp) => resp,
             Err(_) if attempt < 2 => continue,
@@ -1883,6 +1886,23 @@ fn check_cancelled(cancel_flag: &AtomicBool) -> Result<(), String> {
         Err("Sync cancelled".to_string())
     } else {
         Ok(())
+    }
+}
+
+/// Keep one in-flight request across flag checks. Dropping it on cancellation
+/// stops waiting for the peer; transport timeouts still apply without a cancel.
+async fn cancellable_sync_io<F: std::future::Future>(
+    cancel: &AtomicBool,
+    operation: F,
+) -> Result<F::Output, String> {
+    tokio::pin!(operation);
+    loop {
+        check_cancelled(cancel)?;
+        tokio::select! {
+            biased;
+            result = &mut operation => return Ok(result),
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+        }
     }
 }
 

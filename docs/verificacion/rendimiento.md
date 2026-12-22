@@ -2,6 +2,8 @@
 
 Las mediciones son evidencia histórica, no garantías del estado actual. Para repetirlas y comparar variantes usa el [protocolo del banco](../../bench/README.md); registra commit, cambios locales, binario, perfil, backend, escala y condiciones. Usa Release y compara recorridos equivalentes. El banco no sustituye las [pruebas de correctitud](../verificacion-v5.md).
 
+[Línea base Release de la Ola 2](rendimiento-ola2.md): biblioteca visible, navegación fría/caliente, portadas y scroll instrumentado con 416 pistas.
+
 ## Memoria
 
 En Windows 11, Qt 6.12.1 y D3D11, a 1536 × 816 lógicos y 125 %, con 416 FLAC y 104 portadas, el recorrido Release de referencia (`69dd6c1a`) midió memoria privada comprometida: Inicio 248 MiB, paso por Cola mediana 487 y pico 503 MiB, regreso a Inicio en pausa 423 MiB. Sin portadas terminó en 381 MiB; con Sinestesia apagada, 423 MiB. El máximo corresponde al recorrido acumulado, no a Cola por sí sola. El residente y la VRAM se miden por separado.

@@ -1612,12 +1612,16 @@ fn fill_audio_callback_with_meter<T>(
         }
     }
 
-    if total_frames_popped > 0 {
+    // A worker may publish the boundary just after the callback that counted
+    // A's last frame. A silent callback can acknowledge that already-reached
+    // marker, but must not count silence as playback.
+    if total_frames_popped > 0 || shared.gapless_boundary_frames.load(Ordering::Acquire) != u64::MAX
+    {
         let prev = shared.played_frames.load(Ordering::Relaxed);
         let next = prev.saturating_add(total_frames_popped);
         let boundary = shared.gapless_boundary_frames.load(Ordering::Acquire);
 
-        if next >= boundary {
+        if boundary != u64::MAX && next >= boundary {
             let start_offset = shared.gapless_next_start_frames.swap(0, Ordering::AcqRel);
             let rebased = start_offset.saturating_add(next.saturating_sub(boundary));
             let _ = shared.played_frames.compare_exchange(
@@ -1630,7 +1634,7 @@ fn fill_audio_callback_with_meter<T>(
                 .gapless_boundary_frames
                 .store(u64::MAX, Ordering::Release);
             shared.track_transition_count.fetch_add(1, Ordering::AcqRel);
-        } else {
+        } else if total_frames_popped != 0 {
             let _ = shared.played_frames.compare_exchange(
                 prev,
                 next,
@@ -2708,6 +2712,56 @@ impl WorkerContext {
         decoder.decode_next(&mut self.raw_buf).map(Some)
     }
 
+    // A decoder can reach EOF seconds before its last buffered frame plays. A
+    // successor queued in that interval uses the same audible boundary as an
+    // early preload; never overwrite an earlier, still-inaudible promotion.
+    fn try_promote_gapless(&mut self) -> bool {
+        if self.pending_gapless_track.is_some() {
+            return false;
+        }
+        let Some((next_dec, next_track)) = self.preloaded.take() else {
+            return false;
+        };
+        let boundary = self.written_frames_in_track;
+        self.resampler
+            .reconfigure(next_dec.sample_rate(), next_dec.channels());
+        self.decoder = Some(next_dec);
+        self.decoder_eof = false;
+        self.decoder_failed = false;
+        self.replay_gain = ReplayGainValues::from_track(&next_track);
+        self.written_frames_in_track = 0;
+        self.decoded_frames_in_track = 0;
+        self.note_track_boundary();
+        self.current_track_duration_ms = next_track.duration_ms;
+
+        if self.shared.stream_active.load(Ordering::Acquire)
+            && boundary > self.shared.played_frames.load(Ordering::Acquire)
+        {
+            self.pending_gapless_track = Some(next_track);
+            self.shared
+                .gapless_next_start_frames
+                .store(0, Ordering::Release);
+            self.shared
+                .gapless_boundary_frames
+                .store(boundary, Ordering::Release);
+        } else {
+            self.shared.played_frames.store(0, Ordering::Release);
+            let snapshot = self.state.lock().ok().map(|mut guard| {
+                guard.duration_ms = next_track.duration_ms;
+                guard.position_ms = 0;
+                guard.current_track = Some(next_track);
+                guard.clone()
+            });
+            if let Some(st) = snapshot {
+                self.emit_playback_changed(&st);
+            }
+            // No audible boundary (idle/headless stream): the player
+            // must still advance its queue and preload the next track.
+            self.notify_promotion();
+        }
+        true
+    }
+
     fn pump_decoder_once(&mut self) -> bool {
         self.pump_decoder_step(false)
     }
@@ -2754,11 +2808,23 @@ impl WorkerContext {
                     }
                     return true;
                 }
+                if self.try_promote_gapless() {
+                    return true;
+                }
             }
 
             if self.shared.pcm_ring.available_read() == 0
                 || !self.shared.stream_active.load(Ordering::Acquire)
             {
+                // A tiny B can be drained by the same callback that acknowledges
+                // A. Let the worker observe the boundary and the player adopt B
+                // before publishing terminal EOF. No wait or lock on the callback.
+                if self.shared.stream_active.load(Ordering::Acquire)
+                    && (self.pending_gapless_track.is_some()
+                        || self.shared.promotion_notices.load(Ordering::Acquire) != 0)
+                {
+                    return false;
+                }
                 let duration_ms = self.state.lock().map_or(0, |guard| guard.duration_ms);
                 if duration_ms > 0 {
                     self.shared.awaiting_frontend.store(true, Ordering::Release);
@@ -2821,7 +2887,10 @@ impl WorkerContext {
                         .crossfade_seconds
                         .load(Ordering::Acquire)
                         .min(10);
-                    if cf_secs > 0 && self.preloaded.is_some() && self.current_track_duration_ms > 0
+                    if let Some((decoder, track)) = self
+                        .preloaded
+                        .as_ref()
+                        .filter(|_| cf_secs > 0 && self.current_track_duration_ms > 0)
                     {
                         let total_frames = self
                             .current_track_duration_ms
@@ -2829,7 +2898,18 @@ impl WorkerContext {
                             / 1000;
                         let requested_fade =
                             (cf_secs as u64).saturating_mul(self.output_rate as u64);
-                        let effective_fade = requested_fade.min(total_frames / 2);
+                        // A short incoming track needs a solo portion too. Prefer
+                        // the duration of the opened media to stale library tags.
+                        let incoming_ms = match decoder.duration_ms() {
+                            0 => track.duration_ms,
+                            ms => ms,
+                        };
+                        let mut effective_fade = requested_fade.min(total_frames / 2);
+                        if incoming_ms > 0 {
+                            let half_incoming =
+                                incoming_ms.saturating_mul(u64::from(self.output_rate)) / 2000;
+                            effective_fade = effective_fade.min(half_incoming);
+                        }
                         let fade_start = total_frames.saturating_sub(effective_fade);
 
                         if effective_fade > 0
@@ -2896,59 +2976,8 @@ impl WorkerContext {
                     // The tail must be queued before publishing a gapless boundary.
                     return true;
                 }
-                if self.active_crossfade.is_some() {
-                    self.decoder_eof = true;
-                    return true;
-                }
-
-                if self.pending_gapless_track.is_some() {
-                    self.decoder_eof = true;
-                    return false;
-                }
-
-                if let Some((next_dec, next_track)) = self.preloaded.take() {
-                    let boundary = self.written_frames_in_track;
-                    self.resampler
-                        .reconfigure(next_dec.sample_rate(), next_dec.channels());
-                    self.decoder = Some(next_dec);
-                    self.decoder_eof = false;
-                    self.decoder_failed = false;
-                    self.replay_gain = ReplayGainValues::from_track(&next_track);
-                    self.written_frames_in_track = 0;
-                    self.decoded_frames_in_track = 0;
-                    self.note_track_boundary();
-                    self.current_track_duration_ms = next_track.duration_ms;
-
-                    if self.shared.stream_active.load(Ordering::Acquire)
-                        && boundary > self.shared.played_frames.load(Ordering::Acquire)
-                    {
-                        self.pending_gapless_track = Some(next_track);
-                        self.shared
-                            .gapless_next_start_frames
-                            .store(0, Ordering::Release);
-                        self.shared
-                            .gapless_boundary_frames
-                            .store(boundary, Ordering::Release);
-                    } else {
-                        self.shared.played_frames.store(0, Ordering::Release);
-                        let snapshot = self.state.lock().ok().map(|mut guard| {
-                            guard.duration_ms = next_track.duration_ms;
-                            guard.position_ms = 0;
-                            guard.current_track = Some(next_track);
-                            guard.clone()
-                        });
-                        if let Some(st) = snapshot {
-                            self.emit_playback_changed(&st);
-                        }
-                        // No audible boundary (idle/headless stream): the player
-                        // must still advance its queue and preload the next track.
-                        self.notify_promotion();
-                    }
-                    true
-                } else {
-                    self.decoder_eof = true;
-                    false
-                }
+                self.decoder_eof = true;
+                self.active_crossfade.is_some() || self.try_promote_gapless()
             }
             Err(err) => {
                 log::error!("[AudioEngine] Decode failure: {}", err);
@@ -3635,10 +3664,66 @@ mod tests {
         assert!(!state.is_playing && !state.is_paused);
     }
 
+    #[test]
+    fn drained_gapless_successor_publishes_promotion_before_terminal_eof() {
+        for already_drained in [false, true] {
+            let mut ctx = test_worker_context();
+            let (tx, rx) = mpsc::channel();
+            ctx.eof_tx = tx;
+            *ctx.eof_callback.lock().unwrap() = Some(Arc::new(|_, _| {}));
+            ctx.shared.is_playing.store(true, Ordering::Release);
+            ctx.shared.stream_active.store(true, Ordering::Release);
+            ctx.decoder_eof = true;
+            ctx.pending_gapless_track = Some(Track {
+                id: 2,
+                ..Track::default()
+            });
+            ctx.shared
+                .gapless_boundary_frames
+                .store(1, Ordering::Release);
+            if already_drained {
+                // The last A frame was counted just before the worker published the
+                // boundary. B has no samples left to wake up frame accounting.
+                ctx.shared.played_frames.store(1, Ordering::Release);
+                ctx.pump_decoder_once();
+                assert!(
+                    rx.try_recv().is_err(),
+                    "terminal notice overtook the boundary"
+                );
+            } else {
+                // A tiny B and the tail of A fit inside a single real callback.
+                assert_eq!(ctx.shared.pcm_ring.push_slice(&[0.25; 4], 2), 4);
+            }
+            let mut dsp = CallbackState::at_full_gain(48_000);
+            fill_audio_callback_with_meter(&mut [0.0_f32; 4], &ctx.shared, 2, &mut dsp);
+            // A callback may finish after the tick's transition check but before
+            // the worker observes the empty ring; preserve the two notice types.
+            ctx.pump_decoder_once();
+            ctx.check_gapless_transition();
+            ctx.pump_decoder_once();
+            let promotion = rx.try_recv().expect("promotion must be the first notice");
+            assert!(promotion.2, "terminal notice overtook adoption of B");
+            assert!(rx.try_recv().is_err());
+            assert!(ctx.snapshot_state().unwrap().is_playing);
+            dispatch_eof_notice(&ctx.shared, promotion);
+            ctx.pump_decoder_once();
+            assert!(!rx.try_recv().expect("terminal EOF after adoption").2);
+            assert!(rx.try_recv().is_err());
+            assert!(!ctx.snapshot_state().unwrap().is_playing);
+        }
+    }
+
     // Drive real decoding and the real render callback against an in-memory
     // output. Polling AudioEngine on CI can miss a short track that the worker
     // decodes to EOF immediately when there is no audio device to pace it.
-    fn verify_preloaded_transition(crossfade_seconds: u32, outgoing_ms: u64) {
+    fn verify_preloaded_transition(
+        name: &str,
+        crossfade_seconds: u32,
+        outgoing_ms: u64,
+        incoming_ms: u64,
+        expected_start_ms: u64,
+        preload_after_decode: bool,
+    ) {
         const RATE: u32 = 48_000;
         const CH: usize = 2;
         const TONE_WINDOW: usize = 2_400; // 50 ms: whole cycles at 440 Hz and 660 Hz.
@@ -3655,11 +3740,6 @@ mod tests {
             2.0 * sin.hypot(cos) / (samples.len() / CH) as f64
         };
 
-        let name = if crossfade_seconds > 0 {
-            "crossfade"
-        } else {
-            "gapless"
-        };
         let wav_a = write_test_wav(
             &format!("{name}_a"),
             RATE,
@@ -3667,7 +3747,13 @@ mod tests {
             outgoing_ms as f32 / 1000.0,
             440.0,
         );
-        let wav_b = write_test_wav(&format!("{name}_b"), RATE, CH as u16, 0.5, 660.0);
+        let wav_b = write_test_wav(
+            &format!("{name}_b"),
+            RATE,
+            CH as u16,
+            incoming_ms as f32 / 1000.0,
+            660.0,
+        );
         let mut ctx = test_worker_context();
         // install_decoder still opens and primes the real file decoder.
         ctx.audio_initialized = true;
@@ -3688,12 +3774,25 @@ mod tests {
             id: 11,
             ..preload_track(&wav_b)
         };
-        ctx.handle_preload_next(Some(track_b.clone()))
-            .expect("preload B");
+        if !preload_after_decode {
+            ctx.handle_preload_next(Some(track_b.clone()))
+                .expect("preload B");
+        }
         let started = ctx.handle_play(track_a, None).expect("play A");
         assert!(started.is_playing);
         assert_eq!(started.duration_ms, outgoing_ms);
         ctx.shared.stream_active.store(true, Ordering::Release);
+        if preload_after_decode {
+            for _ in 0..64 {
+                ctx.pump_decoder_once();
+                if ctx.decoder_eof {
+                    break;
+                }
+            }
+            assert!(ctx.decoder_eof && ctx.shared.pcm_ring.available_read() > 0);
+            ctx.handle_preload_next(Some(track_b.clone()))
+                .expect("preload B while A is still audible");
+        }
 
         for _ in 0..64 {
             if ctx.pending_gapless_track.is_some() {
@@ -3735,11 +3834,6 @@ mod tests {
         let current = promoted.current_track.expect("preloaded track is current");
         assert_eq!(current.id, 11);
         assert_eq!(current.path, track_b.path);
-        let expected_start_ms = if crossfade_seconds > 0 {
-            outgoing_ms / 2
-        } else {
-            0
-        };
         assert_eq!(promoted.position_ms, expected_start_ms);
         let notice = eof_rx.try_recv().expect("promotion notifies the queue");
         assert!(notice.2);
@@ -3757,7 +3851,7 @@ mod tests {
         assert!(strength(first_window, 440.0) > 0.5);
         assert!(strength(first_window, 660.0) < 0.03);
         let test_window = if crossfade_seconds > 0 {
-            let middle = frames(outgoing_ms * 3 / 4);
+            let middle = frames(outgoing_ms - expected_start_ms / 2);
             let overlap =
                 &outgoing[(middle - TONE_WINDOW / 2) * CH..(middle + TONE_WINDOW / 2) * CH];
             assert!(strength(overlap, 440.0) > 0.25);
@@ -3799,7 +3893,31 @@ mod tests {
 
     #[test]
     fn gapless_preload_advances_to_next_track_on_eof() {
-        verify_preloaded_transition(0, 80);
+        verify_preloaded_transition("gapless", 0, 80, 500, 0, false);
+    }
+
+    #[test]
+    fn gapless_accepts_preload_after_decoder_eof_before_audible_eof() {
+        verify_preloaded_transition("gapless_late", 0, 80, 500, 0, true);
+    }
+
+    #[test]
+    fn callback_underrun_outputs_silence_without_skipping_frames_on_refill() {
+        let shared = SharedAudio::new();
+        shared.is_playing.store(true, Ordering::Release);
+        shared.set_volume(1.0);
+        let mut dsp = CallbackState::at_full_gain(48_000);
+        let mut out = [f32::NAN; 8];
+        for (index, sample) in [0.25_f32, -0.125].into_iter().enumerate() {
+            shared.pcm_ring.push_slice(&[sample; 2], 2);
+            fill_audio_callback_with_meter(&mut out, &shared, 2, &mut dsp);
+            assert_eq!(out, [sample, sample, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+            assert_eq!(
+                shared.played_frames.load(Ordering::Acquire),
+                index as u64 + 1
+            );
+        }
+        assert!(shared.is_playing.load(Ordering::Acquire));
     }
 
     #[test]
@@ -3844,7 +3962,12 @@ mod tests {
 
     #[test]
     fn crossfade_transitions_smoothly_to_preloaded_track() {
-        verify_preloaded_transition(1, 160);
+        verify_preloaded_transition("crossfade", 1, 160, 500, 80, false);
+    }
+
+    #[test]
+    fn crossfade_does_not_consume_the_entire_short_incoming_track() {
+        verify_preloaded_transition("crossfade_short_in", 1, 800, 200, 100, false);
     }
 
     #[test]

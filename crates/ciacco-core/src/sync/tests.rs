@@ -237,6 +237,40 @@ fn manifest_generation_normalizes_playlists_stats_and_opus_paths() {
 }
 
 #[test]
+fn synced_legacy_playlist_keeps_accented_paths_and_repeated_tracks() {
+    let tmp = TempDirGuard::new("sync-m3u-ansi");
+    let db = open_test_db(tmp.path(), "pc");
+    // Relative entries keep the fixture independent of the host account name.
+    let library = db.custom_playlists_dir();
+    let title = "Caf\u{e9}.wav";
+    write_test_wav(&library.join(title), 4410, 1);
+    db.add_folder(&library.to_string_lossy()).unwrap();
+    Indexer::new().index_all_sync(&db).unwrap();
+    let source = library.join("Mix.m3u");
+    let original = b"#EXTM3U\r\n#EXTINF:4,Caf\xe9\r\nCaf\xe9.wav\r\nCaf\xe9.wav\r\n";
+    fs::write(&source, original).unwrap();
+
+    let (manifest, _) = build_sync_manifest(&db, SyncProfile::Original, None).unwrap();
+    let mirror = tmp.path().join("mirror");
+    fs::create_dir_all(&mirror).unwrap();
+    let mirror = canonicalize_clean(&mirror).unwrap();
+    let dest = tmp.path().join("playlists");
+    for _ in 0..2 {
+        assert_eq!(
+            apply_synced_playlists(&manifest.playlists, &dest, &mirror).unwrap(),
+            1
+        );
+        let local = mirror.join(title);
+        let text = fs::read_to_string(dest.join("Mix.m3u8")).unwrap();
+        assert_eq!(
+            text,
+            format!("#EXTM3U\n#EXTINF:4,Caf\u{e9}\n{0}\n{0}\n", local.display())
+        );
+    }
+    assert_eq!(fs::read(&source).unwrap(), original);
+}
+
+#[test]
 fn manifest_includes_lyrics_sidecars_and_skips_oversized_files() {
     let tmp = TempDirGuard::new("manifest-lyrics");
     let db = open_test_db(tmp.path(), "pc");
@@ -968,6 +1002,46 @@ async fn jobs_delegate_endpoint_validates_auth_payload_and_invokes_callback() {
     );
     assert_eq!(fs::read_to_string(sidecar).unwrap(), "[00:00.00]Original");
     server.stop().await;
+}
+
+#[tokio::test]
+async fn cancelling_sync_during_handshake_does_not_wait_for_peer_timeout() {
+    use tokio::io::AsyncReadExt;
+    use tokio::time::{timeout, Duration};
+    let tmp = TempDirGuard::new("cancel-handshake");
+    let db = open_test_db(tmp.path(), "guest");
+    let mirror = tmp.path().join("mirror");
+    fs::create_dir_all(&mirror).unwrap();
+    let existing = mirror.join("keep.wav");
+    fs::write(&existing, b"existing mirror").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let flag = Arc::new(AtomicBool::new(false));
+    let indexer = Indexer::new();
+    let mut sync = std::pin::pin!(run_lan_sync_client(
+        db,
+        &indexer,
+        Arc::new(NullEventSink),
+        format!("http://{}", listener.local_addr().unwrap()),
+        Some("fixture".into()),
+        Some(mirror.to_string_lossy().into_owned()),
+        flag.clone(),
+    ));
+    let accept_request = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        assert_eq!(socket.read_u8().await.unwrap(), b'P'); // POST /sync-request
+        socket
+    };
+    let _stalled_peer = tokio::select! {
+        result = &mut sync => panic!("sync ended before a request: {result:?}"),
+        socket = timeout(Duration::from_secs(10), accept_request) => socket.unwrap(),
+    };
+    flag.store(true, Ordering::SeqCst);
+    let err = timeout(Duration::from_secs(2), sync)
+        .await
+        .expect("cancellation must not wait for the peer's 60 s read timeout")
+        .unwrap_err();
+    assert_eq!(err, "Sync cancelled");
+    assert_eq!(fs::read(existing).unwrap(), b"existing mirror");
 }
 
 #[tokio::test]

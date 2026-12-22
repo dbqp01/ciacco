@@ -1,6 +1,6 @@
 //! `.m3u` / `.m3u8` playlist management under the configured `AppPaths.playlists` directory.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -112,7 +112,7 @@ fn resolve_playlist_track(parent_dir: &Path, line: &str) -> String {
 /// Decodes playlist bytes: UTF-8 (BOM optional) first, else Windows-1252 — the
 /// encoding legacy Winamp/foobar `.m3u` files on Spanish Windows use. Lossy UTF-8
 /// would turn every accented byte into U+FFFD and no path would match a real file.
-fn decode_playlist_content(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+pub(crate) fn decode_playlist_content(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     match std::str::from_utf8(bytes) {
         Ok(text) => std::borrow::Cow::Borrowed(text),
@@ -208,7 +208,7 @@ pub fn create_custom_playlist(
     let dir = custom_playlists_dir(playlists_dir);
     fs::create_dir_all(&dir)?;
     let path = unique_playlist_path(&dir, &clean);
-    write_playlist_file(&path, &dedupe_paths(track_paths), created_at)?;
+    write_playlist_file(&path, track_paths, created_at, PlaylistStructure::default())?;
     Ok(custom_playlist_from_file(&path))
 }
 
@@ -386,7 +386,10 @@ pub fn set_custom_playlist_tracks(
     track_paths: &[String],
 ) -> DbResult<()> {
     let file = validate_custom_playlist_path(playlists_dir, path)?;
-    write_playlist_file(&file, &dedupe_paths(track_paths), None)
+    // Only creation may start from an empty file. A stale editor must not
+    // resurrect a deleted list or replace a list we couldn't read.
+    let existing = read_playlist_structure(&file)?;
+    write_playlist_file(&file, track_paths, None, existing)
 }
 
 pub fn rename_custom_playlist(
@@ -426,14 +429,18 @@ fn custom_playlist_from_file(path: &Path) -> CustomPlaylist {
         .and_then(|s| s.to_str())
         .unwrap_or("Playlist")
         .to_string();
-    let structure = read_playlist_structure(path);
+    let structure = read_playlist_structure(path).unwrap_or_default();
     let created_at = header_created_at(&structure.header)
         .or_else(|| file_created_at(path))
         .unwrap_or(0);
     CustomPlaylist {
         name,
         path: path.to_string_lossy().to_string(),
-        track_paths: structure.tracks,
+        track_paths: structure
+            .entries
+            .into_iter()
+            .map(|(track, _)| track)
+            .collect(),
         created_at,
     }
 }
@@ -526,32 +533,14 @@ fn unique_playlist_path(dir: &Path, name: &str) -> PathBuf {
     candidate
 }
 
-fn dedupe_paths(track_paths: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    track_paths
-        .iter()
-        .map(|path| path.trim().to_string())
-        .filter(|path| {
-            !path.is_empty()
-                && !path.contains('\n')
-                && !path.contains('\r')
-                && seen.insert(path.clone())
-        })
-        .collect()
-}
-
 /// Atomic `.m3u8` write. Header comments, the creation stamp and each track's
 /// `#EXTINF` line survive a rewrite; comments placed between tracks are dropped.
 fn write_playlist_file(
     path: &Path,
     track_paths: &[String],
     created_at: Option<i64>,
+    structure: PlaylistStructure,
 ) -> DbResult<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    let structure = read_playlist_structure(path);
     let created_at = header_created_at(&structure.header)
         .or(created_at)
         .or_else(|| file_created_at(path))
@@ -566,10 +555,33 @@ fn write_playlist_file(
         content.push('\n');
     }
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    for track in track_paths {
-        if let Some(lines) = structure.extinf_by_track.get(&track_key(parent, track)) {
+    // Annotations belong to occurrences, not just track IDs. A new occurrence
+    // after all original occurrences must not inherit an earlier annotation.
+    let mut annotations = structure
+        .entries
+        .iter()
+        .any(|(_, lines)| !lines.is_empty())
+        .then(|| {
+            let mut map: HashMap<String, VecDeque<Vec<String>>> = HashMap::new();
+            for (resolved, lines) in structure.entries {
+                map.entry(resolved_track_key(resolved))
+                    .or_default()
+                    .push_back(lines);
+            }
+            map
+        });
+    for track in track_paths
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.contains(['\n', '\r']))
+    {
+        if let Some(lines) = annotations
+            .as_mut()
+            .and_then(|map| map.get_mut(&track_key(parent, track)))
+            .and_then(VecDeque::pop_front)
+        {
             for line in lines {
-                content.push_str(line);
+                content.push_str(&line);
                 content.push('\n');
             }
         }
@@ -601,16 +613,13 @@ fn write_playlist_atomic(path: &Path, content: &[u8]) -> DbResult<()> {
 #[derive(Default)]
 struct PlaylistStructure {
     header: Vec<String>,
-    extinf_by_track: HashMap<String, Vec<String>>,
-    tracks: Vec<String>,
+    entries: Vec<(String, Vec<String>)>,
 }
 
 /// Returns the header comments, per-track `#EXTINF` blocks, and resolved track paths in one read.
-fn read_playlist_structure(path: &Path) -> PlaylistStructure {
+fn read_playlist_structure(path: &Path) -> DbResult<PlaylistStructure> {
     let mut out = PlaylistStructure::default();
-    let Ok(bytes) = fs::read(path) else {
-        return out;
-    };
+    let bytes = fs::read(path)?;
     let content = decode_playlist_content(&bytes);
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let mut pending_extinf: Vec<String> = Vec::new();
@@ -630,27 +639,26 @@ fn read_playlist_structure(path: &Path) -> PlaylistStructure {
             continue;
         }
         seen_track = true;
-        out.tracks.push(resolve_playlist_track(parent, line));
-        out.extinf_by_track
-            .insert(track_key(parent, line), std::mem::take(&mut pending_extinf));
+        out.entries.push((
+            resolve_playlist_track(parent, line),
+            std::mem::take(&mut pending_extinf),
+        ));
     }
 
-    out
+    Ok(out)
 }
 
 fn track_key(parent: &Path, track: &str) -> String {
-    if is_plugin_uri(track) {
-        // The host emits the lowercase scheme and only permits lowercase
-        // provider IDs. The remaining provider track ID is opaque.
-        return track.to_owned();
-    }
-    let candidate = Path::new(track);
-    let resolved = if candidate.is_absolute() {
-        candidate.to_path_buf()
+    resolved_track_key(resolve_playlist_track(parent, track))
+}
+
+fn resolved_track_key(resolved: String) -> String {
+    if is_plugin_uri(&resolved) {
+        // The provider track ID is opaque, unlike a local file path.
+        resolved
     } else {
-        parent.join(candidate)
-    };
-    safe_path(&resolved.to_string_lossy())
+        safe_path(&resolved)
+    }
 }
 
 /// `canonicalize` resolves NTFS case folding, so a case-only rename maps to the same file.

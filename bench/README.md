@@ -85,6 +85,27 @@ trabajo de lectura de la GPU. El conteo en escritorio privado registra trabajo
 de Qt y no acredita cadencia visible a 144 Hz, p95 de cuadros ni ausencia de
 cortes audibles. El test de PCM/EOF sigue en `scripts/windows/runtime-baseline.ps1`.
 
+### Scroll y latencia del escritorio visible (sin audio)
+
+[Resultados de la Ola 2](../docs/verificacion/rendimiento-ola2.md). Para medir la
+biblioteca sin entrar en Now Playing, abre PowerShell 7 en una sesión interactiva
+con el runtime Qt/MinGW del **Release** en `PATH`. Usa el fixture `art` generado
+por `windows-memory.ps1`, nunca tu carpeta de música. La ventana se hace visible:
+déjala al frente hasta que terminen las tres rondas.
+
+```powershell
+pwsh -NoProfile -File bench/windows-library.ps1 `
+  -Executable target/qt-release/ciacco_desktop.exe `
+  -FixtureRoot target/bench-memory-<id> -Rounds 3
+```
+
+Cada ronda abre un perfil sintético nuevo, comprueba 416 pistas y 104 carátulas,
+visita Álbumes/Canciones dos veces y desplaza la lista real. Los resultados y
+trazas quedan en `target/bench-library-<id>/`; no se versionan. El p95 es el
+intervalo entre cuadros completados por **Qt**, no la cadencia de escaneo del
+monitor. «Fría» y «caliente» son la primera y segunda apertura en el mismo
+proceso; no se vacían las cachés de Windows.
+
 ### Rutas dirigidas y reuso del fixture
 
 El tour completo es acumulativo. Para atribuir una vista concreta, reutiliza un

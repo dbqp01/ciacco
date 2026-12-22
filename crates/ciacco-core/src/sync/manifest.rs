@@ -566,7 +566,7 @@ fn collect_normalized_playlists(
         }
         let bytes = fs::read(&path)
             .map_err(|e| format!("Failed reading playlist {}: {e}", path.display()))?;
-        let raw = String::from_utf8_lossy(&bytes);
+        let raw = crate::db::playlists::decode_playlist_content(&bytes);
         let normalized = normalize_playlist_content(&raw, custom_dir, safe_to_serve_rel);
         let name = path
             .file_stem()
