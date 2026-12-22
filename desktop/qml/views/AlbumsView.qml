@@ -9,7 +9,7 @@ Item {
     required property var store
     property real chromeClearance: 0
 
-    // v4 keeps this preference in the view, not in the shared home collection.
+    // Sorting or exploring dated releases here must not change the Home collection.
     property string sortBy: "title"
     property string providerFilter: ""
     readonly property bool remoteFilter: providerFilter !== "" && providerFilter !== "local"
@@ -20,7 +20,7 @@ Item {
     readonly property var providerChoices: unified
         ? [{ id: "", name: qsTr("Todo"), lossless: false }].concat(providers) : []
     readonly property var unifiedAlbums: typeof store.unifiedLibraryCollections === "function"
-        ? store.unifiedLibraryCollections("album", providerFilter) : store.albums
+        ? store.unifiedLibraryCollections("album", providerFilter, sortBy === "releaseYear") : store.albums
     readonly property bool spanishCollation: Qt.locale().name.startsWith("es")
     readonly property var orderedAlbums: {
         const mode = sortBy;
@@ -31,7 +31,7 @@ Item {
         rows.sort((a, b) => {
             if (mode === "dateAdded")
                 return (b.item.dateAdded || 0) - (a.item.dateAdded || 0) || a.index - b.index;
-            const year = mode === "year" ? (b.item.year || 0) - (a.item.year || 0) : 0;
+            const year = (mode === "year" || mode === "releaseYear") ? (b.item.year || 0) - (a.item.year || 0) : 0;
             return year || a.key.localeCompare(b.key) || a.index - b.index;
         });
         return rows.map(row => row.item);
@@ -282,7 +282,8 @@ Item {
                 { key: "artist", label: qsTr("Por artista") },
                 { key: "year", label: qsTr("Por año") },
                 { key: "dateAdded", label: qsTr("Agregado recientemente") }
-            ]
+            ].concat(root.store.librarySources?.length
+                ? [{ key: "releaseYear", label: qsTr("Lanzamientos por año") }] : [])
             textRole: "label"
             valueRole: "key"
             currentIndex: Math.max(0, model.findIndex(item => item.key === root.sortBy))

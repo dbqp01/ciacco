@@ -353,6 +353,11 @@ pub fn download_plugin_album(
     plugins.check_capability(plugin_id, PluginCapability::Search)?;
     plugins.check_capability(plugin_id, PluginCapability::Download)?;
     let detail = plugins.get_album(plugin_id, remote_id)?;
+    if detail.is_partial() {
+        return Err(CoreError::Conflict(
+            "La fuente solo devolvió parte del álbum".into(),
+        ));
+    }
     let album_title = if detail.album.title.trim().is_empty() {
         remote_id.to_string()
     } else {

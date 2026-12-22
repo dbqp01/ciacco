@@ -275,6 +275,17 @@ pub struct PluginAlbumDetail {
     pub album: PluginAlbum,
     #[serde(default)]
     pub tracks: Vec<PluginTrack>,
+    /// Optional coverage reported by the provider. Do not label a page as an entire release.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_page: Option<u32>,
+}
+
+impl PluginAlbumDetail {
+    pub fn is_partial(&self) -> bool {
+        self.incomplete || self.next_page.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1268,6 +1279,11 @@ impl PluginManager {
             .prepare_operation(plugin_id, PluginCapability::Search)?
             .into_provider()?;
         let mut detail = provider.get_album(remote_id)?;
+        if detail.album.remote_id != remote_id {
+            return Err(CoreError::Conflict(
+                "El álbum recibido no corresponde al solicitado".into(),
+            ));
+        }
         catalog_artwork_for(
             provider.manifest(),
             provider.public_base_url(),

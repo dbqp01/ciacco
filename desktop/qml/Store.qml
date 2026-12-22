@@ -3662,6 +3662,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 title: album.title || next.title,
                 subtitle: [(album.artists || []).join(", "), album.year || ""].filter(Boolean).join("  ·  "),
                 artworkUrl: album.artworkUrl || "",
+                albumArtists: list(album.artists),
+                albumYear: album.year || 0,
+                incomplete: data.incomplete === true || data.nextPage != null,
                 tracks: list(data.tracks)
             });
         } else if (kind.indexOf("radio-") === 0) {
@@ -3838,6 +3841,53 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         const separator = ref.indexOf("/");
         if (separator <= 0 || separator >= ref.length - 1) return null;
         return { pluginId: ref.slice(0, separator), remoteId: ref.slice(separator + 1) };
+    }
+
+    // An explicitly opened collection is a sequence of occurrences, not a set.
+    function catalogSequence(providerId, items) {
+        return Array.from(items || []).map(item => {
+            if (!item?.remoteId || (item.kind && item.kind !== "track")) return null;
+            return localMatchForRemote(providerId, item)
+                || Object.assign({}, item, { _unifiedRemote: true, _pluginId: providerId });
+        });
+    }
+
+    function playCatalogSelection(providerId, item, items, index) {
+        if (!items) {
+            const local = localMatchForRemote(providerId, item);
+            if (local) { playTrack(local); return true; }
+            return internetEnabled && playPluginTrack(providerId, item, true);
+        }
+        if (!items.length || items.length > 4000) return false;
+        const rows = catalogSequence(providerId, items);
+        if (rows.some(row => !row)) return false;
+        const remoteCount = rows.filter(row => row._unifiedRemote).length;
+        if (remoteCount && !internetEnabled) return false;
+        return remoteCount === rows.length ? playPluginTracks(providerId, items, index)
+            : playUnifiedTracks(rows, index);
+    }
+
+    // A navigation shortcut, not a persisted album equivalence. The indexed
+    // release must contain exactly the mapped occurrence sequence in this order.
+    function catalogLocalAlbumKey(providerId, detail) {
+        if (!detail || detail.incomplete) return "";
+        const tracks = detail.tracks;
+        if (!tracks?.length || tracks.length > 4000) return "";
+        const mapped = Array.from(tracks).map(row => localMatchForRemote(providerId, row));
+        const key = mapped[0]?.albumKey;
+        if (!key || mapped.some(track => track?.albumKey !== key)) return "";
+        const release = albumFor(key);
+        const fold = text => String(text || "").normalize("NFC").trim().toLowerCase();
+        const credits = names => Array.from(names || []).map(fold);
+        const localCredits = credits(release?.albumArtists?.length ? release.albumArtists : release?.artists);
+        const providerCredits = credits(detail.albumArtists);
+        if (!release || !fold(detail.title) || fold(release.title) !== fold(detail.title)
+                || !providerCredits.length || providerCredits.length !== localCredits.length
+                || !providerCredits.every((credit, i) => credit && credit === localCredits[i])
+                || (release.year && detail.albumYear && release.year !== detail.albumYear)) return "";
+        const local = albumTracks(key);
+        return local.length === mapped.length && local.every((track, i) => track.id === mapped[i].id)
+            ? key : "";
     }
 
     function playPluginTrack(pluginId, item, preserveQueue = false) {
@@ -5513,52 +5563,12 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         return score;
     }
 
-    readonly property var localMatchIndex: {
-        const index = {};
-        const source = tracks || [];
-        for (let i = 0; i < source.length; ++i) {
-            const track = source[i];
-            if (!track || track.id <= 0 || String(track.path || "").startsWith("plugin://")) continue;
-            const title = normalizeSearchText(track.title);
-            if (!title) continue;
-            if (!index[title]) index[title] = [];
-            index[title].push(track);
-        }
-        return index;
-    }
-
-    function localMatchForRemote(item) {
-        if (!item || (item.kind && item.kind !== "track")) return null;
-        const title = normalizeSearchText(item.title || item.name);
-        if (!title) return null;
-        const candidates = localMatchIndex[title];
-        if (!candidates || !candidates.length) return null;
-        const remoteArtists = (item.artists || []).map(normalizeSearchText).filter(Boolean);
-        const remoteDuration = Math.max(0, Number(item.durationMs) || 0);
-        for (const track of candidates) {
-            const localArtists = (track.artists || []).map(normalizeSearchText).filter(Boolean);
-            const localDuration = Math.max(0, Number(track.durationMs) || 0);
-            if (remoteDuration > 0 && localDuration > 0
-                    && Math.abs(remoteDuration - localDuration) > 10000) continue;
-            if (remoteArtists.length && localArtists.length) {
-                const overlaps = remoteArtists.some(function (artist) {
-                    return localArtists.some(function (local) {
-                        return local === artist
-                            || (artist.length >= 3 && local.indexOf(artist) >= 0)
-                            || (local.length >= 3 && artist.indexOf(local) >= 0);
-                    });
-                });
-                if (!overlaps) continue;
-            } else if (remoteArtists.length && !localArtists.length) {
-                const sameAlbum = normalizeSearchText(item.album) !== ""
-                    && normalizeSearchText(item.album) === normalizeSearchText(track.albumTitle);
-                const closeDuration = remoteDuration > 0 && localDuration > 0
-                    && Math.abs(remoteDuration - localDuration) <= 2500;
-                if (!sameAlbum && !closeDuration) continue;
-            }
-            return track;
-        }
-        return null;
+    // Titles, artist text and durations rank hits, but cannot identify a recording.
+    function localMatchForRemote(providerId, item) {
+        if (!providerId || !item?.remoteId || (item.kind && item.kind !== "track")) return null;
+        const id = library.savedPluginTracks?.["plugin://" + providerId + "/" + item.remoteId];
+        const row = id > 0 ? trackById[id] : null;
+        return row && row.path && !String(row.path).startsWith("plugin://") ? row : null;
     }
 
     function searchTracksFor(rawQuery) {
@@ -5781,51 +5791,14 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     function unifiedCandidateKey(candidate) {
-        const item = candidate?.media || {};
-        const kind = candidate?.kind || "";
-        if (kind === "artist") {
-            if (!candidate.local)
-                return candidate.providerId && item.remoteId
-                    ? "artist-remote\x1f" + JSON.stringify([candidate.providerId, item.remoteId]) : "";
-            const name = normalizeSearchText(item.name || item.title);
-            return name ? "artist\x1f" + name : "";
-        }
-        const title = normalizeSearchText(item.title || item.name);
-        if (!title) return "";
-        if (kind === "playlist") return "playlist\x1f" + title;
-        const names = kind === "album"
-            ? (item.artists && item.artists.length ? item.artists : (item.albumArtists || []))
-            : (item.artists || []);
-        const artists = Array.from(names).map(normalizeSearchText).filter(Boolean).sort().join("|");
-        return kind + "\x1f" + title + "\x1f" + artists;
-    }
-
-    function unifiedAlbumArtistKeys(candidate) {
-        const item = candidate?.media || {};
-        const names = item.artists && item.artists.length
-            ? item.artists : (item.albumArtists || []);
-        return Array.from(names).map(normalizeSearchText).filter(Boolean).sort();
-    }
-
-    function unifiedAlbumLooseMergeKey(candidate, best, order) {
-        if (candidate?.kind !== "album") return "";
-        const item = candidate?.media || {};
-        const title = normalizeSearchText(item.title || item.name || "");
-        if (!title) return "";
-        const artists = unifiedAlbumArtistKeys(candidate);
-        let match = "";
-        for (let i = 0; i < order.length; ++i) {
-            const previous = best[order[i]];
-            if (!previous || previous.kind !== "album") continue;
-            const previousItem = previous.media || {};
-            if (normalizeSearchText(previousItem.title || previousItem.name || "") !== title)
-                continue;
-            const previousArtists = unifiedAlbumArtistKeys(previous);
-            if (artists.length && previousArtists.length) continue;
-            if (match) return "";
-            match = order[i];
-        }
-        return match;
+        const item = candidate.media, kind = candidate.kind;
+        if (!item) return "";
+        const id = candidate.local ? (kind === "track" ? item.id : kind === "album" ? item.albumKey
+            : kind === "playlist" ? (item.id || item.path) : String(item.name || "").toLowerCase())
+            : item.remoteId;
+        if (!id || (!candidate.local && !candidate.providerId)) return "";
+        // Local keys, provider IDs and case-sensitive opaque media IDs occupy separate domains.
+        return JSON.stringify([kind, candidate.local ? null : candidate.providerId, id]);
     }
 
     function unifiedCandidateCompare(a, b) {
@@ -5858,7 +5831,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
 
     function unifiedCatalogRows(kind, providerFilter) {
         const rows = [];
-        if (!catalogQuery || catalogQuery !== trimmedQuery) return rows;
+        if (!internetEnabled || !catalogQuery || catalogQuery !== trimmedQuery) return rows;
         const sources = searchSources || [];
         for (let s = 0; s < sources.length; ++s) {
             const source = sources[s];
@@ -5883,13 +5856,8 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         const best = {};
 
         const storeCandidate = function (candidate) {
-            const playlistId = kind === "playlist"
-                ? (candidate.local ? candidate.media.id || candidate.media.path : candidate.media.remoteId) : "";
-            const key = playlistId ? "playlist\x1f" + playlistId : unifiedCandidateKey(candidate);
-            if (!key) return "";
-            const slot = candidate.local
-                ? "l:" + key
-                : "r:" + candidate.providerId + ":" + key;
+            const slot = unifiedCandidateKey(candidate);
+            if (!slot) return "";
             const previous = best[slot];
             if (!previous || unifiedSearchCandidateCompare(candidate, previous) < 0)
                 best[slot] = candidate;
@@ -5914,15 +5882,11 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             const row = remoteRows[i];
             const remote = unifiedRemoteCandidate(kind, row.source, row.media, row.order);
             if (kind === "track") {
-                const local = localMatchForRemote(row.media);
+                const local = localMatchForRemote(row.source.id, row.media);
                 if (local) {
-                    const localTier = unifiedCandidateTier("track", null, local, true);
                     remote.localMatch = local;
-                    remote.preferLocalMatch = localTier <= remote.qualityTier;
-                    remote.badge = remote.preferLocalMatch
-                        ? qsTr("En tu biblioteca")
-                        : [remote.qualityLabel, qsTr("En tu biblioteca")]
-                            .filter(Boolean).join(" · ");
+                    remote.preferLocalMatch = true;
+                    remote.badge = qsTr("En tu biblioteca");
                 }
             }
             storeCandidate(remote);
@@ -6033,8 +5997,6 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         const best = {};
         const order = [];
         const localSlots = {};
-        const remoteSlots = {};
-        let remoteSeq = 0;
         const add = function (slot, candidate) {
             if (!best[slot]) order.push(slot);
             best[slot] = candidate;
@@ -6054,7 +6016,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             }
         }
 
-        if (filter !== "local") {
+        if (filter !== "local" && internetEnabled) {
             const sources = librarySources || [];
             for (let s = 0; s < sources.length; ++s) {
                 const source = sources[s];
@@ -6108,75 +6070,18 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                     const media = mediaList[i];
                     const orderIndex = s * 10000 + i;
                     const candidate = unifiedRemoteCandidate("track", source, media, orderIndex);
-                    const local = localMatchForRemote(media);
+                    const local = localMatchForRemote(source.id, media);
                     if (local) {
-                        let slot = localSlots[String(local.id)];
-                        if (!slot && filter && filter !== "local") {
-                            slot = "matched-local:" + source.id + ":" + local.id;
-                            add(slot, unifiedLocalCandidate("track", local, orderIndex, []));
-                            localSlots[String(local.id)] = slot;
-                        }
-                        const base = slot ? best[slot] : null;
-                        if (base && slot) {
-                            const compare = unifiedCandidateCompare(candidate, base);
-                            if (compare < 0) {
-                                const linked = unifiedMergeLinked(
-                                    base.linkedSources || (base.source ? [base.source] : []), [source]);
-                                best[slot] = Object.assign({}, candidate, {
-                                    media: unifiedArtworkFallback(candidate.media,
-                                        base.media?.artworkUrl),
-                                    matchedLocalId: base.matchedLocalId || local.id,
-                                    localMatch: base.localMatch || local,
-                                    linkedSources: linked
-                                });
-                                remoteSlots[unifiedCandidateKey(candidate)] = slot;
-                            } else if (base.local) {
-                                const linked = unifiedMergeLinked(base.linkedSources, [source]);
-                                best[slot] = unifiedLocalCandidate("track",
-                                    unifiedArtworkFallback(base.media, candidate.media?.artworkUrl),
-                                    base.order, linked);
-                            } else {
-                                best[slot] = Object.assign({}, base, {
-                                    media: unifiedArtworkFallback(base.media,
-                                        candidate.media?.artworkUrl),
-                                    linkedSources: unifiedMergeLinked(
-                                        base.linkedSources || (base.source ? [base.source] : []),
-                                        [source])
-                                });
-                            }
-                            continue;
-                        }
-                    }
-                    const key = unifiedCandidateKey(candidate);
-                    if (!key) continue;
-                    const existingSlot = remoteSlots[key];
-                    if (existingSlot) {
-                        const previous = best[existingSlot];
-                        if (unifiedCandidateCompare(candidate, previous) < 0) {
-                            best[existingSlot] = Object.assign({}, candidate, {
-                                media: unifiedArtworkFallback(candidate.media,
-                                    previous.media?.artworkUrl),
-                                linkedSources: unifiedMergeLinked(
-                                    previous.linkedSources
-                                        || (previous.source ? [previous.source] : []),
-                                    candidate.linkedSources
-                                        || (candidate.source ? [candidate.source] : []))
-                            });
-                        } else {
-                            best[existingSlot] = Object.assign({}, previous, {
-                                media: unifiedArtworkFallback(previous.media,
-                                    candidate.media?.artworkUrl),
-                                linkedSources: unifiedMergeLinked(
-                                    previous.linkedSources
-                                        || (previous.source ? [previous.source] : []),
-                                    candidate.linkedSources
-                                        || (candidate.source ? [candidate.source] : []))
-                            });
-                        }
+                        const slot = localSlots[String(local.id)] || ("mapped-local:" + local.id);
+                        const base = best[slot];
+                        const linked = unifiedMergeLinked(base?.linkedSources, [source]);
+                        add(slot, unifiedLocalCandidate("track",
+                            unifiedArtworkFallback(base?.media || local, media.artworkUrl),
+                            base?.order ?? orderIndex, linked));
+                        localSlots[String(local.id)] = slot;
                     } else {
-                        const slot = "remote:" + (remoteSeq++);
-                        remoteSlots[key] = slot;
-                        add(slot, candidate);
+                        const key = unifiedCandidateKey(candidate);
+                        if (key && !best[key]) add(key, candidate);
                     }
                 }
             }
@@ -6256,81 +6161,17 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         };
     }
 
-    function unifiedLibraryCollections(kind, providerFilter) {
+    function unifiedLibraryCollections(kind, providerFilter, releasesByYear = false) {
         if (["album", "artist", "playlist"].indexOf(kind) < 0) return [];
         const filter = String(providerFilter || "");
-        const best = {};
-        const order = [];
-        let seq = 0;
-        const store = function (candidate) {
-            // Match the local index's case-insensitive identity, not the
-            // forgiving search key. Punctuation and non-Latin names are real
-            // artist credits and must not disappear or inherit another's art.
-            const name = kind === "artist" ? String(candidate.media?.name || candidate.media?.title || "") : "";
-            let key = kind === "artist" && candidate.local
-                ? (name.trim() ? "artist\x1f" + name.toLowerCase() : "")
-                : unifiedCandidateKey(candidate);
-            if (!key) return;
-            if (!best[key]) {
-                const mergeKey = unifiedAlbumLooseMergeKey(candidate, best, order);
-                if (mergeKey) key = mergeKey;
-            }
-            if (!best[key]) order.push(key);
-            const previous = best[key];
-            const linkedRemote = !candidate.local
-                ? { source: candidate.source || null,
-                    remoteId: String(candidate.media?.remoteId || "") }
-                : candidate.remoteSource && candidate.remoteId
-                    ? { source: candidate.remoteSource,
-                        remoteId: String(candidate.remoteId) }
-                    : previous && !previous.local
-                        ? { source: previous.source || null,
-                            remoteId: String(previous.media?.remoteId || "") }
-                        : previous?.remoteSource && previous.remoteId
-                            ? { source: previous.remoteSource,
-                                remoteId: String(previous.remoteId) }
-                            : null;
-            let next = null;
-            if (!previous) {
-                next = candidate;
-            } else if (unifiedCandidateCompare(candidate, previous) < 0) {
-                const linked = !candidate.local && !previous.local
-                    ? unifiedMergeLinked(
-                        previous.linkedSources || (previous.source ? [previous.source] : []),
-                        candidate.linkedSources || (candidate.source ? [candidate.source] : []))
-                    : previous.local && !candidate.local
-                        ? previous.linkedSources || [] : candidate.linkedSources || [];
-                next = Object.assign({}, candidate, {
-                    media: unifiedArtworkFallback(candidate.media,
-                        previous.media?.artworkUrl),
-                    localMatch: previous.local ? previous.media
-                        : (previous.localMatch || candidate.localMatch || null),
-                    linkedSources: linked
-                });
-            } else if (previous.local && !candidate.local) {
-                const linked = unifiedMergeLinked(previous.linkedSources, [candidate.source]);
-                next = unifiedLocalCandidate(kind,
-                    unifiedArtworkFallback(previous.media, candidate.media?.artworkUrl),
-                    previous.order, linked);
-            } else if (!previous.local && !candidate.local) {
-                const linked = unifiedMergeLinked(
-                    previous.linkedSources || (previous.source ? [previous.source] : []),
-                    candidate.linkedSources || (candidate.source ? [candidate.source] : []));
-                next = Object.assign({}, previous, {
-                    media: unifiedArtworkFallback(previous.media,
-                        candidate.media?.artworkUrl),
-                    linkedSources: linked
-                });
-            } else {
-                next = previous;
-            }
-            if (next.local && linkedRemote?.source?.id && linkedRemote.remoteId) {
-                next = Object.assign({}, next, {
-                    remoteId: linkedRemote.remoteId,
-                    remoteSource: linkedRemote.source
-                });
-            }
-            best[key] = next;
+        const best = {}, order = [];
+        const store = function(candidate) {
+            if (releasesByYear && !(Number.isInteger(candidate.media.year)
+                    && candidate.media.year > 0 && candidate.media.year <= 9999)) return;
+            const key = unifiedCandidateKey(candidate);
+            if (!key || best[key]) return;
+            best[key] = candidate;
+            order.push(key);
         };
         const list = kind === "album" ? (albums || [])
             : kind === "artist" ? (artists || []) : (customPlaylists || []);
@@ -6347,14 +6188,14 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             }
             store(unifiedLocalCandidate(kind, media, i, []));
         }
-        if (filter !== "local") {
+        if (filter !== "local" && internetEnabled) {
             const sources = librarySources || [];
             for (let s = 0; s < sources.length; ++s) {
                 const source = sources[s];
                 if (!source?.id || (filter && source.id !== filter)) continue;
                 const feed = typeof pluginHomeFor === "function"
                     ? pluginHomeFor(source.id)?.feed : null;
-                const shelves = pluginLibraryShelves(feed);
+                const shelves = releasesByYear ? Array.from(feed?.shelves || []) : pluginLibraryShelves(feed);
                 let index = 0;
                 for (let sh = 0; sh < shelves.length; ++sh) {
                     const items = Array.from(shelves[sh]?.items || []);

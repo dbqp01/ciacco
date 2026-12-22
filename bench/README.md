@@ -106,7 +106,27 @@ intervalo entre cuadros completados por **Qt**, no la cadencia de escaneo del
 monitor. «Fría» y «caliente» son la primera y segunda apertura en el mismo
 proceso; no se vacían las cachés de Windows.
 
+Para atribuir CPU del scroll sin iniciar una sesión ETW, añade `-ProfileScroll`:
+se muestrean los tiempos de los hilos de la ventana justo antes y después del
+recorrido. El JSON separa GUI, hilos denominados `QSGRenderThread` y los demás;
+si Qt no publica ese nombre, **no** se puede separar el render de «los demás».
+La suma de hilos comunes no sustituye a la CPU del proceso (los hilos pueden
+terminar entre muestras). `hostBusyPct` mide toda la máquina, no solo Ciacco.
+Para medir el coste del propio observador, empareja esa ejecución con otra
+idéntica añadiendo `-WithoutRenderTrace`. Se conserva el recorrido y la
+comprobación de ventana activa, pero **no** se producen FPS ni p95 al desactivar
+la escritura por cuadro. No compares sus intervalos con los de una ronda trazada.
+
 Para repetir la comparación y medir además la ficha híbrida (incluidos los píxeles de la portada y fuentes lenta, caída o sin conexión), consulta la [medición Release de Ola 5](../docs/verificacion/rendimiento-ola5.md#flujo-de-artista).
+
+Con `pwsh -NoProfile -File bench/windows-artist.ps1 -Executable <exe> -Rounds 3 -RapidOnly`
+se prueba A → B → A: dos artistas locales con dos lanzamientos cada uno y
+dos proveedores HTTP en loopback que demoran las cabeceras de búsqueda
+2,5 s. El banco espera ver ambas consultas de cada visita y al menos cuatro
+cierres de conexión antes de responder, además de la biografía de A al final.
+El pico de búsquedas contabilizado por el **servidor** puede incluir un
+worker que todavía no ha reconocido el cierre: no es el número de permisos
+retenidos por el cliente.
 
 ### Rutas dirigidas y reuso del fixture
 

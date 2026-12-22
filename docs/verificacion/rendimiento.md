@@ -4,6 +4,8 @@ Las mediciones son evidencia histórica, no garantías del estado actual. Para r
 
 [Línea base Release de la Ola 2](rendimiento-ola2.md) y [comparación con la Ola 5](rendimiento-ola5.md): tres rondas por corte, misma biblioteca de 416 pistas. En `b117be9a` el p95 del scroll siguió en 9 ms, pero la CPU del equipo dedicada a Ciacco pasó de 4,20 % a 5,10 % de mediana. Los rangos de CPU no se solapan; las rondas no aíslan la causa. Los tiempos de escritura de portadas no miden cuándo se ven en pantalla.
 
+La [investigación de la Ola 6](rendimiento-ola6.md) distingue la comparación histórica de las rondas alternadas en la misma sesión. Incluye los controles de instrumentación del scroll y de navegación rápida entre artistas.
+
 ## Memoria
 
 En Windows 11, Qt 6.12.1 y D3D11, a 1536 × 816 lógicos y 125 %, con 416 FLAC y 104 portadas, el recorrido Release de referencia (`69dd6c1a`) midió memoria privada comprometida: Inicio 248 MiB, paso por Cola mediana 487 y pico 503 MiB, regreso a Inicio en pausa 423 MiB. Sin portadas terminó en 381 MiB; con Sinestesia apagada, 423 MiB. El máximo corresponde al recorrido acumulado, no a Cola por sí sola. El residente y la VRAM se miden por separado.

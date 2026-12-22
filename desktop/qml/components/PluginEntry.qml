@@ -94,7 +94,7 @@ Item {
             masked: true
             radius: entry.artist ? height / 2 : Theme.radiusSm
             title: entry.title
-            source: entry.media.artworkUrl || ""
+            source: entry.store.internetEnabled === false ? "" : entry.media.artworkUrl || ""
             scale: !Theme.motion ? 1 : primary.gesture.press > 0 ? 0.96 : entry.highlighted ? 1.035 : 1
             rotation: Theme.motion && entry.highlighted && entry.kind === "playlist" ? -3 : 0
             Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }

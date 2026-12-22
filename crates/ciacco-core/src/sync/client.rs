@@ -594,13 +594,19 @@ fn synced_playlist_dest(
     dir: &Path,
     safe_name: &str,
     marker: &SyncedPlaylistMarker,
+    reserved: &HashSet<String>,
     key: &str,
 ) -> PathBuf {
     if let Some(owned) = marker.files.get(key) {
         return dir.join(owned);
     }
+    // A missing mirror file may still be reserved by a different source key.
+    let available = |name: &str| {
+        let key = path_comparison_key(Path::new(name));
+        !reserved.contains(&key) && !dir.join(name).exists()
+    };
     let candidate = dir.join(safe_name);
-    if !candidate.exists() {
+    if available(safe_name) {
         return candidate;
     }
     // Never overwrite a phone-created playlist (or another sync entry): keep
@@ -614,7 +620,7 @@ fn synced_playlist_dest(
             format!("{stem} (PC {n}).m3u8")
         };
         let candidate = dir.join(&name);
-        if !candidate.exists() && !marker.files.values().any(|f| f == &name) {
+        if available(&name) {
             return candidate;
         }
         n += 1;
@@ -668,11 +674,59 @@ pub fn apply_synced_playlists(
     })?;
 
     let mut marker = load_synced_playlist_marker(&marker_path);
+    // A pre-upgrade server could emit Mix.m3u and Mix.m3u8 with the exact same
+    // key. They cannot be disambiguated here: leave both mirror and marker alone.
+    let mut incoming = HashSet::with_capacity(playlists.len());
+    if !playlists
+        .iter()
+        .all(|pl| incoming.insert(pl.file_name.as_str()))
+    {
+        return Err("Repeated playlist source identifier; keeping existing playlists. Update the sync server.".into());
+    }
+
+    // Older senders advertised a sole .m3u as .m3u8. Transfer that ownership
+    // in memory only when the old key is absent and there is exactly one heir.
+    let mut aliases: HashMap<String, Option<&str>> = HashMap::new();
+    for entry in playlists {
+        let source = Path::new(&entry.file_name);
+        if !source
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("m3u"))
+        {
+            continue;
+        }
+        if let Some(stem) = source.file_stem().and_then(|s| s.to_str()) {
+            aliases
+                .entry(format!("{stem}.m3u8"))
+                .and_modify(|candidate| *candidate = None)
+                .or_insert(Some(entry.file_name.as_str()));
+        }
+    }
+    for (old, key) in aliases {
+        let Some(key) = key else { continue };
+        if !incoming.contains(old.as_str()) && !marker.files.contains_key(key) {
+            if let Some(owned) = marker.files.remove(&old) {
+                marker.files.insert(key.to_owned(), owned);
+            }
+        }
+    }
+
+    let reserved: HashSet<_> = marker
+        .files
+        .values()
+        .map(|f| path_comparison_key(Path::new(f)))
+        .collect();
     let mut next_files: HashMap<String, String> = HashMap::with_capacity(playlists.len());
     let mut applied = 0usize;
     for entry in playlists {
         let safe_name = sanitize_playlist_filename(&entry.file_name, &entry.name);
-        let dest = synced_playlist_dest(playlists_dest_dir, &safe_name, &marker, &entry.file_name);
+        let dest = synced_playlist_dest(
+            playlists_dest_dir,
+            &safe_name,
+            &marker,
+            &reserved,
+            &entry.file_name,
+        );
         let mut out_lines = Vec::new();
         let mut pending_extinf: Vec<String> = Vec::new();
 

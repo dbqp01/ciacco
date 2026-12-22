@@ -111,8 +111,12 @@ FolderCase {
         const mergedLocal = app.unifiedLibraryTracks("").find(row => row.id === app.tracks[0].id)
         verify(!!mergedLocal)
         verify(!mergedLocal.artworkId)
-        verify(mergedLocal.artworkUrl.endsWith("/art.svg"))
-        verify(app.coverUrlForTrack(mergedLocal).endsWith("/art.svg"))
+        compare(mergedLocal.artworkUrl, "")
+        compare(app.coverUrlForTrack(mergedLocal), "")
+        for (const provider of [primary, peer])
+            verify(app.unifiedLibraryTracks("").some(row => row._pluginId === provider
+                && row.remoteId === "local-copy" && !row._localMatch),
+                "Identical titles are separate and cannot lend artwork to the local song")
         const peerChip = itemNamed("homeLibraryProvider-" + peer)
         verify(peerChip.visible && peerChip.enabled)
         reveal(peerChip)
@@ -176,8 +180,8 @@ FolderCase {
         verify(withText("Primer acorde"))
         tryVerify(() => !itemNamed("appToast"), 3200)
         const matched = itemNamed("catalogResult-" + primary + "-track-local-copy")
-        verify(matched && matched.badge === "En tu biblioteca")
-        verify(matched.localMatch && matched.localMatch.id === app.tracks[0].id)
+        verify(matched && matched.badge !== "En tu biblioteca")
+        compare(matched.localMatch, null)
         // A newly created Repeater slot starts at y=0 until the Column's
         // next polish. Wait on geometry, not on a fixed delay or only one
         // ancestor's pending polish, before scrolling or sending input.
@@ -187,15 +191,19 @@ FolderCase {
             return bounds.every((a, i) => bounds.slice(i + 1).every(b =>
                 a.y + a.height <= b.y || b.y + b.height <= a.y));
         }, 3000, "Search results must not overlap")
-        reveal(matched)
-        verify(matched.action.enabled && matched.action.visible)
-        mouseClick(matched.action)
+        // This provider hit is not linked. To play the indexed song, choose its local row.
+        const indexed = itemNamed("localSearchResult-track-" + app.tracks[0].id)
+        verify(indexed && indexed.visible)
+        const indexedAction = indexed.action || indexed
+        reveal(indexedAction)
+        mouseClick(indexedAction, 18, indexedAction.height / 2)
         tryVerify(() => app.playing && app.currentTrack?.path === app.tracks[0].path, 6000)
         compare(app.queue.length, 1)
         app.pause()
         tryCompare(app, "playing", false)
-        matched.action.forceActiveFocus(Qt.TabFocusReason)
-        tryCompare(matched.action, "activeFocus", true)
+        if (indexed.action) indexed.action.forceActiveFocus(Qt.TabFocusReason)
+        else indexed.focusFirst()
+        tryVerify(() => indexedAction.activeFocus || Array.from(indexed.children).some(row => row.activeFocus))
         keyClick(Qt.Key_Return)
         tryVerify(() => app.playing && app.currentTrack?.path === app.tracks[0].path, 6000)
         capture("01-busqueda-local-y-dos-fuentes")
@@ -305,6 +313,7 @@ FolderCase {
     }
 
     function test_save_remote_album_downloads_tracks_and_reuses_them() {
+        failOnWarning(/TypeError: Cannot read property .modelData. of null/)
         const source = fixture.createUnifiedLibraryFixture(false)
         if (!source) {
             skip("Needs an opt-in ephemeral loopback fixture")
@@ -342,25 +351,84 @@ FolderCase {
         mouseClick(save)
         tryVerify(() => app.albumDownloadState(primary, "saved")?.state === "done", 15000)
         compare(app.trackCount, before + 2)
-        tryVerify(() => {
-            const saved = app.unifiedLibraryCollections("album", primary)
-                .find(item => item.remoteId === "saved")
-            return !!saved && saved.local === true && saved.albumKey.length > 0
-                && saved.source?.id === primary && saved.linkedRemoteId === "saved"
-        }, 5000)
-        const merged = app.unifiedLibraryCollections("album")
-            .filter(item => item.title === album.title)
-        compare(merged.length, 1)
-        compare(merged[0].remoteId, "saved")
-        compare(merged[0].local, true)
-        tryVerify(() => {
-            const button = itemNamed("albumSave")
-            return button && button.visible && button.text === "Guardado"
-        }, 5000)
-
-        mouseClick(itemNamed("albumSave"))
+        // A feed card has no complete track listing. Never fold it into a local
+        // album by title or borrow its artwork/remote ID, even after downloading.
+        const editions = app.unifiedLibraryCollections("album").filter(row => row.title === album.title)
+        compare(editions.length, 2)
+        verify(editions.some(row => row.local && row.albumKey && !row.remoteId))
+        verify(editions.some(row => !row.local && row.remoteId === "saved"))
+        app.openPluginHomeDetail(primary, album)
+        tryVerify(() => app.pluginDetail?.remoteId === "saved" && !app.pluginDetailLoading, 8000)
+        const detail = app.pluginDetail
+        compare(detail.tracks.length, 2)
+        const first = app.localMatchForRemote(primary, detail.tracks[0])
+        const second = app.localMatchForRemote(primary, detail.tracks[1])
+        verify(first && second && first.id !== second.id)
+        verify(!app.localMatchForRemote(peer, detail.tracks[0]))
+        verify(!app.localMatchForRemote(primary, Object.assign({}, detail.tracks[0], {remoteId: "RADIO-A"})))
+        const mixed = app.catalogSequence(primary, [detail.tracks[1], {remoteId:"RADIO-A",title:first.title}, detail.tracks[1]])
+        compare(mixed.map(row => row.id || row.remoteId), [second.id, "RADIO-A", second.id])
+        verify(!app.catalogLocalAlbumKey(primary, Object.assign({}, detail, {incomplete:true})))
+        verify(!app.catalogLocalAlbumKey(primary, Object.assign({}, detail, {title:detail.title + " (Live)"})))
+        verify(!app.catalogLocalAlbumKey(primary, Object.assign({}, detail, {tracks:[detail.tracks[0]]})))
+        verify(!app.catalogLocalAlbumKey(primary, Object.assign({}, detail, {tracks:[detail.tracks[1],detail.tracks[0]]})))
+        const play = itemNamed("pluginPlayCollection")
+        verify(play && play.visible && play.enabled)
+        reveal(play)
+        verify(waitForRendering(play))
+        mouseClick(play)
+        tryVerify(() => app.currentTrack?.id === first.id && app.queue.length === 2, 6500)
+        compare(app.queue.map(row => row.trackId), [first.id,second.id])
+        // Open an explicitly partial page with the same album name and duplicate
+        // occurrences. The real transport must retain local / remote / local order.
+        app.openPluginAlbum(primary, "mixed-page", "Guardable")
+        tryVerify(() => app.pluginDetail?.incomplete && !app.pluginDetailLoading, 8000)
+        verify(!itemNamed("pluginOpenLocalAlbum"))
+        verify(!itemNamed("pluginSaveAlbum"))
+        const pagePlay = itemNamed("pluginPlayCollection")
+        verify(pagePlay && pagePlay.visible)
+        compare(pagePlay.text, "Reproducir pistas disponibles")
+        reveal(pagePlay)
+        verify(waitForRendering(pagePlay))
+        mouseClick(pagePlay)
+        tryVerify(() => app.queue.length === 3 && app.currentTrack?.id === second.id)
+        compare(app.queue.map(row => row.path), [second.path, "plugin://" + primary + "/Radio-b", second.path])
+        compare(app.trackCount, before + 2)
+        app.closePluginDetail()
+        tryVerify(() => app.pluginDetail?.remoteId === "saved")
+        const localLink = itemNamed("pluginOpenLocalAlbum")
+        verify(localLink && localLink.visible && localLink.enabled)
+        reveal(localLink)
+        verify(waitForRendering(localLink))
+        mouseClick(localLink)
+        tryVerify(() => app.selectedAlbumKey === first.albumKey && !app.searchOpen)
+        verify(app.savePluginAlbum(primary, "saved", album.title))
         tryVerify(() => app.albumDownloadState(primary, "saved")?.state === "done", 10000)
-        wait(150)
+        compare(app.trackCount, before + 2)
+
+        // This cached discovery shelf is not a saved collection. The year view
+        // surfaces dated releases without inventing a release date or fetching pages.
+        const feed = app.pluginHomeFor(primary).feed
+        const addition = {id:"dated-fixture", title:"Descubrimiento", library:false, items:[
+            {kind:"album", remoteId:"Cut", title:album.title, artists:["Synthetic"], year:2024},
+            {kind:"album", remoteId:"cut", title:album.title, artists:["Synthetic"], year:2025},
+            {kind:"album", remoteId:"unknown-year", title:album.title}
+        ]}
+        app.setPluginHomeRecord(primary, {feed:{pluginId: primary, shelves:feed.shelves.concat([addition])}})
+        const view = itemNamed("albumsView")
+        verify(view)
+        verify(!view.orderedAlbums.some(row => row.remoteId === "Cut" || row.remoteId === "cut"))
+        const sort = itemNamed("albumSort")
+        verify(sort && sort.model.some(choice => choice.key === "releaseYear"))
+        sort.forceActiveFocus(Qt.OtherFocusReason)
+        for (let i=0; i<sort.count && sort.currentValue !== "releaseYear"; ++i) keyClick(Qt.Key_Down)
+        tryCompare(sort, "currentValue", "releaseYear")
+        tryVerify(() => view.orderedAlbums.some(row => row.remoteId === "cut"))
+        compare(view.orderedAlbums.filter(row => ["Cut","cut","unknown-year"].includes(row.remoteId))
+                    .map(row => row.remoteId), ["cut","Cut"])
+        verify(app.setSetting("internetEnabled",false))
+        tryVerify(() => !app.internetEnabled && !view.orderedAlbums.some(row => row._providerId === primary))
+        verify(!app.playCatalogSelection(primary, {remoteId:"unmapped"}, null, 0))
         compare(app.trackCount, before + 2)
     }
 }

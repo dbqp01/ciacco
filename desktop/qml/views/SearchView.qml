@@ -588,6 +588,7 @@ Item {
         if (playbackBusy || !id) return;
         const keyboard = origin && (origin.showGlyphKeyFocus ?? origin.visualFocus);
         const started = !item ? store.retryPluginPlayback()
+            : typeof store.playCatalogSelection === "function" ? store.playCatalogSelection(id, item, tracks, index)
             : tracks ? store.playPluginTracks(id, tracks, index)
             : store.playPluginTrack(id, item, true);
         if (started && preparing) {

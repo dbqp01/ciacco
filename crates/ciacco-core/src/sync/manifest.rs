@@ -576,13 +576,7 @@ fn collect_normalized_playlists(
         let file_name = path
             .file_name()
             .and_then(|s| s.to_str())
-            .map(|s| {
-                if s.to_ascii_lowercase().ends_with(".m3u8") {
-                    s.to_string()
-                } else {
-                    format!("{name}.m3u8")
-                }
-            })
+            .map(str::to_owned)
             .unwrap_or_else(|| format!("{name}.m3u8"));
 
         out.push(SyncPlaylistEntry {

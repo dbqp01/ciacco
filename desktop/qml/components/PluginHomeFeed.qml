@@ -183,7 +183,7 @@ Column {
         readonly property bool collection: kind !== "track"
         readonly property string cardTitle: root.titleFor(item)
         readonly property string cardSubtitle: root.subtitleFor(item)
-        readonly property string artwork: item.artworkUrl || ""
+        readonly property string artwork: root.store.internetEnabled === false ? "" : item.artworkUrl || ""
         readonly property bool highlighted: enabled && (pointer.containsMouse || activeFocus)
         enabled: !!source && (root.combined ? root.activeIds.includes(pluginId) : pluginId === root.sourceId)
             && (collection || !root.busy)
@@ -207,7 +207,9 @@ Column {
                     || !(root.combined ? root.activeIds.includes(card.pluginId)
                         : card.pluginId === root.sourceId)) return;
             if (card.kind === "track") {
-                if (typeof root.store.playPluginTrack === "function")
+                if (typeof root.store.playCatalogSelection === "function")
+                    root.store.playCatalogSelection(card.pluginId, card.item, null, 0);
+                else if (typeof root.store.playPluginTrack === "function")
                     root.store.playPluginTrack(card.pluginId, card.item, true);
             } else if (card.kind === "artist" && typeof root.store.openUnifiedArtist === "function"
                     && root.store.openUnifiedArtist(card.item.name || card.item.title || "",

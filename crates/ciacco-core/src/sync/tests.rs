@@ -271,6 +271,102 @@ fn synced_legacy_playlist_keeps_accented_paths_and_repeated_tracks() {
 }
 
 #[test]
+fn sync_playlist_identity_separates_formats_across_retries_and_deletion() {
+    let tmp = TempDirGuard::new("playlist-source-ids");
+    let db = open_test_db(tmp.path(), "pc");
+    let library = db.custom_playlists_dir();
+    fs::create_dir_all(&library).unwrap();
+    fs::write(library.join("Mix.m3u"), "#EXTM3U\n#legacy\n").unwrap();
+    fs::write(library.join("Mix.m3u8"), "#EXTM3U\n#modern\n").unwrap();
+    let mirror = canonicalize_clean(tmp.path()).unwrap();
+    let dest = tmp.path().join("phone");
+    fs::create_dir_all(&dest).unwrap();
+    let local = dest.join("Mix.m3u8");
+    fs::write(&local, "phone only\n").unwrap();
+    let manifest = || {
+        build_sync_manifest(&db, SyncProfile::Original, None)
+            .unwrap()
+            .0
+            .playlists
+    };
+    let mut entries = manifest();
+    assert_eq!(entries.len(), 2);
+    let ids: HashSet<_> = entries.iter().map(|e| e.file_name.as_str()).collect();
+    assert_eq!(ids, HashSet::from(["Mix.m3u", "Mix.m3u8"]));
+    // The phone lost its owned modern copy (e.g. manual file cleanup). Its
+    // filename is still reserved; the new legacy entry must not capture it.
+    let missing = tmp.path().join("missing-owned-file");
+    let modern = entries.iter().find(|e| e.file_name == "Mix.m3u8").unwrap();
+    apply_synced_playlists(std::slice::from_ref(modern), &missing, &mirror).unwrap();
+    fs::remove_file(missing.join("Mix.m3u8")).unwrap();
+    apply_synced_playlists(&entries, &missing, &mirror).unwrap();
+    assert_eq!(
+        fs::read_to_string(missing.join("Mix.m3u8")).unwrap(),
+        "#EXTM3U\n#modern\n"
+    );
+    assert_eq!(
+        fs::read_to_string(missing.join("Mix (PC).m3u8")).unwrap(),
+        "#EXTM3U\n#legacy\n"
+    );
+
+    let mut owned = Vec::new();
+    for _ in 0..2 {
+        assert_eq!(apply_synced_playlists(&entries, &dest, &mirror).unwrap(), 2);
+        let mut files: Vec<_> = fs::read_dir(&dest)
+            .unwrap()
+            .map(|x| x.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|ext| ext == "m3u8") && p != &local)
+            .map(|p| (fs::read_to_string(&p).unwrap(), p))
+            .collect();
+        files.sort();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].0, "#EXTM3U\n#legacy\n");
+        assert_eq!(files[1].0, "#EXTM3U\n#modern\n");
+        if owned.is_empty() {
+            owned = files
+        } else {
+            assert_eq!(files, owned)
+        }
+        entries.reverse();
+    }
+    fs::remove_file(library.join("Mix.m3u8")).unwrap();
+    assert_eq!(
+        apply_synced_playlists(&manifest(), &dest, &mirror).unwrap(),
+        1
+    );
+    assert_eq!(fs::read_to_string(&owned[0].1).unwrap(), owned[0].0);
+    assert!(!owned[1].1.exists());
+    assert_eq!(fs::read_to_string(local).unwrap(), "phone only\n");
+}
+
+#[test]
+fn sync_playlist_identity_keeps_previous_clients_owned_name_and_rejects_duplicate_keys() {
+    let tmp = TempDirGuard::new("playlist-key-upgrade");
+    let dest = tmp.path().join("playlists");
+    fs::create_dir_all(&dest).unwrap();
+    let mirror = canonicalize_clean(tmp.path()).unwrap();
+    fs::write(dest.join("Mix.m3u8"), "phone only\n").unwrap();
+    let entry = |key: &str, content: &str| SyncPlaylistEntry {
+        name: "Mix".into(),
+        file_name: key.into(),
+        content: content.into(),
+    };
+    // An older server advertised a lone Mix.m3u as Mix.m3u8.
+    apply_synced_playlists(&[entry("Mix.m3u8", "#old")], &dest, &mirror).unwrap();
+    let owned = dest.join("Mix (PC).m3u8");
+    apply_synced_playlists(&[entry("Mix.m3u", "#new")], &dest, &mirror).unwrap();
+    assert_eq!(fs::read_to_string(&owned).unwrap(), "#new\n");
+    let duplicates = [entry("Mix.m3u8", "#first"), entry("Mix.m3u8", "#second")];
+    assert!(apply_synced_playlists(&duplicates, &dest, &mirror).is_err());
+    assert_eq!(fs::read_to_string(owned).unwrap(), "#new\n");
+    assert_eq!(
+        fs::read_to_string(dest.join("Mix.m3u8")).unwrap(),
+        "phone only\n"
+    );
+    assert!(!dest.join("Mix (PC 2).m3u8").exists());
+}
+
+#[test]
 fn manifest_includes_lyrics_sidecars_and_skips_oversized_files() {
     let tmp = TempDirGuard::new("manifest-lyrics");
     let db = open_test_db(tmp.path(), "pc");

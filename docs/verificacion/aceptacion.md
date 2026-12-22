@@ -22,6 +22,19 @@ El [CI del 22 de diciembre de 2026](https://github.com/dbqp01/ciacco/actions/run
 
 La aceptación de escucha sigue abierta: faltan contraste con señal continua bajo carga de otra aplicación y escucha en el equipo afectado. No se reprodujo el escenario de chat de voz de un juego.
 
+### Continuidad digital durante foco y seek — Ola 6
+
+22 de diciembre de 2026, Windows x64, Release de la base `4116cbfe` (SHA-256 `AA52B4EBBED2D039755F4A19A1878DA342D5DDF5DBCB8C5A00FB30104A575805`). Se lanzó el escritorio real en perfiles temporales sin red, con WASAPI predeterminado y dos WAV mono de 48 kHz: 440 Hz durante 4 s y 660 Hz durante 24 s (amplitudes máximas 256 y 128 sobre 32 768; volumen de la aplicación al 75 %). No se cambió el volumen del sistema.
+
+Se usó [loopback exclusivo del árbol del proceso](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) para analizar el canal izquierdo PCM16 a 44,1 kHz. En cada pase, dos trabajadores sintéticos alternaron 35 ms de CPU con 15 ms de reposo; se alternó la ventana del reproductor con una ventana de prueba del escritorio privado y luego se pulsó al 64 % de la segunda pista. Se confirmó la ventana activa y el foco con `GetGUIThreadInfo`. Se contaron secuencias de al menos 2 ms con amplitud absoluta ≤5 entre la primera y la última muestra por encima de ese umbral.
+
+| Ajuste | Captura (frames / paquetes) | Focos confirmados | Tramos bajo umbral en foco y transición | Tramos bajo umbral tras seek | Posición antes/después del seek |
+|---|---:|---:|---:|---:|---:|
+| Gapless, sin fundido | 396 300 / 897 | 16/16 | 0 | 6,94 ms y 6,64 ms | 1 374 → 15 620 ms |
+| Fundido de 1 s | 393 653 / 891 | 16/16 | 0 | 7,05 ms | 2 424 → 15 666 ms |
+
+En ambos pases la sesión del PID mostró señal en la salida predeterminada, la frecuencia pasó de 440 a 660 Hz y ningún paquete indicó discontinuidad o error de timestamp. Los tramos medidos en el salto **sí** aparecen en las muestras aun sin bandera de error. La captura del proceso se hace antes de la salida física: no demuestra ausencia de chasquidos, no mide el DAC ni reproduce el chat de voz de un juego. Tampoco prueba la carga dinámica de una cola remota. No se modificó el motor de audio.
+
 ## Shell y navegación
 
 | | Función | Plat. | Criterio |
@@ -103,6 +116,7 @@ La aceptación de escucha sigue abierta: faltan contraste con señal continua ba
 | [ ] | Continuidad de radio | C/D | Pasar entre dos tandas, intercalar una pista manual, cambiar de fuente y descartar respuestas tardías. Probar pista suelta con Repetir todo. |
 | [ ] | Consulta de cuenta | C/D | Mostrar la única fuente sin pedir sus listas. Elegir fuente, denegar acceso, fallar la segunda página, reintentar y revocar. Confirmar que consultar no importa ni sobrescribe datos locales. |
 | [ ] | Cola de búsqueda | C/D | Elegir un resultado entre dos ocurrencias repetidas. Verificar orden e identidad, fallo de Anterior y pausa durante una respuesta pendiente. Probar la radio por separado. |
+| [ ] | Ediciones locales y de proveedores | C/D | Ola 6, sobre `4116cbfe` + parche. La [prueba Qt con biblioteca y dos fuentes](../../desktop/tests/quick/tst_unified_library.qml) ejercitó reproducción mixta con prioridad por copia exacta, duplicados de la lista, años conocidos, resultados parciales y funcionamiento sin conexión. El guardado se inició explícitamente. Son fixtures locales; queda comprobar catálogos cambiantes de proveedores reales y persistencia en un perfil de uso prolongado. |
 | [ ] | Descarga de una pista | C/D | Rechazar la misma transferencia simultánea, reintentar tras error, localizar la copia y distinguir el mismo ID en dos fuentes. |
 | [ ] | Escucha integrada | C/D | Verificar una fuente autorizada con su origen, calidad, avance, salto y cola mixta. Probar caída del servicio y recuperación local. |
 | [ ] | Importación | C/D | Distinguir referencias y audio, conservar orden y repetidos, reintentar sin duplicar y rechazar persistencia en `sessionOnly`. |
@@ -126,6 +140,7 @@ La aceptación de escucha sigue abierta: faltan contraste con señal continua ba
 |---|---|---|---|
 | [ ] | Servidor LAN | D | Arranque/parada, puerto y token estables; sobrevive reinicios si está activado. |
 | [ ] | Emparejamiento | D/M | QR y código manual; cámara Android con **CameraX 1.7.0 + ML Kit 17.3.0 bundled** y código manual de respaldo. |
+| [x] | Listas LAN homónimas con extensiones distintas | C | Ola 6, base `4116cbfe` + parche. Las [dos regresiones](../../crates/ciacco-core/src/sync/tests.rs) fallaron antes del arreglo y pasaron en Windows con el módulo `sync::tests` (18/18). El manifiesto conserva los IDs de `Mix.m3u` y `Mix.m3u8`: reordenar/reintentar no crea copias, borrar una en el PC conserva la otra y no modifica una lista propia del receptor. Se probó la migración de un marcador previo y el rechazo de IDs repetidos. Es una prueba de archivos sintéticos, no una prueba en teléfono. |
 | [ ] | Espejo completo | C | Archivos, playlists, reproducciones y ajustes; ajustes ligados al dispositivo quedan locales. |
 | [x] | Cancelar una letra lateral mientras se esperan sus cabeceras | C | Ola 5 sobre `b117be9a` + parche local. En la [regresión LAN con servidor de prueba](../../crates/ciacco-core/src/sync/tests.rs), el cliente canceló en menos de 2 s sin esperar el timeout de lectura de 60 s; audio y `.lrc` anteriores intactos, sin temporal residual. No acredita la sincronización completa en un teléfono. |
 | [ ] | Programación | M | Diaria a hora configurable; se salta sin red o batería baja y se reanuda después. |

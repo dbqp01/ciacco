@@ -12,6 +12,14 @@ La navegación invalida el trabajo por generación o ID de petición, no por nom
 
 **Para 3b:** el catálogo muestra una selección por fuente, no toda la discografía. Las pistas mapeadas dan prioridad a la copia local; un selector explícito de alternativas entre varias fuentes para la misma grabación y la equivalencia verificable entre ediciones de álbum quedan pendientes. Los años permiten ordenar, no fechar estrenos; no hay una clasificación remota independiente de colaboraciones cuando el proveedor no la declara. Mantener la ruta Android anterior mientras no cambie su contrato.
 
+## Ola 6: identidad en Buscar, Biblioteca y Descubrir
+
+- Las filas de fuente se identifican por tipo, proveedor e ID opaco (sensible a mayúsculas); las filas locales conservan la clave de su índice. El texto puede ordenar resultados, nunca prestar una portada, sustituir una grabación o enlazar una edición. Dos servicios pueden devolver el mismo ID corto para discos distintos.
+- Al reproducir un álbum de fuente se conservan el orden y las repeticiones de las pistas devueltas. Para cada posición se prefiere la copia local **solo** si hay un `PluginTrackMap` vigente para ese proveedor e ID exactos. Los demás elementos siguen en su fuente. No se descarga ni importa nada por consultar el catálogo. El reproductor puede preparar una referencia remota al pedirle expresamente reproducirla.
+- «Ver en mi biblioteca» es un atajo, no un vínculo persistente entre ediciones: en el detalle abierto se requieren el mismo título y créditos de álbum, años no contradictorios y la secuencia completa de copias mapeadas del mismo álbum local. Un disco con bonus, una reordenación, una página parcial o una lista pública sin créditos no aportan esa prueba. Un álbum remoto en el listado puede seguir separado de su copia hasta abrir la ficha.
+- Un detalle de álbum que devuelve otro ID es inválido. Los campos opcionales `incomplete` y `nextPage` declaran cobertura parcial: las pistas presentes se pueden consultar, pero «Guardar» no ofrece guardar el álbum entero ni se infiere una equivalencia. No hay paginación universal de álbumes mientras los adaptadores no ofrezcan un contrato para solicitar la continuación.
+- En **Álbumes → Lanzamientos por año**, Ciacco combina los discos locales fechados y los de las secciones ya cargadas de las fuentes activas, incluidas las de descubrimiento. El año permite ordenar; no se inventa un día de estreno, ni se presenta una selección del proveedor como catálogo exhaustivo. Sin conexión se mantiene la biblioteca local; cambiar el orden no inicia peticiones.
+
 ## Diseño original y situación antes de esta ola
 
 Estas son las observaciones y criterios del plan de la Ola 2 (punto de partida: `7f59b547`); describen el código **anterior** al corte de arriba.

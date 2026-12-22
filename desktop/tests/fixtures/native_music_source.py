@@ -186,6 +186,13 @@ class NativeFixture(BaseHTTPRequestHandler):
                 ]})
             else:
                 self.result({}, 404)
+        elif self.server.unified and path == "/v1/albums/mixed-page":
+            # The second occurrence is *not* the mapped recording: IDs are opaque.
+            self.result({"album": {"remoteId": "mixed-page", "title": "Guardable",
+                                   "artists": ["Synthetic"]}, "nextPage": 1,
+                         "tracks": [{"remoteId": rid, "title": "Recomendada B",
+                                     "artists": ["Synthetic"], "album": "Guardable"}
+                                    for rid in ("radio-b", "Radio-b", "radio-b")]})
         elif path == "/v1/albums/saved":
             self.result({"album":{"remoteId":"saved", "title":"Guardable",
                                   "artists":["Synthetic"],

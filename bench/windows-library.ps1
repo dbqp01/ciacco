@@ -1,7 +1,9 @@
 param(
     [Parameter(Mandatory)][string]$Executable,
     [Parameter(Mandatory)][string]$FixtureRoot,
-    [ValidateRange(1,10)][int]$Rounds=3
+    [ValidateRange(1,10)][int]$Rounds=3,
+    [switch]$ProfileScroll,
+    [switch]$WithoutRenderTrace
 )
 # Foreground QA only: a fresh offline profile per process and targeted window messages.
 # Run in Windows PowerShell 7 with Qt/MinGW on PATH. Never send global mouse input.
@@ -27,6 +29,20 @@ using System.Runtime.InteropServices;
 public static class CiaccoQaWheel {
  [DllImport("user32.dll",SetLastError=true)]
  public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wp, IntPtr lp);
+ [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, IntPtr pid);
+ [DllImport("kernel32.dll")] static extern IntPtr OpenThread(uint access, bool inherit, uint id);
+ [DllImport("kernel32.dll")] static extern int GetThreadDescription(IntPtr thread, out IntPtr name);
+ [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+ [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr address);
+ [DllImport("kernel32.dll")] public static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+ public static bool IsRenderThread(uint id) {
+     IntPtr h = OpenThread(0x0800, false, id); // THREAD_QUERY_LIMITED_INFORMATION
+     if (h == IntPtr.Zero) return false;
+     IntPtr name = IntPtr.Zero;
+     try { return GetThreadDescription(h, out name) >= 0 && name != IntPtr.Zero &&
+                  Marshal.PtrToStringUni(name) == "QSGRenderThread"; }
+     finally { if (name != IntPtr.Zero) LocalFree(name); CloseHandle(h); }
+ }
 }
 "@
 }
@@ -71,8 +87,28 @@ function ReadProbe($path) {
     try { Get-Content -LiteralPath $path -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable }
     catch { $null }
 }
+function ThreadTimes($p) {
+    $p.Refresh()
+    $times=@{}
+    foreach($thread in $p.Threads){
+        try {$times[$thread.Id]=$thread.TotalProcessorTime.TotalMilliseconds}
+        catch [System.InvalidOperationException] {} # Thread exited during enumeration.
+        catch [System.ComponentModel.Win32Exception] {} # Per-thread snapshot unavailable.
+    }
+    return $times
+}
+function SystemTimes {
+    [long]$idle=0; [long]$kernel=0; [long]$user=0
+    if(![CiaccoQaWheel]::GetSystemTimes([ref]$idle,[ref]$kernel,[ref]$user)){throw 'System CPU accounting unavailable'}
+    return @{idle=$idle;total=$kernel+$user}
+}
 function Measure-Scroll($p,$window,$clock,$coords,$probeFile) {
     $initial=FirstRow $window
+    if($ProfileScroll){
+        $guiTid=[int][CiaccoQaWheel]::GetWindowThreadProcessId($p.MainWindowHandle,[intptr]::Zero)
+        $beforeThreads=ThreadTimes $p
+        $beforeSystem=SystemTimes
+    }
     $startLocal=[datetime]::Now
     $points=@(Snap $p $clock)
     # Target this exact HWND; no cursor movement, no SendInput, no change to system focus/volume.
@@ -91,17 +127,38 @@ function Measure-Scroll($p,$window,$clock,$coords,$probeFile) {
     }
     $points+=Snap $p $clock
     $endLocal=[datetime]::Now
+    if($ProfileScroll){
+        $afterSystem=SystemTimes
+        $afterThreads=ThreadTimes $p
+    }
     Start-Sleep -Milliseconds 350
     $final=FirstRow $window
     if ($null -eq $initial -or $null -eq $final -or $final -le $initial+15) {
         throw "Scroll not demonstrated: first rows $initial -> $final"
     }
     $begin=$points[0];$end=$points[-1]
-    @{firstRow=$initial;lastRow=$final;startLocal=$startLocal.ToString("HH:mm:ss.fff");endLocal=$endLocal.ToString("HH:mm:ss.fff");startMs=$begin.ms;endMs=$end.ms;
+    $s=@{firstRow=$initial;lastRow=$final;startLocal=$startLocal.ToString("HH:mm:ss.fff");endLocal=$endLocal.ToString("HH:mm:ss.fff");startMs=$begin.ms;endMs=$end.ms;
       cpuOneCorePct=100*($end.cpu-$begin.cpu)/($end.ms-$begin.ms);
       privateMiB=($points.privateMiB|Measure-Object -Average).Average;
       residentMiB=($points.residentMiB|Measure-Object -Average).Average;
       peakPrivateMiB=($points.privateMiB|Measure-Object -Maximum).Maximum}
+    if($ProfileScroll){
+        # Only common threads; do not invent start/end timestamps for thread churn.
+        # Resolve names *after* the measured interval and persist aggregate CPU only.
+        $guiMs=0.0; $renderMs=0.0; $otherMs=0.0; $renderThreads=0
+        foreach($tid in $beforeThreads.Keys){
+            if(!$afterThreads.ContainsKey($tid)){continue}
+            $delta=$afterThreads[$tid]-$beforeThreads[$tid]
+            if($tid -eq $guiTid){$guiMs+=$delta}
+            elseif([CiaccoQaWheel]::IsRenderThread($tid)){$renderMs+=$delta;$renderThreads++}
+            else{$otherMs+=$delta}
+        }
+        $sysTicks=$afterSystem.total-$beforeSystem.total
+        $s.profile=@{guiCpuMs=$guiMs;namedRenderCpuMs=$renderMs;otherCpuMs=$otherMs;
+            namedRenderThreads=$renderThreads;processCpuMs=$end.cpu-$begin.cpu;
+            hostBusyPct=100*(1-($afterSystem.idle-$beforeSystem.idle)/$sysTicks)}
+    }
+    return $s
 }
 function RenderStats($profile,$scroll) {
     $a=[TimeSpan]::ParseExact($scroll.startLocal,'hh\:mm\:ss\.fff',$null).TotalMilliseconds
@@ -129,7 +186,7 @@ function RenderStats($profile,$scroll) {
       intervalMaxMs=$sorted[-1]}
 }
 Write-Host "Results: $root"
-[ordered]@{sha256=(Get-FileHash -LiteralPath $exe).Hash;checkout=(git -C $repo rev-parse HEAD);rounds=$Rounds;operatingSystem=[Environment]::OSVersion.VersionString} | ConvertTo-Json | Set-Content (Join-Path $root "manifest.json")
+[ordered]@{sha256=(Get-FileHash -LiteralPath $exe).Hash;checkout=(git -C $repo rev-parse HEAD);rounds=$Rounds;operatingSystem=[Environment]::OSVersion.VersionString;profileScroll=[bool]$ProfileScroll;renderTrace=!$WithoutRenderTrace} | ConvertTo-Json | Set-Content (Join-Path $root "manifest.json")
 for($n=1;$n -le $Rounds;$n++) {
     $profile=Join-Path $root "round-$n"
     $null=New-Item -ItemType Directory -Path $profile
@@ -141,7 +198,7 @@ for($n=1;$n -le $Rounds;$n++) {
     $env:QT_QPA_PLATFORM='windows'; $env:QSG_RHI_BACKEND='d3d11'
     $env:CIACCO_QA_STARTUP_TIMING='1'; $env:QT_ASSUME_STDERR_HAS_CONSOLE='1'
     $env:QT_FORCE_STDERR_LOGGING='1'; $env:QT_MESSAGE_PATTERN='%{time HH:mm:ss.zzz} %{category}: %{message}'
-    $env:QT_LOGGING_RULES='qt.scenegraph.time.renderloop=true'
+    $env:QT_LOGGING_RULES=if($WithoutRenderTrace){'qt.scenegraph.time.renderloop=false'}else{'qt.scenegraph.time.renderloop=true'}
     $argsList=@('--app-data',('"'+$profile+'"'),'--no-agent-api','--no-sync','--no-audio',
                 '--qa-frame-count','--qa-probe-ms=500','--import',('"'+$media+'"'))
     $launchUtc=[datetime]::UtcNow
@@ -193,7 +250,7 @@ for($n=1;$n -le $Rounds;$n++) {
         $p.Dispose()
     }
     if(!$lastProbe.exposed -or !$lastProbe.active){throw 'Measured window lost visibility or focus'}
-    $result['render']=RenderStats $profile $scroll
+    if(!$WithoutRenderTrace){$result['render']=RenderStats $profile $scroll}
     $startup=@{}
     foreach($line in [IO.File]::ReadLines((Join-Path $profile '.qa-startup-timing.log'))) {
         if($line -match '^(first_frame|first_frame_private_kib|first_frame_resident_kib|core_ready) (\d+)$'){
@@ -203,6 +260,6 @@ for($n=1;$n -le $Rounds;$n++) {
     if($startup.Count -ne 4){throw 'Incomplete first-frame/core probe'}
     $result['startup']=$startup
     $result | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $profile 'result.json')
-    Write-Host "Round $n OK: row $($scroll.firstRow) -> $($scroll.lastRow), $($result.render.frames) frames"
+    Write-Host "Round $n OK: row $($scroll.firstRow) -> $($scroll.lastRow); render trace: $(!$WithoutRenderTrace)"
 }
 

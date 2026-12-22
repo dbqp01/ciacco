@@ -79,7 +79,9 @@ ListView {
         && typeof store.playPluginTracks === "function"
     readonly property var albumDownload: album && detail?.remoteId
         ? store.albumDownloadState(sourceId, detail.remoteId) : null
-    readonly property bool canSaveAlbum: album && tracks.length > 0 && !!detail?.remoteId
+    readonly property string localEdition: album && !loading && !problem && !detail.incomplete
+        && typeof store.catalogLocalAlbumKey === "function" ? store.catalogLocalAlbumKey(sourceId, detail) : ""
+    readonly property bool canSaveAlbum: album && !detail.incomplete && tracks.length > 0 && !!detail?.remoteId
         && capabilities.includes("download") && typeof store.savePluginAlbum === "function"
     readonly property string detailInfo: {
         if (!detail) return "";
@@ -344,7 +346,7 @@ ListView {
                     masked: true
                     radius: jacket.corner
                     title: browser.detail?.title || ""
-                    source: browser.detail?.artworkUrl || browser.tracks[0]?.artworkUrl || ""
+                    source: browser.store.internetEnabled === false ? "" : browser.detail?.artworkUrl || browser.tracks[0]?.artworkUrl || ""
                     animateReveal: true
                     HoverHandler { id: sleeveHover }
                 }
@@ -356,7 +358,7 @@ ListView {
                     width: jacket.size
                     height: width
                     anchors.verticalCenter: parent.verticalCenter
-                    readonly property string artUrl: browser.detail?.artworkUrl || browser.tracks[0]?.artworkUrl || ""
+                    readonly property string artUrl: browser.store.internetEnabled === false ? "" : browser.detail?.artworkUrl || browser.tracks[0]?.artworkUrl || ""
                     readonly property real naturalRatio: heroFg.status === Image.Ready && heroFg.implicitHeight > 0
                         ? heroFg.implicitWidth / heroFg.implicitHeight : 1.0
                     readonly property bool isTallPortrait: naturalRatio < 0.78
@@ -461,8 +463,11 @@ ListView {
                             visible: browser.canPlay && (!browser.artist || browser.artistSection === "songs")
                             enabled: !browser.busy
                             icon: "play"
-                            text: qsTr("Reproducir")
-                            Accessible.name: qsTr("Reproducir %1").arg(browser.detail?.title || "")
+                            text: browser.album && browser.detail.incomplete
+                                ? qsTr("Reproducir pistas disponibles") : qsTr("Reproducir")
+                            Accessible.name: browser.album && browser.detail.incomplete
+                                ? qsTr("Reproducir pistas disponibles de %1").arg(browser.detail.title)
+                                : qsTr("Reproducir %1").arg(browser.detail?.title || "")
                             primary: enabled
                             opacity: enabled ? 1 : .65
                             small: jacket.slim
@@ -480,6 +485,14 @@ ListView {
                             small: jacket.slim
                             onClicked: browser.store.savePluginAlbum(
                                 browser.sourceId, browser.detail.remoteId, browser.detail.title || "")
+                        }
+                        ActionButton {
+                            objectName: "pluginOpenLocalAlbum"
+                            visible: !!browser.localEdition
+                            text: qsTr("Ver en mi biblioteca")
+                            icon: "album"
+                            small: true
+                            onClicked: if (browser.localEdition) browser.store.openAlbum(browser.localEdition)
                         }
                         ActionButton {
                             objectName: "pluginArtistSave"
@@ -635,7 +648,8 @@ ListView {
             Text {
                 width: parent.width
                 visible: browser.detail?.incomplete === true
-                text: qsTr("El plugin solo devolvió una parte de la lista.")
+                text: browser.album ? qsTr("La fuente solo devolvió parte del álbum.")
+                                    : qsTr("El plugin solo devolvió una parte de la lista.")
                 color: Theme.warning
                 font.family: Theme.font
                 font.pixelSize: 13
@@ -703,7 +717,10 @@ ListView {
                     kind: line.modelData.kind || media.kind || "track"
                     tile: line.modelData.tiles
                     albumTrack: numbered && browser.album
-                    replaceQueueOnPlay: line.modelData.numbered && browser.canPlay
+                    badge: browser.album && kind === "track"
+                        && typeof browser.store.localMatchForRemote === "function"
+                        && browser.store.localMatchForRemote(browser.sourceId, media) ? qsTr("En este dispositivo") : ""
+                    replaceQueueOnPlay: browser.canPlay && line?.modelData?.numbered === true
                     capabilities: browser.capabilities
                     busy: browser.busy
                     number: line.modelData.numbered ? line.modelData.start + index + 1 : 0

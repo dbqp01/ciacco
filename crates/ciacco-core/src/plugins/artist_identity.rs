@@ -422,6 +422,7 @@ mod tests {
             .map(|album| PluginAlbumDetail {
                 album: album.clone(),
                 tracks: vec![song("track", TRACK)],
+                ..Default::default()
             })
             .collect();
         let resolve =

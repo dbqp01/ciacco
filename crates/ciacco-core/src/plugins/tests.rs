@@ -1999,6 +1999,7 @@ fn downloader_album_deduplicates_tracks_and_reuses_offline_copies() {
             getAlbum(remoteId) {
                 return {
                     album: { remoteId, title: "Offline Album", artists: ["Ciacco Band"] },
+                    incomplete: remoteId === "partial",
                     tracks: [
                         { remoteId: "one", title: "One", artists: ["Ciacco Band"],
                           album: "Offline Album", durationMs: 200 },
@@ -2029,6 +2030,21 @@ fn downloader_album_deduplicates_tracks_and_reuses_offline_copies() {
 
     let jobs = JobManager::new();
     let indexer = Indexer::new();
+    let partial = super::downloader::download_plugin_album(
+        &env.plugins,
+        &env.db,
+        &indexer,
+        &jobs,
+        &env.paths.downloads_dir(),
+        "album-dl",
+        "partial",
+        None,
+    );
+    assert!(matches!(
+        partial,
+        Err(crate::contracts::CoreError::Conflict(_))
+    ));
+    assert!(env.db.saved_plugin_track_ids().unwrap().is_empty());
     let first = super::downloader::download_plugin_album(
         &env.plugins,
         &env.db,
@@ -3447,6 +3463,12 @@ fn bundled_plugins_install_without_network_and_keep_state() {
 fn http_plugin_adapter_serves_catalog_navigation_and_lyrics() {
     let server = spawn_test_server(|target, _headers, _body| {
         let payload = match target.as_str() {
+            "/v1/albums/partial" => json!({
+                "album": {"remoteId": "partial", "title": "Album One"}, "nextPage": 1
+            }),
+            "/v1/albums/ALB-1" => json!({
+                "album": {"remoteId": "alb-1", "title": "Album One"}
+            }),
             "/v1/albums/alb-1" => json!({
                 "album": {
                     "remoteId": "alb-1",
@@ -3586,6 +3608,13 @@ fn http_plugin_adapter_serves_catalog_navigation_and_lyrics() {
     let album = env.plugins.get_album("nav-daemon", "alb-1").expect("album");
     assert_eq!(album.album.title, "Album One");
     assert_eq!(album.tracks[0].remote_id, "t-alb");
+    assert!(!album.is_partial());
+    assert!(env.plugins.get_album("nav-daemon", "ALB-1").is_err());
+    assert!(env
+        .plugins
+        .get_album("nav-daemon", "partial")
+        .expect("readable first page")
+        .is_partial());
 
     let playlist = env
         .plugins
