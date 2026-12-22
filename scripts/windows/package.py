@@ -1,5 +1,6 @@
 """Package an already-built Qt application. Does not sign, publish or install it."""
 import argparse
+import ctypes
 import os
 from pathlib import Path
 import shutil
@@ -31,6 +32,12 @@ with tempfile.TemporaryDirectory() as work:
     stage.mkdir()
     exe = stage / 'ciacco_desktop.exe'
     shutil.copy2(args.executable, exe)
+    # The Windows shell needs a native PE icon, not only a Qt resource.
+    extract_icons = ctypes.WinDLL("shell32", use_last_error=True).ExtractIconExW
+    extract_icons.argtypes = [ctypes.c_wchar_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
+    extract_icons.restype = ctypes.c_uint
+    if extract_icons(str(exe), -1, None, None, 0) in (0, 0xffffffff):
+        raise SystemExit("The Windows executable has no native application icon")
     shutil.copytree(here / 'licenses', stage / 'licenses')
     subprocess.run([deploy, '--release', '--qmldir', root / 'desktop/qml', exe], check=True)
     if not (stage / 'platforms' / 'qwindows.dll').is_file():

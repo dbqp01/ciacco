@@ -36,6 +36,15 @@ set(CIACCO_CORE_SOURCES
 
 qt_add_executable(ciacco_desktop src/main.cpp ${CIACCO_CORE_SOURCES})
 
+# Embed the actual Ciacco mark as a Windows PE icon for Explorer and taskbar.
+if(WIN32)
+    enable_language(RC)
+    configure_file(assets/ciacco.rc.in ciacco.rc @ONLY)
+    target_sources(ciacco_desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/ciacco.rc")
+    set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/ciacco.rc" PROPERTIES
+        OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/ciacco.ico")
+endif()
+
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
 set(CIACCO_QML_FILES
