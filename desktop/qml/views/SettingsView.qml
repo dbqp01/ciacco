@@ -447,10 +447,10 @@ Item {
             selectionColor: root.pigment
             selectedTextColor: Theme.readableInk(root.pigment)
             background: Rectangle {
-                radius: 8
+                radius: 10
                 color: Theme.glassCard
                 border.width: searchField.activeFocus && root.strong ? 2 : 1
-                border.color: searchField.activeFocus ? Theme.focusRing : Theme.glassBorder
+                border.color: searchField.activeFocus ? Theme.focusRing : Theme.glassBorderStrong
             }
             onTextChanged: {
                 root.searchIndex = 0;
@@ -535,9 +535,9 @@ Item {
                             root.openGroup(index, pointer);
                         }
                         background: Rectangle {
-                            radius: 9
+                            radius: 10
                             color: tab.selected ? Theme.accentSoft : tabHover.hovered ? Theme.hover : "transparent"
-                            border.width: tab.visualFocus ? (root.strong ? 3 : 1) : 0
+                            border.width: tab.visualFocus ? (root.strong ? 3 : 2) : 0
                             border.color: Theme.focusRing
                             Behavior on color { ColorAnimation { duration: root.motion ? 130 : 0 } }
                         }
@@ -613,11 +613,11 @@ Item {
                     Scale {
                         origin.x: 0
                         origin.y: 0
-                        xScale: tabIndicator.target ? Math.max(0, (tabIndicator.target.width - 16) / 100) : 0
+                        xScale: tabIndicator.target ? Math.max(0, (tabIndicator.target.width - 24) / 100) : 0
                         Behavior on xScale { enabled: root.motion; NumberAnimation { duration: 190; easing.type: Easing.OutCubic } }
                     },
                     Translate {
-                        x: tabIndicator.target ? tabIndicator.target.x + 8 : 0
+                        x: tabIndicator.target ? tabIndicator.target.x + 12 : 0
                         Behavior on x { enabled: root.motion; NumberAnimation { duration: 235; easing.type: Easing.OutQuart } }
                     }
                 ]
@@ -923,9 +923,9 @@ Item {
     component SectionTitle: Text {
         color: Theme.text
         font.family: Theme.display
-        font.pixelSize: root.stacked ? 20 : 23
-        font.weight: 620
-        font.letterSpacing: -.32
+        font.pixelSize: root.stacked ? 21 : 24
+        font.weight: 680
+        font.letterSpacing: -.4
     }
 
     // Labels keep their full measure even next to a long device name or
@@ -936,15 +936,15 @@ Item {
         property string subtitle: ""
         default property alias actions: controls.data
         readonly property bool below: controls.width > Math.max(120, width - 152)
-        implicitHeight: 18 + (below ? copy.height + 5 + controls.height
+        implicitHeight: 22 + (below ? copy.height + 8 + controls.height
                                    : Math.max(copy.height, controls.height))
         height: implicitHeight
 
         Column {
             id: copy
-            width: Math.max(1, preference.width - (preference.below ? 0 : controls.width + 16))
-            y: preference.below ? 9 : (preference.height - height) / 2
-            spacing: 2
+            width: Math.max(1, preference.width - (preference.below ? 0 : controls.width + 18))
+            y: preference.below ? 11 : (preference.height - height) / 2
+            spacing: 3
             Text {
                 width: parent.width
                 text: preference.title
@@ -953,7 +953,7 @@ Item {
                 color: Theme.text
                 font.family: Theme.font
                 font.pixelSize: 14
-                font.weight: 500
+                font.weight: Font.DemiBold
             }
             Text {
                 width: parent.width
@@ -961,6 +961,7 @@ Item {
                 textFormat: Text.PlainText
                 visible: text.length > 0
                 wrapMode: Text.Wrap
+                lineHeight: 1.32
                 color: Theme.textSecondary
                 font.family: Theme.font
                 font.pixelSize: 12
@@ -971,13 +972,14 @@ Item {
             width: childrenRect.width
             height: childrenRect.height
             x: preference.below ? 0 : preference.width - width
-            y: preference.below ? copy.y + copy.height + 5 : (preference.height - height) / 2
+            y: preference.below ? copy.y + copy.height + 8 : (preference.height - height) / 2
         }
         Rectangle {
             anchors.bottom: parent.bottom
             width: parent.width
             height: 1
             color: Theme.glassBorder
+            Accessible.ignored: true
         }
     }
 
@@ -1090,30 +1092,42 @@ Item {
         id: readout
         required property var entries
         width: parent.width
-        spacing: 8
+        spacing: 10
         Repeater {
             model: readout.entries
-            Column {
+            Rectangle {
                 required property var modelData
                 width: Math.max(1, (readout.width - 2 * readout.spacing) / 3)
-                spacing: 2
-                Text {
-                    width: parent.width
-                    text: modelData.value
-                    color: root.pigment
-                    font.family: "Georgia"
-                    font.italic: true
-                    font.pixelSize: readout.width < 340 ? 24 : 30
-                    fontSizeMode: Text.HorizontalFit
-                    minimumPixelSize: 14
-                }
-                Text {
-                    width: parent.width
-                    text: modelData.caption
-                    color: Theme.textSecondary
-                    font.family: Theme.font
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
+                height: metricCol.implicitHeight + 20
+                radius: Theme.radiusMd
+                color: Theme.glassInset
+                border.width: 1
+                border.color: Theme.glassInsetBorder
+                Column {
+                    id: metricCol
+                    x: 12; y: 10
+                    width: Math.max(1, parent.width - 24)
+                    spacing: 2
+                    Text {
+                        width: parent.width
+                        text: modelData.value
+                        color: root.pigment
+                        font.family: Theme.display
+                        font.weight: Font.Bold
+                        font.features: ({ "tnum": 1 })
+                        font.pixelSize: readout.width < 340 ? 22 : 26
+                        fontSizeMode: Text.HorizontalFit
+                        minimumPixelSize: 14
+                    }
+                    Text {
+                        width: parent.width
+                        text: modelData.caption
+                        color: Theme.textSecondary
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        wrapMode: Text.Wrap
+                    }
                 }
             }
         }
@@ -3142,8 +3156,8 @@ Item {
                         searchField.forceActiveFocus(Qt.OtherFocusReason);
                     }
                     background: Rectangle {
-                        radius: 8
-                        color: root.searchIndex === result.index || result.hovered ? Theme.hover : Theme.glassCard
+                        radius: Theme.radiusMd
+                        color: root.searchIndex === result.index || result.hovered ? Theme.glassCardHover : Theme.glassCard
                         border.width: result.visualFocus && root.strong ? 2 : 1
                         border.color: result.visualFocus ? Theme.focusRing : Theme.glassBorder
                     }
@@ -3188,29 +3202,27 @@ Item {
     }
 
     // ----- Inline building blocks -----
-    component Card: Item {
+    component Card: Rectangle {
         id: card
         property string heading: ""
         property string detail: ""
         default property alias content: body.data
-        implicitHeight: cardColumn.implicitHeight + 26
+        implicitHeight: cardColumn.implicitHeight + 34
         height: implicitHeight
-
-        Rectangle {
-            width: parent.width
-            height: 1
-            color: Theme.glassBorder
-        }
+        radius: Theme.radiusLg
+        color: Theme.glassCard
+        border.width: 1
+        border.color: Theme.glassBorder
 
         Column {
             id: cardColumn
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.topMargin: 12
-            anchors.leftMargin: 4
-            anchors.rightMargin: 6
-            spacing: 8
+            anchors.topMargin: 16
+            anchors.leftMargin: 18
+            anchors.rightMargin: 18
+            spacing: 10
 
             Text {
                 visible: card.heading.length > 0
@@ -3218,9 +3230,10 @@ Item {
                 wrapMode: Text.Wrap
                 text: card.heading
                 color: Theme.text
-                font.family: Theme.font
+                font.family: Theme.display
                 font.pixelSize: 16
-                font.weight: 650
+                font.weight: Font.Bold
+                font.letterSpacing: -0.2
             }
 
             Text {
@@ -3232,13 +3245,13 @@ Item {
                 font.family: Theme.font
                 font.pixelSize: 12
                 wrapMode: Text.WordWrap
-                lineHeight: 1.2
+                lineHeight: 1.38
             }
 
             Column {
                 id: body
                 width: parent.width
-                spacing: 8
+                spacing: 10
             }
         }
     }

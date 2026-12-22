@@ -94,10 +94,12 @@ Rectangle {
         Keys.onReturnPressed: { pointerFocus = false; clicked(); }
         Keys.onEnterPressed: { pointerFocus = false; clicked(); }
         background: Rectangle {
-            radius: action.height < 30 ? 4 : 8
+            radius: action.height < 30 ? 6 : Theme.radiusSm
             color: action.current ? root.selected
-                                  : action.hovered ? Theme.hover : "transparent"
-            border.color: (!action.pointerFocus && action.visualFocus) ? Theme.focusRing : "transparent"
+                                  : action.hovered ? Theme.glassCardHover : "transparent"
+            border.width: (!action.pointerFocus && action.visualFocus) ? 2 : (action.current ? 1 : 0)
+            border.color: (!action.pointerFocus && action.visualFocus) ? Theme.focusRing
+                : action.current ? Theme.accentGlow : "transparent"
             Behavior on color { enabled: Theme.motion; ColorAnimation { duration: Theme.durFast } }
         }
     }
@@ -133,11 +135,11 @@ Rectangle {
         color: Theme.border
     }
     Row {
-        x: 18; y: 13; spacing: 7
+        x: 18; y: 13; spacing: 8
         LabelText {
             text: qsTr("Tu música").toUpperCase()
             height: 18; font.pixelSize: 10; font.weight: Font.Bold
-            font.letterSpacing: 1.6
+            font.letterSpacing: 1.8
             color: root.ink
         }
         LabelText {
@@ -147,20 +149,32 @@ Rectangle {
         }
     }
     Row {
-        x: 18; y: 32; spacing: 8
+        x: 18; y: 31; spacing: 10
         LabelText {
+            id: indexHeading
             text: qsTr("Artistas")
-            height: 29; font.pixelSize: 24; font.bold: true
+            height: 32; font.family: Theme.display; font.pixelSize: 25; font.bold: true
             font.letterSpacing: -0.7
         }
-        LabelText {
-            y: 6; height: 23; text: root.total
-            font.family: Theme.editorial; font.italic: true; font.pixelSize: 14
-            font.features: { "tnum": 1 }
-            color: root.muted
+        Rectangle {
+            anchors.verticalCenter: indexHeading.verticalCenter
+            width: totalText.implicitWidth + 14
+            height: 22
+            radius: 11
+            color: Theme.glassCard
+            border.width: 1
+            border.color: Theme.glassBorder
+            LabelText {
+                id: totalText
+                anchors.centerIn: parent
+                text: root.total
+                font.family: Theme.font; font.pixelSize: 11; font.weight: Font.Medium
+                font.features: { "tnum": 1 }
+                color: Theme.textSecondary
+            }
         }
     }
-    Rectangle { x: 18; y: 72; width: parent.width - 37; height: 1; color: Theme.border }
+    Rectangle { x: 18; y: 72; width: parent.width - 37; height: 1; color: Theme.border; Accessible.ignored: true }
 
     Flickable {
         id: letters

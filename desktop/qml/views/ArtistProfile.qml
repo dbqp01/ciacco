@@ -468,33 +468,41 @@ Column {
     component Credit: Touch {
         id: source
         required property string address
-        width: Math.min(root.width, label.implicitWidth + 19)
-        height: Math.max(25, label.implicitHeight)
+        width: Math.min(root.width, creditLabel.implicitWidth + 36)
+        height: Math.max(28, creditLabel.implicitHeight + 10)
         visible: !!address && !!text
         onClicked: if (address) shell.openExternal(address)
+        background: Rectangle {
+            radius: height / 2
+            color: source.hovered ? Theme.glassCardHover : Theme.glassCard
+            border.width: (!source.pointerFocus && source.visualFocus) ? 2 : 1
+            border.color: (!source.pointerFocus && source.visualFocus) ? Theme.focusRing : Theme.glassBorder
+        }
         contentItem: Item {
             Copy {
-                id: label
+                id: creditLabel
+                x: 11
                 text: source.text
-                font.pixelSize: 13
-                font.underline: source.hovered
+                font.pixelSize: 12
+                font.weight: Font.Medium
                 anchors.verticalCenter: parent.verticalCenter
-                width: Math.max(1, parent.width - 19)
+                width: Math.max(1, parent.width - 34)
                 color: source.hovered ? Theme.text : root.quiet
             }
             AppIcon {
                 anchors.right: parent.right
+                anchors.rightMargin: 9
                 anchors.verticalCenter: parent.verticalCenter
-                width: 12; height: width
+                width: 11; height: width
                 name: "external"; gesture: source.gesture
-                color: label.color
+                color: creditLabel.color
             }
         }
     }
 
     Column {
-        width: Math.min(root.width, 660)
-        spacing: root.compact ? 6 : 10
+        width: Math.min(root.width, 680)
+        spacing: root.compact ? 8 : 12
         Heading { text: qsTr("Biografía"); visible: !!root.biography && !root.biographyShownAbove }
         Flow {
             visible: !root.biographyShownAbove || !!authority.address
@@ -504,8 +512,8 @@ Column {
                 objectName: root.nowPlaying ? "nowArtistBiography" : "artistBiography"
                 visible: !root.biographyShownAbove
                 width: root.biography ? parent.width : Math.min(parent.width, implicitWidth)
-                font.pixelSize: root.biography ? (root.compact ? 14 : 17) : 13
-                lineHeight: root.biography ? 1.43 : 1.15
+                font.pixelSize: root.biography ? (root.compact ? 14 : 16) : 13
+                lineHeight: root.biography ? 1.56 : 1.25
                 height: Math.max(25, implicitHeight)
                 verticalAlignment: Text.AlignVCenter
                 color: root.biography ? Theme.text : root.quiet
@@ -526,7 +534,7 @@ Column {
         }
         Flow {
             visible: !!root.biography
-            width: parent.width; spacing: 12
+            width: parent.width; spacing: 8
             Credit { objectName: "artistWiki"; text: "Wikipedia"; address: root.article }
             Credit { text: "CC BY-SA 4.0"; address: "https://creativecommons.org/licenses/by-sa/4.0/" }
             Credit { text: "MusicBrainz"; address: !visit.external ? root.profile : "" }
@@ -720,31 +728,52 @@ Column {
     }
 
     Column {
-        width: Math.min(root.width, 660)
-        spacing: 7
+        width: Math.min(root.width, 720)
+        spacing: 12
         visible: !!(aliases.text || root.otherReleases.length || attribution.available)
         Heading {
             visible: root.otherReleases.length > 0
             text: qsTr("Otros álbumes en MusicBrainz")
             width: parent.width
         }
-        Repeater {
-            model: root.otherReleases
-            Copy {
-                required property string modelData
-                width: parent.width
-                text: modelData
-                font.pixelSize: root.compact ? 14 : 16
+        Flow {
+            id: otherReleasesFlow
+            visible: root.otherReleases.length > 0
+            width: parent.width
+            spacing: 8
+            Repeater {
+                model: root.otherReleases
+                Rectangle {
+                    id: releaseChip
+                    required property string modelData
+                    width: Math.min(otherReleasesFlow.width, releaseTag.implicitWidth + 22)
+                    height: releaseTag.implicitHeight + 12
+                    radius: Theme.radiusSm
+                    color: Theme.glassCard
+                    border.width: 1
+                    border.color: Theme.glassBorder
+                    Copy {
+                        id: releaseTag
+                        anchors.centerIn: parent
+                        width: Math.min(implicitWidth, Math.max(1, otherReleasesFlow.width - 22))
+                        text: releaseChip.modelData
+                        font.pixelSize: root.compact ? 13 : 14
+                        font.weight: Font.Medium
+                        maximumLineCount: 1
+                        elide: Text.ElideRight
+                    }
+                }
             }
         }
         Copy {
             id: aliases
             width: parent.width; visible: !!text; color: root.quiet
+            font.pixelSize: 13
             text: root.profile && root.record?.aliases?.length ? qsTr("Otros nombres: %1").arg(root.record.aliases.join(", ")) : ""
         }
         Flow {
             id: attribution
-            width: parent.width; spacing: 12
+            width: parent.width; spacing: 8
             readonly property bool available: /^https:\/\/commons\.wikimedia\.org\/wiki\/[^\s\\]+$/.test(root.record?.imageSource)
             visible: available
             Credit {

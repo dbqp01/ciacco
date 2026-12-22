@@ -522,17 +522,18 @@ Item {
 
     component FilterButton: ArtistButton {
         id: filterButton
-        height: 32
-        width: label.implicitWidth + 24
+        height: 34
+        width: label.implicitWidth + 28
         contentItem: LabelText {
             id: label
-            text: filterButton.text; font.pixelSize: 14; font.weight: Font.DemiBold
+            text: filterButton.text; font.pixelSize: 13; font.weight: Font.DemiBold
             horizontalAlignment: Text.AlignHCenter; color: root.ink
         }
         background: Rectangle {
-            radius: Theme.radiusSm
-            color: filterButton.hovered ? Theme.hover : Theme.accentSoft
-            border.color: (!filterButton.pointerFocus && filterButton.visualFocus) ? Theme.focusRing : "transparent"
+            radius: height / 2
+            color: filterButton.hovered ? Theme.accentGlow : Theme.accentSoft
+            border.width: (!filterButton.pointerFocus && filterButton.visualFocus) ? 2 : 1
+            border.color: (!filterButton.pointerFocus && filterButton.visualFocus) ? Theme.focusRing : Theme.accentGlow
         }
     }
 
@@ -542,8 +543,8 @@ Item {
         property bool quiet: false
         required property string glyph
         height: 44
-        width: quiet ? Math.max(height, caption.implicitWidth + (glyph ? 48 : 26))
-                     : Math.max(main ? 145 : 132, caption.implicitWidth + 70)
+        width: quiet ? Math.max(height, caption.implicitWidth + (glyph ? 46 : 28))
+                     : Math.max(main ? 148 : 132, caption.implicitWidth + 68)
         textCue: false
         transform: Translate {
             y: control.down ? 1 : (control.hovered && Theme.motion ? -1.5 : 0)
@@ -559,25 +560,29 @@ Item {
                     visible: !!control.glyph
                     name: control.glyph
                     gesture: control.gesture
-                    width: control.main ? 18 : 17; height: width
+                    width: control.main ? 17 : 16; height: width
                     anchors.verticalCenter: parent.verticalCenter
                     filled: control.main; color: caption.color
                 }
                 LabelText {
                     id: caption
                     visible: !!control.text
-                    text: control.text; font.pixelSize: control.quiet ? 14 : 15
+                    text: control.text; font.pixelSize: control.quiet ? 13 : 14
                     font.weight: control.quiet ? Font.DemiBold : Font.Bold
                     color: control.main ? Theme.readableInk(root.accent) : Theme.text
                 }
             }
         }
         background: Rectangle {
-            radius: Theme.radiusSm
+            radius: height / 2
             color: control.main ? (control.hovered ? Qt.lighter(root.accent, 1.07) : root.accent)
-                : Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, control.hovered ? 0.18 : control.quiet ? 0 : 0.12)
-            border.color: (!control.pointerFocus && control.visualFocus) ? Theme.focusRing : "transparent"
-            border.width: (!control.pointerFocus && control.visualFocus) ? 2 : 0
+                : control.quiet
+                    ? (control.hovered ? Theme.glassCardHover : Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, Theme.dark ? 0.06 : 0.04))
+                    : (control.hovered ? Theme.glassCardHover : Theme.glassCard)
+            border.color: (!control.pointerFocus && control.visualFocus) ? Theme.focusRing
+                : control.main ? "transparent"
+                : control.quiet ? Theme.glassBorder : Theme.glassBorderStrong
+            border.width: (!control.pointerFocus && control.visualFocus) ? 2 : (control.main ? 0 : 1)
         }
     }
 
@@ -685,17 +690,17 @@ Item {
                 visible: details.browsing
                 width: parent.width
                 readonly property real inset: details.sideInset
-                readonly property real topPad: Math.max(16, 40 - Theme.titlebarHeight * 0.5)
-                height: visible ? overviewContent.height + topPad + 18 : 0
+                readonly property real topPad: Math.max(18, 44 - Theme.titlebarHeight * 0.5)
+                height: visible ? overviewContent.height + topPad + 22 : 0
 
                 Rectangle {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    height: parent.height + 64
+                    height: parent.height + 84
                     Accessible.ignored: true
                     gradient: Gradient {
-                        GradientStop { position: 0; color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, Theme.light ? 0.08 : 0.10) }
+                        GradientStop { position: 0; color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, Theme.light ? 0.09 : 0.12) }
                         GradientStop { position: 1; color: "transparent" }
                     }
                 }
@@ -705,14 +710,14 @@ Item {
                     x: overviewHeader.inset
                     y: overviewHeader.topPad
                     width: Math.max(1, overviewHeader.width - overviewHeader.inset * 2)
-                    spacing: 6
+                    spacing: 8
 
                     Row {
-                        spacing: 7
+                        spacing: 8
                         LabelText {
                             text: qsTr("Tu música").toUpperCase()
                             height: 16; font.pixelSize: 10; font.weight: Font.Bold
-                            font.letterSpacing: 1.6; color: root.ink
+                            font.letterSpacing: 1.8; color: root.ink
                         }
                         LabelText {
                             text: "02"; height: 16
@@ -729,9 +734,9 @@ Item {
                             id: overviewTitleRow
                             anchors.left: parent.left
                             anchors.right: savedTabs.visible ? savedTabs.left : parent.right
-                            anchors.rightMargin: savedTabs.visible ? 12 : 0
+                            anchors.rightMargin: savedTabs.visible ? 14 : 0
                             anchors.verticalCenter: parent.verticalCenter
-                            spacing: 10
+                            spacing: 12
 
                             LabelText {
                                 id: overviewTitle
@@ -740,18 +745,28 @@ Item {
                                     : root.hiddenOnly ? qsTr("Artistas ocultos")
                                     : qsTr("Artistas")
                                 font.family: Theme.display
-                                font.pixelSize: details.stacked ? 26 : 30
+                                font.pixelSize: details.stacked ? 28 : 34
                                 font.bold: true
-                                font.letterSpacing: -0.7
+                                font.letterSpacing: -0.8
                                 width: Math.min(implicitWidth, Math.max(1, parent.width))
                             }
-                            LabelText {
-                                visible: overviewTitle.width + implicitWidth + 10 <= parent.width
-                                y: 6
-                                text: root.collectionCountLabel
-                                font.family: Theme.editorial; font.italic: true; font.pixelSize: 15
-                                font.features: { "tnum": 1 }
-                                color: Theme.textSecondary
+                            Rectangle {
+                                visible: overviewTitle.width + countPillText.implicitWidth + 28 <= parent.width
+                                anchors.verticalCenter: overviewTitle.verticalCenter
+                                width: countPillText.implicitWidth + 18
+                                height: 24
+                                radius: 12
+                                color: Theme.glassCard
+                                border.width: 1
+                                border.color: Theme.glassBorder
+                                LabelText {
+                                    id: countPillText
+                                    anchors.centerIn: parent
+                                    text: root.collectionCountLabel
+                                    font.family: Theme.font; font.pixelSize: 12; font.weight: Font.Medium
+                                    font.features: { "tnum": 1 }
+                                    color: Theme.textSecondary
+                                }
                             }
                         }
 
@@ -915,13 +930,13 @@ Item {
                 id: hero
                 objectName: "artistHero"
                 visible: !details.browsing
-                readonly property real inset: details.stacked ? 20 : 32
-                readonly property real topInset: (details.stacked ? 6 : 64 - Theme.titlebarHeight) + backButton.height + 10
-                readonly property real base: details.stacked ? 20 : 28
+                readonly property real inset: details.stacked ? 20 : 36
+                readonly property real topInset: (details.stacked ? 10 : 68 - Theme.titlebarHeight) + backButton.height + 14
+                readonly property real base: details.stacked ? 22 : 34
                 readonly property bool canBlur: GraphicsInfo.api !== GraphicsInfo.Software
                                                 && GraphicsInfo.api !== GraphicsInfo.Unknown
                 width: parent.width
-                height: visible ? topInset + base + (details.stacked ? portrait.width + 16 + copy.height
+                height: visible ? topInset + base + (details.stacked ? portrait.width + 18 + copy.height
                                                                      : Math.max(portrait.width, copy.height)) : 0
                 clip: true
                 HoverHandler { id: heroHover }
@@ -935,14 +950,14 @@ Item {
                 Canvas {
                     anchors.fill: parent
                     readonly property color wash: Qt.tint(Theme.ambientColor,
-                        Qt.rgba(root.accent.r, root.accent.g, root.accent.b, Theme.light ? 0.22 : 0.19))
+                        Qt.rgba(root.accent.r, root.accent.g, root.accent.b, Theme.light ? 0.24 : 0.22))
                     onWashChanged: requestPaint()
                     onPaint: {
                         const ctx = getContext("2d");
                         ctx.reset();
                         if (!width || !height) return;
                         ctx.scale(width * 1.2, height * 1.4);
-                        const radial = ctx.createRadialGradient(0, 0, 0, 0, 0, 0.70);
+                        const radial = ctx.createRadialGradient(0, 0, 0, 0, 0, 0.72);
                         radial.addColorStop(0, wash);
                         radial.addColorStop(1, Qt.rgba(wash.r, wash.g, wash.b, 0));
                         ctx.fillStyle = radial;
@@ -962,23 +977,24 @@ Item {
                     asynchronous: true
                     smooth: true
                     visible: !!backdropSource
-                    opacity: Theme.dark ? 0.30 : 0.20
+                    opacity: Theme.dark ? 0.34 : 0.22
                     layer.enabled: visible && hero.canBlur
                     layer.effect: MultiEffect {
                         blurEnabled: true
                         blur: 1
-                        blurMax: 48
-                        saturation: Theme.dark ? 0.55 : 0.65
+                        blurMax: 52
+                        saturation: Theme.dark ? 0.62 : 0.68
                         brightness: -0.04
                     }
                 }
-                // Soft readability scrim so hero typography stays crisp over any cover hue.
+                // Soft readability scrim fading cleanly into the page background.
                 Rectangle {
                     anchors.fill: parent
                     Accessible.ignored: true
                     gradient: Gradient {
-                        GradientStop { position: 0; color: Theme.dark ? Qt.rgba(0, 0, 0, 0.22) : Qt.rgba(1, 1, 1, 0.28) }
-                        GradientStop { position: 1; color: Theme.dark ? Qt.rgba(0, 0, 0, 0.52) : Qt.rgba(1, 1, 1, 0.42) }
+                        GradientStop { position: 0; color: Theme.dark ? Qt.rgba(0, 0, 0, 0.20) : Qt.rgba(1, 1, 1, 0.24) }
+                        GradientStop { position: 0.72; color: Theme.dark ? Qt.rgba(0, 0, 0, 0.48) : Qt.rgba(1, 1, 1, 0.44) }
+                        GradientStop { position: 1; color: Qt.rgba(Theme.bg.r, Theme.bg.g, Theme.bg.b, Theme.dark ? 0.96 : 0.92) }
                     }
                 }
                 ArtistButton {
@@ -1101,12 +1117,34 @@ Item {
                         function onDisplayArtistChanged() { copy.appear(); }
                     }
                     Component.onCompleted: appear()
-                    LabelText {
+                    Row {
                         opacity: kickerRise.progress
                         transform: Rise { id: kickerRise; delay: 30 }
-                        text: qsTr("Artista").toUpperCase()
-                        color: root.ink
-                        height: 15; font.pixelSize: 11; font.letterSpacing: 1.7; font.weight: Font.Bold
+                        spacing: 10
+                        LabelText {
+                            text: qsTr("Artista").toUpperCase()
+                            height: 18; font.pixelSize: 11; font.letterSpacing: 1.9; font.weight: Font.Bold
+                            color: root.ink
+                        }
+                        Rectangle {
+                            visible: root.onlineSources.length > 0
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: 20
+                            width: sourceBadgeText.implicitWidth + 16
+                            radius: 10
+                            color: Theme.glassCard
+                            border.width: 1
+                            border.color: Theme.glassBorder
+                            LabelText {
+                                id: sourceBadgeText
+                                anchors.centerIn: parent
+                                text: root.store.internetEnabled
+                                    ? (root.onlineProviderTitle ? qsTr("Catálogo · %1").arg(root.onlineProviderTitle) : qsTr("Catálogo conectado"))
+                                    : qsTr("Sin conexión · en caché")
+                                font.pixelSize: 11; font.weight: Font.DemiBold
+                                color: Theme.textSecondary
+                            }
+                        }
                     }
                     LabelText {
                         id: title
@@ -1115,11 +1153,12 @@ Item {
                         objectName: "artistHeroName"
                         width: parent.width
                         text: details.displayArtist
-                        height: Math.ceil(font.pixelSize * 1.02) * Math.max(1, lineCount)
+                        height: Math.ceil(font.pixelSize * 1.06) * Math.max(1, lineCount)
                         wrapMode: Text.Wrap
                         maximumLineCount: 2
-                        readonly property int titleSize: details.stacked ? 30 : details.width <= 860 ? 40 : 52
-                        font.pixelSize: titleSize; font.bold: true; font.letterSpacing: -0.035 * titleSize
+                        readonly property int titleSize: details.stacked ? 30 : details.width <= 860 ? 40 : 54
+                        font.family: Theme.display
+                        font.pixelSize: titleSize; font.bold: true; font.letterSpacing: -0.032 * titleSize
                         ToolTip.visible: truncated && titleHover.hovered
                         ToolTip.text: text
                         HoverHandler { id: titleHover }
@@ -1128,11 +1167,12 @@ Item {
                         opacity: summaryRise.progress
                         transform: Rise { id: summaryRise; delay: 110 }
                         objectName: "artistHeroSummary"
-                        width: parent.width; height: 15 * Math.max(1, lineCount)
-                        text: root.summary.toUpperCase()
-                        font.pixelSize: 11; font.letterSpacing: 0.95; font.weight: Font.Bold
+                        width: parent.width; height: 20 * Math.max(1, lineCount)
+                        text: root.summary
+                        font.pixelSize: 13; font.weight: Font.Medium
+                        font.features: { "tnum": 1 }
                         wrapMode: Text.WordWrap
-                        color: Theme.accentWash(Theme.text, Theme.bg, .16, 1)
+                        color: Theme.textSecondary
                     }
                     Item {
                         opacity: actionsRise.progress
@@ -1260,89 +1300,121 @@ Item {
                     }
                 }
             }
-            // Reader and catalogue share one vertical scroll. In particular, a long
-            // description must not enlarge the portrait, its gradient or its canvas.
+            // Editorial biography reader card: comfortable reading measure, crisp
+            // surface hierarchy, and scroll-anchored expansion without resizing the hero.
             Item {
                 id: reader
                 objectName: "artistBioReader"
                 visible: !details.browsing && !!root.heroBioSummary
                 width: parent.width
-                height: visible ? readingColumn.y + readingColumn.implicitHeight + 16 : 0
-                Column {
-                    id: readingColumn
+                height: visible ? readerCard.y + readerCard.height + 16 : 0
+
+                Rectangle {
+                    id: readerCard
                     x: hero.inset
                     y: details.stacked ? 12 : 18
-                    width: Math.max(1, Math.min(600, reader.width - 2 * x))
-                    spacing: 8
-                    Item {
-                        width: parent.width
-                        height: Math.max(readingTitle.implicitHeight, bioToggle.height)
+                    width: Math.max(1, Math.min(720, reader.width - 2 * x))
+                    height: readingColumn.implicitHeight + (details.stacked ? 30 : 38)
+                    radius: Theme.radiusLg
+                    color: Theme.glassCard
+                    border.width: 1
+                    border.color: Theme.glassBorder
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        anchors.topMargin: 18
+                        anchors.bottomMargin: 18
+                        width: 3
+                        radius: 1.5
+                        color: root.accent
+                        opacity: 0.72
+                        Accessible.ignored: true
+                    }
+
+                    Column {
+                        id: readingColumn
+                        x: details.stacked ? 18 : 24
+                        y: details.stacked ? 15 : 19
+                        width: Math.max(1, parent.width - x - (details.stacked ? 16 : 22))
+                        spacing: 10
+                        Item {
+                            width: parent.width
+                            height: Math.max(readingTitle.implicitHeight, bioToggle.height)
+                            LabelText {
+                                id: readingTitle
+                                objectName: "artistBioTitle"
+                                anchors.left: parent.left
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - (bioToggle.visible ? bioToggle.width + 12 : 0)
+                                text: root.reading?.title || ""
+                                font.family: Theme.display
+                                font.pixelSize: 18
+                                font.weight: Font.Bold
+                                font.letterSpacing: -0.3
+                                wrapMode: Text.Wrap
+                            }
+                            ArtistButton {
+                                id: bioToggle
+                                objectName: "artistBioToggle"
+                                visible: root.bioExpanded || heroBio.truncated
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                height: 34
+                                width: Math.max(96, bioToggleLabel.implicitWidth + 28)
+                                text: root.bioExpanded ? qsTr("Leer menos") : qsTr("Leer más")
+                                focusPolicy: Qt.NoFocus
+                                activeFocusOnTab: false
+                                Accessible.description: readingTitle.text
+                                onClicked: {
+                                    // A ListView keeps the first track fixed when its header
+                                    // resizes. Here the reader, not that track, is the anchor.
+                                    const beforeY = bioToggle.mapToItem(details, 0, 0).y;
+                                    root.bioExpanded = !root.bioExpanded;
+                                    readingColumn.forceLayout();
+                                    details.headerItem.forceLayout();
+                                    details.forceLayout();
+                                    details.contentY += bioToggle.mapToItem(details, 0, 0).y - beforeY;
+                                }
+                                contentItem: LabelText {
+                                    id: bioToggleLabel
+                                    text: bioToggle.text
+                                    font.pixelSize: 13
+                                    font.weight: Font.DemiBold
+                                    horizontalAlignment: Text.AlignHCenter
+                                    color: root.ink
+                                }
+                                background: Rectangle {
+                                    radius: height / 2
+                                    color: bioToggle.hovered ? Theme.accentGlow : Theme.accentSoft
+                                    border.width: 1
+                                    border.color: Theme.accentGlow
+                                }
+                            }
+                        }
                         LabelText {
-                            id: readingTitle
-                            objectName: "artistBioTitle"
-                            anchors.left: parent.left
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width - (bioToggle.visible ? bioToggle.width + 12 : 0)
-                            text: root.reading?.title || ""
-                            font.pixelSize: 19
-                            font.weight: Font.DemiBold
+                            id: heroBio
+                            objectName: "artistHeroBio"
+                            width: Math.min(parent.width, 640)
+                            text: root.heroBioSummary
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 15
+                            lineHeight: 1.56
+                            color: Theme.text
+                            maximumLineCount: root.bioExpanded ? 2147483647 : 3
+                            elide: root.bioExpanded ? Text.ElideNone : Text.ElideRight
+                        }
+                        LabelText {
+                            objectName: "artistBioCredit"
+                            width: parent.width
+                            text: root.reading?.credit || ""
+                            color: Theme.muted
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
                             wrapMode: Text.Wrap
                         }
-                        ArtistButton {
-                            id: bioToggle
-                            objectName: "artistBioToggle"
-                            visible: root.bioExpanded || heroBio.truncated
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            height: 36
-                            width: Math.max(90, bioToggleLabel.implicitWidth + 24)
-                            text: root.bioExpanded ? qsTr("Leer menos") : qsTr("Leer más")
-                            focusPolicy: Qt.NoFocus
-                            activeFocusOnTab: false
-                            Accessible.description: readingTitle.text
-                            onClicked: {
-                                // A ListView keeps the first track fixed when its header
-                                // resizes. Here the reader, not that track, is the anchor.
-                                const beforeY = bioToggle.mapToItem(details, 0, 0).y;
-                                root.bioExpanded = !root.bioExpanded;
-                                readingColumn.forceLayout();
-                                details.headerItem.forceLayout();
-                                details.forceLayout();
-                                details.contentY += bioToggle.mapToItem(details, 0, 0).y - beforeY;
-                            }
-                            contentItem: LabelText {
-                                id: bioToggleLabel
-                                text: bioToggle.text
-                                font.pixelSize: 14
-                                font.weight: Font.DemiBold
-                                horizontalAlignment: Text.AlignHCenter
-                                color: root.ink
-                            }
-                            background: Rectangle {
-                                radius: Theme.radiusSm
-                                color: bioToggle.hovered ? Theme.hover : Theme.accentSoft
-                            }
-                        }
-                    }
-                    LabelText {
-                        id: heroBio
-                        objectName: "artistHeroBio"
-                        width: parent.width
-                        text: root.heroBioSummary
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                        font.pixelSize: 16
-                        lineHeight: 1.43
-                        maximumLineCount: root.bioExpanded ? 2147483647 : 3
-                        elide: root.bioExpanded ? Text.ElideNone : Text.ElideRight
-                    }
-                    LabelText {
-                        objectName: "artistBioCredit"
-                        width: parent.width
-                        text: root.reading?.credit || ""
-                        color: Theme.textSecondary
-                        font.pixelSize: 13
-                        wrapMode: Text.Wrap
                     }
                 }
             }
@@ -1352,9 +1424,9 @@ Item {
                 id: detailTabsBar
                 objectName: "artistDetailTabs"
                 visible: !details.browsing && !!details.displayArtist && root.hasCatalogTab
-                x: details.stacked ? 20 : 32
+                x: hero.inset
                 width: parent.width - x * 2
-                height: visible ? detailTabsRow.implicitHeight + 28 : 0
+                height: visible ? detailTabsRow.implicitHeight + 30 : 0
 
                 Row {
                     id: detailTabsRow
@@ -1367,8 +1439,8 @@ Item {
                         objectName: "artistTabLibrary"
                         readonly property bool selected: root.detailTab === "library"
                         text: qsTr("En tu biblioteca")
-                        height: 32
-                        horizontalPadding: 14
+                        height: 34
+                        horizontalPadding: 16
                         textCue: false
                         Accessible.role: Accessible.Button
                         onClicked: {
@@ -1376,12 +1448,12 @@ Item {
                             root.scrollDetailToSection("library");
                         }
                         background: Rectangle {
-                            radius: 16
+                            radius: height / 2
                             color: tabLibraryBtn.selected ? Theme.accentSoft
-                                : tabLibraryBtn.hovered ? Theme.hover : "transparent"
+                                : tabLibraryBtn.hovered ? Theme.hover : Theme.glassCard
                             border.width: (!tabLibraryBtn.pointerFocus && tabLibraryBtn.visualFocus) ? 2 : 1
                             border.color: (!tabLibraryBtn.pointerFocus && tabLibraryBtn.visualFocus) ? Theme.focusRing
-                                : tabLibraryBtn.selected ? Theme.accentGlow : Theme.border
+                                : tabLibraryBtn.selected ? Theme.accentGlow : Theme.glassBorder
                         }
                         contentItem: LabelText {
                             text: tabLibraryBtn.text
@@ -1397,8 +1469,8 @@ Item {
                         objectName: "artistTabCatalog"
                         readonly property bool selected: root.detailTab === "artist"
                         text: root.checkingArtistSources ? qsTr("Discografía…") : qsTr("Discografía")
-                        height: 32
-                        horizontalPadding: 14
+                        height: 34
+                        horizontalPadding: 16
                         textCue: false
                         Accessible.role: Accessible.Button
                         onClicked: {
@@ -1406,12 +1478,12 @@ Item {
                             root.scrollDetailToSection("albums");
                         }
                         background: Rectangle {
-                            radius: 16
+                            radius: height / 2
                             color: tabCatalogBtn.selected ? Theme.accentSoft
-                                : tabCatalogBtn.hovered ? Theme.hover : "transparent"
+                                : tabCatalogBtn.hovered ? Theme.hover : Theme.glassCard
                             border.width: (!tabCatalogBtn.pointerFocus && tabCatalogBtn.visualFocus) ? 2 : 1
                             border.color: (!tabCatalogBtn.pointerFocus && tabCatalogBtn.visualFocus) ? Theme.focusRing
-                                : tabCatalogBtn.selected ? Theme.accentGlow : Theme.border
+                                : tabCatalogBtn.selected ? Theme.accentGlow : Theme.glassBorder
                         }
                         contentItem: LabelText {
                             text: tabCatalogBtn.text
@@ -1430,6 +1502,7 @@ Item {
                     anchors.verticalCenter: detailTabsRow.verticalCenter
                     text: qsTr("vía %1").arg(provider)
                     font.pixelSize: 12
+                    font.weight: Font.Medium
                     color: Theme.muted
                 }
 
@@ -1552,9 +1625,12 @@ Item {
                         }
                         onActiveFocusChanged: if (activeFocus) details.positionViewAtIndex(line.index, ListView.Contain)
                         background: Rectangle {
-                            radius: 8
-                            color: "transparent"
-                            border.color: (!tile.pointerFocus && tile.visualFocus) ? Theme.focusRing : "transparent"
+                            radius: Theme.radiusMd
+                            color: tile.hovered ? Theme.glassCardHover : "transparent"
+                            border.width: (!tile.pointerFocus && tile.visualFocus) ? 2 : (tile.hovered ? 1 : 0)
+                            border.color: (!tile.pointerFocus && tile.visualFocus) ? Theme.focusRing
+                                : (tile.hovered ? Theme.glassBorder : "transparent")
+                            Behavior on color { ColorAnimation { duration: Theme.durFast } }
                         }
                         transform: Translate {
                             y: tile.hovered && Theme.motion ? -3 : 0
@@ -1563,8 +1639,10 @@ Item {
                             }
                         }
                         contentItem: Item {
+                            readonly property real avatarEdge: Math.max(40, Math.min(parent.width - 16, 156))
                             Loader {
-                                width: Math.min(parent.width, 168); height: width
+                                y: 8
+                                width: parent.avatarEdge; height: width
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 active: !!tile.providerPhoto
                                 visible: active
@@ -1582,7 +1660,8 @@ Item {
                                 retainSleeve: true
                                 allowNameKeyedPluginPhoto: false
                                 localPhoto: tile.entry?.local !== false
-                                width: Math.min(parent.width, 168); height: width
+                                y: 8
+                                width: parent.avatarEdge; height: width
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 store: root.store; artist: tile.text; accent: root.accent
                                 libraryArtwork: root.libraryCovers.get(tile.text.toLowerCase()) || ""
@@ -1591,15 +1670,17 @@ Item {
                                 visible: !tile.providerPhoto
                             }
                             LabelText {
-                                y: photo.height + 8
-                                width: parent.width; height: 19
+                                x: 6
+                                y: photo.y + photo.height + 10
+                                width: parent.width - 12; height: 19
                                 text: tile.text
                                 horizontalAlignment: Text.AlignHCenter
                                 font.pixelSize: 13; font.weight: Font.Bold
                             }
                             LabelText {
-                                y: photo.height + 29
-                                width: parent.width; height: 17
+                                x: 6
+                                y: photo.y + photo.height + 30
+                                width: parent.width - 12; height: 17
                                 text: root.collectionEntryMeta(tile.entry)
                                 horizontalAlignment: Text.AlignHCenter
                                 font.pixelSize: 12; color: Theme.muted
@@ -1690,15 +1771,27 @@ Item {
                         id: caption
                         x: 12; y: 18; height: 36
                         text: section.featured ? qsTr("Colaboraciones") : qsTr("Canciones")
-                        font.pixelSize: 20; font.bold: true; font.letterSpacing: -0.4
+                        font.family: Theme.display
+                        font.pixelSize: 21; font.bold: true; font.letterSpacing: -0.45
                     }
-                    LabelText {
+                    Rectangle {
                         id: count
-                        x: caption.x + caption.width + 10; y: 18; height: 36
-                        text: line.modelData?.list.length || 0
-                        font.family: Theme.editorial; font.italic: true; font.pixelSize: 14
-                        font.features: { "tnum": 1 }
-                        color: Theme.muted
+                        x: caption.x + caption.width + 10
+                        anchors.verticalCenter: caption.verticalCenter
+                        width: countLabel.implicitWidth + 14
+                        height: 22
+                        radius: 11
+                        color: Theme.glassCard
+                        border.width: 1
+                        border.color: Theme.glassBorder
+                        LabelText {
+                            id: countLabel
+                            anchors.centerIn: parent
+                            text: line.modelData?.list.length || 0
+                            font.family: Theme.font; font.pixelSize: 11; font.weight: Font.DemiBold
+                            font.features: { "tnum": 1 }
+                            color: Theme.textSecondary
+                        }
                     }
                     LabelText {
                         visible: section.featured
@@ -1746,16 +1839,16 @@ Item {
 
             Column {
                 id: footerStack
-                x: details.stacked ? 20 : 32
-                y: 18
+                x: details.stacked ? 20 : 36
+                y: 22
                 width: Math.max(1, parent.width - 2 * x)
-                spacing: 24
+                spacing: 28
 
                 Column {
                     id: onlineSection
                     objectName: "artistOnlineSection"
                     width: parent.width
-                    spacing: 14
+                    spacing: 20
                     visible: !details.browsing && !root.filteredAlbum
                         && (root.onlineSources.length > 0 || (root.store.internetEnabled && root.availableArtistSources.length > 0))
 
@@ -1768,7 +1861,7 @@ Item {
                     // Connected plugin with corroborated artist catalog.
                     Column {
                         width: parent.width
-                        spacing: 14
+                        spacing: 22
                         visible: root.onlineSources.length > 0
                         enabled: root.store.internetEnabled
 
@@ -1786,7 +1879,8 @@ Item {
                                 LabelText {
                                     id: moreHeading
                                     text: root.store.internetEnabled ? qsTr("Del artista") : qsTr("Del artista · en caché")
-                                    font.pixelSize: 20; font.bold: true; font.letterSpacing: -0.4
+                                    font.family: Theme.display
+                                    font.pixelSize: 22; font.bold: true; font.letterSpacing: -0.5
                                     width: Math.min(implicitWidth, parent.width)
                                 }
                                 LabelText {
@@ -1814,7 +1908,7 @@ Item {
                             objectName: "artistOnlineAlbums"
                             id: onlineAlbumsSection
                             width: parent.width
-                            spacing: 12
+                            spacing: 14
                             visible: root.onlineAlbums.length > 0
 
                             Row {
@@ -1823,7 +1917,7 @@ Item {
                                 LabelText {
                                     height: 28
                                     text: qsTr("Lanzamientos en las fuentes (%1)").arg(root.onlineAlbums.length)
-                                    font.pixelSize: 14; font.weight: Font.DemiBold
+                                    font.pixelSize: 15; font.weight: Font.DemiBold
                                     color: Theme.textSecondary
                                 }
                                 ActionButton {
@@ -1837,9 +1931,9 @@ Item {
                             Flow {
                                 id: onlineAlbumsGrid
                                 width: parent.width
-                                spacing: 14
-                                readonly property int targetCols: Math.max(2, Math.floor((width + spacing) / (152 + spacing)))
-                                readonly property real cardEdge: Math.max(120, Math.min(188,
+                                spacing: 16
+                                readonly property int targetCols: Math.max(2, Math.floor((width + spacing) / (156 + spacing)))
+                                readonly property real cardEdge: Math.max(124, Math.min(192,
                                     (width - spacing * (targetCols - 1)) / targetCols))
                                 Repeater {
                                     model: !onlineAlbumsSection.visible ? []
@@ -1849,7 +1943,7 @@ Item {
                                         required property var modelData
                                         objectName: "artistOnlineAlbum-" + modelData.providerId + "-" + modelData.media.remoteId
                                         width: onlineAlbumsGrid.cardEdge
-                                        height: onlineAlbumsGrid.cardEdge + 56
+                                        height: onlineAlbumsGrid.cardEdge + 60
                                         text: String(modelData.media?.title || "")
                                         textCue: false
                                         onClicked: root.openArtistSource(modelData)
@@ -1860,23 +1954,25 @@ Item {
                                             }
                                         }
                                         background: Rectangle {
-                                            radius: Theme.radiusSm
-                                            color: albumCard.hovered ? Theme.hover : "transparent"
-                                            border.width: (!albumCard.pointerFocus && albumCard.visualFocus) ? 2 : 0
-                                            border.color: (!albumCard.pointerFocus && albumCard.visualFocus) ? Theme.focusRing : "transparent"
+                                            radius: Theme.radiusMd
+                                            color: albumCard.hovered ? Theme.glassCardHover : "transparent"
+                                            border.width: (!albumCard.pointerFocus && albumCard.visualFocus) ? 2 : (albumCard.hovered ? 1 : 0)
+                                            border.color: (!albumCard.pointerFocus && albumCard.visualFocus) ? Theme.focusRing
+                                                : (albumCard.hovered ? Theme.glassBorder : "transparent")
                                         }
                                         contentItem: Column {
-                                            spacing: 6
+                                            padding: 6
+                                            spacing: 7
                                             CoverArt {
-                                                width: albumCard.width
-                                                height: albumCard.width
+                                                width: albumCard.width - 12
+                                                height: width
                                                 radius: Theme.coverRadius
                                                 masked: true
                                                 title: String(albumCard.modelData.media?.title || "")
                                                 source: root.store.internetEnabled ? String(albumCard.modelData.media?.artworkUrl || "") : ""
                                             }
                                             LabelText {
-                                                width: parent.width
+                                                width: albumCard.width - 12
                                                 text: String(albumCard.modelData.media?.title || "")
                                                 font.pixelSize: 13
                                                 font.weight: Font.DemiBold
@@ -1884,7 +1980,7 @@ Item {
                                                 wrapMode: Text.Wrap
                                             }
                                             LabelText {
-                                                width: parent.width
+                                                width: albumCard.width - 12
                                                 readonly property string yearText: Number(albumCard.modelData.media?.year || 0) > 0
                                                     ? String(albumCard.modelData.media?.year) : ""
                                                 visible: !!yearText
@@ -1902,13 +1998,13 @@ Item {
                             objectName: "artistOnlineSongs"
                             id: onlineSongsSection
                             width: parent.width
-                            spacing: 6
+                            spacing: 10
 
                             LabelText {
                                 visible: root.onlineSongs.length > 0
                                 height: 24
                                 text: qsTr("Canciones populares")
-                                font.pixelSize: 13; font.weight: Font.DemiBold
+                                font.pixelSize: 15; font.weight: Font.DemiBold
                                 color: Theme.textSecondary
                             }
                             LabelText {
@@ -1921,29 +2017,45 @@ Item {
                                         || page.failed || Number.isInteger(page.next);
                                 })
                                 text: qsTr("Selección parcial del catálogo. La disponibilidad depende de cada plugin.")
-                                color: Theme.textSecondary
+                                color: Theme.muted
                                 font.pixelSize: 12
                                 wrapMode: Text.WordWrap
                             }
-                            Repeater {
-                                readonly property int songLimit: Math.max(8, root.onlineVisibleCount)
-                                model: onlineSongsSection.visible ? root.onlineSongs.slice(0, songLimit) : []
-                                PluginEntry {
-                                    id: onlineEntry
-                                    required property var modelData
-                                    objectName: "artistOnlineTrack-" + modelData.provider.providerId + "-" + modelData.media.remoteId
-                                    width: parent.width
-                                    store: root.store
-                                    sourceId: modelData.provider.providerId
-                                    providerLabel: modelData.provider.providerLabel
-                                    media: modelData.media
-                                    kind: "track"
-                                    busy: root.store.pluginPlayPending === true
-                                    tile: false; number: 0
-                                    capabilities: (modelData.provider.source.capabilities || []).filter(cap =>
-                                        cap !== "download" || modelData.provider.source.sessionOnly !== true)
-                                    onActivated: item => root.store.playPluginTrack(sourceId, item, true)
-                                    onDownload: item => root.store.downloadPluginTrack(sourceId, item)
+                            Rectangle {
+                                visible: root.onlineSongs.length > 0
+                                width: parent.width
+                                height: onlineSongsCol.implicitHeight + 12
+                                radius: Theme.radiusMd
+                                color: Theme.glassCard
+                                border.width: 1
+                                border.color: Theme.glassBorder
+
+                                Column {
+                                    id: onlineSongsCol
+                                    x: 6; y: 6
+                                    width: parent.width - 12
+                                    spacing: 2
+                                    Repeater {
+                                        readonly property int songLimit: Math.max(8, root.onlineVisibleCount)
+                                        model: onlineSongsSection.visible ? root.onlineSongs.slice(0, songLimit) : []
+                                        PluginEntry {
+                                            id: onlineEntry
+                                            required property var modelData
+                                            objectName: "artistOnlineTrack-" + modelData.provider.providerId + "-" + modelData.media.remoteId
+                                            width: parent.width
+                                            store: root.store
+                                            sourceId: modelData.provider.providerId
+                                            providerLabel: modelData.provider.providerLabel
+                                            media: modelData.media
+                                            kind: "track"
+                                            busy: root.store.pluginPlayPending === true
+                                            tile: false; number: 0
+                                            capabilities: (modelData.provider.source.capabilities || []).filter(cap =>
+                                                cap !== "download" || modelData.provider.source.sessionOnly !== true)
+                                            onActivated: item => root.store.playPluginTrack(sourceId, item, true)
+                                            onDownload: item => root.store.downloadPluginTrack(sourceId, item)
+                                        }
+                                    }
                                 }
                             }
                             Flow {
@@ -1988,21 +2100,21 @@ Item {
                         Column {
                             objectName: "artistOnlinePlaylists"
                             width: parent.width
-                            spacing: 10
+                            spacing: 12
                             visible: root.onlinePlaylists.length > 0
 
                             LabelText {
                                 height: 24
                                 text: qsTr("Listas relacionadas")
-                                font.pixelSize: 14; font.weight: Font.DemiBold
+                                font.pixelSize: 15; font.weight: Font.DemiBold
                                 color: Theme.textSecondary
                             }
                             Flow {
                                 id: onlinePlaylistsGrid
                                 width: parent.width
-                                spacing: 14
-                                readonly property int targetCols: Math.max(2, Math.floor((width + spacing) / (148 + spacing)))
-                                readonly property real cardEdge: Math.max(116, Math.min(172,
+                                spacing: 16
+                                readonly property int targetCols: Math.max(2, Math.floor((width + spacing) / (152 + spacing)))
+                                readonly property real cardEdge: Math.max(120, Math.min(176,
                                     (width - spacing * (targetCols - 1)) / targetCols))
                                 Repeater {
                                     model: onlinePlaylistsGrid.visible ? root.onlinePlaylists : []
@@ -2010,20 +2122,34 @@ Item {
                                         id: plCard
                                         required property var modelData
                                         width: onlinePlaylistsGrid.cardEdge
-                                        height: onlinePlaylistsGrid.cardEdge + 40
+                                        height: onlinePlaylistsGrid.cardEdge + 46
                                         text: String(modelData.media?.title || "")
                                         textCue: false
                                         onClicked: root.openArtistSource(modelData)
+                                        transform: Translate {
+                                            y: plCard.hovered && Theme.motion ? -3 : 0
+                                            Behavior on y {
+                                                NumberAnimation { duration: Theme.motion ? 160 : 0; easing.type: Easing.OutCubic }
+                                            }
+                                        }
+                                        background: Rectangle {
+                                            radius: Theme.radiusMd
+                                            color: plCard.hovered ? Theme.glassCardHover : "transparent"
+                                            border.width: (!plCard.pointerFocus && plCard.visualFocus) ? 2 : (plCard.hovered ? 1 : 0)
+                                            border.color: (!plCard.pointerFocus && plCard.visualFocus) ? Theme.focusRing
+                                                : (plCard.hovered ? Theme.glassBorder : "transparent")
+                                        }
                                         contentItem: Column {
-                                            spacing: 6
+                                            padding: 6
+                                            spacing: 7
                                             CoverArt {
-                                                width: plCard.width; height: plCard.width
+                                                width: plCard.width - 12; height: width
                                                 radius: Theme.coverRadius; masked: true
                                                 title: String(plCard.modelData.media?.title || "")
                                                 source: root.store.internetEnabled ? String(plCard.modelData.media?.artworkUrl || "") : ""
                                             }
                                             LabelText {
-                                                width: parent.width
+                                                width: plCard.width - 12
                                                 text: String(plCard.modelData.media?.title || "")
                                                 font.pixelSize: 13; font.weight: Font.DemiBold
                                             }
@@ -2036,13 +2162,13 @@ Item {
                         Column {
                             objectName: "artistOnlineSimilar"
                             width: parent.width
-                            spacing: 10
+                            spacing: 12
                             visible: root.onlineSimilarArtists.length > 0
 
                             LabelText {
                                 height: 24
                                 text: qsTr("Artistas similares")
-                                font.pixelSize: 14; font.weight: Font.DemiBold
+                                font.pixelSize: 15; font.weight: Font.DemiBold
                                 color: Theme.textSecondary
                             }
                             Flow {
@@ -2053,21 +2179,35 @@ Item {
                                     ArtistButton {
                                         id: simCard
                                         required property var modelData
-                                        width: 112; height: 142
+                                        width: 118; height: 150
                                         text: String(modelData.media?.name || "")
                                         textCue: false
                                         onClicked: root.openArtistSource(modelData)
+                                        transform: Translate {
+                                            y: simCard.hovered && Theme.motion ? -3 : 0
+                                            Behavior on y {
+                                                NumberAnimation { duration: Theme.motion ? 160 : 0; easing.type: Easing.OutCubic }
+                                            }
+                                        }
+                                        background: Rectangle {
+                                            radius: Theme.radiusMd
+                                            color: simCard.hovered ? Theme.glassCardHover : "transparent"
+                                            border.width: (!simCard.pointerFocus && simCard.visualFocus) ? 2 : (simCard.hovered ? 1 : 0)
+                                            border.color: (!simCard.pointerFocus && simCard.visualFocus) ? Theme.focusRing
+                                                : (simCard.hovered ? Theme.glassBorder : "transparent")
+                                        }
                                         contentItem: Column {
-                                            spacing: 6
+                                            padding: 6
+                                            spacing: 8
                                             CoverArt {
-                                                width: 104; height: 104
+                                                width: 102; height: 102
                                                 anchors.horizontalCenter: parent.horizontalCenter
                                                 radius: width / 2; masked: true
                                                 title: String(simCard.modelData.media?.name || "")
                                                 source: root.store.internetEnabled ? String(simCard.modelData.media?.artworkUrl || "") : ""
                                             }
                                             LabelText {
-                                                width: parent.width
+                                                width: simCard.width - 12
                                                 horizontalAlignment: Text.AlignHCenter
                                                 text: String(simCard.modelData.media?.name || "")
                                                 font.pixelSize: 12; font.weight: Font.DemiBold
@@ -2079,22 +2219,27 @@ Item {
                         }
                     }
 
-                    // Active plugin not yet verified for this artist: calm, native discovery row.
-                    Item {
+                    // Active plugin not yet verified for this artist: calm, elevated discovery card.
+                    Rectangle {
                         id: discoverRow
                         width: parent.width
                         visible: root.store.internetEnabled && root.onlineSources.length === 0 && root.availableArtistSources.length > 0
-                        readonly property bool narrow: width < 480
+                        readonly property bool narrow: width < 500
                         height: visible ? (narrow
-                            ? discoverCopy.implicitHeight + (discoverBtn.visible ? discoverBtn.height + 12 : 0) + 8
-                            : Math.max(discoverCopy.implicitHeight, discoverBtn.visible ? discoverBtn.height : 0) + 8) : 0
+                            ? discoverCopy.implicitHeight + (discoverBtn.visible ? discoverBtn.height + 14 : 0) + 32
+                            : Math.max(discoverCopy.implicitHeight, discoverBtn.visible ? discoverBtn.height : 0) + 32) : 0
+                        radius: Theme.radiusMd
+                        color: Theme.glassCard
+                        border.width: 1
+                        border.color: Theme.glassBorder
 
                         Column {
                             id: discoverCopy
                             anchors.left: parent.left
+                            anchors.leftMargin: 18
                             anchors.right: (!discoverRow.narrow && discoverBtn.visible) ? discoverBtn.left : parent.right
-                            anchors.rightMargin: (!discoverRow.narrow && discoverBtn.visible) ? 16 : 0
-                            y: discoverRow.narrow ? 4 : (parent.height - height) / 2
+                            anchors.rightMargin: (!discoverRow.narrow && discoverBtn.visible) ? 16 : 18
+                            y: discoverRow.narrow ? 16 : (parent.height - height) / 2
                             spacing: 4
 
                             Row {
@@ -2103,6 +2248,7 @@ Item {
                                 LabelText {
                                     id: discoverTitle
                                     text: qsTr("Del artista")
+                                    font.family: Theme.display
                                     font.pixelSize: 18; font.bold: true; font.letterSpacing: -0.3
                                     width: Math.min(implicitWidth, parent.width)
                                 }
@@ -2120,6 +2266,7 @@ Item {
                                 width: parent.width
                                 wrapMode: Text.WordWrap
                                 font.pixelSize: 13
+                                lineHeight: 1.35
                                 color: Theme.textSecondary
                                 text: root.checkingArtistSources
                                     ? qsTr("Buscando lanzamientos y canciones…")
@@ -2132,8 +2279,8 @@ Item {
                         Row {
                             id: discoverBtn
                             visible: root.primary.length > 0 || root.unverifiedArtistSources
-                            x: discoverRow.narrow ? 0 : Math.max(0, parent.width - width)
-                            y: discoverRow.narrow ? discoverCopy.y + discoverCopy.implicitHeight + 10
+                            x: discoverRow.narrow ? 18 : Math.max(18, parent.width - width - 18)
+                            y: discoverRow.narrow ? discoverCopy.y + discoverCopy.implicitHeight + 12
                                                   : (parent.height - height) / 2
                             spacing: 8
 

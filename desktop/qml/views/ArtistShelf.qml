@@ -13,48 +13,58 @@ Item {
     property bool featured: false
     signal toggle(string key)
 
-    readonly property int inset: width <= 560 ? 20 : 32
-    readonly property int cell: width <= 560 ? 118 : 148
+    readonly property int inset: width <= 560 ? 20 : 36
+    readonly property int cell: width <= 560 ? 124 : 156
     readonly property int limit: 40
     readonly property color muted: Theme.muted
     objectName: featured ? "artistGuestShelf" : "artistAlbumShelf"
     visible: albums.length > 0
-    height: cell + 119
+    height: cell + 128
     onArtistChanged: if (rail) rail.contentX = 0
 
     Text {
         id: caption
-        x: root.inset; y: 22
-        height: 29
+        x: root.inset; y: 24
+        height: 30
         verticalAlignment: Text.AlignVCenter
         text: root.featured ? qsTr("Aparece en") : qsTr("Álbumes")
-        font.family: Theme.font; font.pixelSize: 20
-        font.bold: true; font.letterSpacing: -0.4
+        font.family: Theme.display; font.pixelSize: 21
+        font.bold: true; font.letterSpacing: -0.45
         color: Theme.text
     }
-    Text {
+    Rectangle {
         id: count
-        anchors.baseline: caption.baseline
+        anchors.verticalCenter: caption.verticalCenter
         x: caption.x + caption.width + 10
-        text: root.albums.length
-        color: root.muted
-        font.family: Theme.editorial; font.italic: true; font.pixelSize: 14
-        font.features: { "tnum": 1 }
+        width: countText.implicitWidth + 14
+        height: 22
+        radius: 11
+        color: Theme.glassCard
+        border.width: 1
+        border.color: Theme.glassBorder
+        Text {
+            id: countText
+            anchors.centerIn: parent
+            text: root.albums.length
+            color: Theme.textSecondary
+            font.family: Theme.font; font.pixelSize: 11; font.weight: Font.DemiBold
+            font.features: { "tnum": 1 }
+        }
     }
     Text {
         visible: root.featured
-        anchors.baseline: caption.baseline
+        anchors.verticalCenter: caption.verticalCenter
         x: count.x + count.width + 10
         width: parent.width - x - root.inset
         text: qsTr("Álbumes de otros artistas")
         color: root.muted
-        font.family: Theme.font; font.pixelSize: 14; elide: Text.ElideRight
+        font.family: Theme.font; font.pixelSize: 13; elide: Text.ElideRight
     }
-    Rectangle { x: root.inset; y: 60; width: parent.width - 2 * x; height: 1; color: Theme.glassBorder }
+    Rectangle { x: root.inset; y: 64; width: parent.width - 2 * x; height: 1; color: Theme.glassBorder; Accessible.ignored: true }
 
     Flickable {
         id: rail
-        y: 61
+        y: 68
         width: parent.width
         height: parent.height - y
         contentWidth: strip.width + 2 * root.inset
@@ -71,7 +81,7 @@ Item {
         }
         Row {
             id: strip
-            x: root.inset; y: 2; spacing: 14
+            x: root.inset; y: 4; spacing: 16
             Repeater {
                 model: root.albums.slice(0, root.limit)
                 Rectangle {
@@ -79,10 +89,11 @@ Item {
                     required property var modelData
                     required property int index
                     readonly property bool selected: root.selectedKey === modelData.albumKey
-                    width: root.cell; height: width + 48
-                    radius: 8
-                    color: selected ? root.selection : "transparent"
-                    border.color: selected ? Theme.accentRing : "transparent"
+                    width: root.cell; height: width + 50
+                    radius: Theme.radiusMd
+                    color: selected ? root.selection : tileHover.hovered ? Theme.glassCardHover : "transparent"
+                    border.width: selected || tileHover.hovered ? 1 : 0
+                    border.color: selected ? Theme.accentRing : tileHover.hovered ? Theme.glassBorder : "transparent"
                     HoverHandler { id: tileHover }
                     transform: Translate {
                         y: tileHover.hovered && Theme.motion ? -3 : 0

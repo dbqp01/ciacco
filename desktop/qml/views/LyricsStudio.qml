@@ -580,11 +580,11 @@ FocusScope {
             x: root.store.nowPlayingOpen ? 14 * studioTravel.remaining : 0
             y: root.store.nowPlayingOpen ? -6 * studioTravel.remaining : 14 * studioTravel.remaining
         }
-        width: Math.min(1040, Math.round(parent.width * 0.94))
-        height: Math.min(760, Math.round(parent.height * 0.86))
+        width: Math.min(1060, Math.round(parent.width * 0.94))
+        height: Math.min(780, Math.round(parent.height * 0.88))
         readonly property bool compact: height < 600
         color: Theme.elevated
-        radius: 16
+        radius: Theme.radiusXl
         border.color: Theme.borderStrong
         Accessible.role: Accessible.Dialog
         Accessible.name: qsTr("Corregir tiempos de la letra")
@@ -595,24 +595,47 @@ FocusScope {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
-            height: Math.max(panel.compact ? 60 : 78, heading.height + (panel.compact ? 18 : 28))
+            height: Math.max(panel.compact ? 62 : 80, heading.height + (panel.compact ? 18 : 28))
             Column {
                 id: heading
-                x: 19
+                x: 22
                 width: Math.max(1, actions.x - x - 16)
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 3
-                Caption {
-                    text: qsTr("Corregir letra")
-                    color: Theme.text
-                    font.pixelSize: 17
-                    font.weight: 700
-                    font.letterSpacing: -0.2
+                spacing: 4
+                Row {
+                    spacing: 8
+                    Caption {
+                        text: qsTr("Corregir letra")
+                        color: Theme.text
+                        font.family: Theme.display
+                        font.pixelSize: 18
+                        font.weight: Font.Bold
+                        font.letterSpacing: -0.3
+                    }
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: studioBadge.implicitWidth + 14
+                        height: 20
+                        radius: 10
+                        color: Theme.accentSoft
+                        border.width: 1
+                        border.color: Theme.accentGlow
+                        Caption {
+                            id: studioBadge
+                            anchors.centerIn: parent
+                            text: qsTr("Studio")
+                            font.pixelSize: 10
+                            font.weight: Font.Bold
+                            color: root.accent
+                        }
+                    }
                 }
                 Caption {
                     objectName: "studioTrackTitle"
                     width: parent.width
                     text: root.trackTitle
+                    font.pixelSize: 13
+                    color: root.secondary
                     wrapMode: Text.Wrap
                     maximumLineCount: 3
                     HoverHandler { id: titleHover }
@@ -694,15 +717,28 @@ FocusScope {
             }
         }
 
+        Rectangle {
+            anchors.left: parent.left
+            anchors.leftMargin: 1
+            anchors.top: header.bottom
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 1
+            width: lineList.width + 13
+            color: Theme.glassInset
+            bottomLeftRadius: Theme.radiusXl - 1
+            Accessible.ignored: true
+        }
+
         ListView {
             id: lineList
             anchors.left: parent.left
-            anchors.leftMargin: 7
+            anchors.leftMargin: 8
             anchors.top: header.bottom
-            anchors.topMargin: 7
+            anchors.topMargin: 8
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 9
-            width: Math.min(287, Math.round(panel.width * 0.29))
+            anchors.bottomMargin: 10
+            width: Math.min(294, Math.round(panel.width * 0.29))
+            spacing: 2
             clip: true
             model: root.draft.length
             currentIndex: root.selectedLine
@@ -722,20 +758,33 @@ FocusScope {
                 readonly property var row: root.draft[index]
                 readonly property bool selected: index === root.selectedLine
                 width: lineList.width
-                height: 34
+                height: 38
                 padding: 0
                 Accessible.name: root.clock(row.timeMs) + " " + row.text
                 onClicked: root.selectLine(index)
                 background: Rectangle {
-                    radius: 7
+                    radius: Theme.radiusSm
                     color: entry.selected ? root.selection : entry.hovered ? Theme.hover : "transparent"
-                    border.color: entry.visualFocus ? Theme.focusRing : "transparent"
+                    border.width: entry.visualFocus ? 2 : (entry.selected ? 1 : 0)
+                    border.color: entry.visualFocus ? Theme.focusRing : (entry.selected ? Theme.accentGlow : "transparent")
+                    Rectangle {
+                        visible: entry.selected
+                        x: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 3
+                        height: 18
+                        radius: 1.5
+                        color: root.accent
+                        Accessible.ignored: true
+                    }
                 }
                 contentItem: Item {
                     Caption {
                         id: stamp
-                        x: 9
+                        x: 13
                         anchors.verticalCenter: parent.verticalCenter
+                        font.family: Theme.mono
+                        font.features: ({ "tnum": 1 })
                         font.pixelSize: 11
                         color: entry.selected ? root.accent : root.muted
                         text: root.clock(entry.row.timeMs)
@@ -743,20 +792,33 @@ FocusScope {
                     Caption {
                         anchors.left: stamp.right
                         anchors.leftMargin: 8
-                        anchors.right: count.left
+                        anchors.right: countBadge.left
                         anchors.rightMargin: 8
                         anchors.verticalCenter: parent.verticalCenter
                         font.pixelSize: 13
+                        font.weight: entry.selected ? Font.DemiBold : Font.Normal
                         color: entry.selected ? Theme.text : root.secondary
                         text: entry.row.text || "♪"
                     }
-                    Caption {
-                        id: count
+                    Rectangle {
+                        id: countBadge
+                        visible: entry.row.words.length > 0
                         anchors.right: parent.right
-                        anchors.rightMargin: 9
+                        anchors.rightMargin: 8
                         anchors.verticalCenter: parent.verticalCenter
-                        font.pixelSize: 10
-                        text: entry.row.words.length ? entry.row.words.length + "p" : ""
+                        width: visible ? count.implicitWidth + 10 : 0
+                        height: 18
+                        radius: 9
+                        color: entry.selected ? Theme.accentSoft : Theme.glassCard
+                        Caption {
+                            id: count
+                            anchors.centerIn: parent
+                            font.family: Theme.mono
+                            font.features: ({ "tnum": 1 })
+                            font.pixelSize: 10
+                            color: entry.selected ? root.accent : root.muted
+                            text: entry.row.words.length ? entry.row.words.length + "p" : ""
+                        }
                     }
                 }
             }
@@ -849,23 +911,40 @@ FocusScope {
                             : qsTr("El motor es opcional. Puedes editar sin instalarlo."))
                 }
 
-                Caption {
-                    width: parent.width
+                Rectangle {
                     visible: !!root.line
-                    color: root.secondary
-                    wrapMode: Text.Wrap
-                    text: root.estimatedDraft
-                          ? qsTr("Propuesta del motor: los tiempos son estimados. Revísalos antes de aplicar.")
-                          : qsTr("Elige una palabra. Mueve su inicio o su fin; los huecos son silencios sin marcar.")
-                }
-                Caption {
                     width: parent.width
-                    visible: !!root.line
-                    color: Theme.text
-                    font.pixelSize: 17
-                    font.weight: 700
-                    text: root.line ? root.line.text : ""
-                    Accessible.name: text
+                    height: activeLineCol.implicitHeight + (panel.compact ? 18 : 24)
+                    radius: Theme.radiusMd
+                    color: Theme.glassCard
+                    border.width: 1
+                    border.color: Theme.glassBorder
+
+                    Column {
+                        id: activeLineCol
+                        x: 14
+                        y: panel.compact ? 9 : 12
+                        width: Math.max(1, parent.width - 28)
+                        spacing: 4
+                        Caption {
+                            width: parent.width
+                            color: Theme.text
+                            font.family: Theme.display
+                            font.pixelSize: panel.compact ? 16 : 18
+                            font.weight: Font.Bold
+                            font.letterSpacing: -0.25
+                            text: root.line ? root.line.text : ""
+                            Accessible.name: text
+                        }
+                        Caption {
+                            width: parent.width
+                            color: root.secondary
+                            wrapMode: Text.Wrap
+                            text: root.estimatedDraft
+                                  ? qsTr("Propuesta del motor: los tiempos son estimados. Revísalos antes de aplicar.")
+                                  : qsTr("Elige una palabra. Mueve su inicio o su fin; los huecos son silencios sin marcar.")
+                        }
+                    }
                 }
                 Flow {
                     width: parent.width
@@ -933,13 +1012,19 @@ FocusScope {
                         SkipButton { objectName: "studioForward"; back: false }
                         Caption {
                             anchors.verticalCenter: parent.verticalCenter
-                            leftPadding: 6
+                            leftPadding: 8
                             text: root.clock(root.store.positionMs)
                             color: Theme.text
+                            font.family: Theme.mono
+                            font.features: ({ "tnum": 1 })
+                            font.pixelSize: 13
                             font.weight: 600
                         }
                         Caption {
                             anchors.verticalCenter: parent.verticalCenter
+                            font.family: Theme.mono
+                            font.features: ({ "tnum": 1 })
+                            font.pixelSize: 12
                             text: "/ " + root.store.formatTime(root.store.durationMs)
                         }
                     }
@@ -1141,14 +1226,28 @@ FocusScope {
                             objectName: "studioTime"
                             text: root.editingEnd && root.marker?.endMs == null ? qsTr("Sin fin") : root.clock(root.boundTime)
                             color: Theme.text
+                            font.family: Theme.mono
+                            font.features: ({ "tnum": 1 })
                             font.pixelSize: panel.compact ? 22 : 26
                             font.weight: 600
                             font.letterSpacing: -0.6
                         }
-                        Caption {
-                            anchors.baseline: readout.baseline
-                            text: root.selectedWord < 0 ? qsTr("Inicio de la línea")
-                                  : (root.editingEnd ? qsTr("Fin · %1") : qsTr("Inicio · %1")).arg(root.marker?.text || "")
+                        Rectangle {
+                            anchors.verticalCenter: readout.verticalCenter
+                            width: targetLabel.implicitWidth + 18
+                            height: 24
+                            radius: 12
+                            color: Theme.glassCard
+                            border.width: 1
+                            border.color: Theme.glassBorder
+                            Caption {
+                                id: targetLabel
+                                anchors.centerIn: parent
+                                color: Theme.textSecondary
+                                font.weight: Font.Medium
+                                text: root.selectedWord < 0 ? qsTr("Inicio de la línea")
+                                      : (root.editingEnd ? qsTr("Fin · %1") : qsTr("Inicio · %1")).arg(root.marker?.text || "")
+                            }
                         }
                     }
 
@@ -1273,7 +1372,7 @@ FocusScope {
         padding: 16
         focus: true
         modal: true
-        background: Rectangle { radius: 12; color: Theme.elevated; border.color: Theme.borderStrong }
+        background: Rectangle { radius: Theme.radiusLg; color: Theme.elevated; border.color: Theme.borderStrong }
         contentItem: Column {
             spacing: 10
             Row {
@@ -1366,7 +1465,7 @@ FocusScope {
         focus: true
         modal: true
         closePolicy: Popup.CloseOnEscape
-        background: Rectangle { radius: 12; color: Theme.elevated; border.color: Theme.borderStrong }
+        background: Rectangle { radius: Theme.radiusLg; color: Theme.elevated; border.color: Theme.borderStrong }
         contentItem: Column {
             spacing: 18
             Caption {

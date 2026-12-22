@@ -105,7 +105,7 @@ Item {
         visible: portrait.artist.length > 0 && !portrait.hasPhoto && !portrait.hasSleeve
         text: portrait.initial
         textFormat: Text.PlainText
-        font.family: "Segoe UI"
+        font.family: Theme.display
         font.pixelSize: portrait.sleeve ? Math.round(portrait.width * .48) : portrait.hero ? 72 : Math.max(17, Math.round(portrait.width * .34))
         font.weight: Font.Bold
         color: Theme.text
