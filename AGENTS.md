@@ -16,7 +16,7 @@ una casilla abierta significa que falta evidencia del recorrido. Compilar no bas
 | Escritorio | `desktop/` | Shell Qt 6.12.1 / QML / C++17 |
 | Android v5 | `devices/` | App Jetpack Compose + Kotlin |
 | CLI y MCP del reproductor | `cli/` | Cliente HTTP loopback y modo one-shot |
-| Plugins de ejemplo | `plugins/` | `internet-radio` (incluido), `audius` (histórico, no incluido) |
+| Plugins | `plugins/` | Proveedores `internet-radio` (incluido) y `audius` (piloto histórico); `ciacco/` configura el MCP del reproductor y su skill, no una fuente musical |
 | Bench | `bench/` | Arnés de rendimiento y prototipos; ver `bench/README.md` |
 | Scripts | `scripts/` | MCP de desarrollo, pruebas QML, empaquetado y validación del APK |
 | Sitio independiente | [website/](website/README.md) | Astro con npm y lockfile propios |
@@ -47,8 +47,9 @@ Para literales usa `rg -n`. Contrasta la ruta estática con el código y las pru
   original ni versionar la copia; si incluye `agent.json`, tokens o cookies, no
   los uses ni los publiques. Deja el repo sin rastro de datos personales. Ver
   `docs/desarrollo/flujo.md`.
-- No ejecutes builds Debug y Release a la vez: comparten `target/cxxbridge`. Para
-  rendimiento, solo Release; Debug enlaza el core sin optimizar y distorsiona.
+- Separa los árboles CMake de Debug y Release. Usa los encabezados CXX
+  exportados junto a la biblioteca Rust del mismo perfil, no `target/cxxbridge`.
+  No ejecutes ambos builds a la vez; para rendimiento usa solo Release.
 - No hagas commits, ramas, instaladores ni releases salvo pedido explícito.
 - Registra cada cambio significativo en [Cambios de v5](docs/cambios.md)
   siguiendo la [regla de documentación](docs/README.md#qué-documentar). Las
@@ -70,5 +71,5 @@ El bench se mide con `bench/README.md` y nunca sustituye las pruebas de correcti
 ## Referencia histórica y publicación
 
 - Consulta `git show v4.6.2:README.md` o `git ls-tree -r v4.6.2 -- src src-tauri` solo como referencia.
-- La publicación automática de v5 sigue bloqueada hasta revisar la distribución nativa firmada. Ver [qué exige el CI](docs/verificacion-v5.md#qué-exige-el-ci).
+- Un push normal a `main` verifica sin publicar. El [workflow nativo](.github/workflows/ci.yml) reserva la publicación para un push de etiqueta `v5*` tras pasar Rust, Windows y Android. No presupone firma Authenticode ni aceptación en hardware; consulta [distribución](docs/verificacion/distribucion.md).
 - El remoto es `origin` (`dbqp01/ciacco`), con `main` como rama de desarrollo.

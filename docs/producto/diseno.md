@@ -112,7 +112,7 @@ del [recorrido de referencia](#capturas-de-referencia).
 | Vista | Distribución implementada | Qué comprobar |
 |---|---|---|
 | [Ajustes](../../desktop/qml/views/SettingsView.qml) | Por debajo de 720 disminuyen el margen y el tamaño del título. El contenido se centra hasta 1240. A partir de 1020 de **contenido** los grupos, salvo Apariencia, admiten dos columnas. | En ventana de 960, mantener una sola columna de secciones. Comprobar que el buscador lleva al control sin cambiar su valor. |
-| [Servicios](../../desktop/qml/views/SourcesView.qml) | El inventario se centra hasta 960. Caben dos columnas cuando hay espacio para dos elementos de 349 y un hueco de 28. La altura disponible determina las filas por página. | Al redimensionar o volver de los detalles, poder alcanzar el servicio seleccionado y los botones de página con el teclado. |
+| [Servicios](../../desktop/qml/views/SourcesView.qml) | El inventario se centra hasta 1240. Usa dos columnas si caben dos elementos de 349 y la separación adaptativa; la separación es 15 o 18 según el espacio disponible. La altura disponible determina las filas por página. | Al redimensionar o volver de los detalles, comprobar que el servicio seleccionado sigue visible y los controles de página responden al clic. Tab no debe recorrerlos. |
 | [Canciones](../../desktop/qml/views/TracksView.qml) | El filtro de origen aparece con varias opciones. La ruta y «Ver todas» ocupan el lugar de «Explorar catálogo» dentro de una carpeta. | El filtro activo y la primera canción se distinguen incluso con una ruta larga. La última fila queda por encima del transporte. |
 
 Contrasta estos límites con las pruebas de [Ajustes](../../desktop/tests/quick/tst_settings.qml),

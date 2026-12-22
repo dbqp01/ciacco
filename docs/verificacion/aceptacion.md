@@ -8,10 +8,7 @@ Anota fecha, commit, entorno, [modo de verificación](../verificacion-v5.md), ev
 
 ## Qué volver a comprobar
 
-El [registro de cambios](../cambios.md) recoge las funciones posteriores al
-ensayo de diciembre. Repite las rutas afectadas de Inicio, Buscar, Plugins y
-cola, incluidas las listas y reacciones de invitado, antes de trasladar una conclusión a otra compilación. Las cifras, fallos
-y hashes de cada ensayo permanecen asociados a su revisión.
+El [CI del 22 de diciembre de 2026](https://github.com/dbqp01/ciacco/actions/runs/50983169065) corresponde a `main` en `3bdf0a13`; el [instalador v5.0.1](https://github.com/dbqp01/ciacco/releases/tag/v5.0.1) a `e25d1ed4`. Para la siguiente entrega, repetir en Windows visible las rutas de Buscar, Artista, cola, letras y atajos sobre el candidato exacto. Una prueba de Qt o un despliegue aislado no comprueban la salida de audio, las teclas físicas ni Narrator. Los [cambios por corte](../cambios.md) y las cifras del [ensayo anterior](resultados.md) no son intercambiables.
 
 ## Shell y navegación
 
@@ -25,7 +22,7 @@ y hashes de cada ensayo permanecen asociados a su revisión.
 | [ ] | Navegación móvil | M | Barra inferior `Inicio · Biblioteca · Buscar · Ajustes`; Artistas y Géneros como pestañas de Biblioteca. |
 | [ ] | Onboarding | D/M | Tour de primera ejecución con la navegación v5; no reaparece tras actualizar. |
 | [ ] | Búsqueda global | D/M | Resultados de biblioteca y comandos desde cualquier vista, con teclado y lector de pantalla. |
-| [ ] | Atajos y controles multimedia | D/M | Atajos de teclado, SMTC vía `souvlaki` (`HWND` en `desktop-ffi`) y `Media3 1.11.1` / `MediaSession` en Android. |
+| [ ] | Atajos y controles multimedia | D/M | En la ventana principal Windows, Tab y Mayús+Tab no seleccionan controles; Espacio tras clicar Letra/Cola pausa o reanuda una vez y en Buscar escribe un espacio. Contrastar la [regresión Qt](../../desktop/tests/quick/tst_shortcuts.qml) con la ventana visible y la tecla física de reproducir/pausar (SMTC). En Android probar MediaSession por separado. |
 | [ ] | Archivos abiertos | D/M | Asociación de audio, allowlist en el core (`ensure_library_path` + `opened_paths`), cola de archivos pendientes y `--tray`. |
 | [ ] | Diálogos nativos | D | Selector de carpetas, revelar en Explorer y abrir enlace externo sin WebView. |
 | [ ] | Ventana flotante | D | Ventana transparente frameless always-on-top en Windows; bounds persistidos, transporte y cierre que no mata la app. |
@@ -41,7 +38,7 @@ y hashes de cada ensayo permanecen asociados a su revisión.
 | [ ] | Carpetas | D/M | Archivos locales y Ajustes permiten añadir, navegar, filtrar y reescanear carpetas en Windows. Comprobar `/Music` + `READ_MEDIA_AUDIO` en Android. |
 | [ ] | Inicio | D/M | En escritorio, probar recientes, Destacados y los estados sin colección, con fuentes y sin Internet. Revisar también el inicio móvil. |
 | [ ] | Biblioteca | D/M | Canciones, Álbumes, Favoritas, Listas y Archivos locales en Windows. Búsqueda, orden y filtros conservan contexto en cada interfaz. |
-| [ ] | Artistas | D/M | En Windows, distinguir grafías, conservar miniatura al volver y usar portada acreditada cuando falta un retrato. Revisar biografía y discografía. En móvil, comprobar la pestaña de Biblioteca. |
+| [ ] | Artistas | D/M | En Windows, cotejar una [identidad híbrida](../../desktop/tests/quick/tst_artist_hybrid.qml) y un homónimo sin corroborar. Abrir desde Buscar y Biblioteca, comparar retrato, pistas y álbumes; sin conexión, conservar la colección local. Distinguir portada de álbum de foto del artista. En móvil, comprobar la pestaña de Biblioteca. |
 | [ ] | Géneros | D/M | En Windows, filtrar álbumes y pistas, distinguir «Sin género» de la etiqueta literal y volver del detalle. En móvil, revisar la pestaña de Biblioteca. |
 | [ ] | Metadatos de uso | C | Rating, love, reproducciones, skips, recientes y más escuchados sobreviven a reindexados y sync. |
 | [ ] | Artistas: info externa | D/M | Biografía y fotos con caché, refresco configurable y opción de desactivar; sin bloquear la vista. |
@@ -55,14 +52,14 @@ y hashes de cada ensayo permanecen asociados a su revisión.
 | [ ] | Player en el core | C | Cola, índice, shuffle, repeat, sleep timer, sesión y EOF automático viven en Rust; shells solo dibujan y envían comandos. |
 | [ ] | Transporte | C | Play/pause/resume/stop/seek/volumen desde Qt (`cxx`), Android (`UniFFI`) y API agéntica con estado único. |
 | [ ] | Now Playing | D/M | Vista completa en desktop; en móvil safe areas y controles táctiles; sin regresiones de fps. |
-| [ ] | Cola | D/M | Panel del player; reordenar, quitar, limpiar y ver la pista actual sin salir de Now Playing. |
+| [ ] | Cola | D/M | Reordenar, quitar y limpiar desde el player. En Windows verificar que la pista suelta desde Biblioteca o Buscar puede continuar sin perder inserciones manuales; «solo esta pista» no activa la radio. Comparar con la [prueba local](../../desktop/tests/quick/tst_local_queue_continuation.qml); validar el proveedor por separado. |
 | [ ] | Sleep timer | D/M | Menú del player, duración restante visible y parada suave al terminar. |
 | [ ] | Controles configurables | D/M | El usuario elige qué controles ve; la elección persiste en `SettingsStore` y se sincroniza. |
 | [ ] | Letras | D/M | Heurística: palabra si hay alineación, línea si no; scroll, tamaño y contraste AA. |
 | [ ] | Lyrics Studio | D/M | Se abre desde Letras/Now Playing, no desde la barra; editar y guardar tiempos sin perder la pista. |
 | [ ] | Motores de letras | D | Probar [Lite, Turbo y Studio](../producto/windows.md#qué-significa-cada-ejemplo-de-letra). Distinguir alineación con wav2vec2 de la transcripción con Whisper. Comprobar descarga bajo demanda, compatibilidad, cancelación y reparación. |
 | [ ] | Alineado en móvil | M | Sin ONNX en el APK: `.lrc`/LRCLIB local y delegación de Lite/Turbo/Studio al desktop por LAN. |
-| [ ] | Gapless y crossfade | C | Gapless real entre pistas y crossfade configurable sin cortes ni clics. |
+| [ ] | Gapless y crossfade audibles | C/D | Las [dos pruebas obligatorias en Windows](../../scripts/windows/test-ci-rust.py) verifican la transición sobre PCM en memoria. Escuchar dos pistas distinguibles en salida física, con y sin crossfade, al cambiar de app y mientras carga la cola. |
 | [ ] | ReplayGain y loudness | C | Modos track/album/off y loudness ISO 226 dependiente de volumen, sin bombear. |
 | [ ] | Salida de audio | D | Selección de dispositivo, persistencia en `SettingsStore` y fallback al predeterminado si desaparece. |
 | [ ] | Medidores y modo ambiente | D/M | Medidores lock-free y modo ambiente con volumen persistido en `SettingsStore`. |
@@ -75,12 +72,12 @@ y hashes de cada ensayo permanecen asociados a su revisión.
 | [ ] | Playlists | C | Crear, renombrar, borrar, añadir/quitar pistas y leer `.m3u8` sin corromper archivos del usuario. |
 | [ ] | Accesos contextuales | D/M | Comprobar Listas y Favoritas desde la barra de Windows y sus accesos en móvil. Distinguir listas editables, archivos escaneados y colecciones de cuenta. |
 | [ ] | Playlists de agente | C | La API/CLI puede leer mood/embeddings y crear o editar playlists con validación del core. |
-| [x] | Mood v2 (CLAP ONNX) | C | Evidencia histórica de [CLAP en CPU](../verificacion-v5.md#m6--modelos-onnx-opcional-ci-en-tags-v5). `Xenova/clap-htsat-unfused` cuantizado, vectores de 512 dimensiones, anclas, tempo y tonalidad. Repetir M6 sobre el binario que se proponga distribuir. |
+| [x] | Inferencia CLAP del core en Windows | C | La [prueba ONNX del tag v5.0.1](https://github.com/dbqp01/ciacco/actions/runs/50976087505) calculó un vector normalizado de 512 dimensiones a partir de un tono sintético. No mide calidad de recomendaciones, tempo ni tonalidad. Repetir [M6](../verificacion-v5.md#m6--modelos-onnx-opcional-ci-en-tags-v5) en el próximo corte. |
 | [ ] | Análisis al importar | C/D | Apagado por defecto, también con preferencia ausente. Probar acción manual, activación explícita, cancelación y reintento sin bloquear audio ni interfaz. |
 | [ ] | Delegación al desktop | M | El móvil usa fallback DSP rápido offline y delega Mood v2 ONNX al desktop por LAN; cero nube. |
 | [ ] | Similitud | C | `find_similar_tracks` usa embeddings CLAP + features DSP con resultados estables y explicables. |
 | [ ] | Badge de análisis | D/M | Muestra dimensiones y etiquetas útiles; se actualiza al terminar el análisis. |
-| [ ] | CLI y arranque perezoso | C | CLI habla HTTP si hay `agent.json` vivo; si no, corre one-shot contra SQLite sin abrir audio; `ciacco daemon` toma lock de audio y `agent.json`. |
+| [ ] | CLI y arranque perezoso | C | Con perfil aislado probar consulta por HTTP a un agente vivo y, sin agente, lectura local en modo one-shot. Para transporte, comprobar arranque del escritorio o rechazo con `--no-launch`; probar daemon aparte. Ver [modos de la CLI](../../cli/README.md). |
 
 ## Fuentes y cuentas
 
@@ -153,9 +150,9 @@ y hashes de cada ensayo permanecen asociados a su revisión.
 
 | | Función | Plat. | Criterio |
 |---|---|---|---|
-| [ ] | WCAG AA | D/M | Contraste (`>= 4,5:1` texto / `>= 3:1` controles), foco visible, orden de tabulación y nombres accesibles. |
+| [ ] | Contraste y semántica accesible | D/M | Medir contraste (objetivo: ≥ 4,5:1 texto y ≥ 3:1 controles), nombres, roles y estados. En Windows respetar Tab inerte; no añadir recorrido ni anillo por tabulación. Esto no certifica conformidad WCAG AA. |
 | [ ] | Lectores de pantalla | D/M | Narrator (UIA/`Accessible` en QML) y TalkBack (semántica Compose) leen controles, listas y estado. |
-| [ ] | Teclado y DPI/IME | D/M | Operación completa por teclado, IME en búsqueda y layouts limpios a 125/150/200 % y font scale 200 %. |
-| [ ] | CI unificado (`ci.yml`) | C/D/M | `cargo fmt/clippy/test`, build Qt + `QtQuickTest`, build Android Compose + `llvm-readelf`/`zipalign -P 16` en push/PR. |
-| [ ] | Gates de rendimiento | D/M | Script local desktop (`PrivateUsage`, `>= 143 fps`, `idle <= 2 fps` con audio real) previo a tag `v5*`; móvil 60 fps + PMF medido en físico. |
+| [ ] | Teclado y DPI/IME | D/M | Comprobar atajos explícitos e IME en escritura sin asumir navegación por Tab en Windows; verificar escalado a 100/125/150/200 %. Probar tamaño de fuente al 200 % en Android. |
+| [x] | CI nativo del push a main | C/D/M | [`3bdf0a13`](https://github.com/dbqp01/ciacco/actions/runs/50983169065): Rust core/CLI en Linux, FFI y transiciones de audio en Windows, suites de escritorio, controles QML y despliegue aislado; Android compiló el APK debug y comprobó la alineación de 16 KB. Sin CLAP de tag, publicación, escucha ni teléfono físico. |
+| [ ] | Presupuestos de rendimiento | D/M | Medir [objetivos de escritorio y móvil](rendimiento.md#presupuestos-de-rendimiento) con Release visible y equipo identificado. Separar CPU, cuadros y memoria privada en Windows; PMF en teléfono físico. No son gates automáticos del tag. |
 | [ ] | Sin P0/P1 | D/M | Cero bloqueantes conocidos en biblioteca, reproducción, sync y estabilidad. |

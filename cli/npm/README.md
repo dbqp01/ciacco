@@ -4,8 +4,8 @@ CLI para operar el reproductor **Ciacco** desde la terminal o desde un agente.
 Incluye `ciacco mcp`, un servidor MCP por stdio para Claude, Cursor y otros
 clientes.
 
-El paquete trae el binario compilado para **Windows x64**. No tiene dependencias
-de Node: el único archivo JS es un lanzador. La versión publicada puede
+El paquete trae el binario compilado para **Windows x64**. El lanzador
+`bin/ciacco.js` requiere Node.js, pero no paquetes npm adicionales. La versión publicada puede
 corresponder a otra revisión; comprueba su compatibilidad con v5.
 
 ## Requisitos

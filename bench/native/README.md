@@ -8,11 +8,12 @@ sin el suelo de PySide6.
 
 ## Compilar
 
-Requiere Qt 6.12.1 MinGW y el toolchain `mingw1510_64` (ver `bench/qt_archives/`).
+Desde la raíz, usa Git Bash con Qt 6.12.1 MinGW, el kit `mingw1510_64`, CMake y Ninja. `bench/qt_archives/` es una caché local opcional, no un requisito del repositorio.
 
 ```bash
-export PATH="/c/Qt/6.12.1/mingw_64/bin:/c/Qt/Tools/mingw1510_64/bin:$PATH"
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cd bench/native
+export PATH="/c/Qt/Tools/mingw1510_64/bin:/c/Qt/6.12.1/mingw_64/bin:$PATH"
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=C:/Qt/6.12.1/mingw_64
 cmake --build build
 ```
 
@@ -163,7 +164,7 @@ Capturas: `out/native-syn-home.png` (bloom sutil en Inicio) y
 
 ## Animación
 
-Todo el movimiento de la app real está replicado en el mock con `Behavior`,
+El movimiento del cliente Svelte de referencia se recreó en el mock con `Behavior`,
 `ParallelAnimation`/`SequentialAnimation` y transforms, con las duraciones
 medidas en la UI Svelte. La regla de oro: **el pulso del beat va en un binding
 directo y el hover va en un `Scale`/`Translate` aparte**, nunca un `Behavior`

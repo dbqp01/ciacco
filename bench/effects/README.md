@@ -1,8 +1,8 @@
 # Bench de efectos — Qt 6.12 / Qt Quick
 
-Mide los efectos principales de Ciacco sobre el motor real de Qt Quick antes de
-comprometer la migración. QML es el entregable; Python (PySide6) solo arranca la
-ventana y recoge números.
+Este banco se usó para evaluar Qt Quick antes de migrar el escritorio.
+Las escenas son prototipos QML: Python (PySide6) abre la ventana y recoge las
+mediciones. Estas cifras no describen el reproductor v5 en ejecución.
 
 **Equipo:** Windows 11 26200, RTX 3050 6 GB, pantalla 1920×1080 @ 125 % (144 Hz).
 Qt 6.12.1. Ventana lógica 1536×864 → 1920×1080 físicos salvo donde se indique.
@@ -69,18 +69,22 @@ completa con la ventana expuesta y el render capado.
 
 ## Reproducir
 
+En Git Bash para Windows, desde la raíz del repositorio:
+
 ```bash
+cd bench
 python -m venv .venv
 .venv/Scripts/pip install PySide6 psutil
+cd effects
 for f in shaders/*.frag; do
-  .venv/Scripts/pyside6-qsb --glsl 440 --hlsl 50 --msl 12 -o "$f.qsb" "$f"
+  ../.venv/Scripts/pyside6-qsb --glsl 440 --hlsl 50 --msl 12 -o "$f.qsb" "$f"
 done
-.venv/Scripts/python main.py --scene bloom
-.venv/Scripts/python main.py --scene glass --glass-count 9
-.venv/Scripts/python main.py --scene karaoke
-QT_SCALE_FACTOR=1.6 .venv/Scripts/python main.py --scene karaoke --width 960 --height 540
-.venv/Scripts/python main.py --scene glass --glass-count 9 --width 2048 --height 1152
-.venv/Scripts/python main.py --scene float
+../.venv/Scripts/python main.py --scene bloom
+../.venv/Scripts/python main.py --scene glass --glass-count 9
+../.venv/Scripts/python main.py --scene karaoke
+QT_SCALE_FACTOR=1.6 ../.venv/Scripts/python main.py --scene karaoke --width 960 --height 540
+../.venv/Scripts/python main.py --scene glass --glass-count 9 --width 2048 --height 1152
+../.venv/Scripts/python main.py --scene float
 ```
 
 Cada corrida escribe `out/<escena>.json` y `out/<escena>.png`. La ventana se

@@ -1,9 +1,7 @@
 # Ciacco móvil: prototipo QML en Android
 
 Misma UI QML que `bench/mock` (Store/Theme/Data y portadas reales), rearmada para
-pantalla táctil vertical. Sirve para validar que la ruta Qt Quick funciona en
-Android antes de comprometer la app móvil, y para medir consumo con un APK
-Release real.
+pantalla táctil vertical. Este APK mide el prototipo Qt Quick; no compila ni prueba la [app Android v5 en Compose](../../devices/README.md).
 
 ## Toolchain (instalado en espacio de usuario)
 

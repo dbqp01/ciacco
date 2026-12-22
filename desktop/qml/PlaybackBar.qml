@@ -56,8 +56,8 @@ Item {
         }
     }
 
-    // 2. Interpreted cover-palette bloom (v4.6.2 .pane-bloom: 4 soft radial color stops, NOT stretched cover)
-    // Painted on palette/size change only; GPU opacity breathes smoothly with live audio energy.
+    // 2. Paint the cover palette as four glows, not a scaled cover image.
+    // Palette and size changes repaint the canvas; audio only changes opacity.
     Canvas {
         id: paneBloom
         anchors.fill: parent
@@ -103,8 +103,6 @@ Item {
             ctx.reset();
             if (width <= 0 || height <= 0) return;
 
-            // Exact v4.6.2 positions & proportions:
-            // (14%, 55%) bloomLow, (50%, 45%) bloomMid, (86%, 60%) bloomHigh, (32%, 50%) ambient2
             drawEllipticalGlow(ctx, width * 0.14, height * 0.55, width * 0.36, height * 1.80, cLow, 0.72);
             drawEllipticalGlow(ctx, width * 0.50, height * 0.45, width * 0.34, height * 1.70, cMid, 0.62);
             drawEllipticalGlow(ctx, width * 0.86, height * 0.60, width * 0.36, height * 1.80, cHigh, 0.65);
@@ -322,7 +320,6 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             height: 44
 
-            // Subtle vertical rise when the track changes (v4.6.2 .meta-swap)
             property int trackedId: root.store.currentId
             onTrackedIdChanged: if (Theme.motion && trackedId >= 0) metaSwapAnim.restart()
 
@@ -518,7 +515,7 @@ Item {
                 onClicked: root.store.previous()
             }
 
-            // Protagonist Play/Pause button with live RMS halo & refined pulse ring (v4.6.2)
+            // The halo follows the meters; the groove pulses only on confirmed playback.
             Item {
                 id: playSlot
                 objectName: "dock-play"
@@ -755,7 +752,7 @@ Item {
         anchors.right: parent.right
         anchors.rightMargin: 18
         anchors.verticalCenter: parent.verticalCenter
-        // Match flexible v4 buttons near the breakpoint without overlapping
+        // Fit the buttons near the breakpoint without overlapping
         // the time label or shrinking the slider. Keep a 24 px hit target.
         readonly property int actions: 1 + Number(sleepButton.visible) + Number(eqButton.visible) + Number(queueButton.visible)
         readonly property real budget: root.compactDock ? 42

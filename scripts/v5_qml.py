@@ -19,7 +19,8 @@ def qt_command(root):
     env = os.environ.copy()
     if shutil.which("qmldom"):
         return "qmldom", env
-    for cache in sorted(root.glob("desktop/build*/CMakeCache.txt"), reverse=True):
+    caches = [*root.glob("target/qt-*/CMakeCache.txt"), *root.glob("desktop/build*/CMakeCache.txt")]
+    for cache in sorted(caches, key=lambda path: path.stat().st_mtime, reverse=True):
         text = cache.read_text(encoding="utf8", errors="replace")
         qt = re.search(r"^Qt6_DIR:\w+=(.+)$", text, re.M)
         compiler = re.search(r"^CMAKE_CXX_COMPILER:\w+=(.+)$", text, re.M)

@@ -22,7 +22,7 @@ data class UpdateInfo(
     val sizeBytes: Long?,
 )
 
-/** GitHub-channel APK updater: check, download through FileProvider, hand off to the installer. */
+/** Download the GitHub APK to the app cache; FileProvider grants the installer read access. */
 class GithubUpdater(private val context: Context) {
     fun isSupported(): Boolean =
         BuildConfig.FLAVOR == "github" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O

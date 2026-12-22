@@ -2235,8 +2235,8 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
 
     function setVolume(value) {
         const clamped = Math.max(0, Math.min(1, value));
-        // Match the engine and 4.6.2: only zero is muted. Remember even
-        // very low levels, including a direct slider jump to silence.
+        // Remember even very low levels so unmuting restores the slider
+        // value used just before it reached zero.
         if (clamped > 0) lastNonZeroVolume = clamped;
         else if (player.volume > 0) lastNonZeroVolume = player.volume;
         core.command({ kind: "set_volume", volume: clamped });
@@ -5328,7 +5328,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         Theme.light = mode === "light";
         Theme.motion = !config.reducedMotion && !config.liteMode;
         Theme.glassBlur = !config.liteMode;
-        // In v4 the fallback belongs to follow mode, not to the light theme.
+        // The fallback applies when following artwork, independently of light/dark mode.
         let accent = (config.followAlbumCoverColor ? config.fallbackAccentColor : config.accentColor)
                      || String(Theme.defaultAccent);
         let ambient = Theme.light ? "#e6e6eb" : "#18181b";
@@ -5356,7 +5356,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         Theme.ambientColor = ambient;
         Theme.hasAmbientColor = hasAmbient;
 
-        // Derive v4.6.2-style interpreted palette stops (bloomLow/Mid/High + ambient2) from the cover color.
+        // Missing or near-neutral artwork uses a neutral bloom matched to the theme.
         const bloom = deriveBloomStops(hasAmbient ? ambient : accent, Theme.light, hasAmbient);
         Theme.ambient2Color = bloom.ambient2;
         Theme.bloomLowColor = bloom.low;

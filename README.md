@@ -4,9 +4,9 @@ Reproductor de música con biblioteca local, letras sincronizadas y un editor de
 tiempos por línea o palabra. El núcleo Rust alimenta el escritorio Qt/QML, Android
 con Jetpack Compose y la CLI.
 
-**Windows x64 está en desarrollo.** Consulta el [estado de v5](docs/README.md) y los [cambios recientes](docs/cambios.md).
+**Windows x64:** la [release v5.0.1](https://github.com/dbqp01/ciacco/releases/tag/v5.0.1) ofrece un instalador y un ZIP portable. `main` sigue en desarrollo; consulta el [estado de verificación](docs/verificacion/resultados.md) antes de atribuir un arreglo a esa descarga.
 
-[Guía de Windows](docs/producto/windows.md) · [Compilar](desktop/README.md) · [Descargas publicadas](https://github.com/dbqp01/ciacco/releases) · [Documentación](docs/README.md)
+[Guía de Windows](docs/producto/windows.md) · [Compilar](desktop/README.md) · [Documentación](docs/README.md)
 
 ![Ciacco v5 en Windows, vista Inicio](docs/screenshots/v5-inicio.png)
 

@@ -33,7 +33,7 @@ un permiso nuevo para actualizar un plugin sí la requiere.
 
 ## Identificar una compilación
 
-El [núcleo](../crates/ciacco-core/Cargo.toml), los puentes, [Android](../devices/app/build.gradle.kts) y [CMake](../desktop/CMakeLists.txt) declaran `5.0.1`. La versión numérica no indica por sí sola que exista un instalador publicado; comprueba la etiqueta y los archivos de GitHub Releases.
+El [núcleo](../crates/ciacco-core/Cargo.toml), los puentes, [Android](../devices/app/build.gradle.kts) y [CMake](../desktop/CMakeLists.txt) declaran `5.0.1`. La [distribución de Windows](verificacion/distribucion.md) identifica la descarga publicada. Que `main` conserve ese número no significa que sus cambios ya estén en el instalador.
 
 Desde la raíz, usa `git status -sb` y `git log -1 --oneline`. Para un ensayo
 registra los cambios locales y el SHA-256 del ejecutable en la [plantilla](verificacion-v5.md#plantilla-de-reporte).

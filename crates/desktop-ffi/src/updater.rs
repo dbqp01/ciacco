@@ -1,7 +1,7 @@
-//! Desktop in-app updater:
-//! - Queries GitHub Releases (`dbqp01/ciacco`) with SemVer 2.0.0 comparison and
-//!   platform/architecture asset selection (`ciacco_core::models::UpdateInfo`).
-//! - Verifies Minisign manifests/artifacts using `minisign-verify`.
+//! Desktop update discovery and signature verification are separate operations.
+//! [`check_for_updates`] compares versions and selects a GitHub release asset for
+//! this platform and architecture. It does not download or install the asset.
+//! [`verify_minisign_manifest`] checks a payload and signature supplied by the caller.
 
 use std::cmp::Ordering;
 use std::sync::OnceLock;

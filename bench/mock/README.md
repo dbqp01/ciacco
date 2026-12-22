@@ -75,8 +75,7 @@ v5. Para medir el ejecutable actual usa el [protocolo del escritorio real](../RE
 
 ## Comparación histórica con la app de referencia
 
-Se extrajeron los tokens de `src/app.css` y las capturas reales de
-`website/public/assets/shots/`, no se inventó el look.
+La comparación usa `src/app.css` y `website/public/assets/shots/` del cliente Svelte histórico (etiqueta `v4.6.2`), no las vistas Qt de `main`.
 
 | Pieza | App real | Mock | Estado |
 |---|---|---|---|

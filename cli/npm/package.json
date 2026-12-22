@@ -15,7 +15,7 @@
     "type": "git",
     "url": "git+https://github.com/dbqp01/ciacco.git"
   },
-  "homepage": "https://github.com/dbqp01/ciacco/tree/master/cli",
+  "homepage": "https://github.com/dbqp01/ciacco/tree/main/cli",
   "bin": {
     "ciacco": "bin/ciacco.js"
   },
@@ -34,7 +34,7 @@
     "README.md"
   ],
   "scripts": {
-    "build": "cargo build --release --manifest-path ../Cargo.toml",
+    "build": "cargo build --release --locked --manifest-path ../Cargo.toml --bin ciacco",
     "prepack": "node scripts/prepare.js"
   }
 }

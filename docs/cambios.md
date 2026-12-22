@@ -1,9 +1,18 @@
 # Cambios significativos de Ciacco v5
 
 Este registro reúne cambios que afectan al uso, la integración o el desarrollo.
-Sigue la [regla de documentación](README.md#qué-documentar). Los [resultados de pruebas](verificacion/resultados.md) identifican la revisión comprobada. Las entradas de esta sección no certifican una publicación.
+Sigue la [regla de documentación](README.md#qué-documentar). Los [resultados de pruebas](verificacion/resultados.md) identifican la revisión comprobada. Los cambios de `main` posteriores al tag no forman parte de la última descarga publicada.
 
-## En desarrollo
+## Después de v5.0.1 · 22 de diciembre de 2026
+
+- **Teclado de escritorio.** Tab y Mayús+Tab no recorren controles de la ventana principal. Espacio pausa o reanuda también después de clicar Letra o Cola; en un editor sigue escribiendo. La [prueba de atajos](../desktop/tests/quick/tst_shortcuts.qml) cubre búsqueda y ecualizador. El icono nativo de Windows se incorpora al ejecutable y el empaquetador comprueba su presencia. Ambos cambios están en `main`, no en el instalador de v5.0.1.
+- **Publicación.** El [workflow nativo](../.github/workflows/ci.yml) indica a GitHub CLI el repositorio de destino sin depender de un checkout en el job de publicación. El CI de `main` no publica de nuevo ni vuelve a probar el paso exclusivo de tags.
+
+## v5.0.1 · 22 de diciembre de 2026
+
+- **Windows x64.** La [release v5.0.1](https://github.com/dbqp01/ciacco/releases/tag/v5.0.1) incluye instalador, portable y `SHA256SUMS.txt` del [run del tag](https://github.com/dbqp01/ciacco/actions/runs/50976087505). Los jobs de Rust, Windows y Android pasaron; el job de publicación falló y los archivos se publicaron después. No incluye APK de usuario ni acredita firma de Windows.
+- **Artistas.** La [ficha híbrida de escritorio](../desktop/tests/quick/tst_artist_hybrid.qml) puede incorporar pistas y álbumes de una fuente corroborada para el artista local; el nombre solo no justifica unir homónimos. La colección local sigue disponible sin conexión.
+- **Iteración local.** Hay comprobaciones dirigidas de audio y controles QML con `scripts/dev.py`; no sustituyen el [runbook de verificación](verificacion-v5.md).
 
 ### 20 de diciembre de 2026
 

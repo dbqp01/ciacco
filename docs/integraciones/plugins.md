@@ -126,9 +126,7 @@ que sí obtuvo con `incomplete: true` y el detalle de la lista lo indica.
 En Buscar, los archivos locales aparecen al escribir, ordenados por coincidencia
 exacta, prefijo, palabra y contenido, sin distinguir diacríticos. Tras 260 ms de
 pausa, «Todo» consulta automáticamente los catálogos activos sin pulsar Enter y
-funciona también con la biblioteca vacía. Las coincidencias locales se muestran
-primero y los resultados en línea debajo, unificados en canciones, álbumes,
-artistas y listas. Una pista remota que coincide con una local se marca «En tu
+funciona también con la biblioteca vacía. En **Todo**, la vista destaca un resultado principal aunque haya varias coincidencias; el resto se agrupa por tipo y conserva su procedencia. Consulta las [pruebas de búsqueda](../../desktop/tests/quick/tst_search_top_result.qml). Una pista remota que coincide con una local se marca «En tu
 biblioteca» y al reproducirla usa el archivo local. Los chips de origen filtran
 la vista sin repetir la consulta; los filtros locales `artist:`, `album:`,
 `genre:` y los comandos no salen de Ciacco. Cada resultado en línea conserva su
@@ -306,7 +304,7 @@ de escrituras. Ejecutar según [M2](../verificacion-v5.md#detección-de-archivos
     Para estantes sin ese campo se aplica la [regla de compatibilidad](#contrato-común).
   - **Bienvenida e Inicio.** La [visita](../producto/windows.md#bienvenida) separa la demostración del gestor real. En [Inicio](../../desktop/qml/views/HomeView.qml) la acción principal de la colección vacía depende de las fuentes y de Internet. Con pistas locales y sin plugins activos puede mostrarse un [aviso semanal](../producto/windows.md#reconocer-inicio).
 - CLI: `ciacco plugin list|marketplace|install|install-catalogue|connect|disconnect|uninstall|search|resolve|download|import-playlist|import-likes|import-subscriptions`. `install-catalogue <id> --connect` instala el paquete verificado y arranca su servicio gestionado en un solo paso.
-- Esquema SQLite: `PluginState` y `PluginTrackMap`.
+- SQLite conserva, entre otras tablas, el estado del plugin (`PluginState`), los vínculos a copias locales (`PluginTrackMap`) y las preferencias por pista (`PluginTrackReaction`).
 
 ## Catálogo de repositorios
 

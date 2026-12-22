@@ -69,6 +69,12 @@ puede entregar páginas de canciones por ID de artista. El [host](../../crates/c
 comprueba la capacidad antes de pedirlas. La [cobertura de la respuesta](../integraciones/plugins.md#contrato-común)
 determina qué puede afirmarse sobre la discografía.
 
+En la [ficha del artista](../../desktop/qml/views/ArtistsView.qml) se distingue
+una descarga mapeada de una coincidencia por catálogo. Con evidencia de dos
+o más lanzamientos propios, la ruta de corroboración comprueba créditos y
+pistas. Con menos evidencia, el modo catálogo puede mostrar al candidato
+mejor puntuado: ver una foto o canciones no demuestra que se haya resuelto un homónimo.
+
 ### Detección de cambios en Windows
 
 1. [Ajustes](../../desktop/qml/views/SettingsView.qml) muestra el estado recibido. [Store](../../desktop/qml/Store.qml) llama a `setLibraryWatchPreference` del [puente C++](../../desktop/src/core_bridge.cpp).
@@ -135,7 +141,9 @@ La [CLI](../../cli/src/main.rs) comprueba el servicio del perfil. Si no responde
 `is_headless_capable` permite ejecutar comandos de datos y plugins en un proceso
 temporal sin audio. Para transporte y MCP intenta conectar con el escritorio o
 lanzarlo en bandeja, salvo `--no-launch`. `ciacco daemon` ofrece un proceso
-persistente sin ventana. El bloqueo de perfil evita escritores simultáneos.
+persistente sin ventana. En escritorio, [el bloqueo de perfil](../../crates/ciacco-core/src/lib.rs)
+es exclusivo para la app o el daemon; las invocaciones one-shot usan un bloqueo
+compartido entre ellas, no una exclusión mutua global.
 Ver [ejemplos y opciones](../../cli/README.md).
 
 ## Modelos y datos

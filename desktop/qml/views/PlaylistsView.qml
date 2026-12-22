@@ -27,8 +27,8 @@ Item {
     property var renameTarget: null
     property var deleteTarget: null
 
-    // As in v4 playlist-match.ts, preserve playlist order and repeated entries.
-    // Derive visible counts from the index without rewriting missing paths.
+    // Match local paths by normalized spelling; provider IDs are case-sensitive.
+    // Use the keys for lookup, not to rewrite or deduplicate the saved list.
     function pathKey(path) {
         if (String(path || "").startsWith("plugin://")) return String(path);
         const parts = [];

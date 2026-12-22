@@ -62,7 +62,7 @@ El job `android` de `.github/workflows/ci.yml` instala JDK 21, el SDK/NDK de
 arriba, ambos targets Rust y `cargo-ndk`, ejecuta este mismo
 `devices/tools/build-native.sh`, `:app:testGithubDebugUnitTest`,
 `:app:assembleGithubDebug` y verifica la alineación de 16 KB con
-`scripts/check-apk.py`.
+`scripts/check-apk.py`. Este job no ejecuta la app en un teléfono ni publica un APK en la release de Windows.
 
 Para una release firmada, el flujo equivalente es
 `bash devices/tools/build-native.sh --release` y después

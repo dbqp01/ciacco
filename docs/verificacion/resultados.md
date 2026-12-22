@@ -2,6 +2,11 @@
 
 Cada ensayo describe el binario indicado. Para actualizar la [aceptación](aceptacion.md), añade aquí la fecha, la revisión, el entorno, los pasos y los límites siguiendo la [plantilla](../verificacion-v5.md#plantilla-de-reporte).
 
+## CI de v5.0.1 y de `main` posterior
+
+- **Etiqueta `v5.0.1` · `e25d1ed4`.** El [run de la etiqueta](https://github.com/dbqp01/ciacco/actions/runs/50976087505) completó las tres suites CTest, la inferencia CLAP con el modelo, el empaquetado de Windows y los jobs de Rust y Android. La [publicación](distribucion.md#descarga-publicada) se recuperó aparte; el run conserva su fallo de publicación.
+- **`main` · `3bdf0a13`.** [Rust, Windows y Android aprobados](https://github.com/dbqp01/ciacco/actions/runs/50983169065). Windows pasó las tres suites CTest, 96 pruebas QML aisladas y la verificación del despliegue; no generó una nueva release. El ensayo CLAP de la etiqueta no se repitió en este push. Estos resultados no son escucha física, prueba de una tecla multimedia real ni aceptación en un Android físico.
+
 ## Evidencia del 19 de diciembre de 2026
 
 **Windows 11 x64 · `workstation-v5-candidate` · `32873af6` · resultado parcial.**
@@ -14,7 +19,7 @@ offscreen por software salvo donde se indica lo contrario.
 
 | Comprobación | Resultado y límites |
 |---|---|
-| [M1 · Núcleo, puentes y CLI](../verificacion-v5.md#m1--core-rust-y-cli-rápido) | Formato y Clippy aprobados. Dos avisos en la dependencia local `cpal`. Cargo registró **514 aprobadas, 0 fallidas, 3 ignoradas**. La [prueba de NTFS](../verificacion-v5.md#detección-de-archivos-en-windows) pasó aparte. Sin ejecutar la consulta pública de artistas ni la inferencia CLAP. |
+| [M1 · Núcleo, puentes y CLI](../verificacion-v5.md#m1---core-rust-y-cli-workspace-completo) | Formato y Clippy aprobados. Dos avisos en la dependencia local `cpal`. Cargo registró **514 aprobadas, 0 fallidas, 3 ignoradas**. La [prueba de NTFS](../verificacion-v5.md#detección-de-archivos-en-windows) pasó aparte. Sin ejecutar la consulta pública de artistas ni la inferencia CLAP. |
 | Herramientas y controles | Pasaron las 8 pruebas de `scripts/tests/test_dev.py` y las 96 pruebas QML aisladas de `scripts/test-quick.py`. |
 | [M2 · CTest](../verificacion-v5.md#m2--escritorio-release-gate-local-de-qt) | **2 de 3 suites aprobadas**. `desktop_startup` pasó sus 7 casos y `desktop_smoke` completó el arranque con radio de prueba. `desktop_ui` registró **829 aprobadas, 6 fallidas y 3 omitidas**. CTest terminó con código 8. |
 | Casos omitidos | Pasaron **los tres por separado** con el mismo ejecutor. [Vigilancia](../verificacion-v5.md#detección-de-archivos-en-windows) con `CIACCO_TEST_LIBRARY_WATCH=1`, [álbum remoto y desenfoque](../verificacion-v5.md#álbum-remoto-y-desenfoque-de-la-letra) con proveedor temporal nuevo y escritorio privado de Windows respectivamente. Se pidió D3D11 sin identificar el adaptador. |
@@ -27,8 +32,7 @@ offscreen por software salvo donde se indica lo contrario.
 ### Fallos de la suite de interfaz
 
 Las repeticiones de diagnóstico usaron copias temporales de las pruebas.
-Sus resultados sirven para localizar el problema. **El pase de referencia
-sigue fallando** hasta que se verifiquen los cambios integrados.
+Sus resultados sirven para localizar el problema. **Ese pase falló en `32873af6`**. Se conserva para reproducir el diagnóstico, no como estado de `main`; para el resultado integrado, consulta la sección anterior.
 
 | Recorrido | Qué se observó | Qué comprobar antes de cerrar |
 |---|---|---|

@@ -10,7 +10,7 @@ import io.ciacco.app.core.DevicePrefs
 import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
-/** One daily LAN mirror run, skipped without network or with low battery. */
+/** Schedule periodic LAN sync with a one-day interval; execution depends on network and battery constraints. */
 class SyncScheduler(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = DevicePrefs(appContext)

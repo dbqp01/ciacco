@@ -70,9 +70,7 @@ cargo build -p ciacco --locked --release
 
 Ejecuta desde la raíz. El workspace usa `target/release/ciacco.exe`. Si preparas
 el paquete de [npm](npm/README.md), revisa [prepack](npm/scripts/prepare.js).
-Busca `cli/target/release/ciacco.exe` y podría fallar o tomar un binario antiguo.
-Con `CARGO_TARGET_DIR` apuntando a la ruta absoluta de `cli/target` durante ese
-paso, ambas rutas coinciden. Comprueba la versión y el hash antes de distribuir.
+El paso `prepack` compila con `--locked` y copia a `cli/npm/bin/ciacco.exe` el ejecutable Windows que Cargo acaba de anunciar. No presupone `cli/target` ni ignora `CARGO_TARGET_DIR`.
 
 ### Comprobar un perfil aislado
 
@@ -199,8 +197,7 @@ funcionando con la CLI. Las reglas que debe respetar un agente están en
 - La reproducción y las letras requieren la app o `ciacco daemon`; el modo
   one-shot admite también operaciones de plugins. Estas pueden usar la red o escribir en el perfil según la acción.
 - Jobs en memoria: reiniciar la app los pierde (el cliente recibe 404).
-- `library search` carga la biblioteca completa por llamada (~100–300 ms en
-  decenas de miles de pistas); se optimiza solo si duele.
+- `library search` carga las pistas indexadas en memoria, filtra y después aplica el límite de resultados. No presupongas un tiempo fijo para bibliotecas grandes.
 - `align` usa el motor local y solo funciona en Windows. No sobrescribe un `.lrc` escrito a mano
   (devuelve 409): para reemplazarlo, `lyrics set --overwrite` primero.
 - Con la app o `ciacco daemon`, `jobs cancel` detiene análisis e indexados

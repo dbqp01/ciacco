@@ -1223,8 +1223,8 @@ Window {
         }
     }
 
-    // EqualizerModal in 4.6.2 covers the collection and the player, with
-    // the panel centered above the 88 px transport. Outside clicks dismiss.
+    // The scrim covers both the collection and transport. The sheet sits at
+    // the bottom on narrow windows and clears the transport on wider ones.
     StageMotion {
         id: eqTravel
         objectName: "eqTravel"
@@ -1258,8 +1258,7 @@ Window {
     Loader {
         id: equalizerLoader
         objectName: "eqDrawer"
-        // Keep the mixer out of the cold start. Once opened, retain its
-        // in-memory editing and focus state for the rest of the session.
+        // Closing unloads the mixer item; reopening creates a new one.
         property bool mixerLoaded: false
         active: app.eqOpen
         onLoaded: {
@@ -1302,8 +1301,8 @@ Window {
             onActivated: equalizerLoader.cycleFocus(true)
         }
 
-        // Match EqualizerModal: stay within the open sheet, including
-        // dynamically added bands, without changing the EQ itself.
+        // Component-level focus cycling stays within the sheet. The native
+        // desktop window intercepts Tab and Shift+Tab before these shortcuts.
         function cycleFocus(reverse) {
             const controls = [];
             for (let next = item.nextItemInFocusChain(true); next && next !== item && next !== controls[0];

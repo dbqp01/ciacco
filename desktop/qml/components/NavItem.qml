@@ -41,7 +41,7 @@ GestureButton {
     Keys.onReturnPressed: clicked()
     Keys.onEnterPressed: clicked()
 
-    // Titlebar.svelte: each destination has its own small gesture.
+    // Pose tuple: horizontal and vertical offsets, rotation in degrees, and scale.
     readonly property var pose: {
         if (Theme.motion && (active || hovered)) {
             switch (glyph) {

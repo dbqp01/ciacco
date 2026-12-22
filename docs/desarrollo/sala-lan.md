@@ -8,22 +8,23 @@ permite probar dos clientes en el mismo equipo, **no una Jam entre dispositivos*
 
 ## Contrato de la cola de propuestas
 
-1. El anfitrión admite; el eventual transporte debe autenticar antes de
-   obtener un identificador de invitado. Un identificador no es un secreto.
+1. El anfitrión admite; el transporte experimental comprueba la credencial
+   del invitado. Un identificador no es una credencial.
 2. Solo se proponen ofertas de una selección publicada explícitamente por el
    anfitrión. La invitación no concede búsqueda por el catálogo completo,
    rutas, audio, letras, volumen, historial ni control del motor. La vista
    devuelve únicamente título, artista e identificador efímero de oferta;
    valida las etiquetas al publicarlas y no contiene el ID local.
 3. Una propuesta no cambia la cola. El anfitrión aprueba/rechaza; al aprobar
-   se recibe el identificador local para encolar, una sola vez. La futura
-   integración valida que la pista siga en la biblioteca local.
+   [el anfitrión de laboratorio](../../crates/ciacco-core/src/agent_api/jam.rs)
+   comprueba que la pista siga en la biblioteca y la encola antes de marcar
+   la propuesta como aprobada. Una segunda aprobación no vuelve a encolarla.
 4. Hay límites por invitado y sala; retirar invitado u oferta limpia sus
    propuestas. Cerrar vacía todo. Un identificador de una sala anterior no
    vuelve a ser válido al abrir otra.
 
-El módulo pasó cinco tests de Rust aislados (flujo, límites, revocación, cambio
-de sala y la vista acotada del invitado). No se incrusta un servidor nuevo ni se altera el emparejamiento existente.
+El módulo tiene cinco tests aislados (flujo, límites, revocación, cambio
+de sala y vista acotada del invitado). No son pruebas de red entre dispositivos.
 
 ## Requisitos del transporte
 
@@ -103,7 +104,7 @@ El canje de invitación es de un solo uso. Caduca tras 120 segundos, al emitir o
 
 - **Cliente Java.** Con `CIACCO_JAM_TLS_PYTHON` apuntando a Python con `cryptography` y `CIACCO_JAM_TLS_JAVA_HOME` a JDK 21, ejecuta `cargo test --locked -j 2 -p ciacco-core --features jam-loopback --lib jam_tls_guest_redeems_one_time_invite -- --ignored --nocapture`. Comprueba canje, rechazo de reutilización, ancla o SAN erróneos y revocación.
 - **APK separado.** [El script de laboratorio](../../scripts/windows/build-jam-android-lab.ps1) genera `com.ciacco.jamlab` para API 29 o posterior. El prototipo usa HTTPS y restringe los destinos a `127.0.0.1` y `10.0.2.2`. La compilación y la prueba Java no validan un teléfono.
-- **Anfitrión USB.** `python -I scripts/windows/jam_usb_host.py --self-test` exige el binario de pruebas y el hash fijados en el [script](../../scripts/windows/jam_usb_host.py). Prueba la sesión en Windows sin ADB. Las credenciales y el ancla son efímeras.
+- **Anfitrión USB.** `python -I scripts/windows/jam_usb_host.py --self-test` es una receta histórica vinculada a un binario de pruebas local y al hash fijado en el [script](../../scripts/windows/jam_usb_host.py). No funciona en un checkout limpio ni acredita un build posterior; no sustituyas el hash para hacerla pasar. Para comprobar el código actual usa la prueba de Cargo del cliente Java. El ensayo del anfitrión usa Windows sin ADB; las credenciales y el ancla son efímeras.
 
 Sin `--self-test`, abre una concesión de hasta 45 segundos y anuncia el directorio
 temporal. Sus únicos controles son `invite.json` (puerto, ancla DER y código

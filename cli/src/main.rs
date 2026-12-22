@@ -1,8 +1,8 @@
 //! `ciacco` — operate Ciacco from a shell or an agent.
 //!
-//! Connects to the running app/daemon loopback API when available; falls back
-//! to one-shot headless `CiaccoCore` SQLite execution for library/status/analysis
-//! commands without touching audio hardware, or runs `ciacco daemon`.
+//! Prefer the running app or daemon over loopback. Commands accepted by
+//! `is_headless_capable` can boot a one-shot core without audio when no API is
+//! reachable; transport commands need a live API, and `daemon` starts one.
 
 mod api;
 mod mcp;

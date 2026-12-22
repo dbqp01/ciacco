@@ -86,6 +86,9 @@ class DevLoopTests(unittest.TestCase):
 
     def test_ui_build_checks_ffi_and_only_builds_one_target(self):
         def simulate(command, env, **kwargs):
+            if command[:2] == ["cmake", "--build"]:
+                exe = "ciacco_ui_tests.exe" if os.name == "nt" else "ciacco_ui_tests"
+                (Path(command[2]) / exe).touch()
             if "-input" in command:
                 self.assertEqual(Path(command[command.index("-input") + 1]).name,
                                  "tst_studiosidecar.qml")

@@ -4,7 +4,7 @@ use crate::contracts::{LoopMode, QueueItem, SleepTimerMode};
 
 pub const MAX_STORED_QUEUE: usize = 4000;
 
-/// Normalizes a file path identically to the legacy queue store (separator and case insensitive).
+/// Fold case and separators for local paths; keep plugin URIs byte-for-byte.
 pub fn queue_path_key(path: &str) -> String {
     // Plugin IDs are validated as lowercase slugs on installation. Everything
     // after that slug is an opaque provider ID, not a filesystem path.

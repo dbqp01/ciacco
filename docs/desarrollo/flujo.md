@@ -21,9 +21,9 @@ pruebas, bindings generados o relaciones que falten, busca con `rg -n`.
 
 ### Preparación del índice
 
-1. Desde la raíz usa Python 3.11+ y uv. Si falta el entorno del MCP, ejecuta `uv tool install graphifyy==0.9.128 --with mcp==2.3.0`. El índice QML requiere `qmldom` y las DLL de Qt y MinGW en `PATH` o una configuración CMake compatible en `desktop/build*/`.
+1. Desde la raíz usa Python 3.11+ y uv. Si falta el entorno del MCP, ejecuta `uv tool install graphifyy==0.9.128 --with mcp==2.3.0`. El índice QML requiere `qmldom` y las DLL de Qt y MinGW en `PATH`, o un árbol CMake compatible en `target/qt-*/` (M2/M3) o `desktop/build*/`.
 2. Ejecuta `python scripts/graph-v5.py update`. Graphify analiza las fuentes nativas, Qt extrae los símbolos QML y el [índice SQLite](../../scripts/v5_navigation.py) enlaza las capas. Las copias filtradas y la base quedan en `graphify-out/`, fuera de Git.
-3. Codex carga [la configuración del proyecto](../../.codex/config.toml) en una sesión de confianza. Para otro cliente stdio usa `python -B scripts/graph-v5.py mcp` desde la raíz. Comprueba el transporte y dos rutas reales con `python scripts/test-graph-mcp.py`.
+3. Registra `ciacco_v5` en tu cliente MCP como servidor stdio: comando `python`, argumentos `-B`, `scripts/graph-v5.py`, `mcp` y directorio de trabajo en la raíz del checkout. La configuración local de Codex en `.codex/` no se distribuye con el repositorio. Comprueba el transporte y dos rutas reales con `python scripts/test-graph-mcp.py`.
 
 Las consultas comprueban cambios como máximo una vez cada cinco segundos.
 Si aparece un aviso, ejecuta `refresh` y repite la consulta. También puedes
@@ -41,6 +41,7 @@ usuario ni instalan o publican la aplicación.
 | Controles QML aislados, sin compilar Rust ni C++ | `python -I scripts/dev.py controls` |
 | Tipos y tests del núcleo, sin enlazar ni ejecutar | `python -I scripts/dev.py check` |
 | Pruebas unitarias con «opus» en el nombre | `python -I scripts/dev.py rust opus` |
+| Transiciones gapless y crossfade en el core, sin salida física | `python -I scripts/dev.py audio` |
 | Otra capa de Rust | `python -I scripts/dev.py check -p desktop-ffi` |
 | Aplicación Debug incremental, sin compilar QML a C++ | `python -I scripts/dev.py app` |
 | Archivos de prueba disponibles | `python -I scripts/dev.py list` |
@@ -67,6 +68,10 @@ los procesos: algunos enlazadores y pruebas gestionan sus propios hilos.
   solo `ciacco_ui_tests` y abre un archivo de pruebas con el mismo entorno
   offscreen y proveedores simulados de CTest. Si cambió Rust y el árbol es
   Release, Cargo tendrá que reconstruir el motor en Release.
+  Si el ejecutable ya corresponde a las fuentes nativas y QML embebidas, puedes
+  repetir un caso sin compilar: `python -I scripts/dev.py ui shortcuts --build-dir target/qt-release --no-build --test PlayerShortcuts::test_native_desktop_policy_after_pointer_focus`.
+  El comando exige un PASS del método indicado; rechaza una omisión o un nombre
+  incorrecto. No uses `--no-build` para certificar cambios de QML embebido, C++ o Rust.
 
 No mezcles compilaciones Debug y Release: comparten `target/cxxbridge`.
 El script detecta un bloqueo activo de Ninja en los árboles conocidos, pero

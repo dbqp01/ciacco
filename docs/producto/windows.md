@@ -1,6 +1,6 @@
 # Primeros pasos con Ciacco v5 en Windows
 
-Si trabajas desde el repositorio, empieza por [compilar el escritorio](../../desktop/README.md).
+Para instalar o usar el ZIP portable, consulta la [descarga publicada](../verificacion/distribucion.md#descarga-publicada). Para desarrollo, empieza por [compilar el escritorio](../../desktop/README.md).
 La instalación 4.6.2 usa otro cliente. v5 no importa automáticamente su biblioteca.
 
 ## Bienvenida
@@ -36,7 +36,7 @@ muestran otra distribución.
 
 ## Buscar música
 
-En la ventana de Ciacco, **Tab** y **Mayús+Tab** no recorren ni seleccionan controles. Fuera de editores y diálogos, **Espacio** pausa o reanuda la reproducción; conserva los atajos Ctrl+Izquierda y Ctrl+Derecha para cambiar de pista.
+**Atajos en `main` (posteriores al instalador v5.0.1).** **Tab** y **Mayús+Tab** no recorren ni seleccionan controles de la ventana. **Espacio** pausa o reanuda cuando no estás escribiendo ni hay un panel que capture el teclado. **Ctrl+Izquierda** y **Ctrl+Derecha** cambian de pista.
 
 Abre **Buscar** en la barra lateral o pulsa **Ctrl+K**. Prueba con un título,
 una lista local o el nombre de un artista. Revisa el resultado principal y el
@@ -45,7 +45,7 @@ origen de cada coincidencia. Al volver de una ficha puedes retomar la búsqueda.
 Cuando una fuente ofrece canciones de un artista, **Mostrar más canciones**
 permite consultar la página siguiente. Si solo ofrece resultados parciales,
 la lista puede faltar o estar incompleta. La búsqueda de una fuente no importa
-su catálogo a tu biblioteca.
+su catálogo a tu biblioteca. En **Artistas** puedes ver la biblioteca local y el catálogo que aporta una fuente compatible. Si aparece **Cargar perfil**, revisa el candidato: un nombre parecido no garantiza que sea el mismo artista.
 
 ## Qué puede hacer Ciacco por su cuenta
 
@@ -146,6 +146,8 @@ intactos los favoritos, las listas y la cola local.
 En el menú de una canción local, **Reproducir y reemplazar cola** cambia
 la selección completa. **Añadir al final** conserva lo que suena y deja la
 pista al final. Si la cola está vacía, puedes elegir **Reproducir solo esta pista**.
+
+Al pulsar una fila local en Canciones, Buscar o Artistas, Ciacco puede continuar con pistas de tu biblioteca cuando termina la selección. Prioriza créditos coincidentes y canciones con corazón, y descarta las que marcaste con **No me gusta**. No consulta al plugin para crear esa continuación local. Si no quedan candidatas, la cola termina.
 
 ## Reproducir y guardar desde una fuente
 

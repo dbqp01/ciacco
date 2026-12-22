@@ -13,6 +13,7 @@ Registra las pruebas funcionales en el [checklist](../docs/verificacion/aceptaci
 | [Mock](mock/README.md) | Mock funcional de la UI en PySide6; hizo falta para validar la experiencia antes del shell C++ | Histórico de investigación; no usar como gate |
 | [Efectos](effects/README.md) | Medición aislada de bloom, glass, karaoke y flotante en PySide6 | Histórico de investigación |
 | [Prototipo móvil](mobile/README.md) | Prototipo QML en Android | Histórico: la app móvil v5 es Jetpack Compose en `devices/` |
+| [Bocetos de Sinestesia](sinestesia-mocks/) | Muestras HTML independientes | Referencia visual; no miden el shader ni el audio de la app |
 
 El mock usa bandas simuladas. Las mediciones del ejecutable real se toman con
 el arnés de Windows y se comprueban por separado de las del mock.

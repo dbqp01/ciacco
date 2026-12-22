@@ -45,11 +45,13 @@ Para iterar con menos CPU y probar solo la parte que cambió, usa el
 
 El [flujo nativo](../.github/workflows/ci.yml) se ejecuta en push y pull request.
 
-- **Windows.** M1, compilación Release, enumeración y ejecución de las tres suites de M2 y controles QML. Con compilación correcta, la auditoría de dependencias y el despliegue aislado pueden ejecutarse aunque falle la interfaz. En pull request se ensaya además un instalador sin firma tras validar el despliegue. Un despliegue correcto no compensa una suite fallida.
+- **Rust (Linux).** Comprueba el formato de todo el workspace, pero Clippy y los tests de este job se limitan a `ciacco-core` y `ciacco` (CLI). M1 sigue siendo la verificación local del workspace completo.
+- **Windows.** Clippy de `desktop-ffi`; [pruebas de FFI, crossfade y gapless](../scripts/windows/test-ci-rust.py); escritorio Release, tres suites de M2 y controles QML. La caché Cargo reutiliza dependencias y solo se guarda en pushes a `main`, incluso si falla un paso posterior. No almacena un instalador como sustituto de las pruebas.
+- **Despliegue Windows.** Con compilación correcta, la auditoría de dependencias y el despliegue aislado pueden ejecutarse aunque falle la interfaz. En pull request se ensaya además un instalador sin firma tras validar el despliegue. Un despliegue correcto no compensa una suite fallida.
 - **Android.** M7 compila dos ABI y valida el APK. Las pruebas de dispositivo físico se registran aparte.
-- **Etiquetas.** Un push de `v5*` añade la prueba CLAP y activa un trabajo que falla deliberadamente para impedir la publicación automática. Los flujos antiguos de Tauri se conservan solo en la etiqueta `v4.6.2`.
+- **Etiquetas.** Un push de una etiqueta `v5*` añade la prueba CLAP y prepara el instalador Windows sin firma, un ZIP portable y `SHA256SUMS.txt`. Solo si pasan Rust, Windows y Android, `publish-v5` crea o actualiza la GitHub Release de esa etiqueta. Un push a `main` sin etiqueta no publica. No crear ni reenviar etiquetas para probar este procedimiento.
 
-## M1 — Core Rust y CLI (rápido)
+## M1 - Core Rust y CLI (workspace completo)
 
 ```powershell
 cargo fmt --all -- --check
@@ -65,7 +67,9 @@ loopback, plugins, sync en loopback, DSP/EQ, DB y tests de no-regresión. La pru
 CLI concurrente inicia un daemon temporal. No cubre la UI Qt, la salida de audio
 física, Android en dispositivo ni rendimiento.
 
-## M2 — Escritorio Release (gate local de Qt)
+**Windows con sandbox:** si dos pruebas de letras fallan al crear enlaces físicos (error 5) o la prueba del servicio de plugins no inicia su ejecutable temporal (error 267), conserva el registro. En una sesión de prueba permitida, apunta `TEMP` y `TMP` a una carpeta corta existente en NTFS, con permiso para crear enlaces físicos y ejecutar el servicio de prueba. Repite `cargo test --workspace --locked` completo sin desactivar protecciones ni omitir pruebas. En la Ola 1 esa repetición dio 540 aprobadas, 0 fallidas y 3 ignoradas por defecto. Si el fallo persiste, M1 no pasa.
+
+## M2 - Escritorio Release (gate local de Qt)
 
 Requiere Rust `x86_64-pc-windows-gnu`, CMake, Ninja, Python 3.11+, Qt 6.12.1 con
 ShaderTools/ImageFormats y el MinGW de Qt **antes** que cualquier WinLibs en `PATH`.
@@ -167,13 +171,8 @@ Para probar el [guardado de un álbum](../desktop/tests/quick/tst_unified_librar
 con servicios temporales nuevos, usa una consola aparte con el PATH de M2.
 
 ```powershell
-$ui = '.\target\qt-release\ciacco_ui_tests.exe'
-$env:QT_ASSUME_STDERR_HAS_CONSOLE = '1'
-$env:QT_QPA_PLATFORM = 'offscreen:configfile=desktop/tests/fixtures/offscreen-screen.json'
-$env:QT_QPA_FONTDIR = Join-Path $env:WINDIR 'Fonts'
-$env:QT_QUICK_BACKEND = 'software'
-python -I desktop/tests/fixtures/run_native_ui.py $ui -input desktop/tests/quick/tst_unified_library.qml `
-  -o -,txt UnifiedLibrary::test_save_remote_album_downloads_tracks_and_reuses_them
+python -I scripts/dev.py ui unified_library --build-dir target/qt-release `
+  --test UnifiedLibrary::test_save_remote_album_downloads_tracks_and_reuses_them
 if ($LASTEXITCODE) { throw 'Falló la prueba de guardado del álbum' }
 ```
 
@@ -212,17 +211,21 @@ $env:PATH = "C:\Qt\Tools\mingw1510_64\bin;$env:QT_ROOT_DIR\bin;$env:PATH"
 $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
 
 cargo build --locked -p desktop-ffi
+if ($LASTEXITCODE) { throw 'Falló desktop-ffi Debug' }
 cmake -S desktop -B target/qt-debug -G Ninja `
   -DCMAKE_BUILD_TYPE=Debug `
   -DCIACCO_RUST_PROFILE=debug `
   -DBUILD_TESTING=ON `
   -DCIACCO_UI_TESTS=ON `
   -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
+if ($LASTEXITCODE) { throw 'Falló la configuración Debug' }
 cmake --build target/qt-debug --parallel 2
+if ($LASTEXITCODE) { throw 'Falló la compilación Debug' }
 ctest --test-dir target/qt-debug --output-on-failure --no-tests=error
+if ($LASTEXITCODE) { throw 'Falló CTest Debug' }
 python -I scripts/test-quick.py
 if ($LASTEXITCODE) { throw 'Fallaron los controles QML' }
-Get-FileHash target/qt-release/ciacco_desktop.exe,target/qt-release/ciacco_ui_tests.exe -Algorithm SHA256
+Get-FileHash target/qt-debug/ciacco_desktop.exe,target/qt-debug/ciacco_ui_tests.exe -Algorithm SHA256
 ```
 
 No usar para benchmarks ni para afirmar el estado de rendimiento del release.
@@ -357,8 +360,9 @@ lector de pantalla.
 ## M5 — Empaquetado Windows (no publica)
 
 Para comprobar el despliegue local usa el `windeployqt` del mismo kit Qt que
-compiló la aplicación. El modo de verificación prepara una copia temporal y
-prueba su arranque sin las DLL del entorno de desarrollo en PATH.
+compiló la aplicación. El modo de verificación comprueba que el EXE contiene
+un icono nativo de Windows, prepara una copia temporal y prueba su arranque
+sin las DLL del entorno de desarrollo en PATH. No comprueba el aspecto del icono en la barra de tareas.
 
 ```powershell
 python -I scripts/windows/package.py target/qt-release/ciacco_desktop.exe --verify-only

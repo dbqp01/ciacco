@@ -1,6 +1,10 @@
 # Distribución y aceptación en Windows
 
-Los ensayos históricos no acreditan que la distribución actual esté lista. Los instaladores de muestra se eliminaron; sus hashes identifican archivos históricos, no un paquete disponible ni firmado. Consulta las [pruebas](../verificacion-v5.md), la [aceptación](aceptacion.md) y el [índice](../README.md).
+## Descarga publicada
+
+La [release v5.0.1](https://github.com/dbqp01/ciacco/releases/tag/v5.0.1) corresponde a `e25d1ed4`. Contiene `Ciacco_5.0.1_x64-setup.exe`, `Ciacco_5.0.1_x64-portable.zip` y `SHA256SUMS.txt`. Compara el SHA-256 del archivo descargado con el de esa misma etiqueta. La suma identifica los bytes; no sustituye la firma Authenticode.
+
+El [CI de la etiqueta](https://github.com/dbqp01/ciacco/actions/runs/50976087505) completó Rust, Windows y Android y generó los archivos de Windows. Falló el paso posterior de publicación; se publicaron esos mismos artefactos, sin recompilarlos. El [CI de `main`](../verificacion-v5.md#qué-exige-el-ci) no publica un instalador por cada cambio.
 
 ## Evidencia histórica
 
@@ -10,7 +14,7 @@ En el equipo de desarrollo se instaló y sobrescribió en una ruta temporal con 
 
 Otro instalador QA sin firma tuvo SHA-256 `e9f47d833f0d38d6358bdc80aedee1866ead394fda5428d1b73453eebc4fb583`; la comprobación estructural con 7-Zip pasó. Su ejecutable Release histórico tuvo SHA-256 `0f15e197bbbbd5c41e428cd70d097bed8954a4d640aad4bb68a6085c4f231d72`. CTest pasó 3/3 en esa ronda; no se repitió todo el gate del núcleo. Ninguno de estos resultados prueba el artefacto futuro.
 
-## Pendiente para una distribución
+## Aceptación de una distribución firmada
 
 Usar Windows limpio en VM, sin Qt ni herramientas de desarrollo, con instantáneas y medios sintéticos. No usar cuentas o instalación personales.
 
@@ -29,6 +33,6 @@ Contrastar las notas de entrega con evidencia del corte. Lectura de TTML no acre
 
 Ocurre cuando se ejecuta `target/qt-release/ciacco_desktop.exe` directamente desde el Explorador, o al armar una carpeta portable/aislada sin desplegar las bibliotecas dinámicas de Qt y el runtime de MinGW junto al ejecutable.
 
-- **Causa:** CMake enlaza Qt dinámicamente (requisito LGPLv3) y no copia `Qt6Core.dll`, `Qt6Gui.dll`, `Qt6Network.dll`, `Qt6Qml.dll`, `Qt6Quick.dll`, `Qt6Widgets.dll`, `Qt6Svg.dll`, los plugins de plataforma/QML ni `libgcc_s_seh-1.dll` / `libstdc++-6.dll` / `libwinpthread-1.dll` en `target/qt-release/`.
+- **Causa:** Este build enlaza Qt dinámicamente y no copia `Qt6Core.dll`, `Qt6Gui.dll`, `Qt6Network.dll`, `Qt6Qml.dll`, `Qt6Quick.dll`, `Qt6Widgets.dll`, `Qt6Svg.dll`, los plugins de plataforma/QML ni `libgcc_s_seh-1.dll` / `libstdc++-6.dll` / `libwinpthread-1.dll` en `target/qt-release/`.
 - **Solución para desarrollo:** lanzar desde PowerShell con `C:\Qt\Tools\mingw1510_64\bin` y `C:\Qt\6.12.1\mingw_64\bin` al inicio de `PATH`.
-- **Solución para release aislada o portable:** generar el despliegue con `scripts/windows/package.py` (o `windeployqt --qmldir desktop/qml`) y validar el arranque aislado (`--verify-only`) con un `PATH` limpio sin rutas de Qt ni MinGW.
+- **Solución para distribución:** [M5](../verificacion-v5.md#m5--empaquetado-windows-no-publica) documenta `package.py --verify-only` sobre un despliegue temporal y el modo que produce el instalador NSIS. El ZIP portable se crea en un paso separado del [workflow de tags](../../.github/workflows/ci.yml), con las DLL, plugins y licencias, no comprimiendo el `.exe` suelto.

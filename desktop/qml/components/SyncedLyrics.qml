@@ -4,8 +4,8 @@ import QtQuick.Controls
 import QtQuick.Effects
 import Ciacco.Desktop
 
-// The playback clock belongs to the player. This local clock only interpolates
-// its samples while a timed lyric is on screen (SyncedLyrics.svelte, 4.6.2).
+// The player owns playback time. Only interpolate its samples while playing
+// timed lyrics in a visible, non-minimized window.
 Item {
     id: root
     property var lyrics: null

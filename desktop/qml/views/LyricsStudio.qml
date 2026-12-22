@@ -3,7 +3,6 @@ import QtQuick.Controls
 import QtQuick.Dialogs as Dialogs
 import Ciacco.Desktop
 
-// Native counterpart of 4.6.2 LyricsStudio.svelte + lyrics-timing.ts.
 // Only the explicit save action writes through the core. Track changes keep
 // drafts separate, even if an older lyrics response arrives in the meantime.
 FocusScope {
@@ -1262,7 +1261,7 @@ FocusScope {
         }
     }
 
-    // Keep v5's export switch and batch controls outside the v4 editing surface.
+    // Keep precision edits and exporting a local copy separate from saving the draft.
     Popup {
         id: options
         objectName: "studioOptions"

@@ -200,7 +200,7 @@ if __name__ == "__main__":
         tools = subprocess.check_output(["uv", "tool", "dir"], text=True).strip()
         python = Path(tools) / "graphifyy" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         if not python.is_file() or python == Path(sys.executable):
-            sys.exit("Install Graphify with uv tool install graphifyy==0.9.128")
+            sys.exit("Install the development MCP with uv tool install graphifyy==0.9.128 --with mcp==2.3.0")
         sys.exit(subprocess.call([python, "-B", *sys.argv]))
     os.environ["GRAPHIFY_OUT"] = "graphify-out"
     if sys.argv[1] == "mcp":

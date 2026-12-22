@@ -22,7 +22,7 @@ Column {
         { label: qsTr("Claro"), value: "light" },
         { label: qsTr("Sistema"), value: "system" }
     ]
-    // v4 color.ts: the chip is the palette's primary, not necessarily its accent.
+    // The chip previews the primary color; selecting it applies the palette accent.
     readonly property var palettes: [
         { label: "Ciacco", chip: "#f2f2f2", value: "#ededed" },
         { label: "Zune", chip: "#f78f1e", value: "#f0266f" },
