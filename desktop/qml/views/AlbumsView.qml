@@ -108,9 +108,10 @@ Item {
         onActiveFocusChanged: if (!activeFocus) pointerFocus = false
         PointHandler { onActiveChanged: if (active) action.pointerFocus = true }
         Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
-        height: 28
+        height: 34
+        implicitWidth: Math.max(96, caption.implicitWidth + 42)
         padding: 0
-        horizontalPadding: 0
+        horizontalPadding: 14
         enabled: root.tracks.length > 0
         opacity: enabled ? 1 : 0.45
         hoverEnabled: true
@@ -120,14 +121,16 @@ Item {
         ToolTip.text: text
         background: Rectangle {
             radius: Theme.radiusSm
-            color: action.primary ? action.primarySurface : action.hovered ? Theme.active : Theme.elevated
-            border.width: action.showKeyFocus ? 2 : 0
-            border.color: action.primary ? Theme.readableInk(action.primarySurface) : Theme.focusRing
+            color: action.primary ? action.primarySurface : action.hovered ? Theme.glassCardHover : Theme.glassCard
+            border.width: action.showKeyFocus ? 2 : 1
+            border.color: action.showKeyFocus ? (action.primary ? Theme.readableInk(action.primarySurface) : Theme.focusRing)
+                : action.primary ? Theme.glassHighlightSoft : Theme.glassBorderStrong
+            Behavior on color { ColorAnimation { duration: Theme.durFast } }
         }
         contentItem: Item {
             Row {
                 anchors.centerIn: parent
-                spacing: 5
+                spacing: 6
                 AppIcon {
                     anchors.verticalCenter: parent.verticalCenter
                     name: action.glyph
@@ -139,11 +142,11 @@ Item {
                 }
                 LabelText {
                     id: caption
-                    width: Math.min(implicitWidth, action.width - 24)
+                    width: Math.min(implicitWidth, Math.max(0, action.width - 32))
                     text: action ? action.text : ""
                     font.pixelSize: 12
                     font.weight: action.primary ? Font.DemiBold : Font.Medium
-                    color: action.primary ? Theme.readableInk(action.primarySurface) : Theme.textSecondary
+                    color: action.primary ? Theme.readableInk(action.primarySurface) : Theme.text
                 }
             }
         }
@@ -159,246 +162,242 @@ Item {
         width: parent.width - detail.width
         height: parent.height
 
-        Row {
-            x: 20; y: 13
-            spacing: 7
-            LabelText {
-                height: 17
-                text: qsTr("Tu música").toUpperCase()
-                font.pixelSize: 10
-                font.letterSpacing: 1.6
-                font.weight: Font.DemiBold
-                color: root.accentInk
-            }
-            LabelText {
-                height: 17
-                text: "01"
-                font.family: Theme.editorial
-                font.italic: true
-                font.pixelSize: 12
-                color: root.accentInk
-            }
-        }
+        Column {
+            id: collectionHeader
+            z: 2
+            x: 24
+            y: 18
+            width: Math.max(0, parent.width - 48)
+            height: 36 + 12 + (providerBar.visible ? Math.max(32, providerBar.implicitHeight) + 12 : 0) + 1
+            spacing: 12
 
-        Row {
-            x: 20; y: 31
-            spacing: 8
-            LabelText {
-                height: 26
-                text: qsTr("Álbumes")
-                font.pixelSize: 22
-                font.weight: Font.Bold
-                font.letterSpacing: -0.6
-            }
-            LabelText {
-                y: 5
-                height: 22
-                text: String(grid.count)
-                font.family: Theme.editorial
-                font.italic: true
-                font.pixelSize: 14
-                color: Theme.muted
-            }
-        }
+            Item {
+                width: parent.width
+                height: 36
 
-        ActionButton {
-            objectName: "catalogueFrom-albums"
-            visible: (root.store.streamingSources || []).length > 0 && collection.width > sort.width + 190
-            text: qsTr("Explorar")
-            Accessible.name: qsTr("Explorar álbumes de tus plugins")
-            icon: "search"
-            small: true
-            anchors.right: sort.left
-            anchors.rightMargin: 8
-            anchors.verticalCenter: sort.verticalCenter
-            onClicked: root.store.browseCatalogue("album")
-        }
-
-        Flow {
-            id: providerBar
-            objectName: "albumProviders"
-            visible: root.unified && root.providerChoices.length > 1
-            x: 20
-            y: 66
-            width: Math.max(0, parent.width - 40 - (sort.width + 12))
-            height: visible ? 28 : 0
-            spacing: 6
-
-            Repeater {
-                model: root.providerChoices
-
-                GestureButton {
-                    id: providerChip
-                    required property var modelData
-                    readonly property bool selected: root.providerFilter === modelData.id
-                    objectName: "albumProvider-" + (modelData.id || "all")
-                    text: (modelData.name || qsTr("Plugin")) + (modelData.lossless ? "  Lossless" : "")
-                    width: Math.min(implicitWidth + 22, providerBar.width)
-                    height: 28
-                    hoverEnabled: true
-                    focusPolicy: Qt.StrongFocus
-                    textCue: false
-                    padding: 0
-                    horizontalPadding: 11
-                    Accessible.role: Accessible.Button
-                    Accessible.name: text
-                    Accessible.selected: selected
-                    property bool pointerFocus: false
-                    readonly property bool showKeyFocus: visualFocus && !pointerFocus
-                    onActiveFocusChanged: if (!activeFocus) pointerFocus = false
-                    PointHandler { onActiveChanged: if (active) providerChip.pointerFocus = true }
-                    Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
-                    Keys.onReturnPressed: clicked()
-                    onClicked: root.providerFilter = modelData.id
-                    background: Rectangle {
-                        radius: 14
-                        color: providerChip.selected ? Theme.hover
-                            : providerChip.hovered ? Theme.glassCardHover : "transparent"
-                        border.width: 1
-                        border.color: providerChip.showKeyFocus ? Theme.focusRing
-                            : providerChip.selected ? Theme.glassBorderStrong : Theme.glassBorder
-                    }
-                    contentItem: LabelText {
-                        text: providerChip ? providerChip.text : ""
-                        font.pixelSize: 12
-                        font.weight: providerChip.selected ? Font.DemiBold : Font.Normal
-                        color: providerChip.selected ? Theme.text : Theme.muted
-                        horizontalAlignment: Text.AlignHCenter
-                    }
-                }
-            }
-        }
-
-        ComboBox {
-            id: sort
-            objectName: "albumSort"
-            anchors.right: parent.right
-            anchors.rightMargin: 20
-            y: 29
-            width: Math.min(240, Math.max(128, Math.ceil(menuFont.boundingRect(displayText).width) + 48))
-            height: 30
-            model: [
-                { key: "title", label: qsTr("Por título") },
-                { key: "artist", label: qsTr("Por artista") },
-                { key: "year", label: qsTr("Por año") },
-                { key: "dateAdded", label: qsTr("Agregado recientemente") }
-            ].concat(root.store.librarySources?.length
-                ? [{ key: "releaseYear", label: qsTr("Lanzamientos por año") }] : [])
-            textRole: "label"
-            valueRole: "key"
-            currentIndex: Math.max(0, model.findIndex(item => item.key === root.sortBy))
-            Accessible.name: qsTr("Ordenar álbumes")
-            Keys.onShortcutOverride: function(event) {
-                if (event.modifiers === Qt.NoModifier && (event.key === Qt.Key_Space
-                        || (event.key === Qt.Key_Escape && popup.visible)))
-                    event.accepted = true;
-            }
-            onActivated: {
-                if (root.sortBy === currentValue) return;
-                root.sortBy = currentValue;
-                grid.positionViewAtBeginning();
-            }
-            FontMetrics {
-                id: menuFont
-                font.family: Theme.font
-                font.pixelSize: 12
-                font.weight: Font.Medium
-            }
-            delegate: ItemDelegate {
-                id: choice
-                required property int index
-                required property var model
-                readonly property bool current: sort.currentIndex === index
-                text: model[sort.textRole]
-                width: ListView.view?.width || 0
-                height: 30
-                leftPadding: 10; rightPadding: 31
-                highlighted: sort.highlightedIndex === index
-                hoverEnabled: true
-                Accessible.selected: current
-                ButtonGesture {
-                    anchors.fill: parent
-                    cue: true
-                    hovered: choice.hovered || choice.highlighted
-                    held: choice.down
-                }
-                contentItem: LabelText {
-                    text: choice ? choice.text : ""
-                    font.pixelSize: 12
-                    font.weight: choice.current ? Font.Medium : Font.Normal
-                    color: choice.current || choice.highlighted ? root.accentInk : Theme.text
-                }
-                AppIcon {
-                    anchors.right: parent.right; anchors.rightMargin: 10
+                Row {
+                    anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 13; height: 13
-                    visible: choice.current
-                    name: "check"
-                    color: root.accentInk
+                    spacing: 10
+                    LabelText {
+                        height: 34
+                        text: qsTr("Álbumes")
+                        font.family: Theme.display
+                        font.pixelSize: 28
+                        font.weight: Font.Bold
+                        font.letterSpacing: -0.65
+                        verticalAlignment: Text.AlignBottom
+                    }
+                    LabelText {
+                        height: 34
+                        bottomPadding: 3
+                        text: String(grid.count)
+                        font.family: Theme.editorial
+                        font.italic: true
+                        font.pixelSize: 16
+                        color: Theme.muted
+                        verticalAlignment: Text.AlignBottom
+                    }
                 }
-                background: Rectangle {
-                    radius: 4
-                    color: choice.highlighted || choice.hovered ? Theme.accentSoft : "transparent"
-                }
-            }
-            popup: Popup {
-                x: sort.width - width
-                y: sort.height + 4
-                readonly property real longest: Math.max(...sort.model.map(item => Math.max(menuFont.advanceWidth(item.label), menuFont.boundingRect(item.label).width)))
-                width: Math.min(240, collection.width - 40, Math.max(164, Math.ceil(longest) + 61))
-                padding: 5
-                contentItem: ListView {
-                    implicitHeight: contentHeight
-                    model: sort.delegateModel
-                    currentIndex: sort.highlightedIndex
-                    highlightMoveDuration: 0
-                    clip: true
-                }
-                background: Rectangle {
-                    radius: 8
-                    color: Theme.elevated
-                    border.color: Theme.border
-                }
-            }
-            leftPadding: 12; rightPadding: 30
-            contentItem: LabelText { text: sort.displayText; font.pixelSize: 12 }
-            indicator: AppIcon {
-                gesture: ButtonGesture {
-                    hovered: sort.hovered
-                    held: sort.pressed
-                    panelOpen: sort.popup.opened
-                }
-                name: "chevron-down"
-                anchors.right: parent.right
-                anchors.rightMargin: 12
-                anchors.verticalCenter: parent.verticalCenter
-                width: 13; height: 13
-                color: Theme.textSecondary
-            }
-            background: Rectangle {
-                radius: 4
-                color: sort.hovered ? Theme.active : Theme.hover
-                border.color: sort.visualFocus ? Theme.focusRing : "transparent"
-            }
-        }
 
-        Rectangle {
-            x: 20; y: providerBar.visible ? 102 : 69
-            width: parent.width - 40
-            height: 1
-            color: Theme.glassBorder
+                ActionButton {
+                    objectName: "catalogueFrom-albums"
+                    visible: (root.store.streamingSources || []).length > 0 && collection.width > sort.width + 210
+                    text: qsTr("Explorar")
+                    Accessible.name: qsTr("Explorar álbumes de tus plugins")
+                    icon: "search"
+                    small: true
+                    anchors.right: sort.left
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: sort.verticalCenter
+                    onClicked: root.store.browseCatalogue("album")
+                }
+
+                ComboBox {
+                    id: sort
+                    objectName: "albumSort"
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(240, Math.max(134, Math.ceil(menuFont.boundingRect(displayText).width) + 48))
+                    height: 34
+                    model: [
+                        { key: "title", label: qsTr("Por título") },
+                        { key: "artist", label: qsTr("Por artista") },
+                        { key: "year", label: qsTr("Por año") },
+                        { key: "dateAdded", label: qsTr("Agregado recientemente") }
+                    ].concat(root.store.librarySources?.length
+                        ? [{ key: "releaseYear", label: qsTr("Lanzamientos por año") }] : [])
+                    textRole: "label"
+                    valueRole: "key"
+                    currentIndex: Math.max(0, model.findIndex(item => item.key === root.sortBy))
+                    Accessible.name: qsTr("Ordenar álbumes")
+                    Keys.onShortcutOverride: function(event) {
+                        if (event.modifiers === Qt.NoModifier && (event.key === Qt.Key_Space
+                                || (event.key === Qt.Key_Escape && popup.visible)))
+                            event.accepted = true;
+                    }
+                    onActivated: {
+                        if (root.sortBy === currentValue) return;
+                        root.sortBy = currentValue;
+                        grid.positionViewAtBeginning();
+                    }
+                    FontMetrics {
+                        id: menuFont
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+                    delegate: ItemDelegate {
+                        id: choice
+                        required property int index
+                        required property var model
+                        readonly property bool current: sort.currentIndex === index
+                        text: model[sort.textRole]
+                        width: ListView.view?.width || 0
+                        height: 32
+                        leftPadding: 10; rightPadding: 31
+                        highlighted: sort.highlightedIndex === index
+                        hoverEnabled: true
+                        Accessible.selected: current
+                        ButtonGesture {
+                            anchors.fill: parent
+                            cue: true
+                            hovered: choice.hovered || choice.highlighted
+                            held: choice.down
+                        }
+                        contentItem: LabelText {
+                            text: choice ? choice.text : ""
+                            font.pixelSize: 12
+                            font.weight: choice.current ? Font.Medium : Font.Normal
+                            color: choice.current || choice.highlighted ? root.accentInk : Theme.text
+                        }
+                        AppIcon {
+                            anchors.right: parent.right; anchors.rightMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 13; height: 13
+                            visible: choice.current
+                            name: "check"
+                            color: root.accentInk
+                        }
+                        background: Rectangle {
+                            radius: 5
+                            color: choice.highlighted || choice.hovered ? Theme.accentSoft : "transparent"
+                        }
+                    }
+                    popup: Popup {
+                        x: sort.width - width
+                        y: sort.height + 4
+                        readonly property real longest: Math.max(...sort.model.map(item => Math.max(menuFont.advanceWidth(item.label), menuFont.boundingRect(item.label).width)))
+                        width: Math.min(240, collection.width - 48, Math.max(164, Math.ceil(longest) + 61))
+                        padding: 5
+                        contentItem: ListView {
+                            implicitHeight: contentHeight
+                            model: sort.delegateModel
+                            currentIndex: sort.highlightedIndex
+                            highlightMoveDuration: 0
+                            clip: true
+                        }
+                        background: Rectangle {
+                            radius: Theme.radiusMd
+                            color: Theme.elevated
+                            border.color: Theme.borderStrong
+                        }
+                    }
+                    leftPadding: 12; rightPadding: 30
+                    contentItem: LabelText { text: sort.displayText; font.pixelSize: 12; font.weight: Font.Medium }
+                    indicator: AppIcon {
+                        gesture: ButtonGesture {
+                            hovered: sort.hovered
+                            held: sort.pressed
+                            panelOpen: sort.popup.opened
+                        }
+                        name: "chevron-down"
+                        anchors.right: parent.right
+                        anchors.rightMargin: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 13; height: 13
+                        color: Theme.textSecondary
+                    }
+                    background: Rectangle {
+                        radius: Theme.radiusSm
+                        color: sort.hovered ? Theme.glassCardHover : Theme.glassCard
+                        border.width: sort.visualFocus ? 2 : 1
+                        border.color: sort.visualFocus ? Theme.focusRing : Theme.glassBorderStrong
+                    }
+                }
+            }
+
+            Flow {
+                id: providerBar
+                objectName: "albumProviders"
+                visible: root.unified && root.providerChoices.length > 1
+                width: parent.width
+                spacing: 8
+
+                Repeater {
+                    model: root.providerChoices
+
+                    GestureButton {
+                        id: providerChip
+                        required property var modelData
+                        readonly property bool selected: root.providerFilter === modelData.id
+                        objectName: "albumProvider-" + (modelData.id || "all")
+                        text: (modelData.name || qsTr("Plugin")) + (modelData.lossless ? "  Lossless" : "")
+                        width: Math.min(implicitWidth + 26, providerBar.width)
+                        height: 32
+                        hoverEnabled: true
+                        focusPolicy: Qt.StrongFocus
+                        textCue: false
+                        padding: 0
+                        horizontalPadding: 13
+                        Accessible.role: Accessible.Button
+                        Accessible.name: text
+                        Accessible.selected: selected
+                        property bool pointerFocus: false
+                        readonly property bool showKeyFocus: visualFocus && !pointerFocus
+                        onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+                        PointHandler { onActiveChanged: if (active) providerChip.pointerFocus = true }
+                        Keys.onPressed: event => { pointerFocus = false; event.accepted = false; }
+                        Keys.onReturnPressed: clicked()
+                        onClicked: root.providerFilter = modelData.id
+                        background: Rectangle {
+                            radius: 16
+                            color: providerChip.selected ? Theme.accentSoft
+                                : providerChip.hovered ? Theme.glassCardHover : Theme.glassCard
+                            border.width: providerChip.showKeyFocus ? 2 : 1
+                            border.color: providerChip.showKeyFocus ? Theme.focusRing
+                                : providerChip.selected ? Theme.accentRing : Theme.glassBorder
+                            Behavior on color { ColorAnimation { duration: Theme.durFast } }
+                            Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
+                        }
+                        contentItem: LabelText {
+                            text: providerChip ? providerChip.text : ""
+                            font.pixelSize: 12
+                            font.weight: providerChip.selected ? Font.DemiBold : Font.Medium
+                            color: providerChip.selected ? root.accentInk : Theme.textSecondary
+                            horizontalAlignment: Text.AlignHCenter
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                width: parent.width
+                height: 1
+                color: Theme.glassBorder
+            }
         }
 
         GridView {
             id: grid
             objectName: "albumGrid"
-            x: 24; y: providerBar.visible ? 110 : 74
+            x: 24; y: collectionHeader.y + collectionHeader.height + 10
             width: parent.width - 48 + gap
-            height: parent.height - y
-            readonly property int gap: 20
-            readonly property int columns: Math.max(1, Math.floor(width / (156 + gap)))
+            height: Math.max(0, parent.height - y)
+            readonly property int gap: 22
+            readonly property int columns: Math.max(1, Math.floor(width / (164 + gap)))
             cellWidth: width / columns
-            cellHeight: cellWidth - gap + 52 + 24
+            cellHeight: cellWidth - gap + 58 + 24
             // A stats update replaces the arrays, not the controls being used.
             model: root.orderedAlbums.length
             WheelFlow { view: grid }
@@ -407,7 +406,7 @@ Item {
             // Qt's software Shape renderer can paint transformed glyph paths past
             // GridView's clip onto PlaybackBar. Composite only on software API.
             layer.enabled: root.visible && GraphicsInfo.api === GraphicsInfo.Software
-            bottomMargin: 26
+            bottomMargin: 28
             ScrollBar.vertical: ScrollBar {}
             delegate: Item {
                 id: cell
@@ -419,23 +418,24 @@ Item {
 
                 Rectangle {
                     anchors.fill: tile
-                    anchors.margins: -7
-                    radius: 8
+                    anchors.margins: -8
+                    radius: Theme.radiusLg
                     color: Theme.accentSoft
+                    border.width: 1
                     border.color: Theme.accentRing
                     visible: cell.selected
                 }
                 AlbumCard {
                     id: tile
                     objectName: "albumTile-" + cell.index
-                    x: 7; y: 7
+                    x: 8; y: 8
                     store: root.store
                     album: cell.sleeve
                     credit: root.credit(album)
                     albumBrowser: true
                     rounded: true
                     openOnClick: true
-                    cardWidth: Math.max(1, grid.cellWidth - grid.gap - 14)
+                    cardWidth: Math.max(1, grid.cellWidth - grid.gap - 16)
                     Accessible.selected: cell.selected
                     onActivated: if (album) {
                         if (album.local === false && album.source?.id)
@@ -452,8 +452,8 @@ Item {
             visible: grid.count === 0
             x: 24
             width: parent.width - 48
-            y: 70 + (parent.height - 70 - height) / 2
-            spacing: 10
+            y: collectionHeader.y + collectionHeader.height + Math.max(16, (parent.height - collectionHeader.y - collectionHeader.height - height) / 2)
+            spacing: 12
             AppIcon {
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: 34; height: 34
@@ -500,9 +500,9 @@ Item {
         id: detail
         objectName: "albumInspector"
         anchors.right: parent.right
-        width: Math.max(320, parent.width * 0.4)
+        width: Math.max(336, Math.min(460, parent.width * 0.38))
         height: parent.height
-        color: Theme.accentWash(Theme.side, Theme.ambientColor, Theme.dark ? 0.22 : 0.14, 0.9)
+        color: Theme.accentWash(Theme.side, Theme.ambientColor, Theme.dark ? 0.22 : 0.14, 0.92)
 
         Rectangle {
             anchors.left: parent.left
@@ -524,30 +524,32 @@ Item {
             // The right-hand inspector shares the window controls' columns.
             y: root.chromeClearance
             visible: !!root.album
-            width: parent.width; height: root.remoteAlbum ? 176 : 142
+            width: parent.width
+            height: heroActions.y + heroActions.height + 16
 
             Item {
                 id: sleeve
                 objectName: "albumSleeve"
-                x: 18; y: 24
-                width: 96; height: 96
+                x: 22; y: 22
+                width: detail.width < 360 ? 96 : 112
+                height: width
                 transformOrigin: Item.BottomLeft
                 rotation: -4.2 * sleeveTurn.remaining + 1.5 * sleeveTurn.spread
                 scale: 1 - .11 * sleeveTurn.remaining + .025 * sleeveTurn.spread
                 transform: Translate { y: 7 * sleeveTurn.remaining - 5 * sleeveTurn.spread }
                 Rectangle {
                     x: 6; y: 7; width: parent.width; height: parent.height
-                    radius: 5; rotation: 1.8 + 6 * sleeveTurn.spread
+                    radius: Theme.radiusSm; rotation: 1.8 + 6 * sleeveTurn.spread
                     color: Theme.accentGlow
                 }
                 Rectangle {
                     x: -4; y: 9; width: parent.width; height: parent.height
-                    radius: 5; rotation: -1.4 - 5 * sleeveTurn.spread
+                    radius: Theme.radiusSm; rotation: -1.4 - 5 * sleeveTurn.spread
                     color: "transparent"; border.color: Theme.borderStrong
                 }
                 CoverArt {
                     anchors.fill: parent
-                    radius: 5
+                    radius: Theme.radiusSm
                     masked: true
                     animateReveal: !sleeveTurn.running
                     visible: !!source.toString()
@@ -556,118 +558,116 @@ Item {
                 Rectangle {
                     anchors.fill: parent
                     visible: !root.albumArtwork
-                    radius: 5; color: Theme.coverBg
-                    AppIcon { anchors.centerIn: parent; width: 30; height: 30; name: "album"; color: Theme.muted }
+                    radius: Theme.radiusSm; color: Theme.coverBg
+                    border.width: 1; border.color: Theme.glassBorder
+                    AppIcon { anchors.centerIn: parent; width: 32; height: 32; name: "album"; color: Theme.muted }
                 }
             }
 
-            Item {
+            Column {
+                id: heroMeta
                 x: sleeve.x + sleeve.width + 18
-                width: parent.width - x - 18
-                height: parent.height
+                y: 20
+                width: Math.max(0, parent.width - x - 20)
+                spacing: 5
                 LabelText {
                     objectName: "albumTitle"
                     transform: Translate { x: -8 * sleeveTurn.remaining }
                     opacity: 1 - .32 * sleeveTurn.remaining
-                    y: 19
-                    width: parent.width; height: 24
+                    width: parent.width
                     text: root.album?.title || qsTr("Álbum desconocido")
-                    font.pixelSize: 20
+                    font.family: Theme.display
+                    font.pixelSize: 21
                     font.weight: Font.Bold
                     font.letterSpacing: -0.48
+                    wrapMode: Text.WordWrap
+                    maximumLineCount: 2
                 }
                 LabelText {
-                    y: 46
-                    height: 18; width: parent.width
+                    width: parent.width
                     text: root.by
                     font.pixelSize: 13
                     font.weight: Font.Medium
                     color: Theme.textSecondary
                 }
+                Rectangle {
+                    visible: root.remoteAlbum && !!(root.linkedRemoteSource?.name || root.album?._providerLabel)
+                    width: Math.min(parent.width, sourceChipLabel.implicitWidth + 14)
+                    height: 20
+                    radius: 10
+                    color: Theme.accentSoft
+                    border.width: 1
+                    border.color: Theme.accentRing
+                    LabelText {
+                        id: sourceChipLabel
+                        anchors.centerIn: parent
+                        width: Math.min(implicitWidth, parent.width - 10)
+                        text: root.linkedRemoteSource?.name || root.album?._providerLabel || ""
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                        color: root.accentInk
+                    }
+                }
                 LabelText {
-                    y: 68
-                    height: 16; width: parent.width
+                    width: parent.width
                     font.family: Theme.mono
                     font.features: ({ "tnum": 1 })
-                    font.pixelSize: 10
+                    font.pixelSize: 11
                     font.weight: Font.DemiBold
-                    font.letterSpacing: 0.9
+                    font.letterSpacing: 0.7
                     color: Theme.muted
                     text: {
                         const parts = [];
                         if (root.album?.year > 0) parts.push(root.album.year);
                         parts.push(root.tracks.length === 1 ? qsTr("1 canción") : qsTr("%1 canciones").arg(root.tracks.length));
                         if (root.album?.durationMs > 0) parts.push(root.store.formatTime(root.album.durationMs));
-                        return parts.join("  ·  ").toUpperCase();
+                        return parts.join(" · ").toUpperCase();
                     }
                 }
-                Row {
-                    y: 97
-                    spacing: width < 200 ? 5 : 8
-                    width: Math.min(parent.width + (parent.width < 194 ? 10 : 0), 207)
-                    AlbumAction {
-                        objectName: "albumPlayAll"
-                        primary: true
-                        glyph: "play"
-                        width: Math.ceil((parent.width - parent.spacing) * 0.54)
-                        text: qsTr("Reproducir")
-                        onClicked: {
-                            if (root.album?.local === false && root.album?.source?.id)
-                                root.store.openPluginHomeDetail(root.album.source.id, root.album);
-                            else
-                                root.store.playAlbum(root.album);
-                        }
-                    }
-                    AlbumAction {
-                        objectName: "albumShuffle"
-                        glyph: "shuffle"
-                        width: Math.floor((parent.width - parent.spacing) * 0.46)
-                        text: qsTr("Aleatorio")
-                        onClicked: root.store.shuffleTracksList(root.tracks)
-                    }
-                }
+            }
 
+            Flow {
+                id: heroActions
+                x: 22
+                y: Math.max(sleeve.y + sleeve.height, heroMeta.y + heroMeta.height) + 16
+                width: Math.max(0, parent.width - 44)
+                spacing: 8
+                AlbumAction {
+                    objectName: "albumPlayAll"
+                    primary: true
+                    glyph: "play"
+                    width: Math.min(heroActions.width, Math.max(118, implicitWidth))
+                    text: qsTr("Reproducir")
+                    onClicked: {
+                        if (root.album?.local === false && root.album?.source?.id)
+                            root.store.openPluginHomeDetail(root.album.source.id, root.album);
+                        else
+                            root.store.playAlbum(root.album);
+                    }
+                }
+                AlbumAction {
+                    objectName: "albumShuffle"
+                    glyph: "shuffle"
+                    width: Math.min(heroActions.width, Math.max(108, implicitWidth))
+                    text: qsTr("Aleatorio")
+                    onClicked: root.store.shuffleTracksList(root.tracks)
+                }
                 IconButton {
                     id: albumAddPlaylist
                     objectName: "albumAddToPlaylist"
                     visible: root.tracks.length > 0 && (root.store.customPlaylists || []).length > 0
-                        && parent.width >= 242
-                    x: Math.min(parent.width - width, 215)
-                    y: 97
-                    buttonSize: 28
-                    iconSize: 14
+                    buttonSize: 34
+                    iconSize: 15
                     icon: "plus"
                     panelOpen: albumPlaylistMenu.opened
                     tooltip: qsTr("Añadir álbum a una lista")
                     onClicked: albumPlaylistMenu.popup(albumAddPlaylist, albumAddPlaylist.width - albumPlaylistMenu.width, albumAddPlaylist.height + 4)
                 }
-
-                Menu {
-                    id: albumPlaylistMenu
-                    width: 210
-                    padding: 4
-                    background: Rectangle { radius: Theme.radiusSm; color: Theme.elevated; border.color: Theme.borderStrong }
-                    Instantiator {
-                        model: root.store.customPlaylists || []
-                        onObjectAdded: (index, item) => albumPlaylistMenu.insertItem(index, item)
-                        onObjectRemoved: (index, item) => albumPlaylistMenu.removeItem(item)
-                        delegate: GestureMenuItem {
-                            required property var modelData
-                            text: modelData.name || ""
-                            onTriggered: {
-                                for (const track of root.tracks)
-                                    root.store.addToPlaylist(modelData.id, track);
-                            }
-                        }
-                    }
-                }
-
                 AlbumAction {
                     objectName: "albumSave"
                     visible: root.remoteAlbum
                     enabled: visible && root.albumDownload?.state !== "running"
-                    y: 132
-                    width: Math.min(parent.width, 207)
+                    width: Math.min(heroActions.width, Math.max(108, implicitWidth))
                     glyph: root.albumDownload?.state === "done" ? "check" : "download"
                     text: root.albumDownload?.state === "running" ? qsTr("Guardando…")
                         : root.albumDownload?.state === "done" ? qsTr("Guardado") : qsTr("Guardar")
@@ -675,13 +675,33 @@ Item {
                         root.linkedRemoteSource.id, root.album.remoteId, root.album.title || "")
                 }
             }
+
+            Menu {
+                id: albumPlaylistMenu
+                width: 210
+                padding: 4
+                background: Rectangle { radius: Theme.radiusSm; color: Theme.elevated; border.color: Theme.borderStrong }
+                Instantiator {
+                    model: root.store.customPlaylists || []
+                    onObjectAdded: (index, item) => albumPlaylistMenu.insertItem(index, item)
+                    onObjectRemoved: (index, item) => albumPlaylistMenu.removeItem(item)
+                    delegate: GestureMenuItem {
+                        required property var modelData
+                        text: modelData.name || ""
+                        onTriggered: {
+                            for (const track of root.tracks)
+                                root.store.addToPlaylist(modelData.id, track);
+                        }
+                    }
+                }
+            }
         }
 
         Rectangle {
             visible: !!root.album
-            x: 18
-            y: hero.y + hero.height + 2
-            width: parent.width - 36
+            x: 22
+            y: hero.y + hero.height
+            width: parent.width - 44
             height: 1
             color: Theme.glassBorder
         }
@@ -691,9 +711,9 @@ Item {
             objectName: "albumTrackList"
             transform: Translate { y: 8 * sleeveTurn.remaining }
             opacity: 1 - .14 * sleeveTurn.remaining
-            x: 10; y: hero.y + hero.height + 10
-            width: parent.width - 20
-            height: parent.height - y
+            x: 12; y: hero.y + hero.height + 10
+            width: parent.width - 24
+            height: Math.max(0, parent.height - y)
             bottomMargin: 16
             // Keep the focused row and its open menu alive when a play or skip
             // arrives for this same track list. Bind the row data separately.

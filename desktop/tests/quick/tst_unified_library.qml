@@ -290,6 +290,7 @@ FolderCase {
             tryVerify(() => !!itemNamed(key), 5500, page)
             const explore = itemNamed(key)
             reveal(explore)
+            verify(waitForRendering(explore))
             mouseClick(explore)
             tryVerify(() => app.searchOpen && app.catalogBrowseKind === kind, 5500, page)
             // Calm Search sets kindFilter without duplicating PluginHomeFeed shelves inline.

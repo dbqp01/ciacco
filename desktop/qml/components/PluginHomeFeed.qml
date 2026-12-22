@@ -190,9 +190,10 @@ Column {
             && (source.capabilities || []).includes(collection ? "search" : "stream")
         readonly property bool held: pointer.pressed
         readonly property bool round: kind === "artist"
-        readonly property real artRadius: round ? width / 2 : 10
+        readonly property real artRadius: round ? width / 2 : Theme.coverRadius
+        readonly property color fillAccent: Theme.vividAccent(Theme.accent, Theme.dark)
 
-        width: 168
+        width: 160
         height: width + 58
         activeFocusOnTab: enabled
         Accessible.role: enabled ? Accessible.Button : Accessible.StaticText
@@ -273,24 +274,26 @@ Column {
                 }
             }
             Rectangle {
-                x: parent.width - width - 10
-                y: parent.height - height - 10
-                width: 42
+                x: parent.width - width - 8
+                y: parent.height - height - 8
+                width: 38
                 height: width
-                radius: 21
+                radius: 19
                 opacity: card.highlighted ? 1 : 0
-                scale: Theme.motion && !card.highlighted ? 0.88 : 1
-                color: Theme.accent
+                scale: Theme.motion && !card.highlighted ? 0.86 : 1
+                color: card.fillAccent
+                border.width: 1
+                border.color: Theme.glassHighlightSoft
                 Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
-                Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutQuart } }
+                Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
                 AppIcon {
                     anchors.centerIn: parent
-                    width: 15
+                    width: 14
                     height: width
                     name: card.collection ? "chevron-right" : "play"
                     gesture: cardGesture
                     filled: !card.collection
-                    color: Theme.accentText
+                    color: Theme.readableInk(card.fillAccent)
                 }
             }
             ButtonGesture {
@@ -303,14 +306,14 @@ Column {
 
         Text {
             id: titleLabel
-            y: parent.width + 9
+            y: parent.width + 10
             width: parent.width
-            height: 24
+            height: 22
             text: card.cardTitle
             color: Theme.text
             font.family: Theme.font
-            font.pixelSize: 15
-            font.weight: 600
+            font.pixelSize: 14
+            font.weight: 650
             textFormat: Text.PlainText
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
@@ -318,11 +321,11 @@ Column {
         Text {
             y: titleLabel.y + titleLabel.height + 2
             width: parent.width
-            height: 20
+            height: 18
             text: card.cardSubtitle
             color: Theme.textSecondary
             font.family: Theme.font
-            font.pixelSize: 13
+            font.pixelSize: 12
             textFormat: Text.PlainText
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
@@ -372,7 +375,7 @@ Column {
 
         function pan(direction) {
             const limit = Math.max(0, rail.contentWidth - rail.width);
-            const dest = Math.max(0, Math.min(limit, rail.contentX + direction * 2 * (168 + rail.spacing)));
+            const dest = Math.max(0, Math.min(limit, rail.contentX + direction * 2 * (160 + rail.spacing)));
             rail.cancelFlick();
             travel.stop();
             if (!Theme.motion) rail.contentX = dest;
@@ -450,7 +453,7 @@ Column {
             id: rail
             objectName: "pluginHomeRail" + shelfRoot.shelfIndex
             width: parent.width
-            height: 168 + 58 + 12
+            height: 160 + 58 + 16
             model: shelfRoot.items
             orientation: ListView.Horizontal
             spacing: 18
@@ -490,18 +493,33 @@ Column {
     // aside so there is only one library bar and no duplicate source tabs.
     Item {
         width: parent.width
-        height: visible ? 30 : 0
+        height: visible ? 34 : 0
         visible: !root.externallyFiltered
             || (root.hasShelves && !root.error) || root.canExplore
         Item {
             id: sourceHeader
-            visible: !root.externallyFiltered
+            visible: true
             anchors.left: parent.left
             anchors.right: commands.left
             anchors.rightMargin: 8
-            height: 30
+            height: 34
             Text {
-                visible: !!root.catalogueId || root.sourceList.length < 2
+                visible: root.externallyFiltered
+                width: parent.width
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.combinedSourceFilter
+                    ? (root.sourceFor(root.combinedSourceFilter)?.name || root.combinedSourceFilter)
+                    : qsTr("Descubrimiento")
+                textFormat: Text.PlainText
+                color: Theme.muted
+                font.family: Theme.font
+                font.weight: 600
+                font.pixelSize: 11
+                font.letterSpacing: 1.2
+                elide: Text.ElideRight
+            }
+            Text {
+                visible: !root.externallyFiltered && (!!root.catalogueId || root.sourceList.length < 2)
                 width: parent.width
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.sourceName + (root.healthy ? "   ·   " + qsTr("Conectada")
@@ -515,7 +533,7 @@ Column {
             }
             ListView {
                 anchors.fill: parent
-                visible: root.combined || (!root.catalogueId && root.sourceList.length > 1)
+                visible: !root.externallyFiltered && (root.combined || (!root.catalogueId && root.sourceList.length > 1))
                 orientation: ListView.Horizontal
                 model: visible
                     ? (root.combined ? [{ id: "", name: qsTr("Todo") }] : []).concat(root.sourceList) : []

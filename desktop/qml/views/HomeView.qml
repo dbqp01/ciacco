@@ -49,8 +49,8 @@ Item {
         Keys.onShortcutOverride: event => {
             if (event.key === Qt.Key_Space && !chip.pointerFocus) event.accepted = true;
         }
-        width: caption.implicitWidth + 24
-        height: 30
+        width: caption.implicitWidth + 28
+        height: 32
         padding: 0
         textCue: false
         hoverEnabled: true
@@ -58,21 +58,22 @@ Item {
         Accessible.name: captionText
         Accessible.selected: selected
         Keys.onReturnPressed: clicked()
-        scale: !Theme.motion ? 1 : chip.down ? 0.95 : chip.selected ? 1.03 : chip.hovered ? 1.02 : 1
+        scale: !Theme.motion ? 1 : chip.down ? 0.96 : chip.hovered ? 1.015 : 1
         Behavior on scale {
             NumberAnimation {
-                duration: Theme.durMed
-                easing.type: Easing.OutBack
-                easing.overshoot: 1.45
+                duration: Theme.durFast
+                easing.type: Easing.OutCubic
             }
         }
         background: Rectangle {
-            radius: Theme.radiusMd
+            radius: 16
             color: chip.selected ? Theme.accentSoft
-                : chip.hovered ? Theme.hover : Theme.glassCard
+                : chip.hovered ? Theme.glassCardHover : Theme.glassCard
             border.width: chip.keyboardCue ? 2 : 1
             border.color: chip.keyboardCue ? Theme.focusRing
                 : chip.selected ? Theme.accentRing : Theme.glassBorder
+            Behavior on color { ColorAnimation { duration: Theme.durFast } }
+            Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
         }
         contentItem: Text {
             id: caption
@@ -82,7 +83,7 @@ Item {
             font.family: Theme.font
             font.pixelSize: 12
             font.weight: chip.selected ? 650 : 500
-            color: chip.selected ? Theme.accentInk : Theme.text
+            color: chip.selected ? Theme.accentInk : Theme.textSecondary
             elide: Text.ElideRight
         }
     }
@@ -239,9 +240,9 @@ Item {
         Column {
             id: pageColumn
             x: (parent.width - width) / 2
-            y: Math.max(22, root.chromeClearance + (root.windowWidth <= 1000 ? 6 : 10))
-            width: Math.max(0, Math.min(1240, parent.width - (root.windowWidth <= 1000 ? 40 : 72)))
-            spacing: 24
+            y: Math.max(24, root.chromeClearance + (root.windowWidth <= 1000 ? 8 : 14))
+            width: Math.max(0, Math.min(1260, parent.width - (root.windowWidth <= 1000 ? 36 : 72)))
+            spacing: 28
 
             // A quiet introduction leaves the first screen to music choices.
             // Search belongs to the sidebar and keeps its Todo scope.
@@ -249,25 +250,25 @@ Item {
                 id: masthead
                 objectName: "homeMasthead"
                 width: parent.width
-                readonly property int utilityWidth: utilities.visible ? utilities.width + 22 : 0
-                height: Math.max(heading.height, utilities.visible ? utilities.height : 0) + 6
+                readonly property int utilityWidth: utilities.visible ? utilities.width + 24 : 0
+                height: Math.max(heading.height, utilities.visible ? utilities.height : 0) + 8
                 Column {
                     id: heading
                     width: Math.max(0, parent.width - masthead.utilityWidth)
-                    spacing: 4
+                    spacing: 5
                     Text {
                         objectName: "homeGreeting"
                         width: parent.width
                         text: root.store.greeting
                         color: Theme.text
-                        font.family: Theme.font
-                        readonly property int px: Math.round(Math.min(32, Math.max(26, root.windowWidth * 0.026)))
+                        font.family: Theme.display
+                        readonly property int px: Math.round(Math.min(36, Math.max(26, root.windowWidth * 0.028)))
                         font.pixelSize: px
                         font.weight: 700
-                        font.letterSpacing: -0.035 * px
+                        font.letterSpacing: -0.032 * px
                         wrapMode: Text.WordWrap
                         lineHeightMode: Text.FixedHeight
-                        lineHeight: px * 1.04
+                        lineHeight: px * 1.08
                         height: lineCount * lineHeight
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -544,10 +545,10 @@ Item {
                         width: parent.width
                         text: qsTr("Tu biblioteca")
                         color: Theme.text
-                        font.family: Theme.font
-                        font.pixelSize: 18
-                        font.weight: 650
-                        font.letterSpacing: -0.3
+                        font.family: Theme.display
+                        font.pixelSize: 20
+                        font.weight: 670
+                        font.letterSpacing: -0.35
                     }
 
                     Grid {

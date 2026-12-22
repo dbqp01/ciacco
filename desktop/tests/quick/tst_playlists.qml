@@ -115,7 +115,7 @@ FolderCase {
     function test_layout(data) {
         const page = pageAt(data.width)
         const store = page.store
-        compare(child(page, "playlistBrowser").width, 260)
+        compare(child(page, "playlistBrowser").width, 272)
         compare(store.selectedPlaylistPath, "") // a fallback is not an explicit selection
         compare(page.currentKey, "a")
         compare(page.entries[0].count, 3)
@@ -123,7 +123,7 @@ FolderCase {
         compare(ids(page.songs), "1,2,1")
         compare(child(page, "playlistSummary").text, "3 CANCIONES")
         const first = child(page, "playlistTrack-0")
-        compare(first.height, 46)
+        compare(first.height, 50)
         compare(first.number, 1)
         compare(first.artistLine, "Agua")
         verify(first.folderDetail && first.playlistDetail && first.externalPlayback)

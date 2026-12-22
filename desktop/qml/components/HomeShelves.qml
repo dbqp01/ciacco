@@ -110,17 +110,35 @@ Column {
     component Heading: Item {
         id: head
         required property string title
+        property string subtitle: ""
         width: parent.width
-        height: 42
-        Text {
+        height: subtitle ? 48 : 40
+        Column {
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
-            text: head.title
-            font.family: Theme.font
-            font.pixelSize: 19
-            font.weight: 650
-            font.letterSpacing: -0.35
-            color: Theme.text
+            spacing: 2
+            Text {
+                text: head.title
+                font.family: Theme.display
+                font.pixelSize: 20
+                font.weight: 670
+                font.letterSpacing: -0.35
+                color: Theme.text
+            }
+            Text {
+                visible: head.subtitle.length > 0
+                text: head.subtitle
+                textFormat: Text.PlainText
+                font.family: Theme.font
+                font.pixelSize: 12
+                color: Theme.textSecondary
+            }
+        }
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: 1
+            color: root.rule
         }
     }
 
@@ -273,7 +291,7 @@ Column {
         id: recents
         width: parent.width
         visible: root.localVisible && root.shelf.length > 0
-        spacing: 8
+        spacing: 14
         property bool expanded: false
         readonly property bool listeningHistory: (root.store.recentTracks || []).length > 0
         readonly property bool canExpand: root.shelf.length > root.recentPreview.length
@@ -283,7 +301,7 @@ Column {
 
         Heading {
             objectName: "homeRecentHeading"
-            height: 34
+            height: 40
             title: recents.listeningHistory ? qsTr("Sigue escuchando") : qsTr("Recién añadido")
             ActionButton {
                 objectName: "homeRecentMore"
@@ -300,11 +318,11 @@ Column {
         Grid {
             id: recentGrid
             width: parent.width
-            columnSpacing: 18
-            rowSpacing: 4
+            columnSpacing: 14
+            rowSpacing: 12
             readonly property int itemCount: recents.expanded ? root.shelf.length : root.recentPreview.length
             // Balance columns to the actual item count so short rows never leave a dead half-screen gap.
-            columns: Math.max(1, Math.min(Math.min(3, Math.max(1, itemCount)), Math.floor((width + columnSpacing) / 290)))
+            columns: Math.max(1, Math.min(Math.min(3, Math.max(1, itemCount)), Math.floor((width + columnSpacing) / 280)))
             Repeater {
                 model: recentGrid.itemCount
                 TrackTarget {
@@ -318,19 +336,20 @@ Column {
 
                     Rectangle {
                         anchors.fill: parent
-                        radius: Theme.radiusSm
-                        color: entry.highlighted ? Theme.hover : "transparent"
-                    }
-                    Rectangle {
-                        x: 0; y: parent.height - 1
-                        width: parent.width; height: 1
-                        color: root.rule
+                        radius: Theme.radiusMd
+                        color: entry.current ? Theme.accentSoft : entry.highlighted ? Theme.glassCardHover : Theme.glassCard
+                        border.width: entry.keyboardCue ? 2 : 1
+                        border.color: entry.keyboardCue ? Theme.focusRing
+                            : entry.current ? Theme.accentRing
+                            : entry.highlighted ? Theme.glassBorderStrong : Theme.glassBorder
+                        Behavior on color { ColorAnimation { duration: Theme.durFast } }
+                        Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
                     }
                     CoverArt {
                         id: recentCover
-                        x: 3
+                        x: 10
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 60; height: width
+                        width: 56; height: width
                         radius: Theme.radiusSm
                         masked: true
                         title: entry.track?.albumTitle || entry.track?.title || ""
@@ -339,20 +358,20 @@ Column {
                     }
                     Column {
                         anchors.left: recentCover.right
-                        anchors.leftMargin: 14
-                        anchors.right: playCueIcon.left
+                        anchors.leftMargin: 13
+                        anchors.right: playCueBadge.left
                         anchors.rightMargin: 10
                         anchors.verticalCenter: parent.verticalCenter
-                        spacing: 4
+                        spacing: 3
                         Text {
                             objectName: "homeRecentTitle" + entry.index
                             width: parent.width
                             text: entry.track?.title || entry.track?.fileName || ""
                             textFormat: Text.PlainText
                             font.family: Theme.font
-                            font.pixelSize: 16
-                            font.weight: 600
-                            color: Theme.text
+                            font.pixelSize: 15
+                            font.weight: 650
+                            color: entry.current ? Theme.accentInk : Theme.text
                             elide: Text.ElideRight
                         }
                         Text {
@@ -360,21 +379,28 @@ Column {
                             text: root.artistLabel(entry.track, false)
                             textFormat: Text.PlainText
                             font.family: Theme.font
-                            font.pixelSize: 13
+                            font.pixelSize: 12
                             color: Theme.textSecondary
                             elide: Text.ElideRight
                         }
                     }
-                    AppIcon {
-                        id: playCueIcon
+                    Rectangle {
+                        id: playCueBadge
                         anchors.right: parent.right
-                        anchors.rightMargin: 10
+                        anchors.rightMargin: 12
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 15; height: width
-                        name: "play"
-                        filled: true
-                        gesture: entry.gesture
-                        color: entry.highlighted ? Theme.text : Theme.textSecondary
+                        width: 32; height: 32
+                        radius: 16
+                        color: entry.highlighted ? root.shelfAccent : Theme.hover
+                        Behavior on color { ColorAnimation { duration: Theme.durFast } }
+                        AppIcon {
+                            anchors.centerIn: parent
+                            width: 13; height: width
+                            name: "play"
+                            filled: true
+                            gesture: entry.gesture
+                            color: entry.highlighted ? Theme.readableInk(root.shelfAccent) : Theme.textSecondary
+                        }
                     }
                 }
             }
@@ -388,97 +414,109 @@ Column {
         objectName: "homeLocalAlbums"
         width: parent.width
         visible: root.localVisible && root.localAlbums.length > 0
-        spacing: 10
+        spacing: 14
+        HoverHandler { id: localAlbumsHover }
+
+        function pan(direction) {
+            const limit = Math.max(0, albumCarousel.contentWidth - albumCarousel.width);
+            const dest = Math.max(0, Math.min(limit, albumCarousel.contentX + direction * 2 * (160 + albumRow.spacing)));
+            albumCarousel.cancelFlick();
+            albumTravel.stop();
+            if (!Theme.motion) albumCarousel.contentX = dest;
+            else {
+                albumTravel.to = dest;
+                albumTravel.start();
+            }
+        }
 
         Heading {
             title: qsTr("Tus álbumes")
-            height: 34
-            ActionButton {
+            height: 40
+            Row {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                small: true
-                text: qsTr("Ver todos")
-                onClicked: root.store.setLibraryTab("albums")
+                spacing: 8
+                Row {
+                    visible: albumCarousel.contentWidth > albumCarousel.width
+                    opacity: localAlbumsHover.hovered || localPrevArrow.visualFocus || localNextArrow.visualFocus ? 1 : 0.45
+                    spacing: 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+                    IconButton {
+                        id: localPrevArrow
+                        circular: true
+                        buttonSize: 28
+                        iconSize: 14
+                        icon: "chevron-left"
+                        tooltip: qsTr("Anterior")
+                        enabled: albumCarousel.contentX > 1
+                        onClicked: localAlbumsShelf.pan(-1)
+                    }
+                    IconButton {
+                        id: localNextArrow
+                        circular: true
+                        buttonSize: 28
+                        iconSize: 14
+                        icon: "chevron-right"
+                        tooltip: qsTr("Siguiente")
+                        enabled: albumCarousel.contentX < albumCarousel.contentWidth - albumCarousel.width - 1
+                        onClicked: localAlbumsShelf.pan(1)
+                    }
+                }
+                ActionButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    small: true
+                    text: qsTr("Ver todos")
+                    onClicked: root.store.setLibraryTab("albums")
+                }
             }
         }
 
         Flickable {
             id: albumCarousel
             width: parent.width
-            height: 204
-            contentWidth: albumRow.implicitWidth
+            height: 234
+            contentWidth: albumRow.implicitWidth + 16
             contentHeight: height
             flickableDirection: Flickable.HorizontalFlick
             boundsBehavior: Flickable.StopAtBounds
             clip: true
+            onMovementStarted: albumTravel.stop()
+            NumberAnimation {
+                id: albumTravel
+                target: albumCarousel
+                property: "contentX"
+                easing.type: Easing.OutQuart
+                duration: Theme.durMed
+            }
 
             Row {
                 id: albumRow
-                spacing: 14
+                x: 8
+                y: 8
+                spacing: 18
                 Repeater {
                     model: root.localAlbums
-                    GestureButton {
+                    AlbumCard {
                         id: albumCard
                         required property int index
                         required property var modelData
                         objectName: "homeAlbumCard-" + index
-                        width: 148
-                        height: 202
-                        padding: 0
-                        hoverEnabled: true
-                        textCue: false
-                        Accessible.role: Accessible.Button
-                        Accessible.name: (modelData.title || "") + " · " + (modelData.artist || "")
-                        Keys.onReturnPressed: clicked()
+                        store: root.store
+                        album: modelData
+                        credit: modelData.artist || (modelData.artists ? modelData.artists.join(", ") : "")
+                        cardWidth: 160
+                        rounded: true
+                        openOnClick: true
+                        onActivated: root.store.openAlbum(modelData.albumKey)
                         onActiveFocusChanged: {
                             if (!activeFocus) return;
+                            albumTravel.stop();
                             const left = x;
-                            const right = x + width;
+                            const right = x + width + 16;
                             if (left < albumCarousel.contentX) albumCarousel.contentX = left;
                             else if (right > albumCarousel.contentX + albumCarousel.width)
                                 albumCarousel.contentX = Math.max(0, right - albumCarousel.width);
-                        }
-                        onClicked: root.store.openAlbum(modelData.albumKey)
-                        background: Rectangle {
-                            radius: Theme.radiusMd
-                            color: albumCard.hovered ? Theme.hover : "transparent"
-                            border.width: albumCard.visualFocus ? 2 : 0
-                            border.color: Theme.focusRing
-                            Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                        }
-                        contentItem: Column {
-                            anchors.fill: parent
-                            anchors.margins: 4
-                            spacing: 6
-                            CoverArt {
-                                width: parent.width
-                                height: width
-                                radius: Theme.radiusMd
-                                masked: true
-                                title: albumCard.modelData.title || ""
-                                source: typeof root.store.coverUrlForTrack === "function"
-                                    ? root.store.coverUrlForTrack(albumCard.modelData)
-                                    : (albumCard.modelData.artworkId ? root.store.fileUrl(albumCard.modelData.artworkId) : "")
-                            }
-                            Text {
-                                width: parent.width
-                                text: albumCard.modelData.title || ""
-                                textFormat: Text.PlainText
-                                font.family: Theme.font
-                                font.pixelSize: 13
-                                font.weight: Font.DemiBold
-                                color: Theme.text
-                                elide: Text.ElideRight
-                            }
-                            Text {
-                                width: parent.width
-                                text: albumCard.modelData.artist || (albumCard.modelData.artists ? albumCard.modelData.artists.join(", ") : "")
-                                textFormat: Text.PlainText
-                                font.family: Theme.font
-                                font.pixelSize: 12
-                                color: Theme.textSecondary
-                                elide: Text.ElideRight
-                            }
                         }
                     }
                 }
@@ -496,20 +534,20 @@ Column {
     Column {
         width: parent.width
         visible: root.recommendations.length > 0
-        spacing: 8
+        spacing: 14
 
         Heading {
             objectName: "homeRecommendations"
             title: qsTr("Para descubrir en tu biblioteca")
-            height: 34
+            height: 40
         }
 
         Grid {
             id: recommendationGrid
             width: parent.width
-            columnSpacing: 18
-            rowSpacing: 4
-            columns: Math.max(1, Math.min(3, Math.floor((width + columnSpacing) / 290)))
+            columnSpacing: 14
+            rowSpacing: 12
+            columns: Math.max(1, Math.min(3, Math.floor((width + columnSpacing) / 280)))
             Repeater {
                 model: root.recommendations
                 GestureButton {
@@ -522,7 +560,7 @@ Column {
                     objectName: "homeRecommendation" + index
                     width: (recommendationGrid.width - (recommendationGrid.columns - 1)
                            * recommendationGrid.columnSpacing) / recommendationGrid.columns
-                    height: 76
+                    height: 84
                     padding: 0
                     hoverEnabled: true
                     textCue: false
@@ -531,21 +569,20 @@ Column {
                     Keys.onReturnPressed: clicked()
                     onClicked: root.store.openAlbum(album.albumKey)
                     background: Rectangle {
-                        radius: Theme.radiusSm
-                        color: albumLink.hovered || albumLink.visualFocus ? Theme.hover : "transparent"
-                        Rectangle {
-                            y: parent.height - 1
-                            width: parent.width
-                            height: 1
-                            color: root.rule
-                        }
+                        radius: Theme.radiusMd
+                        color: albumLink.hovered || albumLink.visualFocus ? Theme.glassCardHover : Theme.glassCard
+                        border.width: albumLink.visualFocus ? 2 : 1
+                        border.color: albumLink.visualFocus ? Theme.focusRing
+                            : albumLink.hovered ? Theme.glassBorderStrong : Theme.glassBorder
+                        Behavior on color { ColorAnimation { duration: Theme.durFast } }
+                        Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
                     }
                     contentItem: Item {
                         CoverArt {
                             id: albumCover
-                            x: 3
+                            x: 10
                             anchors.verticalCenter: parent.verticalCenter
-                            width: 60
+                            width: 62
                             height: width
                             radius: Theme.radiusSm
                             masked: true
@@ -555,18 +592,18 @@ Column {
                         }
                         Column {
                             anchors.left: albumCover.right
-                            anchors.leftMargin: 14
+                            anchors.leftMargin: 13
                             anchors.right: albumArrow.left
                             anchors.rightMargin: 10
                             anchors.verticalCenter: parent.verticalCenter
-                            spacing: 2
+                            spacing: 3
                             Text {
                                 width: parent.width
                                 text: albumLink.album.title
                                 textFormat: Text.PlainText
                                 font.family: Theme.font
-                                font.pixelSize: 16
-                                font.weight: 600
+                                font.pixelSize: 15
+                                font.weight: 650
                                 color: Theme.text
                                 elide: Text.ElideRight
                             }
@@ -575,7 +612,7 @@ Column {
                                 text: albumLink.modelData.credit
                                 textFormat: Text.PlainText
                                 font.family: Theme.font
-                                font.pixelSize: 13
+                                font.pixelSize: 12
                                 color: Theme.textSecondary
                                 elide: Text.ElideRight
                             }
@@ -584,15 +621,16 @@ Column {
                                 width: parent.width
                                 text: albumLink.reason
                                 font.family: Theme.font
-                                font.pixelSize: 12
-                                color: Theme.textSecondary
+                                font.pixelSize: 11
+                                font.weight: 600
+                                color: Theme.accentInk
                                 elide: Text.ElideRight
                             }
                         }
                         AppIcon {
                             id: albumArrow
                             anchors.right: parent.right
-                            anchors.rightMargin: 10
+                            anchors.rightMargin: 12
                             anchors.verticalCenter: parent.verticalCenter
                             width: 14
                             height: width
@@ -719,34 +757,44 @@ Column {
     Column {
         width: parent.width
         visible: root.ranked.length > 0
-        spacing: 12
+        spacing: 14
         Heading {
             title: qsTr("Lo más escuchado")
-            height: 38
-
+            height: 40
         }
-        Column {
+        Rectangle {
             width: parent.width
-            Repeater {
-                model: root.ranked.length
-                SongRow {
-                    objectName: "homeRanked" + index
-                    width: parent.width
-                    tracks: root.ranked
-                    chart: true
+            height: rankedColumn.implicitHeight + 12
+            radius: Theme.radiusLg
+            color: Theme.glassCard
+            border.width: 1
+            border.color: Theme.glassBorder
+            Column {
+                id: rankedColumn
+                x: 6
+                y: 6
+                width: Math.max(0, parent.width - 12)
+                Repeater {
+                    model: root.ranked.length
+                    SongRow {
+                        objectName: "homeRanked" + index
+                        width: parent.width
+                        tracks: root.ranked
+                        chart: true
+                    }
                 }
             }
-            Rectangle { width: parent.width; height: 1; color: root.rule }
         }
     }
 
     Column {
         width: parent.width
         visible: root.loved.length > 0
-        spacing: 12
+        spacing: 14
         topPadding: 4
         Heading {
             title: qsTr("Me gusta")
+            height: 40
             GestureButton {
                 id: playLoved
                 textCue: false
@@ -759,6 +807,7 @@ Column {
                     if (event.key === Qt.Key_Space && !playLoved.pointerFocus) event.accepted = true;
                 }
                 anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
                 objectName: "homePlayAll"
                 visible: root.loved.length > 0
                 width: 155
@@ -786,18 +835,27 @@ Column {
                         anchors.centerIn: parent
                         spacing: 6
                         AppIcon { gesture: playLoved.gesture; anchors.verticalCenter: parent.verticalCenter; name: "play"; width: 12; height: 12; filled: true }
-                        Text { text: playLoved.text; color: Theme.text; font.family: Theme.font; font.pixelSize: 14; font.weight: 500 }
+                        Text { text: playLoved.text; color: Theme.text; font.family: Theme.font; font.pixelSize: 13; font.weight: 600 }
                     }
                 }
             }
         }
-        Grid {
-            id: grid
+        Rectangle {
             visible: root.loved.length > 0
             width: parent.width
-            columnSpacing: 16
-            rowSpacing: 2
-            columns: Math.max(1, Math.floor((width + columnSpacing) / (340 + columnSpacing)))
+            height: grid.implicitHeight + 16
+            radius: Theme.radiusLg
+            color: Theme.glassCard
+            border.width: 1
+            border.color: Theme.glassBorder
+            Grid {
+                id: grid
+                x: 8
+                y: 8
+                width: Math.max(0, parent.width - 16)
+                columnSpacing: 16
+                rowSpacing: 2
+                columns: Math.max(1, Math.floor((width + columnSpacing) / (340 + columnSpacing)))
             Repeater {
                 model: Math.min(12, root.loved.length)
                 SongRow {
@@ -805,6 +863,7 @@ Column {
                     tracks: root.loved
                     width: (grid.width - (grid.columns - 1) * grid.columnSpacing) / grid.columns
                 }
+            }
             }
         }
     }

@@ -713,12 +713,16 @@ Item {
             scale: 1 - 0.035 * choice.gesture.press
         }
         background: Rectangle {
-            radius: 16
-            color: choice.selected && !choice.quiet ? Theme.navActive
-                : choice.hovered || choice.showKeyFocus ? Theme.hover : "transparent"
-            border.color: choice.showKeyFocus ? root.accentInk : Theme.navActiveBorder
-            border.width: choice.showKeyFocus || choice.selected && !choice.quiet ? 1 : 0
+            radius: 18
+            color: choice.selected && !choice.quiet ? Theme.accentSoft
+                : choice.hovered || choice.showKeyFocus ? Theme.glassCardHover
+                : !choice.quiet ? Theme.glassCard : "transparent"
+            border.color: choice.showKeyFocus ? Theme.focusRing
+                : choice.selected && !choice.quiet ? Theme.accentRing
+                : !choice.quiet ? Theme.glassBorder : "transparent"
+            border.width: choice.showKeyFocus ? 2 : !choice.quiet ? 1 : 0
             Behavior on color { ColorAnimation { duration: Theme.durFast } }
+            Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
             Rectangle {
                 id: choiceLine
                 visible: choice.quiet
@@ -855,40 +859,45 @@ Item {
         onClicked: root.fromUnified(row, media, row.kind, localEntry)
         background: Rectangle {
             radius: Theme.radiusMd
-            color: localEntry.hovered ? Theme.hover : Theme.glassPaneTop
-            border.color: Theme.glassInsetBorder
+            color: localEntry.hovered ? Theme.glassCardHover : Theme.glassCard
+            border.width: 1
+            border.color: localEntry.hovered ? Theme.glassBorderStrong : Theme.glassBorder
+            Behavior on color { ColorAnimation { duration: Theme.durFast } }
+            Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
         }
         contentItem: Item {
             CoverArt {
-                x: 6
+                x: 10
                 anchors.verticalCenter: parent.verticalCenter
-                width: 46; height: width
+                width: 50; height: width
+                radius: Theme.radiusSm
+                masked: true
                 visible: localEntry.album || localEntry.track
                 title: localEntry.title
                 source: visible && localEntry.visible ? root.store.coverUrlForTrack(localEntry.media) : ""
             }
             ArtistPortrait {
-                x: 6
+                x: 10
                 anchors.verticalCenter: parent.verticalCenter
-                width: 46; height: width
+                width: 50; height: width
                 visible: localEntry.artist
                 store: root.store
                 artist: visible ? localEntry.title : ""
                 accent: Theme.accent
             }
             AppIcon {
-                x: 18
+                x: 20
                 anchors.verticalCenter: parent.verticalCenter
                 name: "list"; width: 22; height: width
                 visible: localEntry.row.kind === "playlist"; color: Theme.textSecondary
             }
             Column {
                 anchors.left: parent.left
-                anchors.leftMargin: 64
+                anchors.leftMargin: 72
                 anchors.right: parent.right
-                anchors.rightMargin: 26
+                anchors.rightMargin: 28
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 2
+                spacing: 3
                 Text {
                     objectName: "searchLocalCollectionTitle"
                     width: parent.width; text: localEntry.title
@@ -987,8 +996,8 @@ Item {
         id: artistDelegate
         required property var row
         required property int index
-        width: row.local ? 180 : root.remoteTileWidth
-        height: row.local ? 52 : 70
+        width: root.remoteTileWidth
+        height: 72
         objectName: row.local
             ? "localSearchResult-artist-" + root.unifiedArtists.indexOf(row) : ""
 
@@ -1004,17 +1013,15 @@ Item {
             visible: artistDelegate.row.local
             width: parent.width
             height: parent.height
-            radius: Theme.radiusSm
-            color: searchArtistPointer.containsMouse ? Theme.hover : "transparent"
-            border.width: 1
-            border.color: showKeyFocus ? Theme.focusRing : Theme.border
+            radius: Theme.radiusMd
+            color: searchArtistPointer.containsMouse ? Theme.glassCardHover : Theme.glassCard
+            border.width: showKeyFocus ? 2 : 1
+            border.color: showKeyFocus ? Theme.focusRing
+                : searchArtistPointer.containsMouse ? Theme.glassBorderStrong : Theme.glassBorder
             activeFocusOnTab: true
             onActiveFocusChanged: if (!activeFocus) pointerFocus = false
-            transform: Translate {
-                y: Theme.motion && searchArtistPointer.containsMouse ? -2 : 0
-                Behavior on y { NumberAnimation { duration: Theme.motion ? 220 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
-            }
             Behavior on color { ColorAnimation { duration: Theme.durFast } }
+            Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
             Accessible.role: Accessible.Button
             Accessible.name: artistDelegate.row.media.name || ""
             Accessible.onPressAction: root.fromUnified(
@@ -1029,37 +1036,53 @@ Item {
             }
 
             ArtistPortrait {
-                x: 8
-                width: 36
-                height: 36
+                x: 10
+                width: 50
+                height: 50
                 anchors.verticalCenter: parent.verticalCenter
                 store: root.store
                 artist: localTile.visible ? artistDelegate.row.media.name || "" : ""
                 accent: Theme.accent
             }
 
-            Text {
-                x: 54
-                width: parent.width - 62
-                y: 9
-                text: artistDelegate.row.media.name || ""
-                color: Theme.text
-                font.family: Theme.font
-                font.pixelSize: 13
-                font.weight: 600
-                elide: Text.ElideRight
+            Column {
+                anchors.left: parent.left
+                anchors.leftMargin: 72
+                anchors.right: parent.right
+                anchors.rightMargin: 28
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 3
+                Text {
+                    width: parent.width
+                    text: artistDelegate.row.media.name || ""
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    font.family: Theme.font
+                    font.pixelSize: 15
+                    font.weight: 650
+                    elide: Text.ElideRight
+                }
+                Text {
+                    width: parent.width
+                    text: (artistDelegate.row.media.trackCount || 0)
+                        + (artistDelegate.row.media.trackCount === 1
+                            ? qsTr(" canción · Local") : qsTr(" canciones · Local"))
+                    textFormat: Text.PlainText
+                    color: Theme.textSecondary
+                    font.family: Theme.font
+                    font.features: ({ "tnum": 1 })
+                    font.pixelSize: 12
+                    elide: Text.ElideRight
+                }
             }
 
-            Text {
-                x: 54
-                y: 28
-                text: (artistDelegate.row.media.trackCount || 0)
-                    + (artistDelegate.row.media.trackCount === 1
-                        ? qsTr(" canción · Local") : qsTr(" canciones · Local"))
-                color: Theme.muted
-                font.family: Theme.font
-                font.features: ({ "tnum": 1 })
-                font.pixelSize: 11
+            AppIcon {
+                anchors.right: parent.right
+                anchors.rightMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                name: "chevron-right"
+                width: 14; height: width
+                color: Theme.textSecondary
             }
 
             MouseArea {
@@ -1584,28 +1607,29 @@ Item {
             // The sidebar owns the input; this page explains the searchable catalog.
             Rectangle {
                 width: parent.width
-                height: searchPrimer.implicitHeight + 36
+                height: searchPrimer.implicitHeight + 44
                 radius: Theme.radiusLg
-                color: Theme.glassPanel
+                color: Theme.glassCard
                 border.width: 1
-                border.color: Theme.glassBorder
+                border.color: Theme.glassBorderStrong
                 visible: !sources.source && !root.store.commandQuery && root.store.trimmedQuery.length === 0
                     && (root.store.trackCount > 0 || root.services.length > 0)
                     && root.catalogHomes.length === 0
 
                 Column {
                     id: searchPrimer
-                    x: 18
-                    y: 17
-                    width: parent.width - 36
-                    spacing: 8
+                    x: 22
+                    y: 22
+                    width: parent.width - 44
+                    spacing: 10
                     Text {
                         width: parent.width
                         text: qsTr("Busca canciones, artistas, álbumes o listas")
                         color: Theme.text
                         font.family: Theme.display
-                        font.pixelSize: 22
-                        font.weight: 650
+                        font.pixelSize: 24
+                        font.weight: 700
+                        font.letterSpacing: -0.45
                         wrapMode: Text.WordWrap
                     }
                     Text {
@@ -1620,7 +1644,7 @@ Item {
                     }
                     Flow {
                         width: parent.width
-                        spacing: 6
+                        spacing: 8
                         topPadding: 4
                         Repeater {
                             model: [
@@ -1657,21 +1681,23 @@ Item {
             // Idle: commands and recent
             Column {
                 width: parent.width
-                spacing: 10
+                spacing: 12
                 visible: !sources.source && !root.store.commandQuery && root.store.trimmedQuery.length === 0 && root.catalogHomes.length === 0
 
                 Text {
                     text: qsTr("Atajos")
-                    color: Theme.textSecondary
-                    font.family: Theme.font
-                    font.pixelSize: 10
-                    font.weight: 600
-                    font.letterSpacing: 0
+                    color: Theme.text
+                    font.family: Theme.display
+                    font.pixelSize: 18
+                    font.weight: 650
                 }
 
-                Column {
+                Grid {
+                    id: shortcutGrid
                     width: parent.width
-                    spacing: 2
+                    columns: width >= 620 ? 2 : 1
+                    columnSpacing: 12
+                    rowSpacing: 8
 
                     Repeater {
                         model: root.store.commandList.slice(0, 6)
@@ -1681,12 +1707,13 @@ Item {
                             required property var modelData
                             property bool pointerFocus: false
                             readonly property bool showKeyFocus: activeFocus && !pointerFocus
-                            width: results.width
-                            height: 38
-                            radius: Theme.radiusSm
-                            color: shortcutPointer.containsMouse || showKeyFocus ? Theme.hover : "transparent"
-                            border.width: showKeyFocus ? 1 : 0
-                            border.color: Theme.focusRing
+                            width: Math.floor((shortcutGrid.width - (shortcutGrid.columns - 1) * shortcutGrid.columnSpacing) / shortcutGrid.columns)
+                            height: 44
+                            radius: Theme.radiusMd
+                            color: shortcutPointer.containsMouse || showKeyFocus ? Theme.glassCardHover : Theme.glassCard
+                            border.width: showKeyFocus ? 2 : 1
+                            border.color: showKeyFocus ? Theme.focusRing
+                                : shortcutPointer.containsMouse ? Theme.glassBorderStrong : Theme.glassBorder
                             activeFocusOnTab: true
                             onActiveFocusChanged: if (!activeFocus) pointerFocus = false
                             Accessible.role: Accessible.Button
@@ -1700,21 +1727,23 @@ Item {
                                 }
                             }
                             Behavior on color { ColorAnimation { duration: Theme.durFast } }
+                            Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
 
                             Row {
                                 anchors.left: parent.left
                                 anchors.right: parent.right
-                                anchors.leftMargin: 10
-                                anchors.rightMargin: 10
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 12
                                 anchors.verticalCenter: parent.verticalCenter
                                 spacing: 12
 
                                 Text {
-                                    width: Math.min(156, Math.max(96, shortcutRow.width * 0.34))
+                                    width: Math.min(136, Math.max(88, shortcutRow.width * 0.36))
                                     text: "> " + shortcutRow.modelData.id
-                                    color: Theme.text
+                                    color: root.accentInk
                                     font.family: Theme.mono
                                     font.pixelSize: 12
+                                    font.weight: 600
                                     elide: Text.ElideRight
                                     transform: Translate {
                                         x: Theme.motion && shortcutPointer.containsMouse ? 2 : 0
@@ -1723,7 +1752,7 @@ Item {
                                 }
 
                                 Text {
-                                    width: Math.max(0, parent.width - Math.min(156, Math.max(96, shortcutRow.width * 0.34)) - 12)
+                                    width: Math.max(0, parent.width - Math.min(136, Math.max(88, shortcutRow.width * 0.36)) - 12)
                                     text: shortcutRow.modelData.title
                                     color: Theme.textSecondary
                                     font.family: Theme.font
@@ -1822,7 +1851,7 @@ Item {
                     return ownArt;
                 }
                 width: parent.width
-                height: Math.max(narrow ? 145 : 172, topCopy.height + (narrow ? topButtons.height + 38 : 42))
+                height: Math.max(narrow ? 150 : 180, topCopy.height + (narrow ? topButtons.height + 40 : 48))
                 visible: !!row
 
                 Rectangle {
@@ -1834,9 +1863,10 @@ Item {
                         ? root.localResultId(topResult.row)
                         : "catalogResult-" + topResult.row.providerId + "-" + topResult.kind + "-" + topResult.media.remoteId
                     anchors.fill: parent
-                    radius: Theme.radiusMd
+                    radius: Theme.radiusLg
                     color: Theme.hero
-                    border.color: Theme.border
+                    border.width: 1
+                    border.color: Theme.glassBorderStrong
 
                     // Sample a thumbnail once. The surface below paints only
                     // two soft lights, never the cover bitmap or a stretched portrait.
@@ -2220,8 +2250,8 @@ Item {
                             id: albumResultSlot
                             required property var modelData
                             required property int index
-                            width: modelData.local && !root.overview ? 138 : root.remoteTileWidth
-                            height: modelData.local && !root.overview ? 192 : 70
+                            width: modelData.local && !root.overview ? 156 : root.remoteTileWidth
+                            height: modelData.local && !root.overview ? 214 : 72
                             function focusFirst() { albumResult.focusFirst(); }
 
                             SearchAlbumResult {
@@ -2257,8 +2287,8 @@ Item {
                             id: artistResultSlot
                             required property var modelData
                             required property int index
-                            width: modelData.local ? 180 : root.remoteTileWidth
-                            height: modelData.local ? 52 : 70
+                            width: root.remoteTileWidth
+                            height: 72
                             function focusFirst() { artistResult.focusFirst(); }
 
                             SearchArtistResult {
@@ -2290,7 +2320,7 @@ Item {
                             id: playlistResultSlot
                             required property var modelData
                             width: root.remoteTileWidth
-                            height: 70
+                            height: 72
                             readonly property var action: modelData.local ? listOpen : playlistResult.action
 
                             CatalogueEntry {

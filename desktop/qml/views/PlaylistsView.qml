@@ -68,7 +68,6 @@ Item {
             rows.push({list, key:list.path, count:list.trackCount, external:true});
         return rows;
     }
-    readonly property real sourceActionsSpace: sourceActions.visible ? sourceActions.height + 8 : 0
     function countText(n) {
         return n === 1 ? qsTr("1 canción") : qsTr("%1 canciones").arg(n);
     }
@@ -215,14 +214,15 @@ Item {
     }
     component Field: TextField {
         id: field
-        leftPadding: 10; rightPadding: 10
+        leftPadding: 12; rightPadding: 12
         topPadding: 0; bottomPadding: 0
         color: Theme.text; placeholderTextColor: root.muted
         selectionColor: root.accent; selectedTextColor: Theme.readableInk(root.accent)
         font.family: Theme.font; font.pixelSize: 13
         background: Rectangle {
-            radius: 4; color: Theme.bg
-            border.color: field.activeFocus ? root.ink : Theme.border
+            radius: Theme.radiusSm; color: Theme.searchBg
+            border.width: field.activeFocus ? 2 : 1
+            border.color: field.activeFocus ? Theme.focusRing : Theme.glassBorderStrong
         }
         Keys.onShortcutOverride: function(event) {
             if (event.key === Qt.Key_Space || event.key === Qt.Key_Escape
@@ -236,8 +236,9 @@ Item {
         textCue: false
         property bool play: false
         property bool small: false
-        height: small ? 25 : play ? 28 : 29
-        width: caption.implicitWidth + (small ? 36 : play ? 47 : 44)
+        property string glyph: ""
+        height: small ? 28 : 34
+        width: caption.implicitWidth + (small ? 36 : play ? 48 : 46)
         contentItem: Item {
             scale: 1 - 0.04 * pill.gesture.press
             Row {
@@ -245,23 +246,24 @@ Item {
                 AppIcon {
                     width: pill.small ? 12 : 13; height: width
                     anchors.verticalCenter: parent.verticalCenter
-                    name: pill.play ? "play" : "plus"; filled: pill.play; color: caption.color
+                    name: pill.glyph || (pill.play ? "play" : "plus"); filled: pill.play; color: caption.color
                     gesture: pill.gesture
                 }
                 LabelText {
                     id: caption
-                    text: pill.text; font.pixelSize: 12; font.weight: pill.play ? Font.Medium : Font.DemiBold; font.letterSpacing: pill.play ? 0 : -0.12
+                    text: pill.text; font.pixelSize: 12; font.weight: Font.DemiBold; font.letterSpacing: pill.play ? 0 : -0.12
                     color: pill.play ? Theme.readableInk(root.accent) : pill.small ? root.ink : Theme.text
                 }
             }
         }
         background: Rectangle {
             radius: Theme.radiusSm
-            color: pill.play ? pill.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
-                     : pill.hovered ? Theme.hover : pill.small ? root.selected : Theme.side
+            color: pill.play ? (pill.hovered ? Qt.lighter(root.accent, 1.08) : root.accent)
+                     : pill.hovered ? Theme.glassCardHover : pill.small ? root.selected : Theme.glassCard
             border.width: (!pill.pointerFocus && pill.visualFocus) ? 2 : 1
             border.color: (!pill.pointerFocus && pill.visualFocus) ? Theme.focusRing : pill.play || pill.small ? "transparent"
-                : pill.hovered ? root.ink : Theme.border
+                : pill.hovered ? root.ink : Theme.glassBorderStrong
+            Behavior on color { ColorAnimation { duration: Theme.durFast } }
         }
     }
     component Rise: Translate {
@@ -282,96 +284,108 @@ Item {
         id: pane
         objectName: "playlistBrowser"
         visible: !root.accountListsOpen
-        width: 260; height: root.height
+        width: root.width < 760 ? Math.max(220, Math.round(root.width * 0.34)) : 272
+        height: root.height
         color: Theme.side
 
-        Row {
-            x: 16; y: 13; spacing: 7
-            LabelText {
-                text: qsTr("TU MÚSICA"); color: root.ink
-                font.pixelSize: 10; font.weight: Font.DemiBold; font.letterSpacing: 1.6
+        Column {
+            id: paneHeader
+            z: 2
+            x: 16; y: 18
+            width: pane.width - 32
+            height: 30 + 12 + (sourceActions.visible ? Math.max(28, sourceActions.implicitHeight) + 12 : 0) + 36 + 12 + 1
+            spacing: 12
+
+            Row {
+                spacing: 8
+                LabelText {
+                    objectName: "localPlaylistsTitle"
+                    text: qsTr("Listas locales"); height: 30
+                    font.family: Theme.display
+                    font.pixelSize: 24; font.weight: Font.Bold; font.letterSpacing: -0.6
+                    verticalAlignment: Text.AlignBottom
+                }
+                Count { text: root.entries.length; height: 30; bottomPadding: 2; font.pixelSize: 15; verticalAlignment: Text.AlignBottom }
             }
-            Count { text: "06"; color: root.ink; font.pixelSize: 12; font.weight: Font.DemiBold }
-        }
-        Row {
-            x: 16; y: 30; spacing: 8
-            LabelText {
-                objectName: "localPlaylistsTitle"
-                text: qsTr("Listas locales"); height: 26
-                font.pixelSize: 21; font.weight: Font.Bold; font.letterSpacing: -0.59
-            }
-            Count { text: root.entries.length; height: 26 }
-        }
-        Flow {
-            id: sourceActions
-            x: 14; y: 65
-            width: pane.width - 28
-            spacing: 6
-            visible: root.hasCatalogue || root.hasAccountLists
-            ActionButton {
-                objectName: "catalogueFrom-playlists"
-                visible: root.hasCatalogue
-                text: qsTr("Listas del catálogo")
-                ToolTip.visible: hovered
-                ToolTip.delay: 420
-                ToolTip.text: qsTr("Explora listas públicas sin modificar tu biblioteca local")
-                icon: "search"
-                small: true
-                onClicked: root.store.browseCatalogue("playlist")
-            }
-            ActionButton {
-                id: myLists
-                objectName: "pluginPersonalPlaylists"
-                visible: root.hasAccountLists
-                text: qsTr("Mis listas")
-                ToolTip.visible: hovered
-                ToolTip.delay: 420
-                ToolTip.text: qsTr("Listas de tu cuenta conectada (solo lectura)")
-                small: true
-                onClicked: root.accountListsOpen = true
-            }
-        }
-        Rectangle { x: 10; y: 68 + root.sourceActionsSpace; width: pane.width - 20; height: 1; color: Theme.glassBorder }
-        Field {
-            id: input
-            objectName: "playlistCreateName"
-            x: 14; y: 79 + root.sourceActionsSpace; width: createButton.x - x - 6; height: 32
-            placeholderText: qsTr("Nombre de la lista…")
-            Accessible.name: qsTr("Nombre de la nueva lista")
-            onAccepted: root.create()
-        }
-        Action {
-            id: createButton
-            textCue: false
-            objectName: "playlistCreate"
-            x: pane.width - 46; y: input.y; width: 32; height: 32
-            text: qsTr("Crear lista")
-            enabled: input.text.trim().length > 0
-            opacity: enabled ? 1 : 0.4
-            contentItem: Item {
-                AppIcon {
-                    anchors.centerIn: parent
-                    width: 15; height: 15
-                    name: "plus"; color: Theme.readableInk(root.accent)
-                    gesture: createButton.gesture
+
+            Flow {
+                id: sourceActions
+                width: parent.width
+                spacing: 6
+                visible: root.hasCatalogue || root.hasAccountLists
+                ActionButton {
+                    objectName: "catalogueFrom-playlists"
+                    visible: root.hasCatalogue
+                    text: qsTr("Listas del catálogo")
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 420
+                    ToolTip.text: qsTr("Explora listas públicas sin modificar tu biblioteca local")
+                    icon: "search"
+                    small: true
+                    onClicked: root.store.browseCatalogue("playlist")
+                }
+                ActionButton {
+                    id: myLists
+                    objectName: "pluginPersonalPlaylists"
+                    visible: root.hasAccountLists
+                    text: qsTr("Mis listas")
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 420
+                    ToolTip.text: qsTr("Listas de tu cuenta conectada (solo lectura)")
+                    small: true
+                    onClicked: root.accountListsOpen = true
                 }
             }
-            background: Rectangle {
-                radius: 4
-                color: createButton.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
-                border.color: createButton.visualFocus ? Theme.focusRing : "transparent"
+
+            Item {
+                width: parent.width
+                height: 36
+                Field {
+                    id: input
+                    objectName: "playlistCreateName"
+                    width: createButton.x - 6; height: 36
+                    placeholderText: qsTr("Nombre de la lista…")
+                    Accessible.name: qsTr("Nombre de la nueva lista")
+                    onAccepted: root.create()
+                }
+                Action {
+                    id: createButton
+                    textCue: false
+                    objectName: "playlistCreate"
+                    anchors.right: parent.right
+                    width: 36; height: 36
+                    text: qsTr("Crear lista")
+                    enabled: input.text.trim().length > 0
+                    opacity: enabled ? 1 : 0.4
+                    contentItem: Item {
+                        AppIcon {
+                            anchors.centerIn: parent
+                            width: 15; height: 15
+                            name: "plus"; color: Theme.readableInk(root.accent)
+                            gesture: createButton.gesture
+                        }
+                    }
+                    background: Rectangle {
+                        radius: Theme.radiusSm
+                        color: createButton.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
+                        border.width: createButton.visualFocus ? 2 : 0
+                        border.color: createButton.visualFocus ? Theme.focusRing : "transparent"
+                    }
+                    ToolTip.text: text; ToolTip.visible: hovered; ToolTip.delay: 650
+                    onClicked: root.create()
+                }
             }
-            ToolTip.text: text; ToolTip.visible: hovered; ToolTip.delay: 650
-            onClicked: root.create()
+
+            Rectangle { width: parent.width; height: 1; color: Theme.glassBorder }
         }
 
         ListView {
             id: lists
             objectName: "playlistIndex"
-            x: 10; y: 121 + root.sourceActionsSpace
+            x: 10; y: paneHeader.y + paneHeader.height + 8
             width: pane.width - 20; height: Math.max(0, pane.height - y - 14)
             boundsBehavior: Flickable.StopAtBounds
-            clip: true; spacing: 2
+            clip: true; spacing: 4
             model: root.entries.length
             currentIndex: root.entries.findIndex(e => e.key === root.currentKey)
             highlightMoveDuration: Theme.motion ? 160 : 0
@@ -381,7 +395,7 @@ Item {
                 required property int index
                 readonly property var dataRow: root.entries[index]
                 readonly property bool selected: !!dataRow?.key && dataRow.key === root.currentKey
-                width: lists.width; height: 51.7
+                width: lists.width; height: 56
                 function reveal() { lists.positionViewAtIndex(index, ListView.Contain); }
                 HoverHandler { id: over }
 
@@ -396,25 +410,37 @@ Item {
                     Accessible.description: subtitle.text
                     ToolTip.text: text; ToolTip.visible: hovered && title.truncated; ToolTip.delay: 650
                     background: Rectangle {
-                        radius: 4
+                        radius: Theme.radiusMd
                         color: entry.selected ? root.selected : over.hovered ? Theme.hover : "transparent"
-                        border.color: (!choice.pointerFocus && choice.visualFocus) ? Theme.focusRing : "transparent"
+                        border.width: (!choice.pointerFocus && choice.visualFocus) ? 2 : entry.selected ? 1 : 0
+                        border.color: (!choice.pointerFocus && choice.visualFocus) ? Theme.focusRing
+                            : entry.selected ? Theme.accentRing : "transparent"
+                        Behavior on color { ColorAnimation { duration: Theme.durFast } }
                     }
                     contentItem: Item {
                         transform: Rise { delay: Math.min(entry.index, 9) * 32 }
-                        AppIcon {
+                        Rectangle {
+                            id: entryIconTile
                             x: 10; anchors.verticalCenter: parent.verticalCenter
-                            name: "list"; width: 15; height: 15
-                            gesture: choice.gesture
-                            color: entry.selected ? root.ink : Theme.textSecondary
+                            width: 34; height: 34
+                            radius: Theme.radiusSm
+                            color: entry.selected ? Theme.accentSoft : Theme.glassCard
+                            border.width: 1
+                            border.color: entry.selected ? Theme.accentRing : Theme.glassBorder
+                            AppIcon {
+                                anchors.centerIn: parent
+                                name: "list"; width: 15; height: 15
+                                gesture: choice.gesture
+                                color: entry.selected ? root.ink : Theme.textSecondary
+                            }
                         }
                         LabelText {
                             id: title
-                            x: 35; y: 6; height: 20
+                            x: 54; y: 8; height: 20
                             width: parent.width - x - (erase.visible ? 43 : 10) - (quickPlay.opacity ? 28 : 0) - (playlistBars.visible ? 22 : 0)
                             text: entry.dataRow?.list?.name || entry.dataRow?.list?.title || ""
-                            font.weight: Font.Bold; font.letterSpacing: -0.14
-                            color: entry.selected ? root.ink : over.hovered ? Theme.text : Theme.textSecondary
+                            font.pixelSize: 13; font.weight: Font.DemiBold; font.letterSpacing: -0.14
+                            color: entry.selected ? root.ink : over.hovered ? Theme.text : Theme.text
                             transform: Translate {
                                 x: over.hovered && Theme.motion ? 2 : 0
                                 Behavior on x {
@@ -424,8 +450,9 @@ Item {
                         }
                         LabelText {
                             id: subtitle
-                            x: title.x; y: 25; width: title.width; height: 20
+                            x: title.x; y: 29; width: title.width; height: 18
                             text: root.entryMeta(entry.dataRow)
+                            font.pixelSize: 12
                             font.features: { "tnum": 1 }
                             color: Theme.textSecondary
                         }
@@ -508,8 +535,8 @@ Item {
         id: detail
         objectName: "playlistDetail"
         visible: !root.accountListsOpen
-        x: pane.width + 20; y: 14
-        width: Math.max(0, root.width - x - 20)
+        x: pane.width + 24; y: 18
+        width: Math.max(0, root.width - x - 24)
         height: Math.max(0, root.height - y - 16)
 
         Item {
@@ -517,25 +544,55 @@ Item {
             objectName: "playlistHeader"
             visible: !!root.current
             width: detail.width
-            readonly property bool stackedActions: width - actions.width < 168
-            height: Math.max(label.height, actions.y + actions.height) + 11
+            readonly property bool stackedActions: width - actions.width - 88 < 180
+            readonly property string firstCover: root.songs.length > 0 && typeof root.store.coverUrlForTrack === "function"
+                ? root.store.coverUrlForTrack(root.songs[0]) : ""
+            height: Math.max(Math.max(72, label.height), actions.y + actions.height) + 16
+
+            Rectangle {
+                id: playlistCover
+                width: 72; height: 72
+                radius: Theme.radiusMd
+                color: Theme.accentSoft
+                border.width: 1
+                border.color: Theme.accentRing
+                CoverArt {
+                    anchors.fill: parent
+                    radius: Theme.radiusMd
+                    masked: true
+                    visible: head.firstCover.length > 0
+                    source: head.firstCover
+                    title: root.current?.name || ""
+                }
+                AppIcon {
+                    anchors.centerIn: parent
+                    visible: head.firstCover.length === 0
+                    width: 26; height: 26
+                    name: "list"
+                    color: root.ink
+                }
+            }
+
             Item {
                 id: label
-                width: head.stackedActions ? head.width : Math.max(0, actions.x - 12)
-                height: 61 + (root.renameTarget ? 12.6 : Math.max(0, heading.lineCount - 1) * 25.3)
+                x: playlistCover.width + 16
+                width: head.stackedActions ? Math.max(0, head.width - x) : Math.max(0, actions.x - x - 14)
+                height: Math.max(72, 66 + (root.renameTarget ? 12 : Math.max(0, heading.lineCount - 1) * 28))
                 LabelText {
-                    text: qsTr("LISTA"); color: root.ink
-                    font.pixelSize: 10; font.weight: Font.DemiBold; font.letterSpacing: 1.6
+                    text: root.external ? qsTr("LISTA EXTERNA") : qsTr("LISTA LOCAL")
+                    color: root.ink
+                    font.pixelSize: 10; font.weight: Font.DemiBold; font.letterSpacing: 1.5
                 }
                 LabelText {
                     id: heading
                     objectName: "playlistHeading"
                     visible: !root.renameTarget
-                    y: 16.5; width: label.width
+                    y: 17; width: label.width
                     text: root.current?.name || ""
-                    font.pixelSize: 22; font.weight: Font.Bold; font.letterSpacing: -0.53
+                    font.family: Theme.display
+                    font.pixelSize: 25; font.weight: Font.Bold; font.letterSpacing: -0.55
                     wrapMode: Text.WordWrap; maximumLineCount: 2
-                    lineHeightMode: Text.FixedHeight; lineHeight: 25.3
+                    lineHeightMode: Text.FixedHeight; lineHeight: 28
                     HoverHandler { id: titleHover }
                     ToolTip.text: text; ToolTip.visible: titleHover.hovered && truncated; ToolTip.delay: 650
                 }
@@ -543,8 +600,9 @@ Item {
                     id: rename
                     objectName: "playlistRenameInput"
                     visible: !!root.renameTarget
-                    y: 16.5; width: Math.min(306, label.width); height: 38
-                    font.pixelSize: 22; font.weight: Font.Bold; font.letterSpacing: -0.53
+                    y: 17; width: Math.min(320, label.width); height: 38
+                    font.family: Theme.display
+                    font.pixelSize: 22; font.weight: Font.Bold; font.letterSpacing: -0.5
                     Accessible.name: qsTr("Nombre de la lista")
                     onAccepted: root.finishRename(true)
                     Keys.onEscapePressed: {
@@ -556,9 +614,11 @@ Item {
                 LabelText {
                     objectName: "playlistSummary"
                     anchors.bottom: parent.bottom
-                    width: label.width; height: 15
+                    anchors.bottomMargin: 2
+                    width: label.width; height: 16
                     text: root.countLabel(root.songs.length, root.external?.folderName).toUpperCase()
-                    font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 0.94
+                    font.family: Theme.mono
+                    font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 0.8
                     color: root.muted
                 }
             }
@@ -567,7 +627,7 @@ Item {
                 id: actions
                 objectName: "playlistActions"
                 anchors.right: parent.right
-                y: head.stackedActions ? label.height + 10 : Math.round((label.height - height) / 2)
+                y: head.stackedActions ? Math.max(playlistCover.height, label.height) + 12 : Math.round((Math.max(playlistCover.height, label.height) - height) / 2)
                 spacing: 8
                 Tool {
                     id: renameButton
@@ -583,6 +643,7 @@ Item {
                     panelOpen: root.picking
                     objectName: "playlistPickerToggle"
                     visible: !!root.custom && (root.picking || root.store.tracks.length > 0)
+                    glyph: root.picking ? "check" : "plus"
                     text: root.picking ? qsTr("Listo") : qsTr("Agregar canciones")
                     onClicked: root.togglePicker()
                 }
@@ -614,15 +675,15 @@ Item {
             id: picker
             objectName: "playlistPicker"
             visible: root.picking && !!root.custom
-            width: detail.width; y: head.height + 12
-            readonly property real fullHeight: root.candidates.length ? root.candidates.length * 47.1 - 3 : 50
-            height: Math.min(230, 60 + fullHeight)
-            radius: 8; color: Theme.side; border.color: Theme.border
+            width: detail.width; y: head.height + 14
+            readonly property real fullHeight: root.candidates.length ? root.candidates.length * 48 - 3 : 54
+            height: Math.min(254, 66 + fullHeight)
+            radius: Theme.radiusLg; color: Theme.glassPanel; border.width: 1; border.color: Theme.glassBorderStrong
             Field {
                 id: search
                 objectName: "playlistSearch"
-                x: 11; y: 11; width: picker.width - 22
-                height: Math.max(18, Math.min(30, (picker.height - 30) * 30 / (30 + picker.fullHeight)))
+                x: 12; y: 12; width: picker.width - 24
+                height: Math.max(20, Math.min(34, (picker.height - 32) * 34 / (34 + picker.fullHeight)))
                 placeholderText: qsTr("Filtra canciones de tu biblioteca para agregar…")
                 Accessible.name: qsTr("Buscar canciones para agregar")
                 onTextChanged: debounce.restart()
@@ -659,7 +720,7 @@ Item {
                     }
                     LabelText {
                         x: trackName.x; y: 23; height: 16; width: trackName.width
-                        text: option.song ? root.artist(option.song) + " · " + (option.song.albumTitle || "") : ""
+                        text: option.song ? [root.artist(option.song), option.song.albumTitle].filter(Boolean).join(" · ") : ""
                         color: root.muted; font.pixelSize: 11
                     }
                     Pill {

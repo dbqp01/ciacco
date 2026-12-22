@@ -69,17 +69,18 @@ Item {
         required property string key
         signal activated()
         width: parent.width
-        height: 32
+        height: 36
         Text {
             anchors.left: parent.left
             anchors.right: all.left
-            anchors.rightMargin: 8
+            anchors.rightMargin: 10
             elide: Text.ElideRight
             text: group.heading
             color: Theme.text
-            font.family: Theme.font
-            font.pixelSize: 18
-            font.weight: 650
+            font.family: Theme.display
+            font.pixelSize: 19
+            font.weight: 670
+            font.letterSpacing: -0.32
             anchors.verticalCenter: parent.verticalCenter
         }
         GestureButton {
@@ -96,7 +97,7 @@ Item {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             height: 28
-            horizontalPadding: 8
+            horizontalPadding: 10
             verticalPadding: 0
             text: group.action
             hoverEnabled: true
@@ -104,14 +105,13 @@ Item {
             background: Rectangle {
                 color: all.hovered ? Theme.glassCardHover : Theme.glassCard
                 radius: Theme.radiusSm
-                border.width: 1
-                border.color: Theme.glassBorderStrong
+                border.width: all.keyboardCue ? 2 : 1
+                border.color: all.keyboardCue ? Theme.focusRing : Theme.glassBorderStrong
             }
             contentItem: Text {
                 text: all.text
                 color: Theme.text
                 font.family: Theme.font
-                font.underline: all.keyboardCue
                 font.pixelSize: 12
                 font.weight: 600
                 verticalAlignment: Text.AlignVCenter
@@ -207,79 +207,92 @@ Item {
         width: root.width
         columns: Math.max(1, Math.min(root.groupCount, Math.floor((width + 24) / 308)))
         columnSpacing: 24
-        rowSpacing: 16
+        rowSpacing: 18
         readonly property real groupWidth: Math.max(0, (width - (columns - 1) * columnSpacing) / columns)
         Column {
             width: column.groupWidth
             visible: root.artists.length > 0
-            spacing: 10
+            spacing: 12
             GroupTitle {
                 heading: qsTr("Tus artistas")
                 action: qsTr("Ver todos")
                 key: "homeAllArtists"
                 onActivated: root.showArtists()
             }
-            Grid {
-                id: artistGrid
+            Rectangle {
                 width: parent.width
-                columns: Math.max(1, Math.min(root.artists.length, Math.floor((width + 10) / 110)))
-                columnSpacing: 10
-                rowSpacing: 4
-                Repeater {
-                    id: artistTiles
-                    model: root.artists
-                    GestureButton {
-                        id: tile
-                        required property int index
-                        required property var modelData
-                        objectName: "homeArtist" + index
-                        text: modelData.name
-                        hoverEnabled: true
-                        padding: 0
-                        width: (artistGrid.width - (artistGrid.columns - 1) * artistGrid.columnSpacing) / artistGrid.columns
-                        height: face.width + 54
-                        onClicked: root.store.openArtist(text)
-                        background: Rectangle {
-                            radius: Theme.radiusSm
-                            color: tile.hovered ? Theme.hover : "transparent"
-                        }
-                        contentItem: Item {
-                            ArtistPortrait {
-                                id: face
-                                objectName: "homeArtistPortrait"
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                y: 4
-                                width: Math.max(1, Math.min(tile.width - 12, 94))
-                                height: width
-                                artist: tile.text
-                                store: root.store
-                                accent: Theme.accent
-                                libraryArtwork: tile.modelData.artworkId || ""
+                height: artistGrid.implicitHeight + 24
+                radius: Theme.radiusLg
+                color: Theme.glassCard
+                border.width: 1
+                border.color: Theme.glassBorder
+                Grid {
+                    id: artistGrid
+                    x: 12
+                    y: 12
+                    width: Math.max(0, parent.width - 24)
+                    columns: Math.max(1, Math.min(root.artists.length, Math.floor((width + 10) / 106)))
+                    columnSpacing: 10
+                    rowSpacing: 8
+                    Repeater {
+                        id: artistTiles
+                        model: root.artists
+                        GestureButton {
+                            id: tile
+                            required property int index
+                            required property var modelData
+                            objectName: "homeArtist" + index
+                            text: modelData.name
+                            hoverEnabled: true
+                            padding: 0
+                            width: (artistGrid.width - (artistGrid.columns - 1) * artistGrid.columnSpacing) / artistGrid.columns
+                            height: face.width + 56
+                            onClicked: root.store.openArtist(text)
+                            background: Rectangle {
+                                radius: Theme.radiusMd
+                                color: tile.hovered ? Theme.hover : "transparent"
+                                border.width: tile.visualFocus ? 2 : 0
+                                border.color: Theme.focusRing
+                                Behavior on color { ColorAnimation { duration: Theme.durFast } }
                             }
-                            Column {
-                                y: face.y + face.height + 6
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                width: Math.max(1, parent.width - 8)
-                                spacing: 2
-                                Text {
-                                    font.family: Theme.font
-                                    textFormat: Text.PlainText
-                                    text: tile.text
-                                    width: parent.width
-                                    horizontalAlignment: Text.AlignHCenter
-                                    font.pixelSize: 13; font.weight: Font.DemiBold
-                                    color: Theme.text
-                                    elide: Text.ElideRight
+                            contentItem: Item {
+                                ArtistPortrait {
+                                    id: face
+                                    objectName: "homeArtistPortrait"
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    y: 6
+                                    width: Math.max(1, Math.min(tile.width - 14, 92))
+                                    height: width
+                                    artist: tile.text
+                                    store: root.store
+                                    accent: Theme.accent
+                                    libraryArtwork: tile.modelData.artworkId || ""
                                 }
-                                Text {
-                                    font.family: Theme.font
-                                    textFormat: Text.PlainText
-                                    text: tile.modelData.trackCount === 1 ? qsTr("1 canción") : qsTr("%1 canciones").arg(tile.modelData.trackCount)
-                                    width: parent.width
-                                    horizontalAlignment: Text.AlignHCenter
-                                    font.pixelSize: 11
-                                    color: Theme.muted
-                                    elide: Text.ElideRight
+                                Column {
+                                    y: face.y + face.height + 8
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    width: Math.max(1, parent.width - 8)
+                                    spacing: 2
+                                    Text {
+                                        font.family: Theme.font
+                                        textFormat: Text.PlainText
+                                        text: tile.text
+                                        width: parent.width
+                                        horizontalAlignment: Text.AlignHCenter
+                                        font.pixelSize: 13; font.weight: Font.DemiBold
+                                        color: Theme.text
+                                        elide: Text.ElideRight
+                                    }
+                                    Text {
+                                        font.family: Theme.font
+                                        textFormat: Text.PlainText
+                                        text: tile.modelData.trackCount === 1 ? qsTr("1 canción") : qsTr("%1 canciones").arg(tile.modelData.trackCount)
+                                        width: parent.width
+                                        horizontalAlignment: Text.AlignHCenter
+                                        font.pixelSize: 11
+                                        color: Theme.textSecondary
+                                        elide: Text.ElideRight
+                                    }
                                 }
                             }
                         }
@@ -290,21 +303,32 @@ Item {
         Column {
             visible: root.upcoming.length > 0
             width: column.groupWidth
-            spacing: 10
+            spacing: 12
             GroupTitle {
                 heading: qsTr("A continuación")
                 action: qsTr("Ver todo")
                 key: "homeAllQueue"
                 onActivated: root.store.queueOpen = true
             }
-            Column {
+            Rectangle {
                 width: parent.width
-                spacing: 4
-                Repeater {
-                    model: root.upcoming
-                    ContextRow {
-                        objectName: "homeQueued" + index
-                        onClicked: root.store.playQueueIndex(root.store.currentQueueIndex + 1 + index)
+                height: queueColumn.implicitHeight + 16
+                radius: Theme.radiusLg
+                color: Theme.glassCard
+                border.width: 1
+                border.color: Theme.glassBorder
+                Column {
+                    id: queueColumn
+                    x: 8
+                    y: 8
+                    width: Math.max(0, parent.width - 16)
+                    spacing: 4
+                    Repeater {
+                        model: root.upcoming
+                        ContextRow {
+                            objectName: "homeQueued" + index
+                            onClicked: root.store.playQueueIndex(root.store.currentQueueIndex + 1 + index)
+                        }
                     }
                 }
             }

@@ -48,16 +48,17 @@ Item {
         ? store.formatTime(media.durationMs) : ""
     readonly property bool showArt: !numbered || !albumTrack && !!media.artworkUrl && width >= 430
 
-    height: tile ? 70 : 58
+    height: tile ? 72 : 58
     HoverHandler { id: hover }
     Rectangle {
         anchors.fill: parent
         radius: Theme.radiusMd
-        color: entry.current ? Theme.navActive : entry.highlighted ? Theme.active
-            : entry.tile ? Theme.glassPaneTop : "transparent"
+        color: entry.current ? Theme.navActive : entry.highlighted ? (entry.tile ? Theme.glassCardHover : Theme.hover)
+            : entry.tile ? Theme.glassCard : "transparent"
         border.width: entry.tile ? 1 : 0
-        border.color: Theme.glassInsetBorder
+        border.color: entry.highlighted ? Theme.glassBorderStrong : Theme.glassBorder
         Behavior on color { ColorAnimation { duration: Theme.durFast } }
+        Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
     }
 
     MouseArea {

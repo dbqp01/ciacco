@@ -71,7 +71,7 @@ Item {
 
     property bool pointerFocus: false
     readonly property bool showKeyFocus: activeFocus && !pointerFocus
-    height: songList ? 48 : folderDetail ? 46 : artistDetail ? 48 : albumDetail ? (artistLine.length ? 56 : 40) : 60
+    height: songList ? 52 : folderDetail ? 50 : artistDetail ? 50 : albumDetail ? (artistLine.length ? 56 : 44) : 60
     activeFocusOnTab: true
     onActiveFocusChanged: if (!activeFocus) pointerFocus = false
     Accessible.role: Accessible.ListItem
@@ -214,9 +214,9 @@ Item {
         anchors.left: marker.right
         anchors.leftMargin: root.songList || root.folderDetail ? 12 : 8
         anchors.verticalCenter: parent.verticalCenter
-        width: root.songList ? 34 : root.folderDetail ? 32 : 42
+        width: root.songList ? 36 : root.folderDetail ? 34 : 42
         height: width
-        radius: root.songList || root.folderDetail ? 5 : 6
+        radius: root.songList || root.folderDetail ? 6 : 6
         masked: true
         title: root.track ? (root.track.albumTitle || "") : ""
         source: (!root.detailRow || root.folderDetail) ? root.artworkSource : ""

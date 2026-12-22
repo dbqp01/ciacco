@@ -27,8 +27,9 @@ Item {
 
     property bool pointerFocus: false
     readonly property bool showKeyFocus: activeFocus && !pointerFocus
+    readonly property string sourceBadge: album?.local === false ? (album?.source?.name || album?._providerLabel || "") : ""
     width: cardWidth
-    height: cardWidth + (albumBrowser ? 48 : 54)
+    height: cardWidth + (albumBrowser ? 54 : 58)
     activeFocusOnTab: true
     onActiveFocusChanged: if (!activeFocus) pointerFocus = false
     ButtonGesture {
@@ -52,7 +53,7 @@ Item {
     }
 
     function activate() {
-    sleeve.activate();
+        sleeve.activate();
         if (openOnClick) {
             root.activated();
         } else {
@@ -63,7 +64,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         anchors.margins: -8
-        radius: Theme.radiusMd
+        radius: Theme.radiusLg
         color: hover.hovered ? Theme.glassCardHover : "transparent"
         border.width: 1
         border.color: hover.hovered ? Theme.glassBorder : "transparent"
@@ -89,8 +90,17 @@ Item {
         masked: root.rounded
         scale: 1 + .018 * sleeve.approach - .035 * sleeve.press
         transform: Translate {
-            y: Theme.motion && hover.hovered ? -3 : 0
+            y: Theme.motion && hover.hovered ? -4 : 0
             Behavior on y { NumberAnimation { duration: Theme.motion ? 240 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
+        }
+
+        // Subtle rim so dark sleeves on dark backgrounds and light sleeves on light backgrounds stay crisp.
+        Rectangle {
+            anchors.fill: parent
+            radius: Theme.coverRadius
+            color: "transparent"
+            border.width: 1
+            border.color: Theme.glassBorder
         }
 
         // Optional editorial italic numeral badge (01, 02, ...)
@@ -102,7 +112,7 @@ Item {
             width: 24
             height: 20
             radius: 6
-            color: Qt.rgba(0, 0, 0, 0.54)
+            color: Qt.rgba(0, 0, 0, 0.56)
             border.width: 1
             border.color: Qt.rgba(1, 1, 1, 0.14)
 
@@ -115,6 +125,32 @@ Item {
                 font.pixelSize: 11
             }
         }
+
+        // Quiet origin pill for unified remote plugin albums.
+        Rectangle {
+            visible: root.sourceBadge.length > 0 && root.badgeIndex === 0
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.margins: 8
+            width: Math.min(parent.width - 16, sourceBadgeText.implicitWidth + 12)
+            height: 19
+            radius: 6
+            color: Qt.rgba(0, 0, 0, 0.58)
+            border.width: 1
+            border.color: Qt.rgba(1, 1, 1, 0.14)
+            Text {
+                id: sourceBadgeText
+                anchors.centerIn: parent
+                width: Math.min(implicitWidth, parent.width - 10)
+                text: root.sourceBadge
+                textFormat: Text.PlainText
+                color: "#f4f4f6"
+                font.family: Theme.font
+                font.pixelSize: 10
+                font.weight: 600
+                elide: Text.ElideRight
+            }
+        }
     }
 
     Rectangle {
@@ -122,16 +158,18 @@ Item {
         visible: root.blankSleeve
         radius: Theme.coverRadius
         color: Theme.coverBg
+        border.width: 1
+        border.color: Theme.glassBorder
         transform: Translate {
-            y: Theme.motion && hover.hovered ? -3 : 0
+            y: Theme.motion && hover.hovered ? -4 : 0
             Behavior on y { NumberAnimation { duration: Theme.motion ? 240 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
         }
         AppIcon {
             anchors.centerIn: parent
             name: "album"
             gesture: sleeve
-            width: 30
-            height: 30
+            width: 32
+            height: 32
             strokeWidth: 1.35
             color: Theme.muted
         }
@@ -188,13 +226,13 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: cover.bottom
-        anchors.topMargin: 8
+        anchors.topMargin: 10
         text: root.albumBrowser ? (album?.title || qsTr("Álbum desconocido")) : (album ? album.title : "")
         textFormat: root.albumBrowser ? Text.PlainText : Text.AutoText
         color: Theme.text
         font.family: Theme.font
         font.pixelSize: 14
-        font.weight: 600
+        font.weight: 650
         elide: Text.ElideRight
     }
 
@@ -202,10 +240,10 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: titleText.bottom
-        anchors.topMargin: 2
+        anchors.topMargin: 3
         text: root.credit
         textFormat: root.albumBrowser ? Text.PlainText : Text.AutoText
-        color: Theme.muted
+        color: Theme.textSecondary
         font.family: Theme.font
         font.pixelSize: 12
         elide: Text.ElideRight

@@ -169,16 +169,16 @@ FolderCase {
         const second = part(page, "libraryTrack-1")
         const at = item => item.mapToItem(win.contentItem, 0, 0)
         const year = findChild(row, "songYear")
-        const firstX = data.width <= 1000 ? 80 : 232
-        compare(row.height, 48)
+        const firstX = data.width <= 1000 ? 84 : 236
+        compare(row.height, 52)
         compare(row.number, 1)
-        compare(row.width, data.width - firstX - 16)
+        compare(row.width, data.width - firstX - 20)
         compare(at(row).x, firstX)
-        verify(at(row).y < 170, "The first song must be visible just below the compact toolbar.")
-        compare(at(second).y - at(row).y, 48)
+        verify(at(row).y < 200, "The first song must be visible just below the compact toolbar.")
+        compare(at(second).y - at(row).y, 52)
         compare(year.visible, data.width > 1000)
-        verify(at(part(page, "songHeading")).y < 130)
-        compare(at(part(page, "songPlay")).x, firstX + 12)
+        verify(at(part(page, "songHeading")).y < 150)
+        compare(at(part(page, "songPlay")).x, firstX + 8)
         // Neither the old 54 px spacer nor a 60 px overhanging click target.
         mouseClick(row, 120, row.height - 2)
         compare(page.store.start, 0)

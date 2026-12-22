@@ -295,7 +295,7 @@ Item {
             LabelText {
                 id: sortCaption
                 anchors.verticalCenter: parent.verticalCenter
-                font.pixelSize: 10
+                font.pixelSize: 11
                 font.weight: Font.DemiBold
                 text: sort.text
                 color: sort.chosen || sort.hovered ? Theme.text : root.muted
@@ -318,24 +318,34 @@ Item {
     Item {
         id: header
         objectName: "songToolbar"
-        x: table.x + 12
-        width: table.width - 24
-        height: root.topControlInset + 82
+        x: table.x
+        width: table.width
+        height: root.topControlInset + 104
 
-        LabelText {
-            id: title
-            y: root.topControlInset + 5
-            height: 29
-            text: qsTr("Canciones")
-            font.family: Theme.display
-            font.pixelSize: 24; font.weight: Font.Bold
-        }
-        LabelText {
-            x: title.width + 13
-            y: title.y; height: title.height
-            text: (root.songs.length === 1 ? qsTr("1 canción") : qsTr("%1 canciones").arg(root.songs.length.toLocaleString(Qt.locale(), "f", 0)))
-                  + (root.songs.length ? " · " + root.total : "")
-            color: root.muted; font.pixelSize: 12
+        Row {
+            id: titleRow
+            x: 8
+            y: root.topControlInset + 12
+            spacing: 12
+            LabelText {
+                id: title
+                height: 34
+                text: qsTr("Canciones")
+                font.family: Theme.display
+                font.pixelSize: 28
+                font.weight: Font.Bold
+                font.letterSpacing: -0.65
+                verticalAlignment: Text.AlignBottom
+            }
+            LabelText {
+                height: 34
+                bottomPadding: 4
+                text: (root.songs.length === 1 ? qsTr("1 canción") : qsTr("%1 canciones").arg(root.songs.length.toLocaleString(Qt.locale(), "f", 0)))
+                      + (root.songs.length ? " · " + root.total : "")
+                color: Theme.textSecondary
+                font.pixelSize: 13
+                verticalAlignment: Text.AlignBottom
+            }
         }
         ActionButton {
             objectName: "catalogueFrom-songs"
@@ -344,17 +354,19 @@ Item {
             Accessible.name: qsTr("Explorar canciones de tus plugins")
             small: true
             anchors.right: parent.right
-            y: title.y
+            anchors.rightMargin: 8
+            anchors.verticalCenter: titleRow.verticalCenter
             onClicked: root.store.browseCatalogue("track")
         }
         Row {
             visible: !!root.folder
             anchors.right: parent.right
-            y: title.y
+            anchors.rightMargin: 8
+            anchors.verticalCenter: titleRow.verticalCenter
             spacing: 8
             LabelText {
                 objectName: "songFolderPath"
-                width: Math.min(implicitWidth, Math.max(0, header.width - title.width - allFolders.width - 185))
+                width: Math.min(implicitWidth, Math.max(0, header.width - titleRow.width - allFolders.width - 40))
                 height: 29
                 text: root.folder
                 color: Theme.textSecondary; font.pixelSize: 12
@@ -374,7 +386,8 @@ Item {
 
         Row {
             id: transport
-            y: root.topControlInset + 42
+            x: 8
+            y: root.topControlInset + 56
             spacing: 8
             ActionButton {
                 id: play
@@ -383,7 +396,7 @@ Item {
                 enabled: root.songs.length > 0
                 text: qsTr("Reproducir")
                 Accessible.name: qsTr("Reproducir las canciones que se muestran")
-                icon: "play"; primary: true; height: 32
+                icon: "play"; primary: true; height: 34
                 onClicked: root.playAllShown()
             }
             ActionButton {
@@ -392,9 +405,16 @@ Item {
                 enabled: play.enabled
                 text: qsTr("Aleatorio")
                 Accessible.name: qsTr("Reproducir en aleatorio las canciones que se muestran")
-                icon: "shuffle"; height: 32
+                icon: "shuffle"; height: 34
                 onClicked: root.shuffleShown()
             }
+        }
+
+        FontMetrics {
+            id: providerFont
+            font.family: Theme.font
+            font.pixelSize: 12
+            font.weight: Font.Medium
         }
 
         TrackButton {
@@ -403,19 +423,25 @@ Item {
             visible: root.unified && root.providerChoices.length > 1
             text: qsTr("Origen: %1").arg(root.providerChoices.find(p => p.id === root.providerFilter)?.name || qsTr("Todo"))
             anchors.right: parent.right
-            y: transport.y; width: 158; height: 32
+            anchors.rightMargin: 8
+            y: transport.y
+            width: Math.min(240, Math.max(148, Math.ceil(providerFont.advanceWidth(text)) + 44))
+            height: 34
             onClicked: providerMenu.popup(providerButton, providerButton.width - providerMenu.width, providerButton.height + 4)
             background: Rectangle {
-                radius: Theme.radiusSm
-                color: providerButton.hovered ? Theme.hover : Theme.glassCard
-                border.color: providerButton.showKeyFocus ? Theme.focusRing : Theme.glassBorder
+                radius: 17
+                color: root.providerFilter ? Theme.accentSoft : providerButton.hovered ? Theme.glassCardHover : Theme.glassCard
+                border.width: providerButton.showKeyFocus ? 2 : 1
+                border.color: providerButton.showKeyFocus ? Theme.focusRing
+                    : root.providerFilter ? Theme.accentRing : Theme.glassBorderStrong
             }
             contentItem: LabelText {
-                leftPadding: 10; rightPadding: 22
-                text: providerButton.text; font.pixelSize: 12
+                leftPadding: 13; rightPadding: 24
+                text: providerButton.text; font.pixelSize: 12; font.weight: Font.Medium
+                color: root.providerFilter ? columns.accentInk : Theme.text
             }
             AppIcon {
-                anchors.right: parent.right; anchors.rightMargin: 9; anchors.verticalCenter: parent.verticalCenter
+                anchors.right: parent.right; anchors.rightMargin: 11; anchors.verticalCenter: parent.verticalCenter
                 width: 11; height: width; name: "chevron-down"; color: root.muted
             }
             ToolTip.visible: hovered
@@ -426,7 +452,7 @@ Item {
             objectName: "songSourceMenu"
             width: 214; padding: 4
             height: Math.min(310, implicitHeight)
-            background: Rectangle { radius: Theme.radiusSm; color: Theme.elevated; border.color: Theme.borderStrong }
+            background: Rectangle { radius: Theme.radiusMd; color: Theme.elevated; border.color: Theme.borderStrong }
             Instantiator {
                 model: root.providerChoices
                 onObjectAdded: (index, entry) => providerMenu.insertItem(index, entry)
@@ -455,10 +481,10 @@ Item {
             id: filter
             objectName: "songFilter"
             y: transport.y
-            x: transport.width + (transport.width > 0 ? 14 : 0)
-            width: Math.min(342, Math.max(0, (providerButton.visible ? providerButton.x - 12 : header.width) - x))
-            height: 32
-            leftPadding: 35; rightPadding: 31
+            x: transport.x + transport.width + (transport.width > 0 ? 12 : 0)
+            width: Math.min(360, Math.max(0, (providerButton.visible ? providerButton.x - 12 : header.width - 8) - x))
+            height: 34
+            leftPadding: 36; rightPadding: 32
             placeholderText: qsTr("Buscar en estas canciones")
             Accessible.name: placeholderText
             color: Theme.text; placeholderTextColor: root.muted
@@ -466,8 +492,9 @@ Item {
             font.family: Theme.font; font.pixelSize: 13
             onActiveFocusChanged: if (activeFocus) root.filterOpen = true
             background: Rectangle {
-                radius: Theme.radiusSm; color: Theme.searchBg
-                border.color: filter.activeFocus ? Theme.focusRing : Theme.border
+                radius: 17; color: Theme.searchBg
+                border.width: filter.activeFocus ? 2 : 1
+                border.color: filter.activeFocus ? Theme.focusRing : Theme.glassBorderStrong
             }
             Keys.onShortcutOverride: function (event) {
                 if (event.key === Qt.Key_Escape || event.key === Qt.Key_Space
@@ -479,14 +506,14 @@ Item {
             IconButton {
                 id: filterButton
                 objectName: "songFilterButton"
-                x: 4; anchors.verticalCenter: parent.verticalCenter
+                x: 5; anchors.verticalCenter: parent.verticalCenter
                 buttonSize: 26; iconSize: 14; circular: true
                 icon: "search"; tooltip: qsTr("Buscar en estas canciones")
                 onClicked: filter.forceActiveFocus(Qt.TabFocusReason)
             }
             IconButton {
                 visible: !!filter.text
-                anchors.right: parent.right; anchors.rightMargin: 3
+                anchors.right: parent.right; anchors.rightMargin: 4
                 anchors.verticalCenter: parent.verticalCenter
                 buttonSize: 26; iconSize: 14; circular: true
                 icon: "close"; tooltip: qsTr("Borrar filtro")
@@ -498,14 +525,16 @@ Item {
     Item {
         id: table
         objectName: "songHeading"
-        x: 16; y: header.height
+        x: 20; y: header.height
         width: parent.width - 2 * x
-        height: 30
+        height: 36
 
         Rectangle {
             anchors.fill: parent
-            radius: Theme.radiusSm
-            color: Theme.dark ? Qt.rgba(1, 1, 1, 0.025) : Qt.rgba(0, 0, 0, 0.025)
+            radius: Theme.radiusMd
+            color: Theme.glassCard
+            border.width: 1
+            border.color: Theme.glassBorder
         }
 
         LabelText {
@@ -598,7 +627,6 @@ Item {
             OrderItem { id: byArtist; text: qsTr("Artista"); mode: "artist" }
             onClosed: extra.forceActiveFocus(Qt.TabFocusReason)
         }
-        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.glassBorder }
     }
 
     ListView {
