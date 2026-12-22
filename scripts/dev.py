@@ -16,6 +16,10 @@ DESKTOP = ROOT / "desktop"
 QUICK = DESKTOP / "tests" / "quick"
 RUNNER = DESKTOP / "tests" / "fixtures" / "run_native_ui.py"
 PACKAGES = ("ciacco-core", "desktop-ffi", "android-ffi", "ciacco")
+AUDIO_TESTS = (
+    "audio::tests::gapless_preload_advances_to_next_track_on_eof",
+    "audio::tests::crossfade_transitions_smoothly_to_preloaded_track",
+)
 
 
 def arguments(argv=None):
@@ -25,6 +29,7 @@ def arguments(argv=None):
     modes = parser.add_subparsers(dest="mode", required=True)
     modes.add_parser("list", help="list Qt test file names, without building")
     modes.add_parser("controls", help="isolated QML controls, no native compilation")
+    modes.add_parser("audio", help="exact crossfade and gapless tests, no audio hardware")
     modes.add_parser("app", help="incremental Debug desktop build without QML AOT")
     for name, help_text in (("check", "Rust type checks without linking"),
                             ("rust", "Rust unit tests for one package")):
@@ -35,6 +40,9 @@ def arguments(argv=None):
     ui = modes.add_parser("ui", help="build only the UI test target; run one Qt file")
     ui.add_argument("case", help="e.g. studiosidecar; see list")
     ui.add_argument("--build-dir", type=Path, help="existing M2/M3 CMake build tree")
+    ui.add_argument("--no-build", action="store_true", help="reuse the existing Qt test executable")
+    ui.add_argument("--test", action="append", default=[], metavar="Case::test_name",
+                    help="run only this function from the chosen file (repeatable)")
     args = parser.parse_args(argv)
     if args.jobs < 1:
         parser.error("jobs must be positive")
@@ -135,6 +143,15 @@ def rust(args, env):
         raise ValueError("No Rust test passed; check the filter. Integration tests are in M1.")
 
 
+def audio(jobs, env):
+    output = run(["cargo", "test", "--locked", "-p", "ciacco-core", "--lib", "-j", str(jobs),
+                  "--", "--exact", "--test-threads", str(jobs), *AUDIO_TESTS], env, capture=True)
+    passed = set(re.findall(r"^test (\S+) \.\.\. ok\r?$", output, re.MULTILINE))
+    missing = [name for name in AUDIO_TESTS if name not in passed]
+    if missing:
+        raise ValueError("Required audio tests did not pass: " + ", ".join(missing))
+
+
 def build_native(build, target, jobs, env, release=False):
     profile = ["--release"] if release else []
     # Cargo owns dependency freshness. CMake alone would silently reuse an old FFI.
@@ -163,11 +180,21 @@ def ui(args):
     source = cases().get(args.case)
     if not source:
         raise ValueError(f"Unknown UI test: {args.case}. See 'list'.")
+    if any(not re.fullmatch(r"\w+::test_\w+", name) for name in args.test):
+        raise ValueError("--test expects Case::test_name.")
     build, config = build_tree(args.build_dir)
-    ensure_idle(build)
     env = environment(args.jobs, config)
-    build_native(build, "ciacco_ui_tests", args.jobs, env, config["CIACCO_RUST_PROFILE"] == "release")
+    if args.no_build:
+        if (build / ".ninja_lock").exists():
+            raise ValueError(f"Build in use: {build}. Wait for Ninja to finish.")
+    else:
+        ensure_idle(build)
+        build_native(build, "ciacco_ui_tests", args.jobs, env, config["CIACCO_RUST_PROFILE"] == "release")
     exe = build / ("ciacco_ui_tests.exe" if os.name == "nt" else "ciacco_ui_tests")
+    if not exe.is_file():
+        raise ValueError(f"Missing {exe.name} in {build}. Run again without --no-build.")
+    if args.no_build:
+        print(f"Reusing {exe}; embedded QML and native code are not rebuilt.", flush=True)
     if not (build / "ciacco-test-screen.json").is_file():
         raise ValueError("Missing offscreen config. Reconfigure the M2/M3 build.")
     env.update(QT_QPA_PLATFORM="offscreen:configfile=ciacco-test-screen.json",
@@ -180,12 +207,16 @@ def ui(args):
         report = Path(tmp) / "ui.txt"
         try:
             run([sys.executable, "-I", str(RUNNER), str(exe), "-input", str(source),
-                 "-o", f"{report},txt"], env, cwd=build)
+                 *args.test, "-o", f"{report},txt"], env, cwd=build)
         finally:
             text = report.read_text(encoding="utf-8", errors="replace") if report.exists() else ""
             print(text, end="", flush=True)
         if not re.search(r"^PASS\s+: .*::test_", text, re.MULTILINE):
             raise ValueError("No Qt test passed; check the chosen file and skipped tests.")
+        passed = set(re.findall(r"^PASS\s+: .*::(\w+::test_\w+)\(", text, re.MULTILINE))
+        missing = [name for name in args.test if name not in passed]
+        if missing:
+            raise ValueError("Required Qt tests did not pass: " + ", ".join(missing))
 
 
 def main(argv=None):
@@ -202,6 +233,9 @@ def main(argv=None):
         env = environment(args.jobs, config)
         if args.mode == "controls":
             run([sys.executable, "-I", str(ROOT / "scripts" / "test-quick.py")], env)
+        elif args.mode == "audio":
+            # Core-only tests do not build or touch the shared CXX bridge.
+            audio(args.jobs, env)
         else:
             ensure_idle()
             if args.mode == "app":

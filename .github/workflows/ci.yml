@@ -50,8 +50,8 @@ jobs:
         with:
           key: win-gnu-v5
       - run: cargo clippy -p desktop-ffi --locked -- -D warnings
-      - run: cargo test -p desktop-ffi --locked
-      - run: cargo test -p ciacco-core --locked -- crossfade_transitions_smoothly_to_preloaded_track gapless_preload_advances_to_next_track_on_eof
+      - name: Compile and run Windows Rust tests together
+        run: python -I scripts/windows/test-ci-rust.py
       - name: Install verified CLAP model and run inference
         if: startsWith(github.ref, 'refs/tags/v5')
         env:

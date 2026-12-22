@@ -36,6 +36,20 @@ aislados. Los dos interruptores desactivan la API de agentes y la sincronizació
 El acceso a Internet mantiene su valor normal. Para pruebas automatizadas usa
 [la receta sin red de M4](../docs/verificacion-v5.md#m4--smoke-visual-y-recorrido-con-capturas).
 
+## Pruebas dirigidas
+
+```powershell
+python -I scripts/dev.py audio
+python -I scripts/dev.py controls
+python -I scripts/dev.py ui search_top_result --build-dir target/qt-release --no-build
+python -I scripts/dev.py ui search_top_result --build-dir target/qt-release --no-build --test SearchTopResult::test_local_song_keeps_desktop_hero_while_typing
+```
+
+`audio` verifica crossfade y gapless sin usar el dispositivo de audio. `ui` usa
+las mismas fuentes simuladas y el mismo modo offscreen de CI. Con `--no-build`
+reutiliza el ejecutable local; quita esa opción si cambiaste QML o código nativo.
+No sustituye las comprobaciones de entrega.
+
 ## Verificar antes de entregar
 
 Sigue [M2 para Release](../docs/verificacion-v5.md#m2--escritorio-release-gate-local-de-qt).
