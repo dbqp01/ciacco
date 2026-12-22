@@ -172,28 +172,28 @@ pub struct PluginEnricher {
 
 impl PluginEnricher {
     /// One verified source for a local artist. All catalogue I/O is isolated
-    /// from the caller's executor; the caller may invalidate this generation.
+    /// from the caller's executor; `still_current` must be a non-blocking check
+    /// (e.g. an atomic generation) and may run on the transport thread.
     pub async fn resolve_artist_source(
         &self,
         name: &str,
         provider: &str,
         still_current: impl Fn() -> bool + Send + Sync + 'static,
     ) -> CoreResult<serde_json::Value> {
-        let (plugins, db, settings) =
-            (self.plugins.clone(), self.db.clone(), self.settings.clone());
+        let (db, settings) = (self.db.clone(), self.settings.clone());
         let (name, provider) = (name.to_owned(), provider.to_owned());
-        tokio::task::spawn_blocking(move || {
-            super::unified_artist::source(
-                &plugins,
-                &db,
-                &settings,
-                &name,
-                &provider,
-                &still_current,
-            )
-        })
-        .await
-        .map_err(|err| CoreError::Internal(format!("artist source task failed: {err}")))?
+        self.plugins
+            .with_artist_budget(still_current, move |plugins, current| {
+                super::unified_artist::source(
+                    plugins,
+                    &db,
+                    &settings,
+                    &name,
+                    &provider,
+                    current.as_ref(),
+                )
+            })
+            .await
     }
 
     pub fn new(
@@ -1187,6 +1187,201 @@ mod tests {
             )
             .unwrap();
         assert_eq!(counts, (1, 1));
+    }
+
+    #[tokio::test]
+    async fn artist_navigation_shares_two_slots_and_cancels_stalled_transports() {
+        use tokio::time::{timeout, Duration};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let env = TestEnv::new("artist-slots");
+        env.install_http_plugin(
+            "fixture-provider",
+            &format!("http://{}", listener.local_addr().unwrap()),
+            false,
+        );
+        env.db.lock_conn().unwrap().execute_batch(
+            "INSERT INTO Track (TrackID, Artists, AlbumArtists, TrackTitle, AlbumTitle, Path, SafePath, IndexingSuccess)
+             VALUES (1, ';Fixture;', ';Fixture;', 'Start', 'Release', 'fixture.wav','fixture.wav', 1);
+             INSERT INTO PluginTrackMap(PluginUri,LocalTrackID) VALUES('plugin://fixture-provider/Song',1);"
+        ).unwrap();
+        let fetch = |current: Arc<AtomicBool>| {
+            // Separate enrichers, just like CiaccoCore::resolve_artist_source.
+            let e = PluginEnricher::new(env.plugins.clone(), env.db.clone(), env.settings.clone());
+            tokio::spawn(async move {
+                e.resolve_artist_source("Fixture", "fixture-provider", move || {
+                    current.load(Ordering::Acquire)
+                })
+                .await
+            })
+        };
+        let accept_search = || async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("GET /v1/search?"), "{line}");
+            socket
+        };
+        let live = || Arc::new(AtomicBool::new(true));
+        let old = live();
+        let first = fetch(old.clone());
+        let _held_headers = timeout(Duration::from_secs(5), accept_search())
+            .await
+            .unwrap();
+        let second = fetch(live());
+        let mut held_body = timeout(Duration::from_secs(5), accept_search())
+            .await
+            .unwrap();
+        held_body
+            .get_mut()
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n{")
+            .await
+            .unwrap();
+        let superseded = live();
+        let queued = fetch(superseded.clone());
+        let latest = fetch(live());
+        assert!(
+            timeout(Duration::from_millis(300), accept_search())
+                .await
+                .is_err(),
+            "pre-existing generations already occupy both provider slots"
+        );
+        superseded.store(false, Ordering::Release);
+        assert!(
+            timeout(Duration::from_secs(2), queued)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err(),
+            "queued, obsolete navigation must finish without occupying a worker"
+        );
+        old.store(false, Ordering::Release);
+        assert!(
+            timeout(Duration::from_secs(2), first)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err(),
+            "superseding the request must release the headers wait"
+        );
+        let _latest_headers = timeout(Duration::from_secs(2), accept_search())
+            .await
+            .unwrap();
+        env.plugins.set_enabled("fixture-provider", false).unwrap();
+        env.plugins.set_enabled("fixture-provider", true).unwrap();
+        for worker in [second, latest] {
+            assert!(
+                timeout(Duration::from_secs(2), worker)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .is_err(),
+                "an invalidated provider epoch cannot resume, even after immediate re-enable"
+            );
+        }
+        env.settings
+            .patch(crate::SettingsPatch {
+                internet_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(fetch(live()).await.unwrap().unwrap()["status"], "offline");
+        assert!(timeout(Duration::from_millis(150), accept_search())
+            .await
+            .is_err());
+        let conn = env.db.lock_conn().unwrap();
+        let counts: (i64,i64,i64) = conn.query_row("SELECT (SELECT count(*) FROM Track), (SELECT count(*) FROM PluginTrackMap), (SELECT count(*) FROM ArtistSourceMetadata)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        assert_eq!(counts, (1, 1, 0));
+    }
+
+    #[tokio::test]
+    async fn paged_and_explicit_artist_reads_share_slots_and_release_on_task_drop() {
+        use tokio::time::{timeout, Duration};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let env = TestEnv::new("artist-pages");
+        env.install_http_plugin(
+            "fixture-provider",
+            &format!("http://{}", listener.local_addr().unwrap()),
+            false,
+        );
+        env.install_http_plugin(
+            "other-provider",
+            &format!("http://{}", listener.local_addr().unwrap()),
+            false,
+        );
+        let page = |n| {
+            let p = env.plugins.clone();
+            tokio::spawn(async move {
+                p.browse_artist_tracks("fixture-provider".into(), "Ab".into(), n, || true)
+                    .await
+            })
+        };
+        let accept = |expected: String| {
+            let listener = &listener;
+            async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                let mut line = String::new();
+                socket.read_line(&mut line).await.unwrap();
+                assert_eq!(line.trim_end(), format!("GET {expected} HTTP/1.1"));
+                socket
+            }
+        };
+        let p = env.plugins.clone();
+        let detail = tokio::spawn(async move {
+            p.browse_artist("other-provider".into(), "Ab".into(), || true)
+                .await
+        });
+        let _held = timeout(Duration::from_secs(5), accept("/v1/artists/Ab".into()))
+            .await
+            .unwrap();
+        let first = page(0);
+        let _first = timeout(
+            Duration::from_secs(5),
+            accept("/v1/artists/Ab/tracks?page=0".into()),
+        )
+        .await
+        .unwrap();
+        let next = page(1);
+        assert!(timeout(Duration::from_millis(200), listener.accept())
+            .await
+            .is_err());
+        detail.abort();
+        assert!(detail.await.unwrap_err().is_cancelled());
+        let mut fresh = timeout(
+            Duration::from_secs(2),
+            accept("/v1/artists/Ab/tracks?page=1".into()),
+        )
+        .await
+        .unwrap();
+        let body = r#"{"tracks":[],"nextPage":2,"coverage":"published","incomplete":true}"#;
+        fresh
+            .get_mut()
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(next.await.unwrap().unwrap().next_page, Some(2));
+        env.settings
+            .patch(crate::SettingsPatch {
+                internet_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(timeout(Duration::from_secs(2), first)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err());
+        assert!(page(2).await.unwrap().is_err());
+        assert!(timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err());
     }
 
     #[tokio::test]

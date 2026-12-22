@@ -106,6 +106,8 @@ intervalo entre cuadros completados por **Qt**, no la cadencia de escaneo del
 monitor. «Fría» y «caliente» son la primera y segunda apertura en el mismo
 proceso; no se vacían las cachés de Windows.
 
+Para repetir la comparación y medir además la ficha híbrida (incluidos los píxeles de la portada y fuentes lenta, caída o sin conexión), consulta la [medición Release de Ola 5](../docs/verificacion/rendimiento-ola5.md#flujo-de-artista).
+
 ### Rutas dirigidas y reuso del fixture
 
 El tour completo es acumulativo. Para atribuir una vista concreta, reutiliza un

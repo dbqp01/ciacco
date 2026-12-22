@@ -326,6 +326,18 @@ FolderCase {
             && reply[3] === 1 && !reply[5]), 8000, "The native provider must return page 1")
         tryVerify(() => !!withText("Publicado 1"))
         tryVerify(() => !itemNamed(nextPage))
+        // The search result can remain mounted behind another view. Hidden
+        // previews must release both detail and pagination owners.
+        const search = visibleItem(item => typeof item.candidateArtistProviders === "function")
+        verify(!!search && search.artistProviders.length > 0)
+        try {
+            search.visible = false
+            compare(search.artistProviders.length, 0, "a hidden search owns no provider page")
+            compare(search.artistCandidates.length, 0)
+        } finally {
+            search.visible = true
+        }
+        tryVerify(() => search.artistProviders.length > 0)
         view.contentY = 0
         const glow = itemNamed("searchResultLight")
         const rail = itemNamed("collectionRailGlass")

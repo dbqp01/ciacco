@@ -1,6 +1,7 @@
 //! Sandboxed JS (`boa_engine`) and external HTTP (`HttpPluginAdapter`) plugin host.
 
 mod artist_identity;
+mod artist_work;
 pub mod bundled;
 pub mod downloader;
 pub mod enricher;
@@ -538,6 +539,7 @@ pub struct PluginManager {
     active_track_downloads: Mutex<HashSet<String>>,
     artist_source_revision: AtomicU64,
     artist_source_writers: AtomicU64,
+    artist_source_slots: Arc<tokio::sync::Semaphore>,
 }
 
 // Reads inside the final SQLite transaction must not re-enter the plugin DB or
@@ -591,6 +593,7 @@ impl PluginManager {
             active_track_downloads: Mutex::new(HashSet::new()),
             artist_source_revision: AtomicU64::new(0),
             artist_source_writers: AtomicU64::new(0),
+            artist_source_slots: Arc::new(tokio::sync::Semaphore::new(artist_work::SLOTS)),
         };
         manager.remember_installed_session_only();
         manager
@@ -1881,8 +1884,15 @@ where
 {
     let rt = plugin_runtime()?;
     let (tx, rx) = mpsc::sync_channel(1);
+    let artist = artist_work::transport_scope();
     rt.handle().spawn(async move {
-        let _ = tx.send(fut.await);
+        let result = match artist {
+            Some(current) => artist_work::while_current(&current, fut)
+                .await
+                .and_then(|r| r),
+            None => fut.await,
+        };
+        let _ = tx.send(result);
     });
     rx.recv()
         .map_err(|_| CoreError::Internal("Plugin worker cancelled unexpectedly".into()))?

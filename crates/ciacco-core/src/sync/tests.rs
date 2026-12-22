@@ -1045,6 +1045,107 @@ async fn cancelling_sync_during_handshake_does_not_wait_for_peer_timeout() {
 }
 
 #[tokio::test]
+async fn cancelling_sync_during_sidecar_headers_preserves_the_mirror() {
+    use super::manifest::{SyncLyricsEntry, SyncManifest, SyncTrackEntry, MANIFEST_VERSION};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::time::{timeout, Duration};
+
+    let tmp = TempDirGuard::new("cancel-sidecar");
+    let mirror = tmp.path().join("mirror");
+    fs::create_dir_all(&mirror).unwrap();
+    let audio = mirror.join("track.wav");
+    let lyrics = mirror.join("track.lrc");
+    fs::write(&audio, b"audio").unwrap();
+    fs::write(&lyrics, b"original sidecar").unwrap();
+    let manifest = SyncManifest {
+        version: MANIFEST_VERSION,
+        profile: SyncProfile::Original,
+        tracks: vec![SyncTrackEntry {
+            serve_rel_path: "track.wav".into(),
+            size: 5,
+            sha256_partial: compute_partial_sha256(&audio).unwrap(),
+            ..Default::default()
+        }],
+        lyrics: vec![SyncLyricsEntry {
+            track_serve_rel_path: "track.wav".into(),
+            serve_rel_path: "track.lrc".into(),
+            size: 4,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let db = open_test_db(tmp.path(), "guest");
+    let flag = Arc::new(AtomicBool::new(false));
+    let indexer = Indexer::new();
+    let mut sync = std::pin::pin!(run_lan_sync_client(
+        db,
+        &indexer,
+        Arc::new(NullEventSink),
+        format!("http://{}", listener.local_addr().unwrap()),
+        Some("fixture".into()),
+        Some(mirror.to_string_lossy().into_owned()),
+        flag.clone(),
+    ));
+    let peer = async {
+        for (expected, body) in [
+            ("POST /sync-request ", "{}".to_string()),
+            ("GET /manifest ", serde_json::to_string(&manifest).unwrap()),
+            ("GET /file?rel=track.lrc ", String::new()),
+        ] {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with(expected), "unexpected request: {line}");
+            loop {
+                line.clear();
+                assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            if expected.starts_with("POST ") {
+                let mut payload = [0; 2];
+                socket.read_exact(&mut payload).await.unwrap();
+                assert_eq!(&payload, b"{}");
+            }
+            if body.is_empty() {
+                return socket; // Deliberately never send response headers.
+            }
+            socket
+                .get_mut()
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+        unreachable!()
+    };
+    let _stalled_peer = tokio::select! {
+        result = &mut sync => panic!("sync ended before sidecar: {result:?}"),
+        socket = timeout(Duration::from_secs(10), peer) => socket.unwrap(),
+    };
+    flag.store(true, Ordering::SeqCst);
+    let error = timeout(Duration::from_secs(2), sync)
+        .await
+        .expect("sidecar headers must not wait for the 60 s read timeout")
+        .unwrap_err();
+    assert_eq!(error, "Sync cancelled");
+    assert_eq!(fs::read(audio).unwrap(), b"audio");
+    assert_eq!(fs::read(lyrics).unwrap(), b"original sidecar");
+    assert!(!fs::read_dir(&mirror)
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().ends_with(".sync.tmp")));
+}
+
+#[tokio::test]
 async fn interrupted_download_resumes_on_third_attempt() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let dir = TempDirGuard::new("retry");

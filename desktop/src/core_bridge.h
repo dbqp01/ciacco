@@ -207,9 +207,11 @@ public:
     Q_INVOKABLE QString requestPluginUserLibrary(const QString &pluginId, const QString &kind, qint64 page);
     Q_INVOKABLE int requestPluginLyrics(const QString &pluginId, const QString &remoteId);
     Q_INVOKABLE int openPluginArtist(const QString &pluginId, const QString &remoteId);
+    Q_INVOKABLE void cancelArtistBrowse(qint64 requestId);
     Q_INVOKABLE int requestPluginArtistLink(const QString &pluginId, const QString &remoteId);
     Q_INVOKABLE int requestPluginArtistRelease(const QString &pluginId, const QString &remoteId);
-    Q_INVOKABLE QString requestPluginArtistTracks(const QString &pluginId, const QString &artistId, qint64 page);
+    Q_INVOKABLE QString requestPluginArtistTracks(const QString &pluginId, const QString &artistId, qint64 page,
+                                                 int generation = 0);
     Q_INVOKABLE int openPluginDetail(const QString &pluginId, const QString &kind, const QString &remoteId);
     Q_INVOKABLE bool playPluginTrack(const QString &pluginId,
                                      const QString &remoteId,

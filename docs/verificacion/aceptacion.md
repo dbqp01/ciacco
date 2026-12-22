@@ -10,6 +10,18 @@ Anota fecha, commit, entorno, [modo de verificación](../verificacion-v5.md), ev
 
 El [CI del 22 de diciembre de 2026](https://github.com/dbqp01/ciacco/actions/runs/50983169065) corresponde a `main` en `3bdf0a13`; el [instalador v5.0.1](https://github.com/dbqp01/ciacco/releases/tag/v5.0.1) a `e25d1ed4`. Para la siguiente entrega, repetir en Windows visible las rutas de Buscar, Artista, cola, letras y atajos sobre el candidato exacto. Una prueba de Qt o un despliegue aislado no comprueban la salida de audio, las teclas físicas ni Narrator. Los [cambios por corte](../cambios.md) y las cifras del [ensayo anterior](resultados.md) no son intercambiables.
 
+### Salida física de Windows · Ola 5
+
+22 de diciembre de 2026, Release `b117be9a` (SHA-256 en [rendimiento de Ola 5](rendimiento-ola5.md)). Se usó la salida WASAPI predeterminada, sin cambiar el volumen del sistema, en un escritorio privado con perfiles y tonos sintéticos. Este es el binario posterior a los arreglos de audio de Ola 2 y anterior a los cambios de fuentes de Ola 5.
+
+| Recorrido | Evidencia | Límite |
+|---|---|---|
+| Transición de 440 Hz (4 s) a 660 Hz (24 s) sin fundido, y con fundido de 1 s | En cada modo: 7 s, 13 cambios de foco y 449 lecturas del medidor WASAPI del proceso; ninguna con pico ≤ 0,00001. | El medidor no es una captura PCM ni una escucha. No descarta microcortes entre muestras ni prueba cómo suena el fundido. |
+| Seek desde la barra de transporte | Clic al 64 % de la pista de 24 s: el reloj pasó de 853 a 15 335 ms. Se observó el cambio en 172 ms, incluido el gesto y la sonda. | No es tiempo hasta el primer sonido. |
+| Reabrir la misma salida desde Ajustes → Audio | Dos idas de la predeterminada al mismo endpoint explícito (422 y 375 ms hasta observar la preferencia) y dos vueltas (63 y 46 ms). Después de cada cambio avanzó el reloj y se midió señal. | No mide la duración del corte; no se cambió entre dos dispositivos ni se desconectó uno. |
+
+La aceptación de escucha sigue abierta: faltan contraste con señal continua bajo carga de otra aplicación y escucha en el equipo afectado. No se reprodujo el escenario de chat de voz de un juego.
+
 ## Shell y navegación
 
 | | Función | Plat. | Criterio |
@@ -38,7 +50,7 @@ El [CI del 22 de diciembre de 2026](https://github.com/dbqp01/ciacco/actions/run
 | [ ] | Carpetas | D/M | Archivos locales y Ajustes permiten añadir, navegar, filtrar y reescanear carpetas en Windows. Comprobar `/Music` + `READ_MEDIA_AUDIO` en Android. |
 | [ ] | Inicio | D/M | En escritorio, probar recientes, Destacados y los estados sin colección, con fuentes y sin Internet. Revisar también el inicio móvil. |
 | [ ] | Biblioteca | D/M | Canciones, Álbumes, Favoritas, Listas y Archivos locales en Windows. Búsqueda, orden y filtros conservan contexto en cada interfaz. |
-| [ ] | Artistas | D/M | En Windows, cotejar una [identidad híbrida](../../desktop/tests/quick/tst_artist_hybrid.qml) y un homónimo sin corroborar. Abrir desde Buscar y Biblioteca, comparar retrato, pistas y álbumes; sin conexión, conservar la colección local. Distinguir portada de álbum de foto del artista. En móvil, comprobar la pestaña de Biblioteca. |
+| [ ] | Artistas | D/M | El [banco Windows de Artistas](rendimiento-ola5.md#flujo-de-artista) comprobó que se ve la portada en el mosaico y abre la ficha local con fuente lenta, con fallo y sin conexión; con la fuente lenta comprobó además biografía y paginación. Cotejar también una [identidad híbrida](../../desktop/tests/quick/tst_artist_hybrid.qml) y un homónimo sin corroborar al abrir desde Buscar y Biblioteca. Distinguir portada de álbum de foto del artista. En móvil, comprobar la pestaña de Biblioteca. |
 | [ ] | Géneros | D/M | En Windows, filtrar álbumes y pistas, distinguir «Sin género» de la etiqueta literal y volver del detalle. En móvil, revisar la pestaña de Biblioteca. |
 | [ ] | Metadatos de uso | C | Rating, love, reproducciones, skips, recientes y más escuchados sobreviven a reindexados y sync. |
 | [ ] | Artistas: info externa | D/M | Biografía y fotos con caché, refresco configurable y opción de desactivar; sin bloquear la vista. |
@@ -115,6 +127,7 @@ El [CI del 22 de diciembre de 2026](https://github.com/dbqp01/ciacco/actions/run
 | [ ] | Servidor LAN | D | Arranque/parada, puerto y token estables; sobrevive reinicios si está activado. |
 | [ ] | Emparejamiento | D/M | QR y código manual; cámara Android con **CameraX 1.7.0 + ML Kit 17.3.0 bundled** y código manual de respaldo. |
 | [ ] | Espejo completo | C | Archivos, playlists, reproducciones y ajustes; ajustes ligados al dispositivo quedan locales. |
+| [x] | Cancelar una letra lateral mientras se esperan sus cabeceras | C | Ola 5 sobre `b117be9a` + parche local. En la [regresión LAN con servidor de prueba](../../crates/ciacco-core/src/sync/tests.rs), el cliente canceló en menos de 2 s sin esperar el timeout de lectura de 60 s; audio y `.lrc` anteriores intactos, sin temporal residual. No acredita la sincronización completa en un teléfono. |
 | [ ] | Programación | M | Diaria a hora configurable; se salta sin red o batería baja y se reanuda después. |
 | [ ] | Sin espacio y reintentos | M | Pausa y avisa sin borrar datos; tres intentos con backoff y espera a la próxima ejecución. |
 | [ ] | Conflicto | C | El desktop manda; el móvil refleja altas y bajas sin resucitar pistas borradas. |

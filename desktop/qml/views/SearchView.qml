@@ -88,7 +88,7 @@ Item {
     readonly property var artistCandidates: pluginDetail ? [] : candidateArtistProviders(artistFocus)
     readonly property var artistProviders: matchedArtistProviders(artistFocus)
     function candidateArtistProviders(artist) {
-        if (!artist || libraryOnly || !combined || !online) return [];
+        if (!visible || !artist || libraryOnly || !combined || !online) return [];
         if (!artist.local) return [artist];
         const key = withoutArtistArticle(titleKey(artistName(artist)));
         return services.map(source => {
@@ -128,7 +128,17 @@ Item {
         return JSON.stringify([row.providerId, row.media.remoteId || ""]);
     }
     readonly property string artistDetailKeys: artistCandidates.map(artistIdentity).join("\n")
+    function forgetArtistLookups(keep) {
+        const asked = Object.assign({}, requestedArtistDetails);
+        for (const key of Object.keys(asked)) if (!keep.has(key)) {
+            if (asked[key] > 0 && typeof core?.cancelArtistBrowse === "function")
+                core.cancelArtistBrowse(asked[key]);
+            delete asked[key];
+        }
+        requestedArtistDetails = asked;
+    }
     onArtistDetailKeysChanged: {
+        forgetArtistLookups(new Set(artistCandidates.map(artistIdentity)));
         if (artistDetailKeys) artistDetailsDelay.restart();
         else artistDetailsDelay.stop();
     }
@@ -136,12 +146,13 @@ Item {
         id: artistDetailsDelay
         interval: 220
         onTriggered: {
+            if (!root.visible) return;
             const asked = Object.assign({}, root.requestedArtistDetails);
             for (const row of root.artistCandidates) {
                 const key = root.artistIdentity(row);
                 if (asked[key] || !row.media.remoteId || !root.usableCapabilities(row.source).includes("search"))
                     continue;
-                asked[key] = core.openPluginArtist(row.providerId, row.media.remoteId) >= 0;
+                asked[key] = Math.max(0, core.openPluginArtist(row.providerId, row.media.remoteId));
             }
             root.requestedArtistDetails = asked;
         }
@@ -426,7 +437,7 @@ Item {
             root.cancelResultScroll();
             root.artistPageSize = 6;
             root.artistDetails = {};
-            root.requestedArtistDetails = {};
+            root.forgetArtistLookups(new Set());
         }
     }
 
@@ -613,8 +624,11 @@ Item {
     }
     onSourceIdChanged: if (sourceId !== pendingSource) abandonSource()
     onCombinedChanged: if (!combined && pendingSource && pendingSource !== sourceId) abandonSource()
-    onVisibleChanged: if (!visible) abandonSource()
-    Component.onDestruction: abandonSource()
+    onVisibleChanged: {
+        if (!visible) { forgetArtistLookups(new Set()); abandonSource(); }
+        else if (artistDetailKeys && artistDetailsDelay) artistDetailsDelay.restart();
+    }
+    Component.onDestruction: { forgetArtistLookups(new Set()); abandonSource(); }
 
     function focusFirstResult() {
         if (combined && !!store.trimmedQuery && store.catalogQuery !== store.trimmedQuery)

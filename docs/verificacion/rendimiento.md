@@ -2,7 +2,7 @@
 
 Las mediciones son evidencia histórica, no garantías del estado actual. Para repetirlas y comparar variantes usa el [protocolo del banco](../../bench/README.md); registra commit, cambios locales, binario, perfil, backend, escala y condiciones. Usa Release y compara recorridos equivalentes. El banco no sustituye las [pruebas de correctitud](../verificacion-v5.md).
 
-[Línea base Release de la Ola 2](rendimiento-ola2.md): biblioteca visible, navegación fría/caliente, portadas y scroll instrumentado con 416 pistas.
+[Línea base Release de la Ola 2](rendimiento-ola2.md) y [comparación con la Ola 5](rendimiento-ola5.md): tres rondas por corte, misma biblioteca de 416 pistas. En `b117be9a` el p95 del scroll siguió en 9 ms, pero la CPU del equipo dedicada a Ciacco pasó de 4,20 % a 5,10 % de mediana. Los rangos de CPU no se solapan; las rondas no aíslan la causa. Los tiempos de escritura de portadas no miden cuándo se ven en pantalla.
 
 ## Memoria
 

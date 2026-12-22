@@ -12,6 +12,7 @@ Item {
     property string lastCollectionSection: "home"
     onSectionChanged: {
         pendingLocalArtistLookup = -1;
+        if (section !== "search" && pendingRemoteArtistRead > 0) abandonRemoteArtistRead();
         if (section !== "settings" && section !== "search") lastCollectionSection = section;
     }
     property string libraryTab: "songs"
@@ -767,6 +768,16 @@ Item {
     property var pluginDetailBack: []
     property bool pluginDetailFromHome: false
     property bool pluginDetailLoading: false
+    property int pendingRemoteArtistRead: -1
+    function abandonRemoteArtistRead() {
+        if (pendingRemoteArtistRead > 0 && typeof core?.cancelArtistBrowse === "function")
+            core.cancelArtistBrowse(pendingRemoteArtistRead);
+        pendingRemoteArtistRead = -1;
+        pluginDetailLoading = false;
+    }
+    onPluginDetailLoadingChanged: {
+        if (!pluginDetailLoading && pendingRemoteArtistRead > 0) abandonRemoteArtistRead();
+    }
     property string pluginDetailError: ""
     // The preference is independent of the last completed/in-flight request.
     property string preferredPluginHomeSourceId: ""
@@ -3572,7 +3583,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             radioId: "",
             loading: true
         };
-        if (core.openPluginDetail(pluginId, cleanKind, cleanRemote) < 0) {
+        const request = core.openPluginDetail(pluginId, cleanKind, cleanRemote);
+        if (cleanKind === "artist") pendingRemoteArtistRead = request;
+        if (request < 0) {
             pluginDetailLoading = false;
             pluginDetailError = qsTr("No se pudo abrir el detalle. Vuelve a intentarlo.");
             const next = Object.assign({}, pluginDetail);

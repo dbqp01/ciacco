@@ -1185,6 +1185,7 @@ async fn run_lan_sync_client_inner(
             }
             // A missing or unreadable sidecar must not abort the whole sync:
             // audio, stats and playlists still have to be applied.
+            Err(_) if cancel_flag.load(Ordering::SeqCst) => return Err("Sync cancelled".into()),
             Err(err) => log::warn!(
                 "[SyncClient] Skipping lyrics {}: {err}",
                 entry.serve_rel_path
@@ -1709,12 +1710,15 @@ async fn download_lyrics_file(
     );
 
     let write_result: Result<(), String> = async {
-        let mut resp = client
-            .get(&url)
-            .header(AUTHORIZATION, format!("Bearer {token}"))
-            .send()
-            .await
-            .map_err(|e| format!("Failed downloading {}: {e}", entry.serve_rel_path))?;
+        let mut resp = cancellable_sync_io(
+            cancel_flag,
+            client
+                .get(&url)
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .send(),
+        )
+        .await?
+        .map_err(|e| format!("Failed downloading {}: {e}", entry.serve_rel_path))?;
         if resp.status() != StatusCode::OK {
             return Err(format!(
                 "Server returned HTTP {} for {}",

@@ -411,6 +411,53 @@ FolderCase {
         }
     }
 
+    Component {
+        id: cancellableArtistPages
+        ArtistTrackPages {
+            id: pages
+            autoFirstPage: false
+            providers: []
+            property QtObject core: QtObject {
+                property var requests: []
+                property var cancelled: []
+                signal pluginArtistTracksReady(string request, string provider, string artist, int page,
+                                               var result, string error)
+                function requestPluginArtistTracks(provider, artist, page, generation) {
+                    const token = requests.length + 1
+                    requests = requests.concat([{token, provider, artist, page, generation}])
+                    return String(token)
+                }
+                function cancelArtistBrowse(token) { cancelled = cancelled.concat([token]) }
+            }
+        }
+    }
+
+    function test_artist_pages_release_only_their_own_requests_on_A_B_A() {
+        const view = createTemporaryObject(cancellableArtistPages, win.contentItem)
+        verify(!!view)
+        const make = id => ({providerId: "fixture", media: {remoteId:id},
+                             source: {capabilities:["artist_tracks"]}})
+        const a = make("A"), b = make("B")
+        view.generation = 10
+        view.providers = [a]
+        view.more(a)
+        view.providers = [b]
+        view.more(b)
+        view.generation = 11
+        view.providers = [a]
+        view.more(a)
+        const api = view.core
+        compare(api.requests.map(r => r.generation), [10, 10, 11])
+        compare(api.cancelled, [1, 2])
+        const reply = title => ({tracks:[{remoteId:title}], coverage:"published", incomplete:false})
+        api.pluginArtistTracksReady("1", "fixture", "A", 0, reply("obsolete"), "")
+        verify(view.record(a).loading)
+        api.pluginArtistTracksReady("3", "fixture", "A", 0, reply("current"), "")
+        compare(view.record(a).tracks.map(t => t.remoteId), ["current"])
+        view.providers = []
+        compare(api.cancelled, [1, 2], "do not cancel completed work")
+    }
+
     function test_local_artist_dislike_is_independent_of_save_and_play() {
         const page = pageWith(["Sol", "Luna"])
         const app = page.store

@@ -743,6 +743,7 @@ void CoreBridge::handleResponse(qint64 requestId,
             emit pluginArtistTracksReady(QString::number(requestId), pending.subject, pending.collectionKind,
                                          pending.collectionPage, data.toObject().toVariantMap(), error);
     } else if (kind == QStringLiteral("plugin_artist")) {
+        if (pending.kind.isEmpty()) return; // the owning browse view cancelled this ID
         if (pending.kind == QStringLiteral("plugin_artist_link")) {
             emit pluginArtistLinkFinished(int(requestId), pending.subject, pending.collectionKind,
                                            data.toObject().toVariantMap(), error);
@@ -2635,15 +2636,15 @@ int CoreBridge::requestPluginLyrics(const QString &pluginId, const QString &remo
                              QStringLiteral("plugin://") + pluginId + QLatin1Char('/') + remoteId);
 }
 
-QString CoreBridge::requestPluginArtistTracks(const QString &pluginId, const QString &artistId, qint64 page)
+QString CoreBridge::requestPluginArtistTracks(const QString &pluginId, const QString &artistId, qint64 page, int generation)
 {
     const QString artist = artistId.trimmed();
-    if (!m_ready || pluginId.isEmpty() || artist.isEmpty() || page < 0 || page > 0xffffffffLL)
+    if (!m_ready || pluginId.isEmpty() || artist.isEmpty() || page < 0 || page > 0xffffffffLL || generation < 0)
         return {};
     const QByteArray idUtf8 = pluginId.toUtf8();
     const QByteArray artistUtf8 = artist.toUtf8();
     const QString raw = rustString(plugin_artist_tracks_request(
-        **m_core->core, rustStr(idUtf8), rustStr(artistUtf8), quint32(page)));
+        **m_core->core, rustStr(idUtf8), rustStr(artistUtf8), quint32(page), quint64(generation)));
     QJsonValue data;
     QString error;
     if (!applyEnvelope(raw, &data, &error, false))
@@ -2653,6 +2654,20 @@ QString CoreBridge::requestPluginArtistTracks(const QString &pluginId, const QSt
         return {};
     m_pending.insert(requestId, PendingRequest{QStringLiteral("plugin_artist_tracks"), -1, pluginId, artist, page});
     return QString::number(requestId);
+}
+
+void CoreBridge::cancelArtistBrowse(qint64 requestId)
+{
+    if (!m_ready || requestId <= 0) return;
+    auto pending = m_pending.find(requestId);
+    if (pending == m_pending.end()) return;
+    const QString kind = pending->kind;
+    if (kind != QStringLiteral("plugin_artist") && kind != QStringLiteral("plugin_artist_tracks")
+        && !(kind == QStringLiteral("plugin_detail") && pending->subject.section(QChar(0x1f), 1, 1) == QStringLiteral("artist")))
+        return;
+    cancel_artist_read(**m_core->core, quint64(requestId));
+    m_pending.erase(pending);
+    if (m_pluginDetailRequestId == requestId) m_pluginDetailRequestId = 0;
 }
 
 int CoreBridge::openPluginArtist(const QString &pluginId, const QString &remoteId)

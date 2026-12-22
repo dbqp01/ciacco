@@ -87,6 +87,7 @@ pub struct DesktopCore {
     requests: AtomicU64,
     artist_source_generation: Arc<AtomicU64>,
     artist_route_generation: Arc<AtomicU64>,
+    artist_reads: Mutex<BTreeMap<u64, Arc<AtomicBool>>>,
     plugin_play_cancel: Mutex<Option<(u64, PluginPlayCancellation)>>,
     plugin_covers: Mutex<BTreeMap<String, String>>,
     http: reqwest::Client,
@@ -252,6 +253,7 @@ mod ffi {
             force_refresh: bool,
         ) -> String;
         fn cancel_artist_route(core: &DesktopCore);
+        fn cancel_artist_read(core: &DesktopCore, id: u64);
         fn local_artist_for_source_request(
             core: &DesktopCore,
             provider: &str,
@@ -422,6 +424,7 @@ mod ffi {
             plugin_id: &str,
             remote_id: &str,
             page: u32,
+            generation: u64,
         ) -> String;
         fn plugin_detail_request(
             core: &DesktopCore,
@@ -544,6 +547,7 @@ pub fn boot_core(
         requests: AtomicU64::new(0),
         artist_source_generation: Arc::new(AtomicU64::new(0)),
         artist_route_generation: Arc::new(AtomicU64::new(0)),
+        artist_reads: Mutex::default(),
         plugin_play_cancel: Mutex::new(None),
         plugin_covers: Mutex::new(BTreeMap::new()),
         http,
@@ -564,6 +568,17 @@ pub fn agent_api_running(core: &DesktopCore) -> bool {
 }
 
 pub fn shutdown_core(core: &mut DesktopCore) {
+    // The event pump may stop before QML releases its last view. Revoke this
+    // owner's work before stopping its services, including lookups waiting for a slot.
+    core.artist_source_generation.store(0, Ordering::Release);
+    cancel_artist_route(core);
+    let reads = core
+        .artist_reads
+        .get_mut()
+        .unwrap_or_else(|p| p.into_inner());
+    for live in std::mem::take(reads).into_values() {
+        live.store(false, Ordering::Release);
+    }
     core.library_scans_stopping.store(true, Ordering::Release);
     #[cfg(windows)]
     if let Some(watch) = &core.library_watch {
@@ -1607,6 +1622,12 @@ pub fn poll_responses_json(core: &DesktopCore) -> String {
         let mut guard = core.responses.lock().unwrap_or_else(|p| p.into_inner());
         guard.drain(..).collect::<Vec<_>>()
     };
+    if !drained.is_empty() {
+        let mut reads = core.artist_reads.lock().unwrap_or_else(|p| p.into_inner());
+        for response in &drained {
+            reads.remove(&response.id);
+        }
+    }
     {
         let mut pending = core
             .plugin_play_cancel
@@ -1978,6 +1999,34 @@ fn request_started(id: u64, kind: &str) -> String {
         "requestId": id,
         "kind": kind,
     }))
+}
+
+// Each component releases only its own browse ID; two tabs can legitimately
+// ask for the exact same provider/artist without sharing cancellation.
+fn spawn_artist_read<F>(
+    core: &DesktopCore,
+    kind: &'static str,
+    task: impl FnOnce(Arc<AtomicBool>) -> F,
+) -> Result<u64, String>
+where
+    F: std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'static,
+{
+    let live = Arc::new(AtomicBool::new(true));
+    let mut reads = core.artist_reads.lock().unwrap_or_else(|p| p.into_inner());
+    let id = spawn_async(core, kind, task(live.clone()))?;
+    reads.insert(id, live);
+    Ok(id)
+}
+
+pub fn cancel_artist_read(core: &DesktopCore, id: u64) {
+    if let Some(live) = core
+        .artist_reads
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&id)
+    {
+        live.store(false, Ordering::Release);
+    }
 }
 
 pub fn lyrics_request(core: &DesktopCore, track_id: i64, force: bool) -> String {
@@ -4642,14 +4691,7 @@ pub fn plugin_artist_request(core: &DesktopCore, plugin_id: &str, remote_id: &st
     }
     let plugin_id = plugin_id.to_string();
     let inner = Arc::clone(&core.inner);
-    let result = spawn_async(core, "plugin_artist", async move {
-        let res =
-            tokio::task::spawn_blocking(move || inner.plugins.get_artist(&plugin_id, &remote_id))
-                .await
-                .map_err(|err| err.to_string())?
-                .map_err(|err| err.to_string())?;
-        serde_json::to_value(res).map_err(|err| err.to_string())
-    });
+    let result = start_remote_artist(core, "plugin_artist", inner, plugin_id, remote_id);
     match result {
         Ok(id) => request_started(id, "plugin_artist"),
         Err(err) => err_json(err),
@@ -4661,25 +4703,44 @@ pub fn plugin_artist_tracks_request(
     plugin_id: &str,
     remote_id: &str,
     page: u32,
+    generation: u64,
 ) -> String {
+    let clock = Arc::clone(&core.artist_source_generation);
     let plugin_id = plugin_id.to_owned();
     let remote_id = remote_id.to_owned();
     let inner = Arc::clone(&core.inner);
-    let request = spawn_async(core, "plugin_artist_tracks", async move {
-        let result = tokio::task::spawn_blocking(move || {
-            inner
-                .plugins
-                .get_artist_tracks(&plugin_id, &remote_id, page)
-        })
-        .await
-        .map_err(|_| "No se pudieron consultar las canciones de la fuente.".to_string())?
-        .map_err(|err| err.to_string())?;
+    let request = spawn_artist_read(core, "plugin_artist_tracks", |live| async move {
+        let result = inner
+            .plugins
+            .browse_artist_tracks(plugin_id, remote_id, page, move || {
+                live.load(Ordering::Acquire)
+                    && (generation == 0 || clock.load(Ordering::Acquire) == generation)
+            })
+            .await
+            .map_err(|err| err.to_string())?;
         serde_json::to_value(result).map_err(|err| err.to_string())
     });
     match request {
         Ok(id) => request_started(id, "plugin_artist_tracks"),
         Err(err) => err_json(err),
     }
+}
+
+fn start_remote_artist(
+    core: &DesktopCore,
+    kind: &'static str,
+    inner: Arc<CiaccoCore>,
+    plugin_id: String,
+    remote_id: String,
+) -> Result<u64, String> {
+    spawn_artist_read(core, kind, |live| async move {
+        let detail = inner
+            .plugins
+            .browse_artist(plugin_id, remote_id, move || live.load(Ordering::Acquire))
+            .await
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(detail).map_err(|err| err.to_string())
+    })
 }
 
 pub fn plugin_detail_request(
@@ -4714,6 +4775,12 @@ pub fn plugin_detail_request(
         return err_json(format!("tipo de detalle no soportado: {detail_kind}"));
     }
     let inner = Arc::clone(&core.inner);
+    if detail_kind == "artist" {
+        return match start_remote_artist(core, "plugin_detail", inner, plugin_id, remote_id) {
+            Ok(id) => request_started(id, "plugin_detail"),
+            Err(err) => err_json(err),
+        };
+    }
     let result = spawn_async(core, "plugin_detail", async move {
         tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
             let json = match detail_kind.as_str() {
@@ -4727,12 +4794,6 @@ pub fn plugin_detail_request(
                     inner
                         .plugins
                         .get_playlist(&plugin_id, &remote_id)
-                        .map_err(|err| err.to_string())?,
-                ),
-                "artist" => serde_json::to_value(
-                    inner
-                        .plugins
-                        .get_artist(&plugin_id, &remote_id)
                         .map_err(|err| err.to_string())?,
                 ),
                 "related" => serde_json::to_value(
@@ -5022,6 +5083,82 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(json).expect("valid envelope JSON");
         assert_eq!(value["ok"], true, "envelope failed: {json}");
         value["data"].clone()
+    }
+
+    #[test]
+    fn shutdown_invalidates_queued_and_active_artist_browse_work() {
+        let tmp = temp_root("artist-browse-shutdown");
+        let mut core = boot_core(tmp.to_str().unwrap(), "", false, false, false).unwrap();
+        set_artist_source_generation(&core, 14);
+        let route = core.artist_route_generation.load(Ordering::Acquire);
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let id = spawn_artist_read(&core, "plugin_artist", |_| async move {
+            let _ = wait.await;
+            Ok(serde_json::Value::Null)
+        })
+        .unwrap();
+        let live = core.artist_reads.lock().unwrap()[&id].clone();
+        shutdown_core(&mut core);
+        let stopped = !live.load(Ordering::Acquire)
+            && core.artist_reads.lock().unwrap().is_empty()
+            && core.artist_source_generation.load(Ordering::Acquire) != 14
+            && core.artist_route_generation.load(Ordering::Acquire) != route;
+        let _ = release.send(());
+        assert!(stopped, "closing the owner must revoke artist browse work");
+        drop(core);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn artist_browse_cancels_only_its_request_id_and_reaps_finished_requests() {
+        let tmp = temp_root("artist-browse-ids");
+        let core = boot_core(tmp.to_str().unwrap(), "", false, false, false).unwrap();
+        let (send, mut recv) = tokio::sync::oneshot::channel();
+        let a = spawn_artist_read(&core, "plugin_artist", |live| async move {
+            while live.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let _ = send.send(());
+            Err("cancelled".into())
+        })
+        .unwrap();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let b = spawn_artist_read(&core, "plugin_artist", |live| async move {
+            wait.await.unwrap();
+            Ok(serde_json::json!(live.load(Ordering::Acquire)))
+        })
+        .unwrap();
+        cancel_artist_read(&core, a);
+        assert_ne!(a, b);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while recv.try_recv().is_err() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "first owner was not cancelled"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(core
+            .artist_reads
+            .lock()
+            .unwrap()
+            .get(&b)
+            .unwrap()
+            .load(Ordering::Acquire));
+        release.send(()).unwrap();
+        loop {
+            let replies: serde_json::Value =
+                serde_json::from_str(&poll_responses_json(&core)).unwrap();
+            if let Some(reply) = replies.as_array().unwrap().iter().find(|r| r["id"] == b) {
+                assert_eq!(reply["data"], true);
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(core.artist_reads.lock().unwrap().is_empty());
+        drop(core);
+        let _ = std::fs::remove_dir_all(tmp);
     }
 
     #[cfg(windows)]

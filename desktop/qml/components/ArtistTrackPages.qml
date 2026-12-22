@@ -11,17 +11,26 @@ Item {
     property bool autoFirstPage: true
     property int availableSlots: 2147483647
     readonly property int inFlight: Object.values(records).filter(page => page.loading).length
-    onGenerationChanged: { records = ({}); if (start && paged.length) start.restart(); }
+    onGenerationChanged: { forgetExcept([]); if (start && paged.length) start.restart(); }
+    Component.onDestruction: forgetExcept([])
     property var records: ({})
     readonly property var paged: typeof core.requestPluginArtistTracks !== "function" ? []
         : providers.filter(row => row.media.remoteId
             && row.source?.capabilities?.includes("artist_tracks"))
     readonly property string identities: paged.map(identity).join("\\n")
-    onIdentitiesChanged: {
-        const keys = new Set(paged.map(identity));
+    function forgetExcept(identitiesToKeep) {
+        const keys = new Set(identitiesToKeep);
         const retained = Object.assign({}, records);
-        for (const key of Object.keys(retained)) if (!keys.has(key)) delete retained[key];
+        for (const key of Object.keys(retained)) if (!keys.has(key)) {
+            const pending = retained[key];
+            if (pending.loading && pending.token && typeof core?.cancelArtistBrowse === "function")
+                core.cancelArtistBrowse(Number(pending.token));
+            delete retained[key];
+        }
         records = retained;
+    }
+    onIdentitiesChanged: {
+        forgetExcept(paged.map(identity));
         if (identities) start.restart();
         else start.stop();
     }
@@ -42,7 +51,7 @@ Item {
         const previous = record(row);
         if (!paged.some(item => identity(item) === key) || previous.loading || !Number.isInteger(page)
                 || inFlight >= availableSlots) return;
-        const token = String(core.requestPluginArtistTracks(row.providerId, row.media.remoteId, page) || "");
+        const token = String(core.requestPluginArtistTracks(row.providerId, row.media.remoteId, page, generation) || "");
         save(key, Object.assign({}, previous, { loading: !!token, token, page, failed: !token }));
     }
     function more(row) {

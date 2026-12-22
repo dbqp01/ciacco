@@ -298,7 +298,14 @@ FolderCase {
         app.openAlbum("Álbum de prueba")
         openSettings(0)
         verify(!!itemNamed("settingsAddFolder"))
-        mouseClick(itemNamed("settingsBack"))
+        // The asynchronous Settings loader can expose both controls before it
+        // sizes the rail: the search field then covers the Back hit target.
+        const back = itemNamed("settingsBack"), search = itemNamed("settingsSearch")
+        verify(!!back && !!search)
+        tryVerify(() => back.mapToItem(win.contentItem, back.width, 0).x
+                  <= search.mapToItem(win.contentItem, 0, 0).x,
+                  3000, "Back must be laid out to the left of the search field")
+        mouseClick(back)
         tryCompare(app, "section", "library")
         compare(app.libraryTab, "albums")
         compare(app.selectedAlbumKey, "Álbum de prueba")
