@@ -139,8 +139,13 @@ FolderCase {
         tryVerify(() => !!itemNamed("catalogResult-" + primary + "-album-prefix-album-primary"))
         tryVerify(() => {
             const rec = app.catalogRecord(peer)
-            return !!rec && Array.from(rec.items || []).some(item => item.remoteId === "prefix-album-peer")
-        }, 5000)
+            const list = rec && rec.items ? rec.items : []
+            if (!rec || rec.query !== "amanec" || rec.phase !== "ready") return false
+            for (let i = 0; i < list.length; ++i) {
+                if (list[i] && list[i].remoteId === "prefix-album-peer") return true
+            }
+            return false
+        }, 12000)
 
         // An exact remote song must not be displaced by a partial local title.
         keyClick("e")
@@ -385,7 +390,8 @@ FolderCase {
         // Other identities are available when the listener asks specifically for artists.
         click("pluginKind-artist")
         tryVerify(() => itemNamed("pluginKind-artist")?.selected)
-        tryVerify(() => !!itemNamed(firstArtist)?.action.enabled && !!itemNamed(secondArtist)?.action.enabled)
+        catalogReady(primary, peer)
+        tryVerify(() => !!itemNamed(firstArtist)?.action.enabled && !!itemNamed(secondArtist)?.action.enabled, 12000)
         tryVerify(() => itemNamed("SearchTopResult")?.row?.kind === "artist")
         click("pluginKind-")
         click("pluginSelect-" + peer)

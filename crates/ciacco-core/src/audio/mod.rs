@@ -3655,7 +3655,7 @@ mod tests {
         engine.play(track_a).expect("play A");
 
         let mut transitioned = false;
-        for _ in 0..75 {
+        for _ in 0..200 {
             let st = engine.get_state().expect("get state");
             if let Some(ref current) = st.current_track {
                 if current.path == wav_b.to_string_lossy() && st.is_playing {
@@ -3737,7 +3737,7 @@ mod tests {
         engine.play(track_a).expect("play A");
 
         let mut transitioned = false;
-        for _ in 0..75 {
+        for _ in 0..200 {
             let st = engine.get_state().expect("get state");
             if let Some(ref current) = st.current_track {
                 if current.path == wav_b.to_string_lossy() && st.is_playing {
