@@ -104,7 +104,7 @@ FolderCase {
         compare(second.mapToItem(first, 0, 0).y, 44)
         compare(first.width, pane.width - 16)
         compare(first.height, 44)
-        compare(first.number, 1)
+        compare(first.number, 0)
         compare(second.number, 7)
         mouseClick(second, 70, 12)
         compare(page.store.start, 1)
@@ -145,6 +145,8 @@ FolderCase {
         field.text = "puerto"
         compare(page.albums.length, 0)
         compare(ids(), "5")
+        // A missing album track number stays blank instead of turning into a list ordinal.
+        compare(child(page, "genreTrack-0").number, 0)
         field.text = "inventado"
         compare(ids(), "")
         verify(!findChild(page, "genrePlay").visible)

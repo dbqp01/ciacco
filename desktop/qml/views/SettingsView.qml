@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Window
 import Ciacco.Desktop
 
 Item {
@@ -1257,8 +1258,9 @@ Item {
         height: Math.max(1, parent.height - y)
         clip: true
         // Qt's software Shape renderer can paint transformed glyph paths past
-        // Flickable's clip. Composite the viewport only on the software API.
+        // Flickable's clip at 1x. A software layer at 2x misplaces the viewport.
         layer.enabled: root.visible && GraphicsInfo.api === GraphicsInfo.Software
+                       && Screen.devicePixelRatio <= 1
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: width
         contentHeight: panels.y + panels.height
@@ -3100,6 +3102,7 @@ Item {
         visible: root.finding
         clip: true
         layer.enabled: root.visible && GraphicsInfo.api === GraphicsInfo.Software
+                       && Screen.devicePixelRatio <= 1
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: width
         contentHeight: resultList.height + 20

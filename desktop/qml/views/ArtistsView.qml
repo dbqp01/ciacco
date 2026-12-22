@@ -888,43 +888,20 @@ Item {
                 font.pixelSize: 14
                 text: qsTr("Usa el corazón de una ficha para guardar el artista aquí.")
             }
-            Column {
+            EmptyState {
                 id: emptyArtistsBlock
                 objectName: "artistCollectionEmpty"
                 visible: details.browsing && !root.savedOnly && !root.hiddenOnly && !root.artistEntries.length
-                x: details.sideInset
-                width: parent.width - x * 2
-                topPadding: 20
-                bottomPadding: 20
-                spacing: 14
-
-                LabelText {
-                    width: parent.width
-                    wrapMode: Text.WordWrap
-                    color: Theme.textSecondary
-                    font.pixelSize: 14
-                    text: qsTr("Añade carpetas de música para ver tus artistas aquí.")
-                }
-
-                Flow {
-                    width: parent.width
-                    spacing: 10
-
-                    CollectionDiscoveryButton {
-                        id: artistDiscoverBtn
-                        store: root.store
-                        allowed: emptyArtistsBlock.visible
-                    }
-
-                    ActionButton {
-                        objectName: "artistAddFolder"
-                        visible: !root.store.scanning
-                        primary: !artistDiscoverBtn.visible
-                        icon: "folder"
-                        text: qsTr("Añadir música")
-                        onClicked: root.store.requestMusicFolder()
-                    }
-                }
+                width: parent.width
+                height: 300
+                icon: "artists"
+                discoveryStore: root.store
+                title: root.store.scanning ? qsTr("Buscando música…") : qsTr("Todavía no hay artistas")
+                body: emptyArtistsBlock.offersDiscovery ? qsTr("Busca un artista en tus fuentes o añade música de tu equipo.")
+                    : root.store.scanning ? "" : qsTr("Agrega una carpeta de música para explorar tus artistas.")
+                actionObjectName: "artistAddFolder"
+                actionText: root.store.scanning ? "" : qsTr("Añadir música")
+                onAction: root.store.requestMusicFolder()
             }
 
             Item {

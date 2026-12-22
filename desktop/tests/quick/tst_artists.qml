@@ -1298,7 +1298,8 @@ FolderCase {
         compare(collaboration.number, 5)
         compare(collaboration.height, 50)
         compare(collaboration.artistLine, "Luna, Sol, Mar")
-        compare(part(page, "artistTrack-3").number, 3)
+        // A track without its own number stays blank here, as in album detail.
+        compare(part(page, "artistTrack-3").number, 0)
         mouseClick(part(page, "artistPlayFeatures"))
         compare(api.plays[1].ids.join(","), "7")
         compare(api.plays[1].index, 0)

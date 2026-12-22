@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Window
 import Ciacco.Desktop
 
 Item {
@@ -418,8 +419,10 @@ Item {
             clip: true
             reuseItems: true
             // Qt's software Shape renderer can paint transformed glyph paths past
-            // GridView's clip onto PlaybackBar. Composite only on software API.
+            // GridView's clip onto PlaybackBar at 1x. A software layer at 2x
+            // leaves only the first painted band.
             layer.enabled: root.visible && GraphicsInfo.api === GraphicsInfo.Software
+                           && Screen.devicePixelRatio <= 1
             bottomMargin: 28
             ScrollBar.vertical: ScrollBar {}
             delegate: Item {
@@ -747,8 +750,9 @@ Item {
             clip: true
             reuseItems: true
             // Qt's software Shape renderer can paint transformed glyph paths past
-            // GridView's clip onto PlaybackBar. Composite only on software API.
+            // the list clip at 1x; a software layer at 2x leaves the list blank.
             layer.enabled: root.visible && GraphicsInfo.api === GraphicsInfo.Software
+                           && Screen.devicePixelRatio <= 1
             ScrollBar.vertical: ScrollBar {}
             Connections {
                 target: root

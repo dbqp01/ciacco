@@ -27,6 +27,16 @@ FolderCase {
             openCollection(page)
             waitForPolish(win)
             verify(!itemNamed(discovery), page + " should not offer a missing catalogue")
+            if (page === "artists") {
+                const block = itemNamed("artistCollectionEmpty")
+                const title = withText("Todavía no hay artistas")
+                verify(!!block && !!title, "Artists empty state shows its title")
+                verify(block.height >= 200)
+                const center = title.mapToItem(win.contentItem, title.width / 2, 0).x
+                const expected = block.mapToItem(win.contentItem, block.width / 2, 0).x
+                verify(Math.abs(center - expected) <= 2, "Artists empty state is centered")
+                verify(!!itemNamed("artistAddFolder"))
+            }
         }
 
         const path = fixture.createSearchPeerFixture()

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs as Dialogs
+import QtQuick.Window
 import Ciacco.Desktop
 
 Item {
@@ -524,8 +525,9 @@ Item {
         contentHeight: root.implicitHeight - 2
         clip: true
         // The software shape renderer can paint transformed icons past a
-        // scrolling clip. Composite just this viewport when it overflows.
-        layer.enabled: root.visible && GraphicsInfo.api === GraphicsInfo.Software && contentHeight > height
+        // scrolling clip at 1x. A software layer at 2x misplaces the viewport.
+        layer.enabled: root.visible && GraphicsInfo.api === GraphicsInfo.Software
+                       && contentHeight > height && Screen.devicePixelRatio <= 1
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 

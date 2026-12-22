@@ -144,8 +144,18 @@ Item {
             y: Theme.motion && hover.hovered ? -4 : 0
             Behavior on y { NumberAnimation { duration: Theme.motion ? 240 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
         }
+        // The software Shape renderer paints the scaled glyph past the grid
+        // clip, so use CoverArt's Shape-free placeholder there instead.
+        CoverArt {
+            anchors.fill: parent
+            visible: GraphicsInfo.api === GraphicsInfo.Software
+            source: ""
+            title: root.album ? (root.album.title || "") : ""
+            radius: Theme.coverRadius
+        }
         AppIcon {
             anchors.centerIn: parent
+            visible: GraphicsInfo.api !== GraphicsInfo.Software
             name: "album"
             gesture: sleeve
             width: 32

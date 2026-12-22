@@ -46,7 +46,9 @@ Item {
         if (rowMenu?.visible) rowMenu.close();
         if (playlistPicker?.visible) playlistPicker.close();
     }
-    readonly property int number: detailRow && !folderDetail && track?.trackNumber > 0 ? track.trackNumber : index + 1
+    readonly property int number: detailRow && !folderDetail
+        ? (track?.trackNumber > 0 ? track.trackNumber : 0)
+        : index + 1
     readonly property string artistLine: {
         if (!track) return "";
         const artists = (track.artists || []).join(", ");
@@ -146,7 +148,7 @@ Item {
             anchors.centerIn: parent
             width: root.artistDetail || root.songList ? marker.width : implicitWidth
             horizontalAlignment: root.artistDetail || root.songList ? Text.AlignRight : Text.AlignHCenter
-            text: root.number
+            text: root.number > 0 ? root.number : ""
             visible: (root.songList || !rowPointer.containsMouse) && !root.current
             color: Theme.muted
             font.family: root.songList ? Theme.editorial : root.detailRow ? Theme.font : Theme.mono
@@ -225,7 +227,10 @@ Item {
     Rectangle {
         anchors.fill: cover
         radius: cover.radius
+        // The software Shape renderer paints this scaled glyph past the list
+        // clip, so let CoverArt's Shape-free placeholder show instead.
         visible: (root.songList || root.folderDetail) && !root.artworkSource
+                 && GraphicsInfo.api !== GraphicsInfo.Software
         color: Theme.coverBg
         AppIcon {
             anchors.centerIn: parent

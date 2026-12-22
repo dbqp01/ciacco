@@ -208,6 +208,7 @@ FolderCase {
         compare(part("idle").width, 52)
         const idle = visibleItem(i => i.text === "Nada en reproducción", bar)
         verify(idle && !idle.truncated)
+        compare(idle.lineCount, 1)
         verify(!!visibleItem(i => i.text === "Elige una canción", bar))
         verify(!part("seek").enabled)
         noOverlap()

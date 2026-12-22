@@ -193,11 +193,11 @@ Item {
 
         Row {
             anchors.left: parent.left
-            anchors.leftMargin: 4
+            anchors.leftMargin: root.compactDock ? 2 : 4
             anchors.right: parent.right
-            anchors.rightMargin: 4
+            anchors.rightMargin: root.compactDock ? 2 : 4
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 12
+            spacing: root.compactDock ? 8 : 12
             visible: root.store.currentTrack === null
             opacity: 0.72
 
@@ -209,7 +209,7 @@ Item {
             }
 
             Column {
-                width: Math.max(0, parent.width - 64)
+                width: Math.max(0, parent.width - 52 - parent.spacing)
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 2
 
@@ -218,7 +218,7 @@ Item {
                     text: qsTr("Nada en reproducción")
                     color: Theme.textSecondary
                     font.family: Theme.font
-                    font.pixelSize: 15
+                    font.pixelSize: root.compactDock ? 13 : 15
                     wrapMode: Text.WordWrap
                     maximumLineCount: 2
                     elide: Text.ElideRight

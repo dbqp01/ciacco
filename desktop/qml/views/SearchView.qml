@@ -533,6 +533,9 @@ Item {
         }
     }
 
+    // Offline the scope chips claim Local; a provider filter left behind would
+    // hide every local row.
+    onOnlineChanged: if (!online) providerFilter = ""
     onExplicitIdChanged: if (explicitId && !detailFromCombined) {
         selectedId = explicitId;
         providerFilter = "";
@@ -1237,18 +1240,19 @@ Item {
                     Choice {
                         objectName: root.remote ? "pluginLocalLibrary" : "catalogAllSources"
                         text: qsTr("Todo")
+                        visible: root.online
                         enabled: root.online
-                        selected: root.combined && !root.providerFilter
+                        selected: root.online && root.combined && !root.providerFilter
                         onClicked: root.choose("", false)
                     }
                     Choice {
                         objectName: "searchLibraryScope"
                         text: qsTr("Local")
-                        selected: root.libraryOnly
+                        selected: root.libraryOnly || !root.online
                         onClicked: root.choose("", true)
                     }
                     Repeater {
-                        model: root.services
+                        model: root.online ? root.services : []
                         Choice {
                             required property var modelData
                             objectName: "pluginSelect-" + modelData.id
