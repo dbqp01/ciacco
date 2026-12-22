@@ -184,8 +184,11 @@ QSGNode *SynesthesiaPass::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData 
     }
 
     const QRectF rect = boundingRect();
-    QSGGeometry::updateTexturedRectGeometry(node->geometry(), rect, QRectF(0.0, 0.0, 1.0, 1.0));
-    node->markDirty(QSGNode::DirtyGeometry);
+    if (created || rect != m_lastRect) {
+        QSGGeometry::updateTexturedRectGeometry(node->geometry(), rect, QRectF(0.0, 0.0, 1.0, 1.0));
+        node->markDirty(QSGNode::DirtyGeometry);
+        m_lastRect = rect;
+    }
 
     // Replay the last sampled frame after scene-graph recreation, including
     // when the sampler is asleep because playback is paused.

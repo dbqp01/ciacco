@@ -164,12 +164,21 @@ pub fn default_music_dir() -> Option<PathBuf> {
 }
 
 pub(crate) fn cover_art_filename(id: &str) -> String {
-    let lower = id.to_ascii_lowercase();
-    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".png") {
+    let bytes = id.as_bytes();
+    let has_ext = (bytes.len() >= 4
+        && (bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".jpg")
+            || bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".png")))
+        || (bytes.len() >= 5 && bytes[bytes.len() - 5..].eq_ignore_ascii_case(b".jpeg"));
+    if has_ext {
         id.to_string()
     } else {
         format!("{id}.jpg")
     }
+}
+
+fn resolve_cover_art_path_in(cover_dir: &Path, id: &str) -> Option<String> {
+    let file_name = cover_art_filename(id);
+    Some(cover_dir.join(file_name).to_string_lossy().to_string())
 }
 
 const TRACK_COLUMNS_SQL: &str = "
@@ -384,17 +393,11 @@ impl Database {
         if id.is_empty() {
             return None;
         }
-        let path = Path::new(id);
-        if path.is_absolute() {
+        if Path::new(id).is_absolute() {
             return Some(id.to_string());
         }
-        let file_name = cover_art_filename(id);
-        Some(
-            self.cover_art_dir()
-                .join(file_name)
-                .to_string_lossy()
-                .to_string(),
-        )
+        let cover_dir = self.cover_art_dir();
+        resolve_cover_art_path_in(&cover_dir, id)
     }
 
     /// Resolves a raw `ArtistArtwork.ArtworkID` into `<cache>/Artists/<ArtworkID>.jpg`.
@@ -636,9 +639,10 @@ impl Database {
                       COALESCE(t.TrackTitle, '') COLLATE NOCASE ASC"
         );
         let mut stmt = conn.prepare(&sql)?;
+        let cover_dir = self.cover_art_dir();
 
         let mut tracks: Vec<Track> = stmt
-            .query_map([], |row| self.map_track_row(row))?
+            .query_map([], |row| self.map_track_row_with_dir(row, &cover_dir))?
             .collect::<Result<Vec<_>, _>>()?;
 
         if let Some(query) = normalize_search(search) {
@@ -692,13 +696,14 @@ impl Database {
         let mut seen = HashSet::with_capacity(ids.len());
         let unique_ids: Vec<i64> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
         let conn = self.lock_conn()?;
+        let cover_dir = self.cover_art_dir();
         const TRACK_ID_CHUNK_SIZE: usize = 500;
         for chunk in unique_ids.chunks(TRACK_ID_CHUNK_SIZE) {
             let placeholders = vec!["?"; chunk.len()].join(",");
             let sql = format!("{TRACK_SELECT_SQL} WHERE t.TrackID IN ({placeholders})");
             let mut stmt = conn.prepare(&sql)?;
             for row in stmt.query_map(rusqlite::params_from_iter(chunk.iter().copied()), |row| {
-                self.map_track_row(row)
+                self.map_track_row_with_dir(row, &cover_dir)
             })? {
                 let track = row?;
                 tracks.insert(track.id, track);
@@ -1084,8 +1089,12 @@ impl Database {
                       COALESCE(t.TrackTitle, '') COLLATE NOCASE ASC"
         );
         let mut stmt = conn.prepare(&sql)?;
+        let cover_dir = self.cover_art_dir();
         let rows = stmt.query_map([], |row| {
-            Ok((self.map_track_row(row)?, map_analysis_row(row, 31)?))
+            Ok((
+                self.map_track_row_with_dir(row, &cover_dir)?,
+                map_analysis_row(row, 31)?,
+            ))
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
@@ -1747,6 +1756,15 @@ impl Database {
     }
 
     fn map_track_row(&self, row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
+        let cover_dir = self.cover_art_dir();
+        self.map_track_row_with_dir(row, &cover_dir)
+    }
+
+    fn map_track_row_with_dir(
+        &self,
+        row: &rusqlite::Row<'_>,
+        cover_dir: &Path,
+    ) -> rusqlite::Result<Track> {
         let path = col_string(row, 1)?;
         let bit_rate = col_u32(row, 15)?;
         let mime_type = col_string(row, 18)?;
@@ -1754,6 +1772,16 @@ impl Database {
         let raw_album_artists = col_opt_string(row, 6)?;
         let raw_genres = col_opt_string(row, 8)?;
         let raw_artwork_id = col_opt_string(row, 26)?;
+        let artwork_id = raw_artwork_id.as_deref().and_then(|raw| {
+            let id = raw.trim();
+            if id.is_empty() {
+                None
+            } else if Path::new(id).is_absolute() {
+                Some(id.to_string())
+            } else {
+                resolve_cover_art_path_in(cover_dir, id)
+            }
+        });
 
         Ok(Track {
             id: col_i64(row, 0)?,
@@ -1782,7 +1810,7 @@ impl Database {
             date_added: col_i64(row, 23)?,
             date_last_played: col_i64(row, 24)?,
             has_lyrics: col_bool(row, 25)?,
-            artwork_id: self.resolve_cover_art_path(raw_artwork_id.as_deref()),
+            artwork_id,
             artwork_url: None,
             lossless: is_lossless_audio(&mime_type, &path, bit_rate),
             replay_gain_track_gain: col_opt_f64(row, 27)?,
@@ -2084,9 +2112,12 @@ impl Database {
              LIMIT ?1"
         );
         let mut stmt = conn.prepare(&sql)?;
+        let cover_dir = self.cover_art_dir();
 
         let tracks = stmt
-            .query_map(params![limit as i64], |row| self.map_track_row(row))?
+            .query_map(params![limit as i64], |row| {
+                self.map_track_row_with_dir(row, &cover_dir)
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(tracks)
     }
@@ -2104,9 +2135,12 @@ impl Database {
              LIMIT ?1"
         );
         let mut stmt = conn.prepare(&sql)?;
+        let cover_dir = self.cover_art_dir();
 
         let tracks = stmt
-            .query_map(params![limit as i64], |row| self.map_track_row(row))?
+            .query_map(params![limit as i64], |row| {
+                self.map_track_row_with_dir(row, &cover_dir)
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(tracks)
     }
@@ -2120,9 +2154,10 @@ impl Database {
              ORDER BY COALESCE(t.TrackTitle, '') COLLATE NOCASE ASC"
         );
         let mut stmt = conn.prepare(&sql)?;
+        let cover_dir = self.cover_art_dir();
 
         let tracks = stmt
-            .query_map([], |row| self.map_track_row(row))?
+            .query_map([], |row| self.map_track_row_with_dir(row, &cover_dir))?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(tracks)
     }
@@ -2181,32 +2216,37 @@ impl Database {
         let mut grouped: BTreeMap<String, AlbumAccumulator> = BTreeMap::new();
 
         for track in tracks {
-            let key = if track.album_key.is_empty() {
+            let key_cow: std::borrow::Cow<'_, str> = if track.album_key.is_empty() {
                 if track.album_title.is_empty() {
                     continue;
                 }
-                track.album_title.to_lowercase()
+                std::borrow::Cow::Owned(track.album_title.to_lowercase())
             } else {
-                track.album_key.clone()
+                std::borrow::Cow::Borrowed(track.album_key.as_str())
             };
 
-            let acc = grouped
-                .entry(key.clone())
-                .or_insert_with(|| AlbumAccumulator {
-                    album_key: key,
-                    title: track.album_title.clone(),
-                    album_artists: Vec::new(),
-                    album_artists_seen: HashSet::new(),
-                    artists: Vec::new(),
-                    artists_seen: HashSet::new(),
-                    genres: Vec::new(),
-                    genres_seen: HashSet::new(),
-                    year: track.year,
-                    track_count: 0,
-                    duration_ms: 0,
-                    date_added: track.date_added,
-                    artwork_id: track.artwork_id.clone(),
-                });
+            let acc = if let Some(existing) = grouped.get_mut(key_cow.as_ref()) {
+                existing
+            } else {
+                let key = key_cow.into_owned();
+                grouped
+                    .entry(key.clone())
+                    .or_insert_with(|| AlbumAccumulator {
+                        album_key: key,
+                        title: track.album_title.clone(),
+                        album_artists: Vec::new(),
+                        album_artists_seen: HashSet::new(),
+                        artists: Vec::new(),
+                        artists_seen: HashSet::new(),
+                        genres: Vec::new(),
+                        genres_seen: HashSet::new(),
+                        year: track.year,
+                        track_count: 0,
+                        duration_ms: 0,
+                        date_added: track.date_added,
+                        artwork_id: track.artwork_id.clone(),
+                    })
+            };
 
             if acc.title.is_empty() && !track.album_title.is_empty() {
                 acc.title = track.album_title.clone();
@@ -2521,20 +2561,36 @@ impl Database {
             rows
         };
         let cover_dir = self.cover_art_dir();
-        let mut keys = HashSet::new();
+        let existing_files: HashSet<String> = fs::read_dir(&cover_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let len_ok = entry
+                    .metadata()
+                    .is_ok_and(|md| md.is_file() && md.len() > 0);
+                len_ok
+                    .then(|| entry.file_name().to_str().map(str::to_owned))
+                    .flatten()
+            })
+            .collect();
+        let prefix = format!("{COVER_ART_ID_PREFIX}-");
+        let mut keys = HashSet::with_capacity(rows.len());
         for (key, artwork_id, manual) in rows {
             check_scan()?;
             if !key.is_empty()
-                && (manual != 0
-                    || artwork_id
-                        .to_ascii_lowercase()
-                        .starts_with(&format!("{COVER_ART_ID_PREFIX}-")))
-                && cover_dir
-                    .join(cover_art_filename(&artwork_id))
-                    .metadata()
-                    .is_ok_and(|m| m.len() > 0)
+                && (manual != 0 || artwork_id.to_ascii_lowercase().starts_with(&prefix))
             {
-                keys.insert(key);
+                let file_name = cover_art_filename(&artwork_id);
+                let exists = existing_files.contains(&file_name)
+                    || cover_dir
+                        .join(&file_name)
+                        .metadata()
+                        .is_ok_and(|m| m.len() > 0);
+                if exists {
+                    keys.insert(key);
+                }
             }
         }
         Ok(keys)
@@ -2576,10 +2632,18 @@ impl Database {
                 .collect::<Result<HashSet<_>, _>>()?;
             ids
         };
+        let has_track_stats = tx
+            .query_row("SELECT 1 FROM TrackStatistic LIMIT 1", [], |_| Ok(true))
+            .optional()?
+            .unwrap_or(false);
+        let has_lyrics_rows = tx
+            .query_row("SELECT 1 FROM Lyrics LIMIT 1", [], |_| Ok(true))
+            .optional()?
+            .unwrap_or(false);
         {
             let mut find_track_stmt =
                 tx.prepare("SELECT TrackID FROM Track WHERE SafePath = ?1")?;
-            let mut update_track_stmt = tx.prepare(
+            let update_sql = if has_lyrics_rows {
                 "UPDATE Track SET
                     Artists = ?1,
                     Genres = ?2,
@@ -2615,9 +2679,45 @@ impl Database {
                     ReplayGainAlbumPeak = ?26,
                     AudioHash = COALESCE(?27, AudioHash),
                     ArtistsKey = ?28
-                 WHERE TrackID = ?29",
-            )?;
-            let mut insert_track_stmt = tx.prepare(
+                 WHERE TrackID = ?29"
+            } else {
+                "UPDATE Track SET
+                    Artists = ?1,
+                    Genres = ?2,
+                    AlbumTitle = ?3,
+                    AlbumArtists = ?4,
+                    AlbumKey = ?5,
+                    Path = ?6,
+                    FileName = ?7,
+                    MimeType = ?8,
+                    FileSize = ?9,
+                    BitRate = ?10,
+                    SampleRate = ?11,
+                    TrackTitle = ?12,
+                    TrackNumber = ?13,
+                    TrackCount = ?14,
+                    DiscNumber = ?15,
+                    DiscCount = ?16,
+                    Duration = ?17,
+                    Year = ?18,
+                    HasLyrics = ?19,
+                    DateFileCreated = ?20,
+                    DateLastSynced = ?21,
+                    DateFileModified = ?22,
+                    NeedsIndexing = 0,
+                    NeedsAlbumArtworkIndexing = 0,
+                    IndexingSuccess = 1,
+                    IndexingFailureReason = NULL,
+                    ReplayGainTrackGain = ?23,
+                    ReplayGainTrackPeak = ?24,
+                    ReplayGainAlbumGain = ?25,
+                    ReplayGainAlbumPeak = ?26,
+                    AudioHash = COALESCE(?27, AudioHash),
+                    ArtistsKey = ?28
+                 WHERE TrackID = ?29"
+            };
+            let mut update_track_stmt = tx.prepare(update_sql)?;
+            let insert_sql = if has_track_stats {
                 "INSERT INTO Track (
                     Artists, Genres, AlbumTitle, AlbumArtists, AlbumKey,
                     Path, SafePath, FileName, MimeType, FileSize,
@@ -2659,13 +2759,65 @@ impl Database {
                              (SELECT ts.Rating * 2 FROM TrackStatistic ts JOIN Track t ON t.SafePath = ts.SafePath
                               WHERE t.AudioHash = ?30 LIMIT 1), 0), ?25, ?26,
                     ?27, ?28, ?29, ?30
-                )",
+                )"
+            } else if has_lyrics_rows {
+                "INSERT INTO Track (
+                    Artists, Genres, AlbumTitle, AlbumArtists, AlbumKey,
+                    Path, SafePath, FileName, MimeType, FileSize,
+                    BitRate, SampleRate, TrackTitle, TrackNumber, TrackCount,
+                    DiscNumber, DiscCount, Duration, Year, HasLyrics,
+                    DateAdded, DateFileCreated, DateLastSynced, DateFileModified,
+                    NeedsIndexing, NeedsAlbumArtworkIndexing, IndexingSuccess, IndexingFailureReason,
+                    Rating, Love, PlayCount, SkipCount, DateLastPlayed,
+                    NewRating, ReplayGainTrackGain, ReplayGainTrackPeak,
+                    ReplayGainAlbumGain, ReplayGainAlbumPeak, ArtistsKey, AudioHash
+                ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5,
+                    ?6, ?7, ?8, ?9, ?10,
+                    ?11, ?12, ?13, ?14, ?15,
+                    ?16, ?17, ?18, ?19,
+                    CASE WHEN ?20 = 1 OR EXISTS (SELECT 1 FROM Lyrics WHERE AudioHash = ?30)
+                         THEN 1 ELSE 0 END,
+                    ?21, ?22, ?23, ?24,
+                    0, 0, 1, NULL,
+                    0, 0, 0, 0, 0, 0,
+                    ?25, ?26, ?27, ?28, ?29, ?30
+                )"
+            } else {
+                "INSERT INTO Track (
+                    Artists, Genres, AlbumTitle, AlbumArtists, AlbumKey,
+                    Path, SafePath, FileName, MimeType, FileSize,
+                    BitRate, SampleRate, TrackTitle, TrackNumber, TrackCount,
+                    DiscNumber, DiscCount, Duration, Year, HasLyrics,
+                    DateAdded, DateFileCreated, DateLastSynced, DateFileModified,
+                    NeedsIndexing, NeedsAlbumArtworkIndexing, IndexingSuccess, IndexingFailureReason,
+                    Rating, Love, PlayCount, SkipCount, DateLastPlayed,
+                    NewRating, ReplayGainTrackGain, ReplayGainTrackPeak,
+                    ReplayGainAlbumGain, ReplayGainAlbumPeak, ArtistsKey, AudioHash
+                ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5,
+                    ?6, ?7, ?8, ?9, ?10,
+                    ?11, ?12, ?13, ?14, ?15,
+                    ?16, ?17, ?18, ?19, ?20,
+                    ?21, ?22, ?23, ?24,
+                    0, 0, 1, NULL,
+                    0, 0, 0, 0, 0, 0,
+                    ?25, ?26, ?27, ?28, ?29, ?30
+                )"
+            };
+            let mut insert_track_stmt = tx.prepare(insert_sql)?;
+            let mut insert_link_by_id_stmt = tx.prepare(
+                "INSERT INTO FolderTrack (FolderID, TrackID)
+                 SELECT ?1, ?2
+                 WHERE NOT EXISTS (SELECT 1 FROM FolderTrack WHERE FolderID = ?1 AND TrackID = ?2)",
             )?;
             let mut insert_link_stmt = tx.prepare(
                 "INSERT INTO FolderTrack (FolderID, TrackID)
                  SELECT ?1, t.TrackID FROM (SELECT TrackID FROM Track WHERE SafePath = ?2 LIMIT 1) t
                  WHERE NOT EXISTS (SELECT 1 FROM FolderTrack WHERE FolderID = ?1 AND TrackID = t.TrackID)",
             )?;
+            let mut track_ids_by_safe_path: HashMap<&str, i64> =
+                HashMap::with_capacity(tracks.len());
             let mut has_album_stmt = tx.prepare(TRACK_USES_ART)?;
             let mut find_art_stmt = tx.prepare(
                 "SELECT AlbumArtworkID, COALESCE(IsManuallySet, 0)
@@ -2722,6 +2874,7 @@ impl Database {
                         data.artists_key,
                         id,
                     ])?;
+                    track_ids_by_safe_path.insert(&data.safe_path, id);
                 } else {
                     insert_track_stmt.execute(params![
                         data.artists_delimited,
@@ -2755,15 +2908,21 @@ impl Database {
                         data.artists_key,
                         data.audio_hash,
                     ])?;
+                    track_ids_by_safe_path.insert(&data.safe_path, tx.last_insert_rowid());
                 }
                 indexed += 1;
             }
 
             for (safe_path, roots) in folder_links {
                 check_scan()?;
+                let known_id = track_ids_by_safe_path.get(safe_path.as_str()).copied();
                 for root in roots {
                     if live_folders.contains(root) {
-                        insert_link_stmt.execute(params![root, safe_path])?;
+                        if let Some(track_id) = known_id {
+                            insert_link_by_id_stmt.execute(params![root, track_id])?;
+                        } else {
+                            insert_link_stmt.execute(params![root, safe_path])?;
+                        }
                     }
                 }
             }

@@ -240,12 +240,24 @@ impl CiaccoCore {
         Ok(core)
     }
 
+    /// Returns whether the lazy Tokio runtime has already been initialized.
+    pub fn has_runtime(&self) -> bool {
+        self.runtime.get().is_some()
+    }
+
     /// Lazily initializes the shared Tokio runtime owned by `ciacco-core`.
     pub fn ensure_runtime(&self) -> CoreResult<&tokio::runtime::Runtime> {
         if let Some(rt) = self.runtime.get() {
             return Ok(rt);
         }
+        // Async workers only drive loopback servers and network I/O; CPU-heavy
+        // indexing/DSP/ML use dedicated pools or `spawn_blocking`.
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .clamp(2, 4);
         let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(workers)
             .enable_all()
             .thread_name("ciacco-core-rt")
             .build()

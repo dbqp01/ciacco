@@ -7,6 +7,7 @@
 //! - Commits all track upserts, `FolderTrack` links, and `AlbumArtwork` rows in a single
 //!   batched SQLite transaction.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,8 +25,8 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::db::schema::{
-    compute_album_key, deterministic_artwork_id, format_delimited, is_path_under_folder, safe_path,
-    COVER_ART_ID_PREFIX, PER_TRACK_ART_PREFIX,
+    compute_album_key, deterministic_artwork_id, format_delimited, is_normalized_path_under_folder,
+    is_path_under_folder, safe_path, COVER_ART_ID_PREFIX, PER_TRACK_ART_PREFIX,
 };
 use crate::db::{Database, DbError, DbResult};
 use crate::jobs::CancelToken;
@@ -656,13 +657,13 @@ fn scan_library(
         }
         if protected_prefixes
             .iter()
-            .any(|prefix| is_path_under_folder(sp, prefix))
+            .any(|prefix| is_normalized_path_under_folder(sp, prefix))
         {
             continue;
         }
         let in_walked_folder = walked_prefixes
             .iter()
-            .any(|prefix| is_path_under_folder(sp, prefix));
+            .any(|prefix| is_normalized_path_under_folder(sp, prefix));
         if in_walked_folder || !Path::new(&entry.path).exists() {
             to_remove.push((entry.track_id, entry.path.clone(), sp.clone()));
         }
@@ -1035,6 +1036,74 @@ fn save_cover_bytes(raw_bytes: &[u8], album_key: &str, cover_art_dir: &Path) -> 
     save_cover_bytes_scoped(raw_bytes, album_key, cover_art_dir, false)
 }
 
+const MAX_PASSTHROUGH_JPEG_BYTES: usize = 512 * 1024;
+
+/// Returns `true` if `raw` is a self-contained baseline or progressive 8-bit
+/// 1/3-component JPEG within the expected dimensions, without EXIF metadata
+/// (so camera GPS/orientation tags still go through re-encoding) or non-standard
+/// Adobe color transforms.
+fn jpeg_is_direct_cache_safe(raw: &[u8], expected_w: u32, expected_h: u32) -> bool {
+    if raw.len() < 4 || raw[0] != 0xFF || raw[1] != 0xD8 || !raw.ends_with(&[0xFF, 0xD9]) {
+        return false;
+    }
+    let mut i = 2usize;
+    let mut saw_sof = false;
+    while i + 1 < raw.len() {
+        if raw[i] != 0xFF {
+            return false;
+        }
+        while i < raw.len() && raw[i] == 0xFF {
+            i += 1;
+        }
+        if i >= raw.len() {
+            return false;
+        }
+        let marker = raw[i];
+        i += 1;
+        match marker {
+            0x01 | 0xD0..=0xD7 => continue,
+            0xD9 => return false,
+            0xDA => return saw_sof,
+            _ => {}
+        }
+        if i + 2 > raw.len() {
+            return false;
+        }
+        let seg_len = u16::from_be_bytes([raw[i], raw[i + 1]]) as usize;
+        if seg_len < 2 || i + seg_len > raw.len() {
+            return false;
+        }
+        let payload = &raw[i + 2..i + seg_len];
+        match marker {
+            0xE1 if payload.starts_with(b"Exif\0\0") => return false,
+            0xEE if payload.len() >= 12 && payload.starts_with(b"Adobe") && payload[11] != 1 => {
+                return false;
+            }
+            0xC0 | 0xC2 => {
+                if payload.len() < 6 {
+                    return false;
+                }
+                let precision = payload[0];
+                let h = u16::from_be_bytes([payload[1], payload[2]]) as u32;
+                let w = u16::from_be_bytes([payload[3], payload[4]]) as u32;
+                let comps = payload[5];
+                if precision != 8
+                    || (comps != 1 && comps != 3)
+                    || w != expected_w
+                    || h != expected_h
+                {
+                    return false;
+                }
+                saw_sof = true;
+            }
+            0xC1 | 0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => return false,
+            _ => {}
+        }
+        i += seg_len;
+    }
+    false
+}
+
 fn save_cover_bytes_scoped(
     raw_bytes: &[u8],
     album_key: &str,
@@ -1044,31 +1113,49 @@ fn save_cover_bytes_scoped(
     let reader = image::ImageReader::new(std::io::Cursor::new(raw_bytes))
         .with_guessed_format()
         .ok()?;
+    let format = reader.format()?;
     let (width, height) = reader.into_dimensions().ok()?;
-    if width > MAX_COVER_SOURCE_DIMENSION || height > MAX_COVER_SOURCE_DIMENSION {
+    if width == 0
+        || height == 0
+        || width > MAX_COVER_SOURCE_DIMENSION
+        || height > MAX_COVER_SOURCE_DIMENSION
+    {
         log::warn!(
             "[Indexer] Skipping oversized cover art {width}x{height} for album '{album_key}'"
         );
         return None;
     }
-    let decoded = image::load_from_memory(raw_bytes).ok()?;
-    let resized = if decoded.width() > COVER_MAX_DIMENSION || decoded.height() > COVER_MAX_DIMENSION
-    {
-        decoded.resize(
-            COVER_MAX_DIMENSION,
-            COVER_MAX_DIMENSION,
-            FilterType::Triangle,
-        )
-    } else {
-        decoded
-    };
-    let rgb = resized.to_rgb8();
 
-    let mut jpeg_buf = Vec::new();
-    let mut encoder = JpegEncoder::new_with_quality(&mut jpeg_buf, COVER_JPEG_QUALITY);
-    encoder
-        .encode(&rgb, rgb.width(), rgb.height(), ExtendedColorType::Rgb8)
-        .ok()?;
+    let encoded: Cow<'_, [u8]> = if format == image::ImageFormat::Jpeg
+        && width <= COVER_MAX_DIMENSION
+        && height <= COVER_MAX_DIMENSION
+        && raw_bytes.len() <= MAX_PASSTHROUGH_JPEG_BYTES
+        && jpeg_is_direct_cache_safe(raw_bytes, width, height)
+    {
+        Cow::Borrowed(raw_bytes)
+    } else {
+        let decoded = image::ImageReader::with_format(std::io::Cursor::new(raw_bytes), format)
+            .decode()
+            .ok()?;
+        let resized =
+            if decoded.width() > COVER_MAX_DIMENSION || decoded.height() > COVER_MAX_DIMENSION {
+                decoded.resize(
+                    COVER_MAX_DIMENSION,
+                    COVER_MAX_DIMENSION,
+                    FilterType::Triangle,
+                )
+            } else {
+                decoded
+            };
+        let rgb = resized.into_rgb8();
+
+        let mut jpeg_buf = Vec::with_capacity(raw_bytes.len().clamp(32 * 1024, 128 * 1024));
+        let mut encoder = JpegEncoder::new_with_quality(&mut jpeg_buf, COVER_JPEG_QUALITY);
+        encoder
+            .encode(&rgb, rgb.width(), rgb.height(), ExtendedColorType::Rgb8)
+            .ok()?;
+        Cow::Owned(jpeg_buf)
+    };
 
     if watched {
         if !plain_metadata(cover_art_dir).is_ok_and(|md| md.is_dir()) {
@@ -1095,14 +1182,14 @@ fn save_cover_bytes_scoped(
             .create_new(true)
             .open(&tmp_path)
             .ok()?;
-        let write = std::io::Write::write_all(&mut file, &jpeg_buf);
+        let write = std::io::Write::write_all(&mut file, &encoded);
         drop(file);
         if write.is_err() {
             let _ = fs::remove_file(&tmp_path);
             return None;
         }
     } else {
-        fs::write(&tmp_path, &jpeg_buf).ok()?;
+        fs::write(&tmp_path, encoded.as_ref()).ok()?;
     }
     if fs::rename(&tmp_path, &out_path).is_err() {
         let _ = fs::remove_file(&tmp_path);
@@ -1145,7 +1232,11 @@ fn find_folder_cover_scoped(audio_path: &Path, scope: Option<&WatchedScope>) -> 
     let mut lower_map: HashMap<String, PathBuf> = HashMap::new();
     for entry in entries.filter_map(Result::ok) {
         let p = entry.path();
-        if scope.map_or_else(|| p.is_file(), |scope| scope.file(&p)) {
+        let is_file = scope.map_or_else(
+            || entry.file_type().is_ok_and(|ft| ft.is_file()) || p.is_file(),
+            |scope| scope.file(&p),
+        );
+        if is_file {
             if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
                 lower_map.insert(name.to_lowercase(), p);
             }
@@ -1230,5 +1321,37 @@ mod tests {
             )
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn jpeg_passthrough_accepts_clean_rgb_and_rejects_exif_or_truncated() {
+        let img = image::RgbImage::from_pixel(64, 48, image::Rgb([30, 140, 220]));
+        let mut clean = Vec::new();
+        JpegEncoder::new_with_quality(&mut clean, 85)
+            .encode(&img, 64, 48, ExtendedColorType::Rgb8)
+            .expect("encode clean jpeg");
+        assert!(jpeg_is_direct_cache_safe(&clean, 64, 48));
+        assert!(!jpeg_is_direct_cache_safe(&clean, 65, 48));
+        assert!(!jpeg_is_direct_cache_safe(
+            &clean[..clean.len() - 2],
+            64,
+            48
+        ));
+
+        // Inject an APP1 Exif segment right after SOI so passthrough must reject it.
+        let mut with_exif = Vec::with_capacity(clean.len() + 12);
+        with_exif.extend_from_slice(&clean[..2]);
+        with_exif.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x0A]);
+        with_exif.extend_from_slice(b"Exif\0\0\0\0");
+        with_exif.extend_from_slice(&clean[2..]);
+        assert!(!jpeg_is_direct_cache_safe(&with_exif, 64, 48));
+
+        // Inject an Adobe APP14 segment with non-YCbCr transform (0 = RGB/CMYK).
+        let mut with_adobe = Vec::with_capacity(clean.len() + 16);
+        with_adobe.extend_from_slice(&clean[..2]);
+        with_adobe.extend_from_slice(&[0xFF, 0xEE, 0x00, 0x0E]);
+        with_adobe.extend_from_slice(b"Adobe\0d\x80\0\0\0\0");
+        with_adobe.extend_from_slice(&clean[2..]);
+        assert!(!jpeg_is_direct_cache_safe(&with_adobe, 64, 48));
     }
 }

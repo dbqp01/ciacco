@@ -23,7 +23,7 @@ use library_watch_worker::{
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use ciacco_core::contracts::QueueItem;
@@ -90,7 +90,7 @@ pub struct DesktopCore {
     artist_reads: Mutex<BTreeMap<u64, Arc<AtomicBool>>>,
     plugin_play_cancel: Mutex<Option<(u64, PluginPlayCancellation)>>,
     plugin_covers: Mutex<BTreeMap<String, String>>,
-    http: reqwest::Client,
+    http: OnceLock<reqwest::Client>,
     media_controls: Mutex<Option<OsMediaControls>>,
     discord: Arc<DiscordPresence>,
     library_scans_stopping: Arc<AtomicBool>,
@@ -100,6 +100,19 @@ pub struct DesktopCore {
     library_watch_preferred: bool,
     #[cfg(windows)]
     library_watch: Option<LibraryWatchWorker>,
+}
+
+impl DesktopCore {
+    fn http_client(&self) -> reqwest::Client {
+        self.http
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .unwrap_or_else(|_| reqwest::Client::new())
+            })
+            .clone()
+    }
 }
 
 impl Drop for DesktopCore {
@@ -508,10 +521,6 @@ pub fn boot_core(
     let events = Arc::new(BufferedEventSink::default());
     let sink: Arc<dyn EventSink> = events.clone();
     let inner = CiaccoCore::boot_desktop(paths, config, sink).map_err(|e| e.to_string())?;
-    let http = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
 
     let library_scans_stopping = Arc::new(AtomicBool::new(false));
     #[cfg(windows)]
@@ -550,7 +559,7 @@ pub fn boot_core(
         artist_reads: Mutex::default(),
         plugin_play_cancel: Mutex::new(None),
         plugin_covers: Mutex::new(BTreeMap::new()),
-        http,
+        http: OnceLock::new(),
         media_controls: Mutex::new(None),
         discord: Arc::new(DiscordPresence::new()),
         library_scans_stopping,
@@ -1563,6 +1572,9 @@ pub fn open_paths_json(core: &DesktopCore, paths_json: &str) -> String {
 
 pub fn poll_events_json(core: &DesktopCore) -> String {
     let drained = core.events.drain();
+    if drained.is_empty() {
+        return "[]".to_string();
+    }
     let mut updated_tracks = HashSet::new();
     let values: Vec<serde_json::Value> = drained
         .into_iter()
@@ -1620,9 +1632,12 @@ fn serialize_core_event(event: CoreEvent) -> Option<serde_json::Value> {
 pub fn poll_responses_json(core: &DesktopCore) -> String {
     let drained = {
         let mut guard = core.responses.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.is_empty() {
+            return "[]".to_string();
+        }
         guard.drain(..).collect::<Vec<_>>()
     };
-    if !drained.is_empty() {
+    {
         let mut reads = core.artist_reads.lock().unwrap_or_else(|p| p.into_inner());
         for response in &drained {
             reads.remove(&response.id);
@@ -2240,7 +2255,7 @@ pub fn align_lyrics_request(core: &DesktopCore, track_id: i64, options_json: &st
     let app_data = core.inner.paths.app_data.clone();
     let cache_dir = core.inner.paths.cache.join("LyricsAnalysis");
     let plugins = Arc::clone(&core.inner.plugins);
-    let http = core.http.clone();
+    let http = core.http_client();
     let sink = Arc::clone(&core.inner.sink);
     let result = spawn_async(core, "align", async move {
         let reference = if regenerate {
@@ -3061,7 +3076,14 @@ pub fn stop_sync_server_json(core: &DesktopCore) -> String {
 pub fn sync_status_json(core: &DesktopCore) -> String {
     let status = core
         .inner
-        .block_on(core.inner.sync.server_status())
+        .sync
+        .try_server_status()
+        .or_else(|| {
+            core.inner
+                .has_runtime()
+                .then(|| core.inner.block_on(core.inner.sync.server_status()).ok())
+                .flatten()
+        })
         .unwrap_or_default();
     serde_json::to_string(&status).unwrap_or_else(|_| "{}".to_string())
 }
@@ -3660,7 +3682,7 @@ pub fn update_discord_presence(core: &DesktopCore, is_playing: bool, position_ms
     };
     let db = Arc::clone(&core.inner.db);
     let discord = Arc::clone(&core.discord);
-    let http = core.http.clone();
+    let http = core.http_client();
     rt.spawn(async move {
         let track = match track_id {
             Some(id) => tokio::task::spawn_blocking(move || db.get_track_by_id(id).ok().flatten())

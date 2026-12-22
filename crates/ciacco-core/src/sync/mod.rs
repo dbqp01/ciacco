@@ -124,6 +124,15 @@ impl SyncManager {
         }
     }
 
+    /// Non-blocking status check that never requires initializing a Tokio runtime.
+    pub fn try_server_status(&self) -> Option<SyncServerInfo> {
+        let guard = self.server.try_lock().ok()?;
+        Some(match guard.as_ref() {
+            Some(running) => running.info(),
+            None => SyncServerInfo::default(),
+        })
+    }
+
     pub fn acquire_client_run(&self) -> Result<ClientRunGuard<'_>, String> {
         if self
             .client_running

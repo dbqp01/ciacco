@@ -9,6 +9,7 @@ pub mod local_align;
 pub mod lyrics;
 
 use std::path::Path;
+use std::sync::OnceLock;
 
 use serde::de::DeserializeOwned;
 use thiserror::Error;
@@ -115,7 +116,7 @@ pub(crate) async fn json_body<T: DeserializeOwned>(resp: reqwest::Response) -> O
 }
 
 pub struct Integrations {
-    http: reqwest::Client,
+    http: OnceLock<reqwest::Client>,
     internet: InternetAccess,
     artist_cache: ArtistInfoCache,
     autoeq: AutoEqStore,
@@ -123,21 +124,25 @@ pub struct Integrations {
 
 impl Integrations {
     pub fn with_app_data_dir(app_data_dir: &Path, internet: InternetAccess) -> Self {
-        // Fixed API endpoints never redirect; refusing redirects also keeps the
-        // query (title/artist) from being bounced to another host.
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
-
         let artist_cache = ArtistInfoCache::in_app_data_dir(app_data_dir);
         artist_cache.spawn_portrait_sweep();
         Self {
-            http,
+            http: OnceLock::new(),
             internet,
             artist_cache,
             autoeq: AutoEqStore::in_app_data_dir(app_data_dir),
         }
+    }
+
+    fn http_client(&self) -> &reqwest::Client {
+        self.http.get_or_init(|| {
+            // Fixed API endpoints never redirect; refusing redirects also keeps the
+            // query (title/artist) from being bounced to another host.
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        })
     }
 
     pub async fn get_lyrics(
@@ -152,7 +157,12 @@ impl Integrations {
             if let Ok(lease) = self.internet.lease() {
                 if let Ok(result) = lease
                     .run(lyrics::get_lyrics(
-                        &self.http, track, db, true, save_lrc, force,
+                        self.http_client(),
+                        track,
+                        db,
+                        true,
+                        save_lrc,
+                        force,
                     ))
                     .await
                 {
@@ -160,7 +170,7 @@ impl Integrations {
                 }
             }
         }
-        lyrics::get_lyrics(&self.http, track, db, false, false, force).await
+        lyrics::get_lyrics(self.http_client(), track, db, false, false, force).await
     }
 
     /// `refresh_days`: 0 forces a refetch, `None` uses the monthly default.
@@ -172,7 +182,7 @@ impl Integrations {
         if let Ok(lease) = self.internet.lease() {
             if let Ok(result) = lease
                 .run(artist_info::get_artist_info(
-                    &self.http,
+                    self.http_client(),
                     &self.artist_cache,
                     artist_name,
                     refresh_days,
@@ -189,7 +199,7 @@ impl Integrations {
         self.internet
             .lease()
             .map_err(offline)?
-            .run(lyrics::compare_lrclib(&self.http, track))
+            .run(lyrics::compare_lrclib(self.http_client(), track))
             .await
             .map_err(offline)?
     }
@@ -198,7 +208,7 @@ impl Integrations {
         self.internet
             .lease()
             .map_err(offline)?
-            .run(self.autoeq.search(&self.http, query))
+            .run(self.autoeq.search(self.http_client(), query))
             .await
             .map_err(offline)?
     }
@@ -207,7 +217,7 @@ impl Integrations {
         self.internet
             .lease()
             .map_err(offline)?
-            .run(self.autoeq.profile(&self.http, model_path))
+            .run(self.autoeq.profile(self.http_client(), model_path))
             .await
             .map_err(offline)?
     }

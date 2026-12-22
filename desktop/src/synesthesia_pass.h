@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QQuickItem>
+#include <QRectF>
 #include <QVariantMap>
 #include <QVector2D>
 #include <array>
@@ -42,5 +43,6 @@ protected:
 
 private:
     UniformData m_data;
+    QRectF m_lastRect;
     bool m_dirty = true;
 };

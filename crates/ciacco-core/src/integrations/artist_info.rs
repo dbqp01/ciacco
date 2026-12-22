@@ -98,6 +98,11 @@ impl ArtistInfoCache {
     /// resolution; runs off-thread and leaves a marker once it has finished.
     pub fn spawn_portrait_sweep(&self) {
         let image_dir = self.inner.image_dir.clone();
+        // Skip spawning an OS thread when there are no cached portraits or the
+        // one-time migration marker is already present.
+        if image_dir.join(PORTRAIT_SWEEP_MARKER).exists() || !image_dir.is_dir() {
+            return;
+        }
         let spawned = std::thread::Builder::new()
             .name("portrait-shrink".into())
             .spawn(move || {

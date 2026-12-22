@@ -433,6 +433,11 @@ pub(crate) fn canonicalize_clean(path: &std::path::Path) -> std::io::Result<std:
 pub fn is_path_under_folder(file_safe_path: &str, folder_safe_path: &str) -> bool {
     let file = safe_path(file_safe_path);
     let folder = safe_path(folder_safe_path);
+    is_normalized_path_under_folder(&file, &folder)
+}
+
+/// Fast path for callers that already normalized both arguments with `safe_path`.
+pub(crate) fn is_normalized_path_under_folder(file: &str, folder: &str) -> bool {
     if file.is_empty() || folder.is_empty() {
         return false;
     }
@@ -440,9 +445,9 @@ pub fn is_path_under_folder(file_safe_path: &str, folder_safe_path: &str) -> boo
         return true;
     }
     if folder.ends_with('/') || folder.ends_with('\\') {
-        return file.starts_with(&folder);
+        return file.starts_with(folder);
     }
-    if let Some(rest) = file.strip_prefix(&folder) {
+    if let Some(rest) = file.strip_prefix(folder) {
         rest.starts_with('/') || rest.starts_with('\\')
     } else {
         false
@@ -455,14 +460,21 @@ pub fn parse_delimited(raw: Option<&str>) -> Vec<String> {
     let Some(raw) = raw else {
         return Vec::new();
     };
+    let mut parts = raw
+        .split(COLUMN_VALUE_DELIMITER)
+        .map(str::trim)
+        .filter(|part| !part.is_empty());
+    let Some(head) = parts.next() else {
+        return Vec::new();
+    };
+    let Some(second) = parts.next() else {
+        return vec![head.to_string()];
+    };
     let mut seen = HashSet::new();
-    let mut out = Vec::new();
-
-    for part in raw.split(COLUMN_VALUE_DELIMITER) {
-        let trimmed = part.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
+    let mut out = Vec::with_capacity(2);
+    seen.insert(head.to_lowercase());
+    out.push(head.to_string());
+    for trimmed in std::iter::once(second).chain(parts) {
         let lower = trimmed.to_lowercase();
         if seen.insert(lower) {
             out.push(trimmed.to_string());
@@ -530,9 +542,14 @@ pub fn deterministic_artwork_id(prefix: &str, key: &str) -> String {
     const FNV_PRIME: u64 = 0x100000001b3;
 
     let mut hash = FNV_OFFSET_BASIS;
-    for byte in key.to_lowercase().as_bytes() {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(FNV_PRIME);
+    let mut utf8 = [0u8; 4];
+    for ch in key.chars() {
+        for lower in ch.to_lowercase() {
+            for byte in lower.encode_utf8(&mut utf8).as_bytes() {
+                hash ^= *byte as u64;
+                hash = hash.wrapping_mul(FNV_PRIME);
+            }
+        }
     }
     format!("{prefix}-{hash:016x}")
 }
