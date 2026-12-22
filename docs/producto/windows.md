@@ -47,6 +47,14 @@ permite consultar la página siguiente. Si solo ofrece resultados parciales,
 la lista puede faltar o estar incompleta. La búsqueda de una fuente no importa
 su catálogo a tu biblioteca. En **Artistas** puedes ver la biblioteca local y el catálogo que aporta una fuente compatible. Si aparece **Cargar perfil**, revisa el candidato: un nombre parecido no garantiza que sea el mismo artista.
 
+### Leer la biografía de un artista
+
+En **Artistas**, debajo de las acciones, verás una **Biografía** con su atribución
+o una **Descripción de la fuente** con el nombre del plugin. Si el texto ocupa
+más de tres líneas, **Leer más** lo expande en el mismo lugar y **Leer menos**
+recupera el resumen. **Ver ficha** abre los datos y créditos del artista.
+Si no hay texto verificado, la biblioteca sigue disponible sin ese bloque.
+
 ## Qué puede hacer Ciacco por su cuenta
 
 En [**Ajustes**](../screenshots/v5-ajustes-compacto.png), escribe «permiso», «ecualizador», «flotante» o «actualizacion»

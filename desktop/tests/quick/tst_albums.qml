@@ -128,6 +128,33 @@ FolderCase {
         }
     }
 
+    function test_monochrome_primary_action_has_readable_ink_data() {
+        return [{ tag: "light", mode: "light" }, { tag: "dark", mode: "dark" }]
+    }
+
+    function test_monochrome_primary_action_has_readable_ink(data) {
+        const app = win.store
+        const oldTheme = app.settings.theme
+        const oldAccent = app.settings.accentColor
+        try {
+            verify(app.setSetting("theme", data.mode))
+            verify(app.setSetting("accentColor", "#808080"))
+            tryCompare(Theme, "light", data.mode === "light")
+            const page = createTemporaryObject(browser, win.contentItem)
+            verify(page && waitForRendering(page))
+            const play = findChild(page, "albumPlayAll")
+            verify(play && play.enabled)
+            const label = visibleItem(item => item.text === play.text && item.color !== undefined, play.contentItem)
+            verify(!!label)
+            const surface = play.background.color
+            const ratio = Theme.foregroundRatio(label.color, [surface, surface])
+            verify(ratio >= 4.5, data.mode + ": album action contrast " + ratio)
+        } finally {
+            app.setSetting("accentColor", oldAccent)
+            app.setSetting("theme", oldTheme)
+        }
+    }
+
     function test_collection_order_is_local_and_stable() {
         const page = createTemporaryObject(browser, win.contentItem, {windowWidth: 1001})
         verify(page && waitForRendering(page))

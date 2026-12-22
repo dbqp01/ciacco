@@ -22,6 +22,7 @@ FolderCase {
                 property string searchQuery: "Nube"
                 readonly property string trimmedQuery: searchQuery
                 property int trackCount: 0
+                function canSaveRemotePlaylistTrack(pluginId) { return false }
                 property bool scanning: false
                 property string folderFeedback: ""
                 property var commandList: []

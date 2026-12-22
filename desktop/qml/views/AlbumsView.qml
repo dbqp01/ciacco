@@ -102,6 +102,7 @@ Item {
         id: action
         required property string glyph
         property bool primary: false
+        readonly property color primarySurface: Theme.vividAccent(Theme.accent, Theme.dark)
         property bool pointerFocus: false
         readonly property bool showKeyFocus: visualFocus && !pointerFocus
         onActiveFocusChanged: if (!activeFocus) pointerFocus = false
@@ -119,9 +120,9 @@ Item {
         ToolTip.text: text
         background: Rectangle {
             radius: Theme.radiusSm
-            color: action.primary ? Theme.vividAccent(Theme.accent, Theme.dark) : action.hovered ? Theme.active : Theme.elevated
+            color: action.primary ? action.primarySurface : action.hovered ? Theme.active : Theme.elevated
             border.width: action.showKeyFocus ? 2 : 0
-            border.color: action.primary ? Theme.readableInk(Theme.vividAccent(Theme.accent, Theme.dark)) : Theme.focusRing
+            border.color: action.primary ? Theme.readableInk(action.primarySurface) : Theme.focusRing
         }
         contentItem: Item {
             Row {
@@ -142,7 +143,7 @@ Item {
                     text: action ? action.text : ""
                     font.pixelSize: 12
                     font.weight: action.primary ? Font.DemiBold : Font.Medium
-                    color: action.primary ? Theme.readableInk(Theme.vividAccent(Theme.accent, Theme.dark)) : Theme.textSecondary
+                    color: action.primary ? Theme.readableInk(action.primarySurface) : Theme.textSecondary
                 }
             }
         }

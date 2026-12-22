@@ -9,8 +9,28 @@ Window {
 
     width: 1280
     height: 800
-    minimumWidth: 960
-    minimumHeight: 620
+    // Per-monitor work area, already in logical pixels (not the virtual desktop).
+    property rect workArea: shell.mainScreen?.availableGeometry ?? Qt.rect(0, 0, 1280, 800)
+    // Keep a windowed size distinct from maximized even on short displays:
+    // allow 16 logical pixels of desktop on either side of the compact shell.
+    readonly property int windowedInset: 16
+    minimumWidth: Math.min(960, Math.max(1, Math.floor(workArea.width) - 2 * windowedInset))
+    minimumHeight: Math.min(620, Math.max(1, Math.floor(workArea.height) - 2 * windowedInset))
+    property var lastWorkScreen: null
+    onWorkAreaChanged: Qt.callLater(fitWindowToWorkArea)
+    function fitWindowToWorkArea() {
+        const current = shell.mainScreen;
+        const changedScreen = current !== lastWorkScreen;
+        lastWorkScreen = current;
+        // Don't snap a window back while it is being dragged across monitors.
+        // On the same screen, a moved taskbar can cover a window that still fits.
+        if (visibility !== Window.Windowed || workArea.width < 1 || workArea.height < 1
+            || (changedScreen && width <= workArea.width && height <= workArea.height)) return;
+        width = Math.min(width, workArea.width);
+        height = Math.min(height, workArea.height);
+        x = Math.max(workArea.x, Math.min(x, workArea.x + workArea.width - width));
+        y = Math.max(workArea.y, Math.min(y, workArea.y + workArea.height - height));
+    }
     visible: true
     color: Theme.bg
     title: "Ciacco"
@@ -1098,6 +1118,7 @@ Window {
     // ----- Footer -----
     PlaybackBar {
         id: footer
+        objectName: "shellFooter"
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom

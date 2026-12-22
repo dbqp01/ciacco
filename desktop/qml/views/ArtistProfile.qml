@@ -13,6 +13,9 @@ Column {
     required property var info
     property bool nowPlaying: false
     property bool allowNameKeyedPluginPhoto: true
+    // Opt in only when the library already presents this artist's verified
+    // biography or source description. Keep attribution and other liner notes.
+    property bool biographyShownAbove: false
     property string verifiedProviderPhoto: ""
     property bool restricted: false
     property var credits: []
@@ -492,12 +495,14 @@ Column {
     Column {
         width: Math.min(root.width, 660)
         spacing: root.compact ? 6 : 10
-        Heading { text: qsTr("Biografía"); visible: !!root.biography }
+        Heading { text: qsTr("Biografía"); visible: !!root.biography && !root.biographyShownAbove }
         Flow {
+            visible: !root.biographyShownAbove || !!authority.address
             width: parent.width
             spacing: root.compact ? 8 : 14
             Copy {
                 objectName: root.nowPlaying ? "nowArtistBiography" : "artistBiography"
+                visible: !root.biographyShownAbove
                 width: root.biography ? parent.width : Math.min(parent.width, implicitWidth)
                 font.pixelSize: root.biography ? (root.compact ? 14 : 17) : 13
                 lineHeight: root.biography ? 1.43 : 1.15
@@ -513,6 +518,7 @@ Column {
                         : qsTr("Pulsa Actualizar para buscar una biografía y un retrato."))
             }
             Credit {
+                id: authority
                 objectName: "profileAuthority"
                 text: qsTr("Abrir MusicBrainz")
                 address: !root.biography && !visit.external ? root.profile : ""

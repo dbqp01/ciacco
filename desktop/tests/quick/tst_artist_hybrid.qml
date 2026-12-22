@@ -71,10 +71,10 @@ FolderCase {
         verify(!app.localArtistHasMappedSource("fixture-nube-proof", artistName));
         const localCount = app.trackCount;
         app.go("artists");
-        // One physical desktop envelope across scales, respecting the real window minimum.
+        // Keep the same physical envelope without drawing underneath the taskbar.
         const scale = win.screen.devicePixelRatio || 1;
-        win.width = Math.max(win.minimumWidth, Math.round(1917 / scale));
-        win.height = Math.max(win.minimumHeight, Math.round(1023 / scale));
+        win.width = Math.min(win.workArea.width, Math.round(1917 / scale));
+        win.height = Math.min(win.workArea.height, Math.round(1023 / scale));
         win.requestActivate();
         app.openArtist(artistName);
         tryCompare(app, "selectedArtist", artistName);
@@ -93,13 +93,19 @@ FolderCase {
         if (captureDir) {
             console.info("Artist smoke: " + win.width + "x" + win.height
                 + " logical, DPR " + scale + "; work area "
-                + (win.screen.availableGeometry?.width ?? win.screen.desktopAvailableWidth)
-                + "x" + (win.screen.availableGeometry?.height ?? win.screen.desktopAvailableHeight));
-            capture("ola3-artista-hibrido");
-            const notes = itemNamed("artistNotes");
-            verify(!!notes?.enabled);
-            mouseClick(notes);
-            capture("ola3-biografia-ficha");
+                + win.workArea.width + "x" + win.workArea.height);
+            capture("artist-hybrid");
+            const toggle = itemNamed("artistBioToggle");
+            verify(!!toggle?.enabled);
+            const pane = itemNamed("artistDetails");
+            const top = toggle.mapToItem(pane.contentItem, 0, 0).y;
+            pane.contentY = Math.max(pane.originY, Math.min(
+                pane.originY + pane.contentHeight - pane.height, top - 36));
+            waitForPolish(win);
+            capture("artist-biography-preview");
+            mouseClick(toggle);
+            tryCompare(page, "bioExpanded", true);
+            capture("artist-biography-expanded");
         }
         verify(!app.searchOpen);
 
@@ -117,13 +123,17 @@ FolderCase {
             tryVerify(() => !!itemNamed(pagedButton)?.enabled, 5000);
             const more = itemNamed(pagedButton);
             tryVerify(() => {
+                // Catalogue/reader height changes settle during polish. A button
+                // inside the viewport *before* polish can still miss the click.
+                waitForPolish(win);
                 const y = more.mapToItem(scroll.contentItem, 0, 0).y;
                 scroll.contentY = Math.max(scroll.originY, Math.min(
                     scroll.originY + scroll.contentHeight - scroll.height, y - scroll.height / 2));
-                const pos = more.mapToItem(scroll, 0, 0).y;
-                return pos >= 0 && pos + more.height < scroll.height;
+                waitForPolish(win);
+                const pos = more.mapToItem(scroll, 0, 0);
+                return pos.x >= 0 && pos.x + more.width <= scroll.width
+                    && pos.y >= 0 && pos.y + more.height <= scroll.height;
             });
-            waitForPolish(win);
             return more;
         }
         verify(!!itemNamed("artistOnlinePartial"), "The initial preview is not a complete discography");

@@ -248,6 +248,89 @@ FolderCase {
         verify(pager.record(row).incomplete, "An entry in this page did not fit")
     }
 
+    function test_editorial_reader_requires_matching_article_and_source() {
+        const page = pageWith(["Sol", "Luna"])
+        const app = page.store
+        app.openArtist("Sol")
+        const id = "a4452210-ef49-42ad-adeb-ace32d164400"
+        const data = {name:"Sol", biography:"Primero.\r\n\r\nDespués.", musicbrainzId:id,
+            url:"https://musicbrainz.org/artist/" + id,
+            biographySource:"https://es.wikipedia.org/wiki/Prueba"}
+        app.core.artistInfoReady("Sol", Object.assign({}, data, {biographySource:""}))
+        verify(!visibleItem(i => i.objectName === "artistHeroBio", page),
+               "An unverified record isn't editorial copy")
+        app.core.artistInfoReady("Sol", data)
+        tryVerify(() => !!visibleItem(i => i.objectName === "artistHeroBio", page))
+        compare(part(page, "artistHeroBio").text, "Primero.\n\nDespués.")
+        compare(part(page, "artistBioTitle").text, "Biografía")
+        verify(part(page, "artistBioCredit").text.includes("Wikipedia"))
+        verify(!visibleItem(i => i.objectName === "artistBioToggle", page),
+               "A short, complete entry does not need a disclosure")
+        compare(app.core.requests.length, 0)
+    }
+
+    function test_biography_expands_in_place_without_changing_source_or_request() {
+        const page = pageWith(["Sol", "Luna"], 960)
+        const app = page.store
+        const api = app.core
+        api.settings = Object.assign({}, api.settings, {internetEnabled:true})
+        api.plugins = [{enabled:true, manifest:{id:"nube", name:"Nube", capabilities:["search","stream"]}}]
+        app.go("artists")
+        app.openArtist("Sol")
+        tryVerify(() => api.sourceRequests.some(r => r.artist === "Sol"))
+        const request = api.sourceRequests.find(r => r.artist === "Sol")
+        const description = "Primera etapa. ".repeat(17).trim() + "\n\n"
+                          + "Segunda etapa: <Mar> & Sol. ".repeat(13).trim()
+        api.artistSourceCatalogReady("Sol", "nube", request.generation, request.id, {
+            providerId:"nube", remoteArtistId:"sol-A", status:"fresh", evidence:"releases",
+            detail:{artist:{name:"Sol", remoteId:"sol-A"}, description, albums:[],
+                    tracks:[], playlists:[], similarArtists:[]},
+            coverage:"popular", incomplete:true, nextPage:null, localTrackIds:{}
+        })
+        const body = part(page, "artistHeroBio")
+        compare(body.text, description, "Keep both source paragraphs and literal punctuation")
+        compare(part(page, "artistBioTitle").text, "Descripción de la fuente")
+        compare(part(page, "artistBioCredit").text, "Nube")
+        const toggle = part(page, "artistBioToggle")
+        const scroll = part(page, "artistDetails")
+        function clickToggle() {
+            const y = toggle.mapToItem(scroll.contentItem, 0, 0).y
+            scroll.contentY = Math.max(scroll.originY, Math.min(
+                scroll.originY + scroll.contentHeight - scroll.height, y - scroll.height / 2))
+            waitForPolish(win)
+            const center = toggle.mapToItem(scroll, toggle.width / 2, toggle.height / 2)
+            verify(center.y >= 0 && center.y < scroll.height, "Disclosure remains reachable")
+            const priorY = toggle.mapToItem(scroll, 0, 0).y
+            mouseClick(toggle)
+            waitForPolish(win)
+            fuzzyCompare(toggle.mapToItem(scroll, 0, 0).y, priorY, 2,
+                         "Expanding prose must not send the reader down the page")
+        }
+        compare(toggle.text, "Leer más")
+        const compactHeight = body.height
+        const before = [app.artistSourceGeneration, api.sourceRequests.length, api.requests.length]
+        clickToggle()
+        tryCompare(toggle, "text", "Leer menos")
+        tryVerify(() => body.height > compactHeight && !body.truncated)
+        compare(body.textFormat, Text.PlainText)
+        compare(body.text, description)
+        verify(!visibleItem(i => typeof i.text === "string" && i.text.includes("Sin biografía verificada"), page),
+               "The catalogue supplied this artist's biography")
+        clickToggle()
+        tryCompare(toggle, "text", "Leer más")
+        tryCompare(body, "height", compactHeight)
+        compare([app.artistSourceGeneration, api.sourceRequests.length, api.requests.length], before)
+        compare(page.onlineSources[0].media.remoteId, "sol-A")
+        compare(app.selectedArtist, "Sol")
+        verify(!app.searchOpen)
+        clickToggle()
+        tryCompare(toggle, "text", "Leer menos")
+        app.openArtist("Luna")
+        verify(!visibleItem(i => i.text === description, page), "Don't retain the previous artist's prose")
+        app.openArtist("Sol")
+        compare(page.bioExpanded, false, "A new visit starts collapsed")
+    }
+
     function test_provider_credit_with_local_namesake_does_not_open_or_decorate_it() {
         const page = pageWith(["Sol", "Luna"])
         const app = page.store

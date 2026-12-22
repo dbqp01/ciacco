@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QPointer>
+#include <QScreen>
 #include <QUrl>
 #include <QVariantMap>
 
@@ -25,6 +26,7 @@ class ShellController final : public QObject
     Q_PROPERTY(bool quitting READ quitting NOTIFY quittingChanged)
     Q_PROPERTY(bool startInTray READ startInTray CONSTANT)
     Q_PROPERTY(QString appDataDir READ appDataDir CONSTANT)
+    Q_PROPERTY(QScreen *mainScreen READ mainScreen NOTIFY mainScreenChanged)
 
 public:
     ShellController(const QString &appDataDir, bool startInTray, QObject *parent = nullptr);
@@ -34,6 +36,7 @@ public:
     bool quitting() const { return m_quitting; }
     bool startInTray() const { return m_startInTray; }
     QString appDataDir() const { return m_appDataDir; }
+    QScreen *mainScreen() const;
 
     enum class InstanceResult { Primary, Forwarded, Busy, Unavailable };
     InstanceResult claimSingleInstance(const QStringList &forwardArguments,
@@ -61,6 +64,7 @@ public:
     Q_INVOKABLE void saveBounds(const QString &key, int x, int y, int width, int height);
 
 signals:
+    void mainScreenChanged();
     void windowVisibleChanged();
     void quittingChanged();
     void openPathsRequested(const QStringList &paths);

@@ -71,6 +71,10 @@ Item {
         width: parent.width
         height: 32
         Text {
+            anchors.left: parent.left
+            anchors.right: all.left
+            anchors.rightMargin: 8
+            elide: Text.ElideRight
             text: group.heading
             color: Theme.text
             font.family: Theme.font
@@ -91,19 +95,25 @@ Item {
             }
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            height: 26
-            padding: 0
+            height: 28
+            horizontalPadding: 8
+            verticalPadding: 0
             text: group.action
             hoverEnabled: true
             Keys.onReturnPressed: clicked()
-            background: Item {}
+            background: Rectangle {
+                color: all.hovered ? Theme.glassCardHover : Theme.glassCard
+                radius: Theme.radiusSm
+                border.width: 1
+                border.color: Theme.glassBorderStrong
+            }
             contentItem: Text {
                 text: all.text
-                color: all.hovered || all.keyboardCue ? Theme.text : Theme.muted
+                color: Theme.text
                 font.family: Theme.font
                 font.underline: all.keyboardCue
                 font.pixelSize: 12
-                font.weight: 500
+                font.weight: 600
                 verticalAlignment: Text.AlignVCenter
             }
             onClicked: group.activated()

@@ -59,7 +59,7 @@ QRect primaryWorkArea()
     return QRect(0, 0, 1536, 864);
 }
 
-QRect fitToAvailableScreen(QRect saved)
+QRect fitToAvailableScreen(QRect saved, QSize minimum = {})
 {
     const auto *centerScreen = QGuiApplication::screenAt(saved.center());
     QRect available = centerScreen ? centerScreen->availableGeometry() : QRect();
@@ -80,7 +80,7 @@ QRect fitToAvailableScreen(QRect saved)
     if (offScreen) {
         available = primaryWorkArea();
     }
-    saved.setSize(saved.size().boundedTo(available.size()));
+    saved.setSize(saved.size().expandedTo(minimum).boundedTo(available.size()));
     if (offScreen) {
         saved.moveCenter(available.center());
     } else {
@@ -282,6 +282,11 @@ bool ShellController::eventFilter(QObject *watched, QEvent *event)
     return true;
 }
 
+QScreen *ShellController::mainScreen() const
+{
+    return m_window && m_window->screen() ? m_window->screen() : QGuiApplication::primaryScreen();
+}
+
 void ShellController::attachWindow(QObject *object)
 {
     auto *window = qobject_cast<QQuickWindow *>(object);
@@ -289,6 +294,8 @@ void ShellController::attachWindow(QObject *object)
         return;
     }
     m_window = window;
+    connect(window, &QWindow::screenChanged, this, &ShellController::mainScreenChanged);
+    emit mainScreenChanged();
     setDesktopKeyboardWindow(window);
     window->setIcon(QIcon(QString::fromLatin1(kTrayIcon)));
 #ifdef Q_OS_WIN
@@ -641,5 +648,9 @@ void ShellController::restoreWindowBounds()
         geometry.setSize(QSize(1536, 864).boundedTo(available.size()));
         geometry.moveCenter(available.center());
     }
-    m_window->setGeometry(geometry);
+    // Restore using the destination monitor's minimum. Otherwise Windows can
+    // grow a saved compact rectangle past the taskbar after it was positioned.
+    if (auto *target = QGuiApplication::screenAt(geometry.center()); target && target != m_window->screen())
+        m_window->setScreen(target);
+    m_window->setGeometry(fitToAvailableScreen(geometry, m_window->minimumSize()));
 }

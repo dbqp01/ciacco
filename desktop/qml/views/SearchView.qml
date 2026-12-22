@@ -508,10 +508,18 @@ Item {
 
     onPluginDetailChanged: if (!pluginDetail && detailFromCombined) {
         detailFromCombined = false;
-        if (combinedReturnY >= 0) Qt.callLater(function () {
-            scroller.contentY = Math.min(combinedReturnY, Math.max(0, scroller.contentHeight - scroller.height));
-            combinedReturnY = -1;
-        });
+        if (combinedReturnY >= 0) combinedScrollTimer.restart();
+    }
+
+    // The deferred restore belongs to this view, not to the next Loader instance.
+    Timer {
+        id: combinedScrollTimer
+        interval: 0
+        onTriggered: {
+            if (root.pluginDetail || root.combinedReturnY < 0) return;
+            scroller.contentY = Math.min(root.combinedReturnY, Math.max(0, scroller.contentHeight - scroller.height));
+            root.combinedReturnY = -1;
+        }
     }
 
     onExplicitIdChanged: if (explicitId && !detailFromCombined) {

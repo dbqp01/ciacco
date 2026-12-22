@@ -219,20 +219,22 @@ Item {
         return "";
     }
     readonly property var info: artist ? store.artistInfoFor(artist) : null
-    readonly property string heroBioSummary: {
-        if (!artist) return "";
-        const rec = info && (!info.name || info.name.toLowerCase() === artist.toLowerCase()) ? info : null;
-        let raw = String(rec?.biography || rec?.bio || "").trim();
-        if (!raw) {
-            for (const provider of onlineSources) {
-                const detail = verifiedArtistDetail(provider);
-                const candidate = String(detail.description || provider.media?.description
-                    || detail.subtitle || provider.media?.subtitle || "").trim();
-                if (candidate) { raw = candidate; break; }
-            }
+    property bool bioExpanded: false
+    readonly property var reading: {
+        if (!artist) return null;
+        // Reuse the editorial profile's provenance checks, never a name-only record.
+        const footer = detailPane?.item?.footerItem;
+        if (footer?.editorialArtist === artist && footer.verifiedBiography)
+            return { body: footer.verifiedBiography, title: qsTr("Biografía"), credit: "Wikipedia · CC BY-SA 4.0" };
+        for (const provider of onlineSources) {
+            const detail = verifiedArtistDetail(provider);
+            const body = String(detail.description || provider.media?.description || "").trim();
+            if (body) return { body, title: qsTr("Descripción de la fuente"), credit: provider.providerLabel };
         }
-        return raw.replace(/\s+/g, " ").trim();
+        return null;
     }
+    readonly property string heroBioSummary: (reading?.body || "").replace(/\r\n?/g, "\n")
+    onHeroBioSummaryChanged: bioExpanded = false
     // Use indexed credits, not Artist.artworkId (which is not a portrait).
     // Build once per library snapshot; delegates only look up their name.
     readonly property var libraryCovers: {
@@ -421,6 +423,7 @@ Item {
     }
 
     onArtistChanged: {
+        bioExpanded = false;
         detailTab = store.pendingArtistTab === "artist" ? "artist" : "library";
         sortOnlineAlbumsByYear = false;
         albumKey = "";
@@ -536,9 +539,11 @@ Item {
     component HeroAction: ArtistButton {
         id: control
         property bool main: false
+        property bool quiet: false
         required property string glyph
         height: 44
-        width: Math.max(main ? 145 : 132, caption.implicitWidth + 70)
+        width: quiet ? Math.max(height, caption.implicitWidth + (glyph ? 48 : 26))
+                     : Math.max(main ? 145 : 132, caption.implicitWidth + 70)
         textCue: false
         transform: Translate {
             y: control.down ? 1 : (control.hovered && Theme.motion ? -1.5 : 0)
@@ -561,7 +566,8 @@ Item {
                 LabelText {
                     id: caption
                     visible: !!control.text
-                    text: control.text; font.pixelSize: 15; font.weight: Font.Bold
+                    text: control.text; font.pixelSize: control.quiet ? 14 : 15
+                    font.weight: control.quiet ? Font.DemiBold : Font.Bold
                     color: control.main ? Theme.readableInk(root.accent) : Theme.text
                 }
             }
@@ -569,7 +575,7 @@ Item {
         background: Rectangle {
             radius: Theme.radiusSm
             color: control.main ? (control.hovered ? Qt.lighter(root.accent, 1.07) : root.accent)
-                : Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, control.hovered ? 0.18 : 0.12)
+                : Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, control.hovered ? 0.18 : control.quiet ? 0 : 0.12)
             border.color: (!control.pointerFocus && control.visualFocus) ? Theme.focusRing : "transparent"
             border.width: (!control.pointerFocus && control.visualFocus) ? 2 : 0
         }
@@ -1128,20 +1134,6 @@ Item {
                         wrapMode: Text.WordWrap
                         color: Theme.accentWash(Theme.text, Theme.bg, .16, 1)
                     }
-                    LabelText {
-                        id: heroBio
-                        objectName: "artistHeroBio"
-                        visible: root.heroBioSummary.length > 0
-                        opacity: summaryRise.progress
-                        width: Math.min(parent.width, 640)
-                        text: root.heroBioSummary
-                        font.pixelSize: 13
-                        lineHeight: 1.4
-                        wrapMode: Text.WordWrap
-                        maximumLineCount: 2
-                        elide: Text.ElideRight
-                        color: Theme.accentWash(Theme.text, Theme.bg, .20, 1)
-                    }
                     Item {
                         opacity: actionsRise.progress
                         transform: Rise { id: actionsRise; delay: 150 }
@@ -1150,17 +1142,23 @@ Item {
                         Flow {
                             id: actions
                             width: parent.width; y: 6; spacing: 10
-                            HeroAction {
-                                objectName: "artistPlay"
+                            Flow {
+                                // Keep the transport pair together before wrapping utility actions.
                                 visible: root.primary.length > 0
-                                text: qsTr("Reproducir"); glyph: "play"; main: true
-                                onClicked: root.store.playTracksList(root.primary, 0)
-                            }
-                            HeroAction {
-                                objectName: "artistShuffle"
-                                visible: root.primary.length > 0
-                                text: qsTr("Aleatorio"); glyph: "shuffle"
-                                onClicked: root.store.shuffleTracksList(root.primary)
+                                width: Math.min(actions.width, playAction.width + shuffleAction.width + spacing)
+                                spacing: 8
+                                HeroAction {
+                                    id: playAction
+                                    objectName: "artistPlay"
+                                    text: qsTr("Reproducir"); glyph: "play"; main: true
+                                    onClicked: root.store.playTracksList(root.primary, 0)
+                                }
+                                HeroAction {
+                                    id: shuffleAction
+                                    objectName: "artistShuffle"
+                                    text: qsTr("Aleatorio"); glyph: "shuffle"
+                                    onClicked: root.store.shuffleTracksList(root.primary)
+                                }
                             }
                             IconButton {
                                 objectName: "artistSave"
@@ -1178,6 +1176,7 @@ Item {
                             HeroAction {
                                 id: artistDislike
                                 objectName: "artistDislike"
+                                quiet: !disliked
                                 readonly property string artistName: details.displayArtist
                                 readonly property bool available: !!artistName
                                     && typeof root.store.isArtistDisliked === "function"
@@ -1207,6 +1206,7 @@ Item {
                             HeroAction {
                                 id: artistHide
                                 objectName: "artistHide"
+                                quiet: true
                                 readonly property string artistName: details.displayArtist
                                 readonly property bool isHidden: !!artistName
                                     && typeof root.store.isArtistHidden === "function"
@@ -1238,11 +1238,11 @@ Item {
                             HeroAction {
                                 id: notes
                                 objectName: "artistNotes"
+                                quiet: true
                                 visible: root.primary.length > 0 || root.heroBioSummary.length > 0
-                                text: compact ? "" : (heroBio.truncated ? qsTr("Leer más") : qsTr("Ver ficha"))
+                                text: compact ? "" : qsTr("Ver ficha")
                                 glyph: "info"
                                 readonly property bool compact: actions.width < 430
-                                width: compact ? height : Math.max(122, text.length * 8 + 56)
                                 Accessible.name: qsTr("Ver ficha del artista")
                                 ToolTip.visible: compact && hovered
                                 ToolTip.text: Accessible.name
@@ -1257,6 +1257,92 @@ Item {
                                 }
                             }
                         }
+                    }
+                }
+            }
+            // Reader and catalogue share one vertical scroll. In particular, a long
+            // description must not enlarge the portrait, its gradient or its canvas.
+            Item {
+                id: reader
+                objectName: "artistBioReader"
+                visible: !details.browsing && !!root.heroBioSummary
+                width: parent.width
+                height: visible ? readingColumn.y + readingColumn.implicitHeight + 16 : 0
+                Column {
+                    id: readingColumn
+                    x: hero.inset
+                    y: details.stacked ? 12 : 18
+                    width: Math.max(1, Math.min(600, reader.width - 2 * x))
+                    spacing: 8
+                    Item {
+                        width: parent.width
+                        height: Math.max(readingTitle.implicitHeight, bioToggle.height)
+                        LabelText {
+                            id: readingTitle
+                            objectName: "artistBioTitle"
+                            anchors.left: parent.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - (bioToggle.visible ? bioToggle.width + 12 : 0)
+                            text: root.reading?.title || ""
+                            font.pixelSize: 19
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.Wrap
+                        }
+                        ArtistButton {
+                            id: bioToggle
+                            objectName: "artistBioToggle"
+                            visible: root.bioExpanded || heroBio.truncated
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: 36
+                            width: Math.max(90, bioToggleLabel.implicitWidth + 24)
+                            text: root.bioExpanded ? qsTr("Leer menos") : qsTr("Leer más")
+                            focusPolicy: Qt.NoFocus
+                            activeFocusOnTab: false
+                            Accessible.description: readingTitle.text
+                            onClicked: {
+                                // A ListView keeps the first track fixed when its header
+                                // resizes. Here the reader, not that track, is the anchor.
+                                const beforeY = bioToggle.mapToItem(details, 0, 0).y;
+                                root.bioExpanded = !root.bioExpanded;
+                                readingColumn.forceLayout();
+                                details.headerItem.forceLayout();
+                                details.forceLayout();
+                                details.contentY += bioToggle.mapToItem(details, 0, 0).y - beforeY;
+                            }
+                            contentItem: LabelText {
+                                id: bioToggleLabel
+                                text: bioToggle.text
+                                font.pixelSize: 14
+                                font.weight: Font.DemiBold
+                                horizontalAlignment: Text.AlignHCenter
+                                color: root.ink
+                            }
+                            background: Rectangle {
+                                radius: Theme.radiusSm
+                                color: bioToggle.hovered ? Theme.hover : Theme.accentSoft
+                            }
+                        }
+                    }
+                    LabelText {
+                        id: heroBio
+                        objectName: "artistHeroBio"
+                        width: parent.width
+                        text: root.heroBioSummary
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 16
+                        lineHeight: 1.43
+                        maximumLineCount: root.bioExpanded ? 2147483647 : 3
+                        elide: root.bioExpanded ? Text.ElideNone : Text.ElideRight
+                    }
+                    LabelText {
+                        objectName: "artistBioCredit"
+                        width: parent.width
+                        text: root.reading?.credit || ""
+                        color: Theme.textSecondary
+                        font.pixelSize: 13
+                        wrapMode: Text.Wrap
                     }
                 }
             }
@@ -1644,6 +1730,8 @@ Item {
         // extend the artist natively below, right before the editorial profile.
         footer: Item {
             id: detailFooter
+            readonly property alias editorialArtist: profile.artist
+            readonly property alias verifiedBiography: profile.biography
             width: details.width
             height: details.browsing ? 0 : footerStack.implicitHeight + 24
             visible: !details.browsing
@@ -2076,6 +2164,7 @@ Item {
                     viewport: details
                     store: root.store
                     allowNameKeyedPluginPhoto: false
+                    biographyShownAbove: !!root.heroBioSummary
                     verifiedProviderPhoto: root.verifiedArtistArtwork
                     artist: details.displayArtist
                     info: details.browsing ? null : root.info
