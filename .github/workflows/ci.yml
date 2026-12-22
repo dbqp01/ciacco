@@ -49,6 +49,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: win-gnu-v5
+          # Keep compiled dependencies after downstream test failures on main.
+          cache-on-failure: true
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - run: cargo clippy -p desktop-ffi --locked -- -D warnings
       - name: Compile and run Windows Rust tests together
         run: python -I scripts/windows/test-ci-rust.py
@@ -81,7 +84,7 @@ jobs:
               $path = Join-Path 'desktop/build' $report
               Write-Host "Qt Test report: $report"
               if (Test-Path -LiteralPath $path -PathType Leaf) {
-                $hits = Get-Content -LiteralPath $path | Select-String -Pattern '^FAIL!|^QFATAL|^Totals:|^\s*Loc:|\bfailure location\b'
+                $hits = Get-Content -LiteralPath $path | Select-String -Pattern '^FAIL!|^QFATAL|^Totals:|^\s*Loc:|^\s*(?:Actual|Expected)\s*\(|\bfailure location\b'
                 if ($hits) { $hits | ForEach-Object { Write-Host $_.Line } }
                 else { Write-Host 'No failure, location or summary lines; report may be incomplete.' }
               } else {
@@ -90,6 +93,17 @@ jobs:
             }
           }
           exit $testExit
+      - name: Save Qt failure reports
+        if: failure() && steps.native_ui.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-qt-test-reports
+          path: |
+            desktop/build/desktop-startup-results.txt
+            desktop/build/desktop-ui-results.txt
+            desktop/build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
+          retention-days: 7
       - name: Compare the Precision click using native qwindows
         if: failure() && steps.native_ui.outcome == 'failure' && github.event_name == 'pull_request'
         shell: pwsh

@@ -18,6 +18,12 @@ FolderCase {
     }
 
     SignalSpy {
+        id: artistDetailReply
+        target: core
+        signalName: "pluginArtistLinkFinished"
+    }
+
+    SignalSpy {
         id: providerReplies
         target: core
         signalName: "pluginCatalogSearchFinished"
@@ -389,14 +395,41 @@ FolderCase {
         catalogReady(primary, peer)
         tryVerify(() => itemNamed("catalogAllSources")?.selected)
 
-        // Other identities are available when the listener asks specifically for artists.
-        click("pluginKind-artist")
-        tryVerify(() => itemNamed("pluginKind-artist")?.selected)
-        tryVerify(() => app.catalogRecord(primary)?.kind === "artist" && app.catalogRecord(primary)?.phase === "ready"
-                     && app.catalogRecord(peer)?.kind === "artist" && app.catalogRecord(peer)?.phase === "ready", 12000)
-        tryVerify(() => !!itemNamed(firstArtist)?.action.enabled && !!itemNamed(secondArtist)?.action.enabled, 12000)
-        tryVerify(() => itemNamed("SearchTopResult")?.row?.kind === "artist")
-        click("pluginKind-")
+        // The Artistas facet filters the ready combined catalogue in place.
+        // The same display name must still expose both independent identities.
+        const artistChoices = [
+            [firstArtist, primary, "cuarteto-nube", "cuarteto-nube-detail-only"],
+            [secondArtist, peer, "cuarteto-rio", "cuarteto-rio-track"]
+        ]
+        verify(artistDetailReply.valid)
+        for (const [card, source, nativeId, detailTrack] of artistChoices) {
+            click("pluginKind-artist")
+            tryVerify(() => itemNamed("pluginKind-artist")?.selected)
+            compare(app.catalogQuery, query)
+            compare(app.catalogKind, "all")
+            tryVerify(() => artistChoices.every(([name]) => {
+                const action = itemNamed(name)?.action
+                return !!action?.enabled && insideResults(action)
+            }), 8000, "Both provider artists should be actionable in the filtered results")
+            verifyTop("artist", artist, true)
+
+            artistDetailReply.clear()
+            click(card)
+            tryCompare(app, "searchOpen", false)
+            tryCompare(app, "selectedArtist", artist)
+            tryVerify(() => artistDetailReply.signalArguments.some(reply =>
+                reply[1] === source && reply[2] === nativeId && !reply[4]
+                && reply[3]?.artist?.remoteId === nativeId), 8000,
+                "The visible artist card must request its own provider identity: " + source + "/" + nativeId)
+            tryVerify(() => !!itemNamed("artistOnlineTrack-" + source + "-" + detailTrack), 8000)
+            tryVerify(() => !!itemNamed("artistOnlineAlbum-" + source + "-record"))
+
+            win.focusSearch()
+            tryCompare(app, "searchOpen", true)
+            typeQuery(query)
+            catalogReady(primary, peer)
+        }
+        tryVerify(() => itemNamed("pluginKind-")?.selected)
         click("pluginSelect-" + peer)
         catalogReady(peer)
         verifyTop("artist", artist, false)

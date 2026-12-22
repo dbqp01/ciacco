@@ -39,6 +39,23 @@ FolderCase {
         return page
     }
 
+    function settingsSnapshot() {
+        const snapshot = JSON.parse(JSON.stringify(app.settings))
+        // Rust persists ambientVolume as f32. The write response can spell
+        // it as an expanded f64, while the async read uses the shortest
+        // f32 round-trip value. They must still represent the same f32.
+        if (typeof snapshot.ambientVolume === "number")
+            snapshot.ambientVolume = Math.fround(snapshot.ambientVolume)
+        return snapshot
+    }
+
+    function compareSettings(before) {
+        const after = settingsSnapshot()
+        const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()
+        const changed = keys.filter(key => JSON.stringify(before[key]) !== JSON.stringify(after[key]))
+        compare(changed, [], "Navigation changed settings: " + changed.join(", "))
+    }
+
     function tabAt(index) {
         return itemNamed("settingsTab-" + index)
     }
@@ -142,7 +159,7 @@ FolderCase {
     function test_search_finds_destinations_without_changing_preferences() {
         openSettings(3)
         const search = itemNamed("settingsSearch")
-        const settings = JSON.stringify(app.settings)
+        const settings = settingsSnapshot()
         const update = JSON.stringify(app.updateInfo)
         search.forceActiveFocus(Qt.TabFocusReason)
         for (const [query, tab] of [["actualizacion", 7], ["permiso", 6], ["ecualizador", 1],
@@ -176,7 +193,7 @@ FolderCase {
             return y >= 0 && y + 28 <= content.height
         })
         compare(JSON.stringify(app.updateInfo), update)
-        compare(JSON.stringify(app.settings), settings)
+        compareSettings(settings)
     }
 
     function test_silent_samples_are_opt_in() {
@@ -188,7 +205,7 @@ FolderCase {
         verify(app.setSetting("bloomIntensity", "intense"))
         try {
             openSettings(3)
-            const prefs = JSON.stringify(app.settings)
+            const prefs = settingsSnapshot()
             const jump = itemNamed("settingsJumpMotion")
             const content = itemNamed("settingsContent")
             verify(!!jump && jump.mapToItem(content, 0, 0).y + jump.height <= content.height)
@@ -209,7 +226,7 @@ FolderCase {
                     && headerY >= -3 && headerY + backToTheme.height <= content.height
             })
             compare(app.settingsTab, 3)
-            compare(JSON.stringify(app.settings), prefs)
+            compareSettings(prefs)
             verify(!itemNamed("settingsLens"))
             capture("settings-motion-compact")
             const lava = itemNamed("bloomStyle-lava")
