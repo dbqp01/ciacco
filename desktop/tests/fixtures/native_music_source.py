@@ -48,8 +48,8 @@ class NativeFixture(BaseHTTPRequestHandler):
     def cuarteto(self):
         # The delayed peer and the primary deliberately share a display name,
         # but each detail is only served by its own stable identity.
-        artist_id = "cuarteto-rio" if self.server.fail_home_second else "cuarteto-nube"
-        title = "Marea de vidrio" if self.server.fail_home_second else "Nubes de tinta"
+        artist_id = "cuarteto-rio" if self.server.peer else "cuarteto-nube"
+        title = "Marea de vidrio" if self.server.peer else "Nubes de tinta"
         artist = {"remoteId": artist_id, "name": "El Cuartéto de Nos" if self.server.artist_release_proof
                   else "El Cuarteto de Nos"}
         song = {"remoteId": artist_id + "-track", "title": title, "artists": [artist["name"]],
@@ -156,7 +156,7 @@ class NativeFixture(BaseHTTPRequestHandler):
             artist, song = self.cuarteto()
             if path == "/v1/artists/" + artist["remoteId"]:
                 tracks = [song]
-                if not self.server.fail_home_second:
+                if not self.server.peer:
                     tracks.append({**song, "remoteId": "cuarteto-nube-detail-only",
                                    "title": "Solo en la ficha"})
                 self.result({"artist": {**artist, "artworkUrl": f"{self.origin()}/art.svg"},
@@ -188,7 +188,7 @@ class NativeFixture(BaseHTTPRequestHandler):
                 "pista preferida": ("reaction-like", "Pista preferida"),
                 "semilla de reacciones": ("reaction-seed", "Semilla de reacciones"),
             }
-            if self.server.unified and not self.server.fail_home_second and query.lower() in guest_reactions:
+            if self.server.unified and not self.server.peer and query.lower() in guest_reactions:
                 remote_id, title = guest_reactions[query.lower()]
                 self.result({"items": [{"kind": "track", "remoteId": remote_id,
                                         "title": title, "durationMs": 180000}]})
@@ -207,7 +207,7 @@ class NativeFixture(BaseHTTPRequestHandler):
             kind = parse_qs(urlsplit(self.path).query).get("kind", ["track"])[0]
             if self.server.unified and query.casefold() in ("amane", "amanec", "amanece"):
                 items = []
-                suffix = "peer" if self.server.fail_home_second else "primary"
+                suffix = "peer" if self.server.peer else "primary"
                 if kind in ("all", "main", "album") and (suffix == "primary" or query.casefold() != "amane"):
                     items.append({"kind": "album", "remoteId": "prefix-album-" + suffix,
                                   "title": query.title(), "artists": ["Otro Proyecto"]})
@@ -217,7 +217,7 @@ class NativeFixture(BaseHTTPRequestHandler):
                 self.result({"items": items})
                 return
             if self.server.unified and query.casefold() in ("patio de p", "patio de pa"):
-                suffix = "peer" if self.server.fail_home_second else "primary"
+                suffix = "peer" if self.server.peer else "primary"
                 items = [
                     {"kind": "track", "remoteId": "phrase-track-" + suffix,
                      "title": "Patio soleado", "artists": ["Otro Proyecto"], "durationMs": 8000},
@@ -453,6 +453,7 @@ if __name__ == "__main__":
     parser.add_argument("--unified", action="store_true")
     parser.add_argument("--artist-release-proof", action="store_true")
     parser.add_argument("--delay-catalog-ms", default=0, type=int)
+    parser.add_argument("--peer", action="store_true")
     parser.add_argument("--fail-home-second", action="store_true")
     parser.add_argument("--refused-port-file", type=Path)
     parser.add_argument("--account", choices=("allowed", "denied"))
@@ -469,6 +470,7 @@ if __name__ == "__main__":
         fixture.delay_catalog_ms = args.delay_catalog_ms
         fixture.unified = args.unified
         fixture.artist_release_proof = args.artist_release_proof
+        fixture.peer = args.peer or args.fail_home_second
         fixture.fail_home_second = args.fail_home_second
         fixture.account = args.account
         fixture.account_real_timeout = args.account_real_timeout

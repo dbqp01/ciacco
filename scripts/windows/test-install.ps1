@@ -37,19 +37,9 @@ foreach ($path in $key, $link, $defaultInstall) {
     }
 }
 
-# NSIS is not supplied on Windows Server 2025. Pin the portable distribution.
-# https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/nsis-3.13.zip/download
-$nsisHash = 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8'
 $work = Join-Path $env:RUNNER_TEMP ('cv5-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $work | Out-Null
-$zip = Join-Path $work 'nsis-3.13.zip'
-curl.exe --fail --location --silent --show-error --retry 2 --retry-max-time 90 --connect-timeout 15 --max-time 90 --output $zip 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip'
-if ($LASTEXITCODE -ne 0) { throw 'Could not download portable NSIS.' }
-if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $nsisHash) {
-    throw 'Portable NSIS SHA-256 mismatch.'
-}
-Expand-Archive -LiteralPath $zip -DestinationPath $work
-$makensis = Join-Path $work 'nsis-3.13\makensis.exe'
+$makensis = & "$PSScriptRoot/get-ci-makensis.ps1" -Destination $work
 $setup = Join-Path $work 'setup.exe'
 & python -I "$PSScriptRoot/package.py" $exe --makensis $makensis --output $setup
 if ($LASTEXITCODE -ne 0) { throw 'Ciacco installer build failed.' }

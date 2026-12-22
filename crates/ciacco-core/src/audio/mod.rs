@@ -3635,45 +3635,171 @@ mod tests {
         assert!(!state.is_playing && !state.is_paused);
     }
 
-    #[test]
-    fn gapless_preload_advances_to_next_track_on_eof() {
-        let wav_a = write_test_wav("gapless_a", 48_000, 2, 0.08, 440.0);
-        let wav_b = write_test_wav("gapless_b", 48_000, 2, 0.5, 660.0);
-
-        let engine = AudioEngine::new();
-        let track_a = Track {
-            id: 10,
-            path: wav_a.to_string_lossy().into_owned(),
-            file_name: "gapless_a.wav".into(),
-            title: "Track A".into(),
-            ..Default::default()
+    // Drive real decoding and the real render callback against an in-memory
+    // output. Polling AudioEngine on CI can miss a short track that the worker
+    // decodes to EOF immediately when there is no audio device to pace it.
+    fn verify_preloaded_transition(crossfade_seconds: u32, outgoing_ms: u64) {
+        const RATE: u32 = 48_000;
+        const CH: usize = 2;
+        const TONE_WINDOW: usize = 2_400; // 50 ms: whole cycles at 440 Hz and 660 Hz.
+        let frames = |ms: u64| (ms * u64::from(RATE) / 1000) as usize;
+        let strength = |samples: &[f32], hz: f64| {
+            let (sin, cos) = samples.iter().step_by(CH).enumerate().fold(
+                (0.0, 0.0),
+                |(sin, cos), (i, &sample)| {
+                    let phase = std::f64::consts::TAU * hz * i as f64 / f64::from(RATE);
+                    let sample = f64::from(sample);
+                    (sin + sample * phase.sin(), cos + sample * phase.cos())
+                },
+            );
+            2.0 * sin.hypot(cos) / (samples.len() / CH) as f64
         };
 
-        engine
-            .preload_next(Some(preload_track(&wav_b)))
-            .expect("preload B");
-        engine.play(track_a).expect("play A");
+        let name = if crossfade_seconds > 0 {
+            "crossfade"
+        } else {
+            "gapless"
+        };
+        let wav_a = write_test_wav(
+            &format!("{name}_a"),
+            RATE,
+            CH as u16,
+            outgoing_ms as f32 / 1000.0,
+            440.0,
+        );
+        let wav_b = write_test_wav(&format!("{name}_b"), RATE, CH as u16, 0.5, 660.0);
+        let mut ctx = test_worker_context();
+        // install_decoder still opens and primes the real file decoder.
+        ctx.audio_initialized = true;
+        let (eof_tx, eof_rx) = mpsc::channel();
+        ctx.eof_tx = eof_tx;
+        *ctx.eof_callback.lock().unwrap() = Some(Arc::new(|_, _| {}));
+        ctx.shared
+            .crossfade_seconds
+            .store(crossfade_seconds, Ordering::Release);
+        ctx.shared.set_volume(1.0);
+        ctx.shared.meter_enabled.store(false, Ordering::Relaxed);
 
-        let mut transitioned = false;
-        for _ in 0..200 {
-            let st = engine.get_state().expect("get state");
-            if let Some(ref current) = st.current_track {
-                if current.path == wav_b.to_string_lossy() && st.is_playing {
-                    transitioned = true;
-                    break;
-                }
+        let track_a = Track {
+            id: 10,
+            ..preload_track(&wav_a)
+        };
+        let track_b = Track {
+            id: 11,
+            ..preload_track(&wav_b)
+        };
+        ctx.handle_preload_next(Some(track_b.clone()))
+            .expect("preload B");
+        let started = ctx.handle_play(track_a, None).expect("play A");
+        assert!(started.is_playing);
+        assert_eq!(started.duration_ms, outgoing_ms);
+        ctx.shared.stream_active.store(true, Ordering::Release);
+
+        for _ in 0..64 {
+            if ctx.pending_gapless_track.is_some() {
+                break;
             }
-            thread::sleep(Duration::from_millis(20));
+            assert!(
+                ctx.pump_decoder_once(),
+                "decoder stalled before the transition"
+            );
+        }
+        assert_eq!(
+            ctx.pending_gapless_track.as_ref().map(|track| track.id),
+            Some(11),
+            "the decoder must stage the preloaded track",
+        );
+        let boundary = frames(outgoing_ms);
+        assert_eq!(
+            ctx.shared.gapless_boundary_frames.load(Ordering::Acquire),
+            boundary as u64
+        );
+
+        let mut dsp = CallbackState::at_full_gain(RATE);
+        let mut outgoing = vec![0.0_f32; boundary * CH];
+        let (before_boundary, last_frame) = outgoing.split_at_mut((boundary - 1) * CH);
+        for block in before_boundary.chunks_mut(480 * CH) {
+            fill_audio_callback_with_meter(block, &ctx.shared, CH, &mut dsp);
+        }
+        ctx.check_gapless_transition();
+        assert_eq!(ctx.snapshot_state().unwrap().current_track.unwrap().id, 10);
+        assert!(
+            eof_rx.try_recv().is_err(),
+            "must not advance before A is audible"
+        );
+
+        fill_audio_callback_with_meter(last_frame, &ctx.shared, CH, &mut dsp);
+        ctx.check_gapless_transition();
+        let promoted = ctx.snapshot_state().expect("transition state");
+        assert!(promoted.is_playing);
+        let current = promoted.current_track.expect("preloaded track is current");
+        assert_eq!(current.id, 11);
+        assert_eq!(current.path, track_b.path);
+        let expected_start_ms = if crossfade_seconds > 0 {
+            outgoing_ms / 2
+        } else {
+            0
+        };
+        assert_eq!(promoted.position_ms, expected_start_ms);
+        let notice = eof_rx.try_recv().expect("promotion notifies the queue");
+        assert!(notice.2);
+        assert_eq!(notice.3, TransportEnd::Eof);
+        dispatch_eof_notice(&ctx.shared, notice);
+        ctx.check_gapless_transition();
+        assert!(
+            eof_rx.try_recv().is_err(),
+            "only one promotion per boundary"
+        );
+
+        // Both tones must be audible mid-fade, while a gapless transition
+        // must not mix B into A. In both cases B must start without silence.
+        let first_window = &outgoing[..TONE_WINDOW * CH];
+        assert!(strength(first_window, 440.0) > 0.5);
+        assert!(strength(first_window, 660.0) < 0.03);
+        let test_window = if crossfade_seconds > 0 {
+            let middle = frames(outgoing_ms * 3 / 4);
+            let overlap =
+                &outgoing[(middle - TONE_WINDOW / 2) * CH..(middle + TONE_WINDOW / 2) * CH];
+            assert!(strength(overlap, 440.0) > 0.25);
+            assert!(strength(overlap, 660.0) > 0.25);
+            None
+        } else {
+            Some(&outgoing[(boundary - TONE_WINDOW) * CH..])
+        };
+        if let Some(window) = test_window {
+            assert!(strength(window, 440.0) > 0.5);
+            assert!(strength(window, 660.0) < 0.03);
         }
 
-        let _ = engine.stop();
+        for _ in 0..64 {
+            if ctx.shared.pcm_ring.available_read() >= TONE_WINDOW * CH {
+                break;
+            }
+            assert!(
+                ctx.pump_decoder_once(),
+                "decoder stalled after the transition"
+            );
+        }
+        assert!(ctx.shared.pcm_ring.available_read() >= TONE_WINDOW * CH);
+        let mut incoming = vec![0.0_f32; TONE_WINDOW * CH];
+        for block in incoming.chunks_mut(480 * CH) {
+            fill_audio_callback_with_meter(block, &ctx.shared, CH, &mut dsp);
+        }
+        assert!(strength(&incoming, 660.0) > 0.5);
+        assert!(strength(&incoming, 440.0) < 0.03);
+        assert_eq!(
+            ctx.snapshot_state().unwrap().position_ms,
+            expected_start_ms + 50
+        );
+
+        drop(ctx);
         let _ = fs::remove_file(wav_a);
         let _ = fs::remove_file(wav_b);
+    }
 
-        assert!(
-            transitioned,
-            "Expected gapless playback to transition from Track A to preloaded Track B"
-        );
+    #[test]
+    fn gapless_preload_advances_to_next_track_on_eof() {
+        verify_preloaded_transition(0, 80);
     }
 
     #[test]
@@ -3718,44 +3844,7 @@ mod tests {
 
     #[test]
     fn crossfade_transitions_smoothly_to_preloaded_track() {
-        let wav_a = write_test_wav("crossfade_a", 48_000, 2, 0.16, 440.0);
-        let wav_b = write_test_wav("crossfade_b", 48_000, 2, 0.5, 660.0);
-
-        let engine = AudioEngine::new();
-        engine.set_crossfade(1);
-        let track_a = Track {
-            id: 20,
-            path: wav_a.to_string_lossy().into_owned(),
-            file_name: "crossfade_a.wav".into(),
-            title: "Crossfade A".into(),
-            ..Default::default()
-        };
-
-        engine
-            .preload_next(Some(preload_track(&wav_b)))
-            .expect("preload B");
-        engine.play(track_a).expect("play A");
-
-        let mut transitioned = false;
-        for _ in 0..200 {
-            let st = engine.get_state().expect("get state");
-            if let Some(ref current) = st.current_track {
-                if current.path == wav_b.to_string_lossy() && st.is_playing {
-                    transitioned = true;
-                    break;
-                }
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-
-        let _ = engine.stop();
-        let _ = fs::remove_file(wav_a);
-        let _ = fs::remove_file(wav_b);
-
-        assert!(
-            transitioned,
-            "Expected crossfade playback to transition from Track A to preloaded Track B"
-        );
+        verify_preloaded_transition(1, 160);
     }
 
     #[test]
