@@ -751,7 +751,7 @@ Item {
                                 width: Math.min(implicitWidth, Math.max(1, parent.width))
                             }
                             Rectangle {
-                                visible: overviewTitle.width + countPillText.implicitWidth + 28 <= parent.width
+                                visible: overviewTitle.width + countPillText.implicitWidth + 30 <= parent.width
                                 anchors.verticalCenter: overviewTitle.verticalCenter
                                 width: countPillText.implicitWidth + 18
                                 height: 24
@@ -1117,20 +1117,21 @@ Item {
                         function onDisplayArtistChanged() { copy.appear(); }
                     }
                     Component.onCompleted: appear()
-                    Row {
+                    Flow {
+                        id: kickerFlow
+                        width: parent.width
                         opacity: kickerRise.progress
                         transform: Rise { id: kickerRise; delay: 30 }
                         spacing: 10
                         LabelText {
                             text: qsTr("Artista").toUpperCase()
-                            height: 18; font.pixelSize: 11; font.letterSpacing: 1.9; font.weight: Font.Bold
+                            height: 20; font.pixelSize: 11; font.letterSpacing: 1.9; font.weight: Font.Bold
                             color: root.ink
                         }
                         Rectangle {
                             visible: root.onlineSources.length > 0
-                            anchors.verticalCenter: parent.verticalCenter
                             height: 20
-                            width: sourceBadgeText.implicitWidth + 16
+                            width: Math.min(kickerFlow.width, sourceBadgeText.implicitWidth + 16)
                             radius: 10
                             color: Theme.glassCard
                             border.width: 1
@@ -1138,8 +1139,9 @@ Item {
                             LabelText {
                                 id: sourceBadgeText
                                 anchors.centerIn: parent
+                                width: Math.min(implicitWidth, Math.max(1, parent.width - 16))
                                 text: root.store.internetEnabled
-                                    ? (root.onlineProviderTitle ? qsTr("Catálogo · %1").arg(root.onlineProviderTitle) : qsTr("Catálogo conectado"))
+                                    ? (root.onlineProviderTitle || qsTr("Catálogo conectado"))
                                     : qsTr("Sin conexión · en caché")
                                 font.pixelSize: 11; font.weight: Font.DemiBold
                                 color: Theme.textSecondary
@@ -1943,7 +1945,7 @@ Item {
                                         required property var modelData
                                         objectName: "artistOnlineAlbum-" + modelData.providerId + "-" + modelData.media.remoteId
                                         width: onlineAlbumsGrid.cardEdge
-                                        height: onlineAlbumsGrid.cardEdge + 60
+                                        height: onlineAlbumsGrid.cardEdge + 72
                                         text: String(modelData.media?.title || "")
                                         textCue: false
                                         onClicked: root.openArtistSource(modelData)
