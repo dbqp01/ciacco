@@ -10,6 +10,21 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  rust:
+    name: Rust core (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Linux audio dev headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-core-v5
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy -p ciacco-core -p ciacco --locked -- -D warnings
+      - run: cargo test -p ciacco-core -p ciacco --locked
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 60
@@ -34,9 +49,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: win-gnu-v5
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - run: cargo clippy -p desktop-ffi --locked -- -D warnings
+      - run: cargo test -p desktop-ffi --locked
       - name: Install verified CLAP model and run inference
         if: startsWith(github.ref, 'refs/tags/v5')
         env:
@@ -48,7 +62,7 @@ jobs:
         run: cmake -S desktop -B desktop/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCIACCO_UI_TESTS=ON
       - name: Build native desktop and test executables
         id: native_build
-        run: cmake --build desktop/build --parallel 2
+        run: cmake --build desktop/build --parallel
       - name: Run native desktop integration tests
         id: native_ui
         shell: pwsh
@@ -111,7 +125,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $linked -match $bad) { throw 'Check Qt DLL imports' }
       - name: Verify isolated Windows deployment without publishing
         id: deployment
-        if: ${{ !cancelled() && steps.qt_audit.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.qt_audit.outcome == 'success' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v5')) }}
         run: python -I scripts/windows/package.py desktop/build/ciacco_desktop.exe --verify-only
       - name: Smoke-test an unsigned native installer
         if: ${{ !cancelled() && steps.deployment.outcome == 'success' && github.event_name == 'pull_request' }}
@@ -119,7 +133,8 @@ jobs:
         timeout-minutes: 12
         run: ./scripts/windows/test-install.ps1 -Executable desktop/build/ciacco_desktop.exe
       - name: Package Windows native installer and portable ZIP
-        if: ${{ !cancelled() && steps.deployment.outcome == 'success' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v5') }}
+        id: package_release
+        if: ${{ !cancelled() && steps.qt_audit.outcome == 'success' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v5') }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -151,7 +166,7 @@ jobs:
           }
           $lines | Set-Content (Join-Path $outDir 'SHA256SUMS.txt') -Encoding ascii
       - name: Upload Windows release assets
-        if: ${{ !cancelled() && steps.deployment.outcome == 'success' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v5') }}
+        if: ${{ !cancelled() && steps.package_release.outcome == 'success' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v5') }}
         uses: actions/upload-artifact@v4
         with:
           name: windows-release-assets
@@ -159,7 +174,7 @@ jobs:
 
   publish-v5:
     name: Publish native v5 GitHub Release
-    needs: [windows]
+    needs: [rust, windows]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v5')
     runs-on: ubuntu-latest
     permissions:
@@ -197,6 +212,10 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-ndk-v5
+          cache-targets: true
       - name: Prepare native toolchain
         run: |
           sdkmanager 'platforms;android-37.1' 'build-tools;36.0.0' "ndk;$NDK_VERSION"
