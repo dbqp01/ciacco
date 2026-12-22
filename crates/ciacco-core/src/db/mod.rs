@@ -1,5 +1,6 @@
 //! SQLite database and audio file indexer module.
 
+pub(crate) mod artist_source;
 pub mod indexer;
 pub mod playlists;
 pub mod schema;

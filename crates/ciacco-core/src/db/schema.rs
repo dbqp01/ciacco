@@ -1,4 +1,4 @@
-//! Clean Ciacco v5 SQLite schema (`PRAGMA user_version = 5`) and path/column helpers.
+//! Clean Ciacco v5 SQLite schema and path/column helpers.
 
 use std::collections::HashSet;
 
@@ -6,7 +6,7 @@ use rusqlite::Connection;
 
 use crate::db::DbResult;
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 7;
+pub const CURRENT_SCHEMA_VERSION: i32 = 8;
 pub const COLUMN_VALUE_DELIMITER: char = ';';
 
 /// Initializes a new or existing Ciacco v5 SQLite connection with WAL mode,
@@ -32,12 +32,15 @@ pub fn initialize_database(conn: &Connection) -> DbResult<()> {
         return Ok(());
     }
 
-    conn.execute_batch(V5_SCHEMA_SQL)?;
-    ensure_plugin_track_quality_columns(conn)?;
+    // DDL and user_version advance together; a partial migration is never advertised.
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(V5_SCHEMA_SQL)?;
+    ensure_plugin_track_quality_columns(&tx)?;
     if user_version < CURRENT_SCHEMA_VERSION {
-        conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
+        tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
     }
 
+    tx.commit()?;
     Ok(())
 }
 
@@ -61,6 +64,30 @@ fn ensure_plugin_track_quality_columns(conn: &Connection) -> DbResult<()> {
 }
 
 const V5_SCHEMA_SQL: &str = r#"
+-- Name-based plugin_artist_cache is legacy, never evidence for these links.
+CREATE TABLE IF NOT EXISTS ArtistSourceMetadata (
+    ProviderID TEXT NOT NULL COLLATE BINARY,
+    RemoteArtistID TEXT NOT NULL COLLATE BINARY,
+    Detail TEXT NOT NULL,
+    SourceVersion TEXT NOT NULL,
+    FetchedAt INTEGER NOT NULL,
+    PRIMARY KEY (ProviderID, RemoteArtistID)
+);
+CREATE INDEX IF NOT EXISTS idx_artist_source_age ON ArtistSourceMetadata(FetchedAt);
+CREATE TABLE IF NOT EXISTS ArtistSourceLink (
+    ProviderID TEXT NOT NULL COLLATE BINARY,
+    LocalKey TEXT NOT NULL COLLATE BINARY,
+    LocalName TEXT NOT NULL,
+    RemoteArtistID TEXT NOT NULL COLLATE BINARY,
+    Evidence TEXT NOT NULL CHECK (Evidence IN ('exactMap', 'releases')),
+    AnchorVersion TEXT NOT NULL,
+    SourceVersion TEXT NOT NULL,
+    PRIMARY KEY (ProviderID, LocalKey),
+    FOREIGN KEY (ProviderID, RemoteArtistID)
+        REFERENCES ArtistSourceMetadata (ProviderID, RemoteArtistID) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_artist_source_remote ON ArtistSourceLink(ProviderID, RemoteArtistID);
+
 CREATE TABLE IF NOT EXISTS Folder (
     FolderID INTEGER PRIMARY KEY AUTOINCREMENT,
     Path TEXT,

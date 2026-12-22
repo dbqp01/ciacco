@@ -237,7 +237,7 @@ ListView {
         if (detail && atTop && !moving) contentY = originY;
     }
     onLoadingChanged: if (!loading && !count) Qt.callLater(function () {
-        if (!browser.loading && !browser.count) browser.firstOnReply = false;
+        if (browser && !browser.loading && !browser.count) browser.firstOnReply = false;
     })
     onVisibleChanged: if (!visible) {
         history = [];

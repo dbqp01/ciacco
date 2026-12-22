@@ -11,6 +11,7 @@ Item {
     // the collection (including the selected tab, album, artist or list).
     property string lastCollectionSection: "home"
     onSectionChanged: {
+        pendingLocalArtistLookup = -1;
         if (section !== "settings" && section !== "search") lastCollectionSection = section;
     }
     property string libraryTab: "songs"
@@ -87,6 +88,7 @@ Item {
         return copy ? message + " " + copy : message;
     }
     onInternetEnabledChanged: {
+        pendingLocalArtistLookup = -1;
         if (!internetEnabled) {
             for (const source of homeSources) {
                 setPluginHomeRecord(source.id, { loading: false, checked: false,
@@ -406,6 +408,7 @@ Item {
         else catalogDebounce.stop();
     }
     onSearchOpenChanged: {
+        pendingLocalArtistLookup = -1;
         if (!searchOpen) {
             catalogDebounce.stop();
             if (searchLocalOnly) searchQuery = "";
@@ -534,6 +537,8 @@ Item {
     }
 
     function invalidateCatalogSource(pluginId) {
+        artistSourceRevision++;
+        if (pluginSearchPluginId === pluginId) pendingLocalArtistLookup = -1;
         if (!pluginId) return;
         const cache = Object.assign({}, catalogSearchCache);
         let cacheChanged = false;
@@ -736,6 +741,7 @@ Item {
     }
 
     function clearSourceResults() {
+        pendingLocalArtistLookup = -1;
         pluginSearchPluginId = "";
         pluginSearchResults = [];
         pluginSearchError = "";
@@ -1551,8 +1557,19 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         target: core
         ignoreUnknownSignals: true
 
-        function onArtistCatalogReady(artist, payload) {
-            store.acceptArtistCatalogReply(artist, payload);
+        function onArtistSourceCatalogReady(artist, provider, generation, requestId, payload) {
+            store.acceptArtistSourceCatalog(artist, provider, generation, requestId, payload);
+        }
+        function onLocalArtistSourceReady(requestId, name) {
+            if (requestId !== store.pendingLocalArtistLookup) return;
+            store.pendingLocalArtistLookup = -1;
+            if (!name || store.nowPlayingOpen || !store.internetEnabled
+                    || !store.artistSourceAllowed(store.pluginSearchPluginId)
+                    || store.pluginDetail?.kind !== "artist"
+                    || !store.artists.some(row => row.name === name)) return;
+            store.pendingArtistTab = "artist";
+            store.closePluginDetail();
+            store.openArtist(name);
         }
 
         function onArtistPhotosWarmed(photos) {
@@ -2005,8 +2022,13 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         searchOpen = false;
     }
 
-    property var pendingArtistPrime: null
     property string pendingArtistTab: ""
+    property int pendingLocalArtistLookup: -1
+    property var nextArtistRoute: null
+    onPendingLocalArtistLookupChanged: {
+        if (pendingLocalArtistLookup < 0 && typeof core.cancelArtistRoute === "function")
+            core.cancelArtistRoute();
+    }
 
     // Accent/punctuation-insensitive match against local library artists
     // (e.g. "Mérida" -> "Merida", "Absa G." -> "Absa G").
@@ -2022,29 +2044,21 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         return hitFolded ? hitFolded.name : "";
     }
 
-    // Unified artist route: when a plugin artist matches a local library artist
-    // (even across diacritics like "Mérida" vs "Merida"), open the single unified
-    // ArtistsView primed with that plugin's remoteId & artworkUrl instead of
-    // opening a separate plugin-only artist screen.
-    // Returns true if routed to the unified local view, false if remote-only.
+    // A typed remote ID may open a local profile only with evidence. If
+    // no live proof exists, the caller opens the provider detail normally.
     function openUnifiedArtist(name, pluginId, remoteId, artworkUrl, openCatalogTab) {
-        const localName = findLocalArtistMatch(name);
-        if (!localName) return false;
-        const cleanPlugin = String(pluginId || "").trim();
-        const cleanId = String(remoteId || "").trim();
-        const cleanArt = String(artworkUrl || "").trim();
-        if (cleanArt) rememberPluginArtistPhoto(localName, cleanArt);
-        if (cleanPlugin && cleanId) {
-            pendingArtistPrime = {
-                localName: localName,
-                pluginId: cleanPlugin,
-                remoteId: cleanId,
-                name: String(name || localName),
-                artworkUrl: cleanArt
-            };
+        if (!remoteId || !artistSourceAllowed(pluginId)) return false;
+        const record = artistSourceCatalogs["@" + pluginId];
+        if (!record || record.remoteArtistId !== remoteId || !artistSourceName) {
+            // Only the immediately following normal artist navigation may redirect.
+            // An explicit “Ver todo” on a provider must keep its independent detail.
+            const hint = {provider:pluginId, remote:remoteId};
+            nextArtistRoute = hint;
+            Qt.callLater(() => { if (store && store.nextArtistRoute === hint) store.nextArtistRoute = null; });
+            return false;
         }
         pendingArtistTab = openCatalogTab === true ? "artist" : "library";
-        openArtist(localName);
+        openArtist(artistSourceName);
         return true;
     }
 
@@ -3526,6 +3540,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             return false;
         }
         if (pluginDetailLoading) return false;
+        pendingLocalArtistLookup = -1;
         if (pluginSearchPluginId !== pluginId) {
             pluginSearchResults = [];
             pluginSearchError = "";
@@ -3565,6 +3580,15 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             pluginDetail = next;
             return false;
         }
+        if (cleanKind === "artist" && nextArtistRoute?.provider === pluginId
+                && nextArtistRoute.remote === cleanRemote && artistSourceAllowed(pluginId)
+                && typeof core.requestLocalArtistForSource === "function") {
+            const key = artistPhotoKey(title);
+            const candidates = key ? artists.filter(a => artistPhotoKey(a.name) === key) : [];
+            pendingLocalArtistLookup = core.requestLocalArtistForSource(pluginId, cleanRemote,
+                candidates.length === 1 ? candidates[0].name : "");
+        }
+        nextArtistRoute = null;
         return true;
     }
 
@@ -3678,6 +3702,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     function closePluginDetail() {
+        pendingLocalArtistLookup = -1;
         pluginDetailLoading = false;
         const stack = pluginDetailBack.slice();
         if (stack.length > 0) {
@@ -3764,7 +3789,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             proven.add(detail.remoteId);
         if (proven.size !== 1) return searchArtistInPlugin(id, title);
         const artistId = proven.values().next().value;
+        const wasNowPlaying = nowPlayingOpen;
         if (!preparePluginSource(id)) return false;
+        if (!wasNowPlaying && openUnifiedArtist(title, id, artistId, "", true)) return true;
         return openPluginDetail(id, "artist", artistId, title);
     }
 
@@ -5013,8 +5040,69 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     property bool pluginArtistPhotosDirty: false
     property var pluginPhotoTokens: ({})
     property var pluginPhotoFailed: ({})
-    property var artistCatalogCache: ({})
-    property var artistCatalogLoading: ({})
+    // Provider-scoped requests, at most two concurrently. Nothing here registers
+    // tracks, changes a playlist, or persists an identity inferred by the UI.
+    property int artistSourceRevision: 0
+    readonly property var eligibleArtistSources: (internetEnabled ? searchSources :
+        (plugins || []).filter(p => p.enabled && p.manifest?.capabilities?.includes("search"))
+            .map(p => p.manifest)).filter(s => !s.sessionOnly && !pluginAuthBusy[s.id])
+    property int artistSourceGeneration: 0
+    property string artistSourceName: ""
+    property var artistSourceCatalogs: ({})
+    property var artistSourcePending: ({})
+    property var artistSourceQueue: []
+
+    function beginArtistSources(name) {
+        artistSourceGeneration++;
+        if (typeof core.setArtistSourceGeneration === "function")
+            core.setArtistSourceGeneration(artistSourceGeneration);
+        artistSourceName = name;
+        artistSourceCatalogs = {};
+        artistSourcePending = {};
+        artistSourceQueue = [];
+        return artistSourceGeneration;
+    }
+    function artistSourceAllowed(provider) {
+        return eligibleArtistSources.some(s => s.id === provider);
+    }
+    function loadArtistSources(ids) {
+        if (!artistSourceName || typeof core.requestArtistSourceCatalog !== "function") return;
+        artistSourceQueue = ids.filter(id => artistSourceAllowed(id));
+        pumpArtistSources();
+    }
+    function pumpArtistSources() {
+        while (artistSourceQueue.length && Object.keys(artistSourcePending).length < 2) {
+            const provider = artistSourceQueue[0];
+            artistSourceQueue = artistSourceQueue.slice(1);
+            if (!artistSourceAllowed(provider)) continue;
+            const id = core.requestArtistSourceCatalog(artistSourceName, provider, artistSourceGeneration);
+            if (id > 0) {
+                const pending = Object.assign({}, artistSourcePending);
+                pending["@" + provider] = id;
+                artistSourcePending = pending;
+            }
+        }
+    }
+    function acceptArtistSourceCatalog(artist, provider, generation, requestId, payload) {
+        const key = "@" + provider;
+        if (generation !== artistSourceGeneration || artist !== artistSourceName
+                || artistSourcePending[key] !== requestId) return;
+        const pending = Object.assign({}, artistSourcePending);
+        delete pending[key];
+        artistSourcePending = pending;
+        if (artistSourceAllowed(provider) && payload?.providerId === provider
+                && ["fresh","stale","offline"].includes(payload.status)
+                && ["exactMap","releases"].includes(payload.evidence)
+                && payload.remoteArtistId && payload.detail?.artist?.remoteId === payload.remoteArtistId
+                && (internetEnabled || payload.status === "offline")) {
+            const next = Object.assign({}, artistSourceCatalogs);
+            next[key] = payload;
+            artistSourceCatalogs = next;
+        }
+        pumpArtistSources();
+    }
+
+
 
     function mergeCachedArtistPhotos(rawMap) {
         if (!rawMap || typeof rawMap !== "object") return;
@@ -5057,52 +5145,6 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         setSetting("pluginArtistPhotos", capCacheMap(pluginArtistPhotos, 250));
     }
 
-    function artistCatalogFor(name) {
-        if (internetEnabled === false || !name) return null;
-        const key = artistPhotoKey(name);
-        return key ? (artistCatalogCache[key] || null) : null;
-    }
-
-    function artistCatalogLoadingFor(name) {
-        const key = artistPhotoKey(name);
-        return !!key && artistCatalogLoading[key] === true;
-    }
-
-    function requestArtistCatalog(name, localAlbums, forceRefresh) {
-        if (internetEnabled !== true || typeof core.requestArtistCatalog !== "function") return -1;
-        const clean = String(name || "").trim();
-        const key = artistPhotoKey(clean);
-        if (!key) return -1;
-        if (!forceRefresh && artistCatalogCache[key]?.resolved === true) return 0;
-        const token = core.requestArtistCatalog(clean, localAlbums || [], !!forceRefresh);
-        if (token > 0) {
-            const loading = Object.assign({}, artistCatalogLoading);
-            loading[key] = true;
-            artistCatalogLoading = loading;
-        }
-        return token;
-    }
-
-    function acceptArtistCatalogReply(artist, payload) {
-        const key = artistPhotoKey(artist || payload?.artistName || "");
-        if (!key) return;
-        if (artistCatalogLoading[key]) {
-            const loading = Object.assign({}, artistCatalogLoading);
-            delete loading[key];
-            artistCatalogLoading = loading;
-        }
-        if (!payload || typeof payload !== "object") return;
-        if (payload.resolved === true) {
-            const next = Object.assign({}, artistCatalogCache);
-            delete next[key];
-            next[key] = payload;
-            artistCatalogCache = capCacheMap(next, 60);
-            if (payload.artworkUrl) {
-                rememberPluginArtistPhoto(artist || payload.artistName || "", payload.artworkUrl);
-            }
-        }
-    }
-
     function artistPhotoKey(name) {
         return String(name || "").trim().toLowerCase().normalize("NFD")
             .replace(/([a-z])[\u0300-\u036f]+/g, "$1")
@@ -5131,7 +5173,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     function requestPluginArtistPhotoFallback(name) {
-        if (internetEnabled !== true || settings.downloadArtistInformation !== true) return;
+        // The library artist view uses the verified, provider-scoped resolver.
+        // Never launch the legacy name-photo fallback on its behalf.
+        if (section === "artists" || internetEnabled !== true || settings.downloadArtistInformation !== true) return;
         const clean = String(name || "").trim();
         const key = artistPhotoKey(clean);
         if (!key || pluginArtistPhotos[key] || pluginPhotoFailed[key] > Date.now()) return;

@@ -40,6 +40,15 @@ FolderCase {
                 property string coreVersion: "offline"
                 property bool systemDark: true
                 property var requests: []
+                property var sourceRequests: []
+                signal artistSourceCatalogReady(string artist, string providerId, int generation, int requestId, var payload)
+                function setArtistSourceGeneration(generation) {}
+                function requestArtistSourceCatalog(artist, providerId, generation) {
+                    // Replies are emitted explicitly by the test, never on timers or a real service.
+                    const id = sourceRequests.length + 1
+                    sourceRequests = sourceRequests.concat([{artist, providerId, generation, id}])
+                    return id
+                }
                 property var plays: []
                 property var commands: []
                 property var preferenceWrites: []
@@ -221,6 +230,92 @@ FolderCase {
     }
 
     Component {
+        id: pageCounter
+        ArtistTrackPages { providers: [] }
+    }
+
+    function test_catalogue_cap_does_not_advertise_partial_as_complete() {
+        const pager = createTemporaryObject(pageCounter, win.contentItem)
+        const row = {providerId: "test", media: {remoteId: "A"}}
+        const nearlyFull = {tracks: Array.from({length:3999}, (_, i) => ({remoteId:"t"+i}))}
+        const last = {coverage:"published", tracks:[{remoteId:"last"}], nextPage:null}
+        pager.acceptPage(row, nearlyFull, 1, last)
+        compare(pager.record(row).tracks.length, 4000)
+        verify(!pager.record(row).incomplete, "The final page fits exactly")
+        pager.acceptPage(row, nearlyFull, 1, Object.assign({}, last, {nextPage:2}))
+        verify(pager.record(row).incomplete, "An unrequested next page still exists")
+        pager.acceptPage(row, nearlyFull, 1, Object.assign({}, last, {tracks:[{remoteId:"last"},{remoteId:"extra"}]}))
+        verify(pager.record(row).incomplete, "An entry in this page did not fit")
+    }
+
+    function test_provider_credit_with_local_namesake_does_not_open_or_decorate_it() {
+        const page = pageWith(["Sol", "Luna"])
+        const app = page.store
+        app.core.plugins = [{enabled:true, manifest:{id:"fixture", name:"Fixture", capabilities:["search"]}}]
+        app.openArtist("Luna")
+        // A clicked provider credit is exact about its *remote* identity only.
+        const cover = String(musicFolder) + "/unverified-portrait.png"
+        verify(!app.openUnifiedArtist("Sol", "fixture", "Sol-another-artist", cover, true))
+        compare(app.selectedArtist, "Luna")
+        compare(app.pluginArtistPhotoFor("Sol"), "")
+    }
+
+    function test_progressive_catalog_rejects_late_A_after_A_B_A_and_after_going_offline() {
+        const page = pageWith(["Sol", "Luna"])
+        const app = page.store
+        const api = app.core
+        api.settings = Object.assign({}, api.settings, {internetEnabled: true})
+        api.plugins = ["fast", "held"].map(id => ({enabled: true,
+            manifest: {id, name: id, capabilities: ["search", "stream"]}}))
+        app.go("artists")
+        const requests = (name, gen) => api.sourceRequests.filter(r => r.artist === name && r.generation === gen)
+        function reply(r, key, status = "fresh") {
+            const resolved = status === "fresh"
+            api.artistSourceCatalogReady(r.artist, r.providerId, r.generation, r.id, {
+                providerId: r.providerId, remoteArtistId: resolved ? key : "", status,
+                evidence: resolved ? "releases" : "",
+                detail: resolved ? {artist: {name: r.artist, remoteId: key},
+                    tracks: [{title: key, remoteId: "song-" + key, artists:[r.artist]}],
+                    albums: [], playlists: [], similarArtists: []} : null,
+                coverage: "popular", incomplete: true, nextPage: null, localTrackIds: {}
+            })
+        }
+        // Both providers are held. Opening the artist must already paint the local record.
+        app.openArtist("Sol")
+        compare(page.songs.main[0].id, 6)
+        const first = app.artistSourceGeneration
+        tryVerify(() => requests("Sol", first).length === 2)
+        app.openArtist("Luna")
+        const middle = app.artistSourceGeneration
+        tryVerify(() => requests("Luna", middle).length === 2)
+        app.openArtist("Sol")
+        const last = app.artistSourceGeneration
+        verify(last !== first && last !== middle)
+        tryVerify(() => requests("Sol", last).length === 2)
+        const current = requests("Sol", last)
+        const fast = current.find(r => r.providerId === "fast")
+        const held = current.find(r => r.providerId === "held")
+        verify(!!fast && !!held)
+        // Deliver out of order; a provider from Sol's first visit must never bind to its third.
+        for (const r of requests("Sol", first).concat(requests("Luna", middle))) reply(r, "wrong")
+        compare(page.onlineSources.length, 0)
+        reply(fast, "current")
+        tryVerify(() => page.onlineSongs.some(row => row.media.remoteId === "song-current"))
+        compare(page.onlineSources.length, 1, "The slower provider must not delay the faster result")
+        verify(!page.onlineSongs.some(row => row.media.remoteId === "song-wrong"))
+        reply(held, "", "unavailable")
+        compare(page.onlineSources.length, 1, "One failed provider must not remove the healthy one")
+        compare(page.songs.main[0].id, 6)
+        api.settings = Object.assign({}, api.settings, {internetEnabled: false})
+        tryVerify(() => !app.internetEnabled)
+        reply(held, "after-disconnect")
+        verify(!page.onlineSongs.some(row => row.media.remoteId === "song-after-disconnect"))
+        compare(page.verifiedArtistArtwork, "")
+        compare(api.plays.length, 0)
+        compare(api.preferenceWrites.length, 0)
+    }
+
+    Component {
         id: remoteProfile
         PluginBrowser {
             store: offline.createObject(this)
@@ -309,7 +404,7 @@ FolderCase {
         verify(!dislike.visible)
     }
 
-    function test_deduplicates_case_punctuation_and_followed_plugin_artists() {
+    function test_index_distinguishes_local_credits_and_unproven_source_bookmarks() {
         const page = pageWith(["Sol", "Sól", "Absa G.", "Absa G", "el cuarteto de nos", "El Cuarteto de Nos", "Merida"])
         const app = page.store
         compare(app.findLocalArtistMatch("Mérida"), "Merida")
@@ -318,8 +413,15 @@ FolderCase {
         app.core.settings = Object.assign({}, app.core.settings, {
             savedArtists: [{ name: "Mérida", providerId: "ytm-bridge", remoteId: "UC-merida" }]
         })
-        const names = page.artistEntries.map(row => row.name)
-        compare(names.join("|"), "Sol|Sól|Absa G.|el cuarteto de nos|Merida")
+        const local = page.artistEntries.filter(row => row.local === true)
+        for (const name of ["Sol", "Sól", "Absa G.", "Absa G", "Merida"])
+            verify(local.some(row => row.name === name), "A search alias must not remove the local credit: " + name)
+        verify(local.some(row => row.name.toLowerCase() === "el cuarteto de nos"))
+        const remote = page.artistEntries.filter(row => row.local === false)
+        compare(remote.length, 1)
+        compare(remote[0].name, "Mérida")
+        compare(remote[0].source.id, "ytm-bridge")
+        compare(remote[0].remoteId, "UC-merida")
         compare(page.savedEntries.length, 1)
     }
 
@@ -536,6 +638,11 @@ FolderCase {
         compare(page.providerPortrait(Object.assign({}, entry, {source:{id:"second"}})), "")
         compare(page.providerPortrait(Object.assign({}, entry, {source:{id:"first"}, remoteId:"other"})), "")
         compare(page.providerPortrait(Object.assign({}, entry, {source:{id:"first"}, local:true})), "")
+        const remote = "https://img.example.invalid/fixture-only"
+        app.setPluginHomeRecord("first", {feed:{shelves:[{items:[{kind:"artist",
+            remoteId:"same-id", artworkUrl:remote}]}]}})
+        compare(page.providerPortrait(Object.assign({}, entry, {source:{id:"first"}, artworkUrl:remote})), "",
+                "Retained home artwork cannot start a remote image request offline")
         compare(app.core.requests.length, 0)
     }
 

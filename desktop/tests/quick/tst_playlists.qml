@@ -591,11 +591,13 @@ FolderCase {
         capture("playlists-external")
         mouseClick(itemNamed("playlistImport"))
         const imported = selected("Viaje #7 (3)")
-        const unique = [expected[0], expected[1], third]
-        compare(ids(page.songs), unique.join(","))
-        compare(ids(core.playlistEntries(imported.id)), unique.join(","))
+        // Import is creation, not "save queue": repeated occurrences keep their order.
+        compare(ids(page.songs), ordered.join(","))
+        compare(ids(core.playlistEntries(imported.id)), ordered.join(","))
         core.refreshAll()
         selected("Viaje #7 (3)")
+        compare(ids(page.songs), ordered.join(","))
+        compare(ids(core.playlistEntries(imported.id)), ordered.join(","))
         compare(ids(core.playlistEntries(source.id)), expected.join(","))
         compare(ids(core.playlistEntries(store.playlists[0].path)), ordered.join(","))
         compare(fixture.externalPlaylistHex(), bytes)

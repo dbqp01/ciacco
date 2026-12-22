@@ -12,6 +12,8 @@ Column {
     required property string artist
     required property var info
     property bool nowPlaying: false
+    property bool allowNameKeyedPluginPhoto: true
+    property string verifiedProviderPhoto: ""
     property bool restricted: false
     property var credits: []
     signal inspectCredit(string name)
@@ -278,6 +280,8 @@ Column {
             width: root.face; height: width
             hero: true; sleeve: true
             localPhoto: root.allowed && visible
+            allowNameKeyedPluginPhoto: root.allowNameKeyedPluginPhoto
+            verifiedProviderPhoto: root.verifiedProviderPhoto
             libraryArtwork: root.coverAlbum?.artworkId || ""
             libraryArtworkUrl: root.coverAlbum?.artworkUrl || ""
             lift: coverLink.gesture.approach - .5 * coverLink.gesture.press

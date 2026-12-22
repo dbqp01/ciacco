@@ -14,6 +14,7 @@ Item {
     property bool hero: false
     property bool sleeve: false
     property bool localPhoto: true
+    property bool allowNameKeyedPluginPhoto: true
     // Set only by a view holding the exact, corroborated provider profile.
     property string verifiedProviderPhoto: ""
     // The sleeve is a separate illustration, never a substitute imagePath.
@@ -41,7 +42,7 @@ Item {
         if (!data?.name || data.name.trim().toLowerCase() !== artist.trim().toLowerCase()) return "";
         return fileSource(data?.imagePath);
     }
-    readonly property string pluginPhoto: localPhoto && artist && store && store.internetEnabled !== false
+    readonly property string pluginPhoto: allowNameKeyedPluginPhoto && localPhoto && artist && store && store.internetEnabled !== false
         && typeof store.pluginArtistPhotoFor === "function"
         ? store.pluginArtistPhotoFor(artist) : ""
     readonly property string photo: cachedPhoto

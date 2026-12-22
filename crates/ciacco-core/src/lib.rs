@@ -350,6 +350,29 @@ impl CiaccoCore {
         plugins::importer::import_all_subscriptions(&self.plugins, &self.db, plugin_id)
     }
 
+    /// Resolve one active source for a *local* artist. Explicit remote
+    /// navigation must use the provider and opaque ID directly instead.
+    pub async fn resolve_artist_source(
+        &self,
+        artist_name: &str,
+        provider_id: &str,
+        still_current: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> CoreResult<serde_json::Value> {
+        plugins::PluginEnricher::new(self.plugins.clone(), self.db.clone(), self.settings.clone())
+            .resolve_artist_source(artist_name, provider_id, still_current)
+            .await
+    }
+
+    /// Reverse lookup for an explicit remote credit; never infers a local
+    /// destination by the provider's display name. No provider requests.
+    pub fn local_artist_for_source(
+        &self,
+        provider: &str,
+        remote: &str,
+    ) -> CoreResult<Option<String>> {
+        plugins::unified_artist::local_artist_for_source(&self.plugins, &self.db, provider, remote)
+    }
+
     pub async fn resolve_artist_catalog(
         &self,
         artist_name: &str,

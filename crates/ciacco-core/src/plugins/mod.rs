@@ -1,5 +1,6 @@
 //! Sandboxed JS (`boa_engine`) and external HTTP (`HttpPluginAdapter`) plugin host.
 
+mod artist_identity;
 pub mod bundled;
 pub mod downloader;
 pub mod enricher;
@@ -10,6 +11,7 @@ mod registry_catalog;
 pub mod runtime_http;
 pub mod runtime_js;
 pub mod service;
+pub(crate) mod unified_artist;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -534,9 +536,37 @@ pub struct PluginManager {
     installation: Mutex<()>,
     catalogue_refresh: Mutex<()>,
     active_track_downloads: Mutex<HashSet<String>>,
+    artist_source_revision: AtomicU64,
+    artist_source_writers: AtomicU64,
+}
+
+// Reads inside the final SQLite transaction must not re-enter the plugin DB or
+// wait for installation/auth locks. A writer also invalidates an old request
+// when revocation is immediately followed by reactivation of identical config.
+struct ArtistSourceMutation<'a>(&'a PluginManager);
+impl Drop for ArtistSourceMutation<'_> {
+    fn drop(&mut self) {
+        self.0.artist_source_revision.fetch_add(1, Ordering::SeqCst);
+        self.0.artist_source_writers.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl PluginManager {
+    fn changing_artist_scope(&self) -> ArtistSourceMutation<'_> {
+        self.artist_source_writers.fetch_add(1, Ordering::SeqCst);
+        self.artist_source_revision.fetch_add(1, Ordering::SeqCst);
+        ArtistSourceMutation(self)
+    }
+
+    pub(crate) fn artist_source_epoch(&self) -> u64 {
+        self.artist_source_revision.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn artist_source_epoch_current(&self, epoch: u64) -> bool {
+        self.artist_source_writers.load(Ordering::SeqCst) == 0
+            && self.artist_source_epoch() == epoch
+    }
+
     pub fn new(
         plugins_dir: PathBuf,
         registry_cache_dir: PathBuf,
@@ -559,6 +589,8 @@ impl PluginManager {
             installation: Mutex::new(()),
             catalogue_refresh: Mutex::new(()),
             active_track_downloads: Mutex::new(HashSet::new()),
+            artist_source_revision: AtomicU64::new(0),
+            artist_source_writers: AtomicU64::new(0),
         };
         manager.remember_installed_session_only();
         manager
@@ -695,8 +727,9 @@ impl PluginManager {
     fn before_publish(
         &self,
         manifest: &PluginManifest,
-    ) -> CoreResult<std::sync::MutexGuard<'_, ()>> {
+    ) -> CoreResult<(std::sync::MutexGuard<'_, ()>, ArtistSourceMutation<'_>)> {
         let guard = self.installation.lock().unwrap_or_else(|e| e.into_inner());
+        let epoch = self.changing_artist_scope();
         let dest = self.plugins_dir.join(&manifest.id);
         let state = self
             .db
@@ -716,7 +749,7 @@ impl PluginManager {
                 .upsert_plugin_state(&manifest.id, false, config)
                 .map_err(CoreError::from)?;
         }
-        Ok(guard)
+        Ok((guard, epoch))
     }
 
     pub fn install_from_dir(&self, source_dir: &Path) -> CoreResult<PluginInfo> {
@@ -792,6 +825,7 @@ impl PluginManager {
                 }
                 // Write the off bit before the directory becomes visible to
                 // concurrent listings, regardless of manifest.default_enabled.
+                let epoch = self.changing_artist_scope();
                 self.services.stop(&entry.id);
                 let previous = self
                     .db
@@ -804,13 +838,14 @@ impl PluginManager {
                 self.db
                     .upsert_plugin_state(&entry.id, false, config)
                     .map_err(CoreError::from)?;
-                Ok(guard)
+                Ok((guard, epoch))
             },
         )?;
         self.get_plugin(&manifest.id)
     }
 
     fn finish_install(&self, manifest: &PluginManifest) -> CoreResult<PluginInfo> {
+        let _epoch = self.changing_artist_scope();
         let session_only = self.effective_session_only(manifest);
         let existing = self
             .db
@@ -884,6 +919,7 @@ impl PluginManager {
     }
 
     pub fn uninstall(&self, plugin_id: &str) -> CoreResult<()> {
+        let _epoch = self.changing_artist_scope();
         let _guard = self.installation.lock().unwrap_or_else(|e| e.into_inner());
         validate_plugin_id(plugin_id)?;
         self.services.remove(plugin_id);
@@ -902,6 +938,7 @@ impl PluginManager {
     }
 
     pub fn set_enabled(&self, plugin_id: &str, enabled: bool) -> CoreResult<PluginInfo> {
+        let _epoch = self.changing_artist_scope();
         let _guard = self.installation.lock().unwrap_or_else(|e| e.into_inner());
         let info = self.get_plugin(plugin_id)?;
         let existing = self
@@ -939,6 +976,7 @@ impl PluginManager {
     /// their hashes, starts the sidecar, waits for health and only then enables
     /// the provider. No work happens from discovery or list operations.
     pub fn connect_plugin(&self, plugin_id: &str) -> CoreResult<PluginInfo> {
+        let _epoch = self.changing_artist_scope();
         let _guard = self.installation.lock().unwrap_or_else(|e| e.into_inner());
         validate_plugin_id(plugin_id)?;
         let info = self.get_plugin(plugin_id)?;
@@ -993,6 +1031,7 @@ impl PluginManager {
         config: Value,
         enabled: Option<bool>,
     ) -> CoreResult<PluginInfo> {
+        let _epoch = self.changing_artist_scope();
         let _guard = self.installation.lock().unwrap_or_else(|e| e.into_inner());
         if !config.is_object() {
             return Err(CoreError::InvalidArgument(
@@ -1478,6 +1517,7 @@ impl PluginManager {
     }
 
     pub fn begin_auth(&self, plugin_id: &str) -> CoreResult<PluginAuthStatus> {
+        let _epoch = self.changing_artist_scope();
         let provider = self
             .prepare_operation(plugin_id, PluginCapability::Auth)?
             .into_provider()?;
@@ -1485,6 +1525,7 @@ impl PluginManager {
     }
 
     pub fn logout_auth(&self, plugin_id: &str) -> CoreResult<PluginAuthStatus> {
+        let _epoch = self.changing_artist_scope();
         let provider = self
             .prepare_operation(plugin_id, PluginCapability::Auth)?
             .into_provider()?;

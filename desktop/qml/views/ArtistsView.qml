@@ -16,502 +16,84 @@ Item {
     signal findOnline(string name)
     signal openArtistSource(var row)
 
-    function sourceIdentity(row) {
-        return JSON.stringify([row.providerId, row.media.remoteId || ""]);
-    }
-
-    function creditKey(name) {
-        return String(name || "").trim().toLowerCase().normalize("NFC");
-    }
-    function candidateCreditKey(name) {
-        return creditKey(name).normalize("NFD")
-            .replace(/([a-z])[\u0300-\u036f]+/g, "$1")
-            .replace(/\s*-\s*topic$/i, "")
-            .replace(/[.,·]+/g, " ")
-            .replace(/\s+/g, " ").trim()
-            .replace(/^(el|la|los|las) (?=\S+ \S)/, "");
-    }
-
-    readonly property var availableArtistSources: store.internetEnabled === false || providerFilter === "local" ? []
-        : (store.searchSources || []).filter(source => !source.sessionOnly
-            && source.capabilities?.includes("search")
-            && (!store.pluginAuthBusy || !store.pluginAuthBusy[source.id]))
-    readonly property var returnSources: availableArtistSources.length && artist
-        && typeof store.hasVerifiedLocalArtistLink === "function" ? (onlineContext?.providers || []).filter(row =>
-            availableArtistSources.some(source => source.id === row.providerId)
-            && store.hasVerifiedLocalArtistLink(row.providerId,
-                onlineContext?.details?.[sourceIdentity(row)]?.tracks, artist)) : []
-    function evidenceKey(value) {
-        // Ignore presentational Unicode formatting, including the word joiner
-        // YouTube Music adds to some titles. Keep punctuation and editions:
-        // PASARÁ and PASARÁ REMIX are two different titles.
-        return String(value || "").normalize("NFD").toLowerCase()
-            .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, "")
-            .replace(/([a-z])[\u0300-\u036f]+/g, "$1").replace(/\s+/g, " ").trim();
-    }
-    function evidenceCredits(credits, key) {
-        if (!key) return false;
-        const normalizedTarget = candidateCreditKey(key);
-        return Array.from(credits || []).some(credit =>
-            evidenceKey(credit) === key || (!!normalizedTarget && candidateCreditKey(credit) === normalizedTarget));
-    }
-    readonly property var releaseEvidence: {
-        const releases = Object.create(null);
-        const credit = evidenceKey(artist);
-        if (!visible || !credit || store.section !== "artists" || store.searchOpen) return releases;
-        for (const track of (store.tracks || [])) {
-            if (!evidenceCredits(track.albumArtists, credit) || !evidenceCredits(track.artists, credit)) continue;
-            const release = evidenceKey(track.albumTitle), song = evidenceKey(track.title);
-            if (release.length < 5 || song.length < 5) continue;
-            if (!releases[release]) releases[release] = new Set();
-            releases[release].add(song);
-        }
-        return releases;
-    }
-    readonly property var hybridSources: {
-        if (!visible || !artist || store.section !== "artists" || store.searchOpen
-                || typeof store.localArtistHasMappedSource !== "function") return [];
-        const available = availableArtistSources.filter(source =>
-            !returnSources.some(row => row.providerId === source.id));
-        const mapped = available.filter(source => store.localArtistHasMappedSource(source.id, artist));
-        if (mapped.length) return mapped.slice(0, 2);
-        // Query the primary connected catalogue when there is no exact download
-        // link. Multi-album artists use strict 2-release corroboration; artists
-        // with 0-1 local albums (e.g. a single collaboration) use catalog mode.
-        if (returnSources.length) return [];
-        const source = available.find(row => row.id === "yt-music" || row.id === "ytm-bridge") || available[0];
-        return source ? [source] : [];
-    }
-    readonly property bool hasCatalogTab: store.internetEnabled !== false
-        && (onlineSources.length > 0 || availableArtistSources.length > 0)
-    onHasCatalogTabChanged: if (!hasCatalogTab && detailTab !== "library") detailTab = "library"
-    readonly property string hybridKey: JSON.stringify([artist, hybridSources.map(source => {
-        const auth = store.pluginAuthStates?.[source.id];
-        return [source.id, auth?.state || "", auth?.authenticated === true,
-            store.localArtistHasMappedSource(source.id, artist)];
-    }), Object.keys(releaseEvidence).sort().map(key => [key, Array.from(releaseEvidence[key]).sort()])])
-    property var hybridRecords: ({})
+    // All identity decisions belong to ciacco-core. The view owns only the
+    // lifetime of the selection; candidate names are never authorization.
+    readonly property var availableArtistSources: providerFilter === "local" ? []
+        : (store.eligibleArtistSources || [])
+    readonly property bool activeSelection: visible && !!artist && store.section === "artists" && !store.searchOpen
+    readonly property string hybridKey: !activeSelection ? "" : JSON.stringify([
+        artist, store.internetEnabled, providerFilter, store.artistSourceRevision,
+        availableArtistSources.map(s => [s.id, store.pluginAuthStates?.[s.id]?.state || "",
+            store.pluginAuthStates?.[s.id]?.authenticated === true]),
+        songs.main.concat(songs.guest).map(t => [t.id,t.title,t.albumTitle,t.artists,t.albumArtists]),
+        store.library?.savedPluginTracks || {}
+    ])
+    property int viewGeneration: 0
     function retryHybridSources() {
-        hybridRecords = {};
+        if (typeof store?.beginArtistSources !== "function") return;
+        viewGeneration = store.beginArtistSources(activeSelection ? artist : "");
         onlineVisibleCount = 5;
-        if (hybridSources.length) hybridDebounce.restart();
-        else hybridDebounce.stop();
+        if (hybridDebounce && activeSelection) hybridDebounce.restart();
     }
     onHybridKeyChanged: retryHybridSources()
     Component.onCompleted: {
-        if (hybridSources.length) hybridDebounce.restart();
+        retryHybridSources();
         Qt.callLater(consumePendingArtistPrime);
     }
-
+    Component.onDestruction: {
+        if (store && viewGeneration === store.artistSourceGeneration
+                && typeof store.beginArtistSources === "function") store.beginArtistSources("");
+    }
     Timer {
         id: hybridDebounce
-        interval: 200
+        interval: 120
         onTriggered: {
-            if (typeof core.searchPluginCatalog !== "function"
-                    || typeof core.requestPluginArtistLink !== "function") return;
-            for (const source of root.hybridSources) {
-                const existing = root.activeHybrid(source.id);
-                if (existing && existing.searchKind === "primed") continue;
-                const token = core.searchPluginCatalog(source.id, root.artist, "artist", 0);
-                const mode = root.store.localArtistHasMappedSource(source.id, root.artist)
-                    ? "download"
-                    : (Object.keys(root.releaseEvidence).length >= 2
-                        && typeof core.requestPluginArtistRelease === "function")
-                        ? "releases" : "catalog";
-                root.rememberHybrid(source.id, { origin: root.hybridKey, token,
-                    mode, searchKind: "artist", phase: token > 0 ? "search" : "failed" });
-                // Populate ciacco-core's persistent SQLite plugin_artist_cache on catalog/mapped artists
-                // (never bypasses strict corroboration for unmapped multi-album artists).
-                if ((mode === "catalog" || mode === "download")
-                        && typeof root.store.requestArtistCatalog === "function") {
-                    root.store.requestArtistCatalog(root.artist, Object.keys(root.releaseEvidence), false);
-                }
-            }
+            if (root.activeSelection && root.viewGeneration === root.store.artistSourceGeneration)
+                root.store.loadArtistSources(root.availableArtistSources.map(s => s.id));
         }
-    }
-    function rememberHybrid(pluginId, record) {
-        const copy = Object.assign({}, hybridRecords);
-        copy["@" + pluginId] = record;
-        hybridRecords = copy;
-    }
-    function activeHybrid(pluginId) {
-        const record = hybridRecords["@" + pluginId];
-        return record?.origin === hybridKey
-            && ((record.searchKind === "primed" && availableArtistSources.some(source => source.id === pluginId))
-                || hybridSources.some(source => source.id === pluginId))
-            ? record : null;
-    }
-    function artistTrackEvidence(tracks) {
-        return Array.from(tracks || []).filter(item => item?.remoteId && (!item.kind || item.kind === "track"));
-    }
-    function finishHybridCandidate(pluginId, record, artistId, detail, failed) {
-        const checks = record.checks.map(entry => entry.media.remoteId === artistId
-            ? Object.assign({}, entry, { done: true, failed, detail }) : entry);
-        if (checks.some(entry => !entry.done)) {
-            rememberHybrid(pluginId, Object.assign({}, record, { checks }));
-            return;
-        }
-        const matches = checks.filter(entry => entry.detail && (record.mode === "download"
-            ? store.hasVerifiedLocalArtistLink(pluginId, entry.detail.tracks, artist)
-            : entry.detail.corroborated === true));
-        const valid = checks.filter(entry => entry.detail
-            && (entry.detail.tracks.length > 0 || entry.detail.albums.length > 0
-                || !!entry.detail.artworkUrl || !!entry.detail.effectiveRemoteId));
-        valid.sort((a, b) => {
-            const corrDiff = (b.detail.corroborated ? 1 : 0) - (a.detail.corroborated ? 1 : 0);
-            if (corrDiff) return corrDiff;
-            const score = d => d.tracks.length + d.albums.length * 3 + (d.artworkUrl ? 2 : 0);
-            return score(b.detail) - score(a.detail);
-        });
-        let winner = !checks.some(entry => entry.failed) && matches.length === 1 ? matches[0] : null;
-        if (!winner && record.mode === "catalog" && valid.length) {
-            winner = valid[0];
-        }
-        const bestCandidate = !winner && valid.length ? valid[0] : null;
-        rememberHybrid(pluginId, Object.assign({}, record, { checks, winner, bestCandidate,
-            phase: winner ? "ready" : "unverified" }));
-    }
-    function acceptUnverifiedCandidate(pluginId) {
-        const record = activeHybrid(pluginId);
-        const candidate = record?.bestCandidate;
-        if (!candidate) return;
-        const source = hybridSources.find(row => row.id === pluginId);
-        const effectiveId = String(candidate.detail?.effectiveRemoteId || candidate.media?.remoteId || "");
-        rememberHybrid(pluginId, Object.assign({}, record, {
-            winner: candidate,
-            bestCandidate: null,
-            phase: "ready"
-        }));
-        if (source?.capabilities?.includes("artist_tracks") && effectiveId
-                && !(candidate.detail?.tracks?.length)
-                && typeof core.requestPluginArtistTracks === "function") {
-            const pageToken = String(core.requestPluginArtistTracks(pluginId, effectiveId, 0) || "");
-            if (pageToken) {
-                rememberHybrid(pluginId, Object.assign({}, activeHybrid(pluginId), {
-                    catalogProbe: { token: pageToken, artistId: effectiveId, media: candidate.media, detail: candidate.detail }
-                }));
-            }
-        }
-    }
-    function probeHybridReleases(pluginId, record, entry, detail) {
-        const releases = new Map(), used = new Set();
-        const artistKey = evidenceKey(artist);
-        // The artist-scoped response names candidate releases. A title alone
-        // is not enough; independently check owned credits and tracks below.
-        const local = releaseEvidence;
-        const candidates = detail.albums.filter(album => album?.remoteId && local[evidenceKey(album.title)])
-            .sort((a, b) => local[evidenceKey(b.title)].size - local[evidenceKey(a.title)].size);
-        for (const album of candidates) {
-            const key = evidenceKey(album.title);
-            if (used.has(key) || releases.has(album.remoteId) || used.size >= 4) continue;
-            used.add(key);
-            releases.set(album.remoteId, { key, remoteId: album.remoteId });
-        }
-        if (releases.size < 2) {
-            finishHybridCandidate(pluginId, record, entry.media.remoteId, detail, false);
-            return;
-        }
-        const pending = Array.from(releases.values()).map(row => {
-            const token = core.requestPluginArtistRelease(pluginId, row.remoteId);
-            return Object.assign({}, row, { token, done: !(token > 0), failed: !(token > 0) });
-        });
-        if (pending.every(row => row.done)) {
-            finishHybridCandidate(pluginId, record, entry.media.remoteId, detail, true);
-            return;
-        }
-        const checks = record.checks.map(check => check.token === entry.token
-            ? Object.assign({}, check, { releaseChecks: pending, releaseDetail: detail, artistKey })
-            : check);
-        rememberHybrid(pluginId, Object.assign({}, record, { checks }));
-    }
-    Connections {
-        target: core
-        ignoreUnknownSignals: true
-        function onPluginCatalogSearchFinished(token, pluginId, payload, error) {
-            const record = root.activeHybrid(pluginId);
-            if (!record || record.phase !== "search" || record.token !== token) return;
-            const targetKey = root.candidateCreditKey(root.artist);
-            const matches = new Map();
-            const artistItems = (payload?.items || []).filter(media => media.kind === "artist" && media.remoteId);
-            for (const media of artistItems) {
-                if (root.candidateCreditKey(media.name) === targetKey)
-                    matches.set(media.remoteId, media);
-            }
-            if (!matches.size && record.mode === "catalog" && targetKey.length >= 4) {
-                for (const media of artistItems) {
-                    const key = root.candidateCreditKey(media.name);
-                    if (key.length >= 4 && ((" " + key + " ").includes(" " + targetKey + " ")
-                            || (" " + targetKey + " ").includes(" " + key + " "))) {
-                        matches.set(media.remoteId, media);
-                        if (matches.size >= 2) break;
-                    }
-                }
-            }
-            const source = root.hybridSources.find(row => row.id === pluginId);
-            if ((error || !matches.size) && record.searchKind !== "all"
-                    && source?.runtime === "http" && source.capabilities?.includes("home")) {
-                const retryToken = core.searchPluginCatalog(pluginId, root.artist, "all", 0);
-                if (retryToken > 0) {
-                    root.rememberHybrid(pluginId, Object.assign({}, record, {
-                        token: retryToken, searchKind: "all", phase: "search" }));
-                    return;
-                }
-            }
-            const limit = record.mode === "catalog" ? 3 : 2;
-            if (error || !matches.size || (record.mode !== "catalog" && matches.size > limit)) {
-                root.rememberHybrid(pluginId, Object.assign({}, record, { phase: "unverified" }));
-                return;
-            }
-            const checks = Array.from(matches.values()).slice(0, limit).map(media => {
-                const token = core.requestPluginArtistLink(pluginId, media.remoteId);
-                return { media, token, done: !(token > 0), failed: !(token > 0) };
-            });
-            root.rememberHybrid(pluginId, Object.assign({}, record, { checks,
-                phase: checks.every(entry => entry.done) ? "unverified" : "check" }));
-        }
-
-        function onPluginArtistLinkFinished(token, pluginId, artistId, payload, error) {
-            const record = root.activeHybrid(pluginId);
-            if (!record || record.phase !== "check") return;
-            const entry = record.checks.find(item => !item.done && item.token === token
-                && item.media.remoteId === artistId);
-            if (!entry) return;
-            const same = !error && (record.mode === "catalog"
-                ? !!(payload?.artist || payload?.tracks?.length || payload?.albums?.length)
-                : payload?.artist?.remoteId === artistId);
-            const effectiveRemoteId = same ? String(payload?.artist?.remoteId || artistId) : "";
-            const detail = !same ? null : {
-                effectiveRemoteId,
-                tracks: root.artistTrackEvidence(payload.tracks).slice(0, 120),
-                albums: Array.from(payload.albums || []).slice(0, 200),
-                playlists: Array.from(payload.playlists || []).slice(0, 24),
-                similarArtists: Array.from(payload.similarArtists || []).slice(0, 24),
-                subscriberCount: Number(payload.artist?.subscriberCount || 0),
-                artworkUrl: String(payload.artist?.artworkUrl || entry.media?.artworkUrl || ""),
-                description: String(payload.artist?.description || payload.artist?.bio || payload.description || "").trim(),
-                subtitle: String(payload.artist?.subtitle || "").trim()
-            };
-            if (record.mode === "releases") {
-                if (same) root.probeHybridReleases(pluginId, record, entry, detail);
-                else root.finishHybridCandidate(pluginId, record, artistId, null, true);
-                return;
-            }
-            if (record.mode === "catalog") {
-                if (!same) {
-                    root.finishHybridCandidate(pluginId, record, artistId, null, true);
-                    return;
-                }
-                const source = root.availableArtistSources.find(row => row.id === pluginId);
-                if (detail.tracks.length === 0 && detail.albums.length === 0
-                        && source?.capabilities?.includes("artist_tracks")
-                        && effectiveRemoteId
-                        && typeof core.requestPluginArtistTracks === "function") {
-                    const pageToken = String(core.requestPluginArtistTracks(pluginId, effectiveRemoteId, 0) || "");
-                    if (pageToken) {
-                        root.rememberHybrid(pluginId, Object.assign({}, record, {
-                            catalogProbe: { token: pageToken, artistId: entry.media.remoteId,
-                                effectiveRemoteId, detail },
-                            phase: "catalog_probe"
-                        }));
-                        return;
-                    }
-                }
-                const hasContent = detail.tracks.length > 0 || detail.albums.length > 0 || !!detail.artworkUrl;
-                let corroborated = false;
-                if (record.checks.length === 1) {
-                    corroborated = hasContent;
-                } else if (hasContent) {
-                    const localTitles = new Set();
-                    const localAlbums = new Set();
-                    const key = root.artist.toLowerCase();
-                    for (const t of (root.store.tracks || [])) {
-                        if (!root.credited(t.artists, key) && !root.credited(t.albumArtists, key)) continue;
-                        const tk = root.evidenceKey(t.title);
-                        const ak = root.evidenceKey(t.albumTitle);
-                        if (tk.length >= 3) localTitles.add(tk);
-                        if (ak.length >= 3) localAlbums.add(ak);
-                    }
-                    corroborated = detail.tracks.some(item => localTitles.has(root.evidenceKey(item.title)))
-                        || detail.albums.some(item => localAlbums.has(root.evidenceKey(item.title)));
-                }
-                root.finishHybridCandidate(pluginId, record, artistId,
-                    Object.assign({}, detail, { corroborated }), false);
-                return;
-            }
-            // Only probe a published page as extra evidence for a singleton.
-            // Multiple namesakes must be disambiguated by their detail data.
-            if (same && record.checks.length === 1
-                    && !root.store.hasVerifiedLocalArtistLink(pluginId, detail.tracks, root.artist)
-                    && root.hybridSources.find(source => source.id === pluginId)?.capabilities?.includes("artist_tracks")
-                    && typeof core.requestPluginArtistTracks === "function") {
-                const pageToken = String(core.requestPluginArtistTracks(pluginId, effectiveRemoteId, 0) || "");
-                if (pageToken) {
-                    root.rememberHybrid(pluginId, Object.assign({}, record, {
-                        pageProbe: { token: pageToken, artistId, effectiveRemoteId, detail }, phase: "probe" }));
-                    return;
-                }
-            }
-            root.finishHybridCandidate(pluginId, record, artistId, detail, !same);
-        }
-
-        function onPluginArtistReleaseFinished(token, pluginId, albumId, result, error) {
-            const record = root.activeHybrid(pluginId);
-            if (!record || record.phase !== "check" || record.mode !== "releases") return;
-            const entry = record.checks.find(check => !check.done && check.releaseChecks?.some(row =>
-                !row.done && row.token === token && row.remoteId === albumId));
-            if (!entry) return;
-            const req = entry.releaseChecks.find(row => row.token === token);
-            const album = result?.album;
-            const evidence = root.releaseEvidence[req.key];
-            const sameAlbum = !error && album?.remoteId === albumId
-                && root.evidenceKey(album.title) === req.key && evidence;
-            const matched = !!sameAlbum && root.evidenceCredits(album.artists, entry.artistKey)
-                && root.artistTrackEvidence(result?.tracks).some(row =>
-                    evidence.has(root.evidenceKey(row.title))
-                    && root.evidenceCredits(row.artists, entry.artistKey));
-            const releaseChecks = entry.releaseChecks.map(row => row.token === token
-                ? Object.assign({}, row, { done: true, failed: !!error, matched }) : row);
-            const checks = record.checks.map(check => check.token === entry.token
-                ? Object.assign({}, entry, { releaseChecks }) : check);
-            const updated = Object.assign({}, record, { checks });
-            if (releaseChecks.some(row => !row.done)) {
-                root.rememberHybrid(pluginId, updated);
-                return;
-            }
-            const corroborated = releaseChecks.filter(row => row.matched).length >= 2;
-            root.finishHybridCandidate(pluginId, updated, entry.media.remoteId,
-                Object.assign({}, entry.releaseDetail, { corroborated }),
-                !corroborated && releaseChecks.some(row => row.failed));
-        }
-
-        function onPluginArtistTracksReady(token, pluginId, artistId, page, result, error) {
-            const record = root.activeHybrid(pluginId);
-            if (!record || page !== 0) return;
-            const cProbe = record.catalogProbe;
-            if (cProbe && cProbe.token === String(token)
-                    && (cProbe.effectiveRemoteId === artistId || cProbe.artistId === artistId)) {
-                const mergedTracks = cProbe.detail.tracks.concat(root.artistTrackEvidence(result?.tracks).slice(0, 120));
-                const detail = Object.assign({}, cProbe.detail, {
-                    tracks: mergedTracks,
-                    firstArtistPage: !error ? result : undefined,
-                    corroborated: mergedTracks.length > 0 || cProbe.detail.albums.length > 0 || !!cProbe.detail.artworkUrl
-                });
-                if (record.phase === "catalog_probe") {
-                    root.finishHybridCandidate(pluginId, Object.assign({}, record, { catalogProbe: null }),
-                        cProbe.artistId, detail, !!error && !mergedTracks.length && !cProbe.detail.albums.length);
-                } else if (record.winner) {
-                    root.rememberHybrid(pluginId, Object.assign({}, record, {
-                        catalogProbe: null,
-                        winner: Object.assign({}, record.winner, { detail })
-                    }));
-                }
-                return;
-            }
-            const probe = record.pageProbe;
-            if (!probe || record.phase !== "probe" || probe.token !== String(token)
-                    || (probe.artistId !== artistId && probe.effectiveRemoteId !== artistId)) return;
-            const verified = !error && root.store.hasVerifiedLocalArtistLink(pluginId, root.artistTrackEvidence(result?.tracks), root.artist);
-            const detail = verified ? Object.assign({}, probe.detail, {
-                tracks: probe.detail.tracks.concat(root.artistTrackEvidence(result.tracks).slice(0, 120)),
-                firstArtistPage: result
-            }) : null;
-            root.finishHybridCandidate(pluginId, record, probe.artistId, detail, !!error);
-        }
-    }
-
-    readonly property var coreArtistCatalog: {
-        if (!artist || store.internetEnabled === false || typeof store.artistCatalogFor !== "function")
-            return null;
-        const rec = store.artistCatalogFor(artist);
-        if (!rec || rec.resolved !== true || !rec.remoteId) return null;
-        if (!availableArtistSources.some(source => source.id === rec.pluginId)) return null;
-        return rec;
     }
     readonly property var onlineSources: {
-        const rows = Array.from(returnSources);
-        const seenProviders = new Set(rows.map(row => row.providerId));
+        if (!activeSelection || viewGeneration !== store.artistSourceGeneration
+                || store.artistSourceName !== artist) return [];
+        const rows = [];
         for (const source of availableArtistSources) {
-            const winner = activeHybrid(source.id)?.winner;
-            if (winner && !seenProviders.has(source.id)) {
-                const effectiveId = String(winner.detail?.effectiveRemoteId || winner.media?.remoteId || "");
-                const media = effectiveId && effectiveId !== winner.media?.remoteId
-                    ? Object.assign({}, winner.media, { remoteId: effectiveId })
-                    : winner.media;
-                rows.push({ providerId: source.id, providerLabel: source.name || source.id,
-                    source, media, initialArtistPage: winner.detail.firstArtistPage });
-                seenProviders.add(source.id);
-            }
-        }
-        // Serve persisted SQLite enrichment instantly in catalog/mapped mode (keeping strict
-        // homonym corroboration for unmapped multi-album artists intact).
-        const cached = coreArtistCatalog;
-        if (cached && !seenProviders.has(cached.pluginId)
-                && (Object.keys(releaseEvidence).length < 2
-                    || (typeof store.localArtistHasMappedSource === "function"
-                        && store.localArtistHasMappedSource(cached.pluginId, artist)))) {
-            const source = availableArtistSources.find(s => s.id === cached.pluginId);
-            if (source) {
-                rows.push({
-                    providerId: source.id,
-                    providerLabel: source.name || source.id,
-                    source,
-                    media: {
-                        kind: "artist",
-                        remoteId: cached.remoteId,
-                        name: cached.artistName || artist,
-                        artworkUrl: cached.artworkUrl || "",
-                        subscriberCount: cached.subscriberCount || 0
-                    },
-                    fromCoreCache: true
-                });
-            }
+            const result = store.artistSourceCatalogs?.["@" + source.id];
+            if (!result?.detail || !result.remoteArtistId
+                    || result.detail.artist?.remoteId !== result.remoteArtistId) continue;
+            rows.push({ providerId: source.id, providerLabel: source.name || source.id, source,
+                media: Object.assign({kind:"artist"}, result.detail.artist), catalog: result });
         }
         return rows;
     }
-    readonly property var unverifiedCandidateSource: {
-        for (const source of hybridSources) {
-            const rec = activeHybrid(source.id);
-            if (rec?.phase === "unverified" && rec.bestCandidate)
-                return { source, candidate: rec.bestCandidate };
-        }
-        return null;
-    }
-    readonly property bool checkingArtistSources: hybridSources.some(source =>
-        ["search", "check", "probe", "catalog_probe"].includes(activeHybrid(source.id)?.phase))
-    readonly property bool unverifiedArtistSources: hybridSources.some(source =>
-        ["failed", "unverified"].includes(activeHybrid(source.id)?.phase))
+    readonly property bool hasCatalogTab: onlineSources.length > 0
+        || (store.internetEnabled !== false && availableArtistSources.length > 0)
+    onHasCatalogTabChanged: if (!hasCatalogTab && detailTab !== "library") detailTab = "library"
+    readonly property bool checkingArtistSources: activeSelection && (hybridDebounce.running
+        || Object.keys(store.artistSourcePending || {}).length > 0)
+    readonly property bool unverifiedArtistSources: activeSelection && !checkingArtistSources
+        && store.internetEnabled && availableArtistSources.some(s => !store.artistSourceCatalogs?.["@" + s.id]?.detail)
     ArtistTrackPages {
         id: onlinePages
-        providers: root.onlineSources
+        generation: root.viewGeneration
+        autoFirstPage: false
+        availableSlots: root.store.artistSourceQueue?.length ? 0
+            : 2 - Object.keys(root.store.artistSourcePending || {}).length
+        providers: root.store.internetEnabled ? root.onlineSources : []
     }
-    onOnlineContextChanged: onlineVisibleCount = 5
     function verifiedArtistDetail(provider) {
-        const live = activeHybrid(provider.providerId)?.winner?.detail;
-        if (live) return live;
-        const ctx = onlineContext?.details?.[sourceIdentity(provider)];
-        if (ctx) return ctx;
-        if (provider.fromCoreCache && coreArtistCatalog && coreArtistCatalog.pluginId === provider.providerId) {
-            return {
-                effectiveRemoteId: coreArtistCatalog.remoteId,
-                tracks: Array.from(coreArtistCatalog.tracks || []),
-                albums: Array.from(coreArtistCatalog.albums || []),
-                playlists: Array.from(coreArtistCatalog.playlists || []),
-                similarArtists: Array.from(coreArtistCatalog.similarArtists || []),
-                subscriberCount: Number(coreArtistCatalog.subscriberCount || 0),
-                artworkUrl: String(coreArtistCatalog.artworkUrl || ""),
-                description: String(coreArtistCatalog.description || "")
-            };
-        }
-        return {};
+        return provider.catalog?.detail || {};
     }
     readonly property var onlineSongs: {
         const rows = [], seen = new Set();
+        const localIds = new Set(songs.main.concat(songs.guest).map(track => track.id));
         for (const provider of onlineSources) {
             const add = media => {
                 if (!media?.remoteId) return;
                 const key = JSON.stringify([provider.providerId, media.remoteId]);
                 if (seen.has(key)) return;
                 seen.add(key);
+                const mapped = provider.catalog.localTrackIds?.[media.remoteId];
+                if (mapped && localIds.has(mapped)) return;
                 const local = typeof store.downloadedPluginTrack === "function"
                     ? store.downloadedPluginTrack(provider.providerId, media.remoteId) : null;
                 if (local && credited(local.artists, artist.toLowerCase())) return;
@@ -523,15 +105,12 @@ Item {
         return rows;
     }
     readonly property string verifiedArtistArtwork: {
+        if (!store.internetEnabled) return "";
         for (const provider of onlineSources) {
             const artwork = verifiedArtistDetail(provider).artworkUrl || provider.media?.artworkUrl || "";
             if (/^https?:\/\//i.test(artwork)) return artwork;
         }
         return "";
-    }
-    onVerifiedArtistArtworkChanged: {
-        if (artist && verifiedArtistArtwork && typeof store.rememberPluginArtistPhoto === "function")
-            store.rememberPluginArtistPhoto(artist, verifiedArtistArtwork);
     }
     readonly property var recentOnlineAlbums: onlineAlbums.filter(row => Number(row.media.year) > 0)
         .sort((left, right) => Number(right.media.year) - Number(left.media.year))
@@ -580,7 +159,7 @@ Item {
     }
     readonly property string heroSubscriberLabel: {
         for (const provider of onlineSources) {
-            const count = Number(verifiedArtistDetail(provider).subscriberCount || 0);
+            const count = Number(provider.media.subscriberCount || 0);
             if (count >= 1000000) return qsTr("%1 M suscriptores").arg((count / 1000000).toFixed(1).replace(/\.0$/, ""));
             if (count >= 1000) return qsTr("%1 mil suscriptores").arg((count / 1000).toFixed(1).replace(/\.0$/, ""));
             if (count > 0) return qsTr("%1 suscriptores").arg(count);
@@ -601,28 +180,8 @@ Item {
     }
     readonly property string savedFilter: ":saved-artists"
     readonly property string hiddenFilter: ":hidden-artists"
-    function artistDedupKey(name) {
-        return String(name || "").trim().normalize("NFC").toLowerCase()
-            .replace(/[.,·]+/g, " ").replace(/\s+/g, " ").trim();
-    }
-    readonly property var savedEntries: {
-        const raw = typeof store.savedArtistEntries === "function" ? store.savedArtistEntries() : [];
-        const out = [], seen = new Map();
-        for (const entry of raw) {
-            const key = candidateCreditKey(entry?.name) || artistDedupKey(entry?.name);
-            if (!key) continue;
-            const prevIdx = seen.get(key);
-            if (prevIdx !== undefined) {
-                // Prefer the local entry if both local and plugin bookmarks exist.
-                if (out[prevIdx].local === false && entry.local !== false)
-                    out[prevIdx] = entry;
-                continue;
-            }
-            seen.set(key, out.length);
-            out.push(entry);
-        }
-        return out;
-    }
+    readonly property var savedEntries: typeof store.savedArtistEntries === "function"
+        ? store.savedArtistEntries() : []
     readonly property var hiddenEntries: {
         if (typeof store.isArtistHidden !== "function") return [];
         return Array.from(store.artists || [])
@@ -636,40 +195,11 @@ Item {
     readonly property var artistEntries: {
         if (savedOnly) return savedEntries;
         if (hiddenOnly) return hiddenEntries;
-        const hideCheck = typeof store.isArtistHidden === "function";
-        const merged = [];
-        const byDedup = new Map();
-        const byCredit = new Map();
-        for (const raw of (store.artists || [])) {
-            if (hideCheck && store.isArtistHidden(raw.name)) continue;
-            const key = artistDedupKey(raw.name);
-            if (!key) continue;
-            const existing = byDedup.get(key);
-            if (existing) {
-                existing.trackCount = Number(existing.trackCount || 0) + Number(raw.trackCount || 0);
-                existing.albumCount = Number(existing.albumCount || 0) + Number(raw.albumCount || 0);
-            } else {
-                const entry = Object.assign({}, raw, { local: true });
-                byDedup.set(key, entry);
-                const ck = candidateCreditKey(raw.name);
-                if (ck && !byCredit.has(ck)) byCredit.set(ck, entry);
-                merged.push(entry);
-            }
-        }
-        for (const entry of savedEntries) {
-            if (entry.local !== false) continue;
-            const key = artistDedupKey(entry.name);
-            const ck = candidateCreditKey(entry.name);
-            const match = (key && byDedup.get(key)) || (ck && byCredit.get(ck));
-            if (match) {
-                if (!match.savedReference && entry.savedReference) match.savedReference = entry.savedReference;
-                continue;
-            }
-            if (key) byDedup.set(key, entry);
-            if (ck) byCredit.set(ck, entry);
-            merged.push(entry);
-        }
-        return merged;
+        const local = (store.artists || []).filter(a =>
+            typeof store.isArtistHidden !== "function" || !store.isArtistHidden(a.name));
+        // A bookmark is an exact (source, ID) reference, not a second spelling
+        // of a local credit. Open it through the verified identity route.
+        return local.map(a => Object.assign({}, a, {local:true})).concat(savedEntries.filter(row => row.local === false));
     }
     onShowSavedToggleChanged: if (!showSavedToggle && savedOnly) providerFilter = ""
     onShowHiddenToggleChanged: if (!showHiddenToggle && hiddenOnly) providerFilter = ""
@@ -686,8 +216,7 @@ Item {
         const exact = selected.toLowerCase();
         const hitExact = store.artists.find(a => a.name.toLowerCase() === exact);
         if (hitExact) return hitExact.name;
-        const folded = candidateCreditKey(selected);
-        return folded ? (store.artists.find(a => candidateCreditKey(a.name) === folded)?.name || "") : "";
+        return "";
     }
     readonly property var info: artist ? store.artistInfoFor(artist) : null
     readonly property string heroBioSummary: {
@@ -747,6 +276,9 @@ Item {
     }
     function providerPortrait(entry) {
         if (entry?.local !== false || !entry.source?.id || !entry.remoteId || !entry.artworkUrl) return "";
+        // Home shelves can remain in memory after disconnecting. A saved artist
+        // must not start an HTTP image request when its delegate is created offline.
+        if (!store.internetEnabled && !/^(?:[a-z]:[\\/]|file:\/{3}[a-z]:\/|\/(?![\/\\]))/i.test(entry.artworkUrl)) return "";
         const original = providerPortraits.get(JSON.stringify([entry.source.id, String(entry.remoteId)]));
         // Name matches in the unified catalog can carry artwork from another provider.
         return original === entry.artworkUrl ? original : "";
@@ -858,12 +390,6 @@ Item {
         if (list.length) store.playTracksList(list, 0);
     }
 
-    function isLocalAlbumMatch(media) {
-        const key = evidenceKey(media?.title);
-        if (!key) return false;
-        return albumGroups.main.some(a => evidenceKey(a.title) === key)
-            || albumGroups.guest.some(a => evidenceKey(a.title) === key);
-    }
     function scrollDetailToSection(section) {
         const details = detailPane.item;
         if (!details) return;
@@ -891,30 +417,6 @@ Item {
                         root.scrollDetailToSection("albums");
                 });
             }
-        }
-        const prime = store.pendingArtistPrime;
-        if (!prime || !artist) return;
-        if (candidateCreditKey(prime.localName) !== candidateCreditKey(artist)) return;
-        store.pendingArtistPrime = null;
-        if (store.internetEnabled === false || typeof core.requestPluginArtistLink !== "function") return;
-        const source = availableArtistSources.find(s => s.id === prime.pluginId);
-        if (!source) return;
-        const media = {
-            kind: "artist",
-            remoteId: prime.remoteId,
-            name: prime.name || artist,
-            artworkUrl: prime.artworkUrl || ""
-        };
-        const token = core.requestPluginArtistLink(prime.pluginId, prime.remoteId);
-        if (token > 0) {
-            rememberHybrid(prime.pluginId, {
-                origin: hybridKey,
-                token: token,
-                mode: "catalog",
-                searchKind: "primed",
-                checks: [{ media: media, token: token, done: false, failed: false }],
-                phase: "check"
-            });
         }
     }
 
@@ -951,9 +453,6 @@ Item {
             if (root.photoWindow !== key && (names.length || root.photoWindow)) {
                 root.photoWindow = key;
                 root.store.prefetchArtistPhotos(names);
-                if (names.length && typeof core.warmArtistPhotos === "function") {
-                    core.warmArtistPhotos(names, Math.min(20, names.length));
-                }
             }
         }
     }
@@ -1570,6 +1069,7 @@ Item {
                     }
                     objectName: "artistHeroPortrait"
                     hero: true
+                    allowNameKeyedPluginPhoto: false
                     verifiedProviderPhoto: root.verifiedArtistArtwork
                     libraryArtwork: root.libraryCovers.get(details.displayArtist.toLowerCase()) || ""
                     lift: portraitArrival.crest
@@ -1994,6 +1494,7 @@ Item {
                                 id: photo
                                 objectName: "artistTilePortrait"
                                 retainSleeve: true
+                                allowNameKeyedPluginPhoto: false
                                 localPhoto: tile.entry?.local !== false
                                 width: Math.min(parent.width, 168); height: width
                                 anchors.horizontalCenter: parent.horizontalCenter
@@ -2168,8 +1669,7 @@ Item {
                     width: parent.width
                     spacing: 14
                     visible: !details.browsing && !root.filteredAlbum
-                        && root.store.internetEnabled !== false
-                        && (root.onlineSources.length > 0 || root.availableArtistSources.length > 0)
+                        && (root.onlineSources.length > 0 || (root.store.internetEnabled && root.availableArtistSources.length > 0))
 
                     Rectangle {
                         width: parent.width; height: 1; color: Theme.border
@@ -2182,6 +1682,7 @@ Item {
                         width: parent.width
                         spacing: 14
                         visible: root.onlineSources.length > 0
+                        enabled: root.store.internetEnabled
 
                         Item {
                             width: parent.width
@@ -2196,7 +1697,7 @@ Item {
                                 spacing: 10
                                 LabelText {
                                     id: moreHeading
-                                    text: qsTr("Del artista")
+                                    text: root.store.internetEnabled ? qsTr("Del artista") : qsTr("Del artista · en caché")
                                     font.pixelSize: 20; font.bold: true; font.letterSpacing: -0.4
                                     width: Math.min(implicitWidth, parent.width)
                                 }
@@ -2233,7 +1734,7 @@ Item {
                                 spacing: 10
                                 LabelText {
                                     height: 28
-                                    text: qsTr("Discografía y lanzamientos (%1)").arg(root.onlineAlbums.length)
+                                    text: qsTr("Lanzamientos en las fuentes (%1)").arg(root.onlineAlbums.length)
                                     font.pixelSize: 14; font.weight: Font.DemiBold
                                     color: Theme.textSecondary
                                 }
@@ -2258,7 +1759,6 @@ Item {
                                     ArtistButton {
                                         id: albumCard
                                         required property var modelData
-                                        readonly property bool inLibrary: root.isLocalAlbumMatch(modelData.media)
                                         objectName: "artistOnlineAlbum-" + modelData.providerId + "-" + modelData.media.remoteId
                                         width: onlineAlbumsGrid.cardEdge
                                         height: onlineAlbumsGrid.cardEdge + 56
@@ -2285,7 +1785,7 @@ Item {
                                                 radius: Theme.coverRadius
                                                 masked: true
                                                 title: String(albumCard.modelData.media?.title || "")
-                                                source: String(albumCard.modelData.media?.artworkUrl || "")
+                                                source: root.store.internetEnabled ? String(albumCard.modelData.media?.artworkUrl || "") : ""
                                             }
                                             LabelText {
                                                 width: parent.width
@@ -2299,12 +1799,10 @@ Item {
                                                 width: parent.width
                                                 readonly property string yearText: Number(albumCard.modelData.media?.year || 0) > 0
                                                     ? String(albumCard.modelData.media?.year) : ""
-                                                visible: !!yearText || albumCard.inLibrary
-                                                text: albumCard.inLibrary
-                                                    ? (yearText ? qsTr("%1 · En tu biblioteca").arg(yearText) : qsTr("En tu biblioteca"))
-                                                    : yearText
+                                                visible: !!yearText
+                                                text: yearText
                                                 font.pixelSize: 12
-                                                color: albumCard.inLibrary ? root.ink : Theme.muted
+                                                color: Theme.muted
                                             }
                                         }
                                     }
@@ -2377,7 +1875,7 @@ Item {
                                         readonly property var page: onlinePages.record(modelData)
                                         objectName: "artistOnlineNextPage-" + modelData.providerId
                                         visible: page.loading || page.failed || Number.isInteger(page.next)
-                                        enabled: !page.loading
+                                        enabled: !page.loading && onlinePages.inFlight < onlinePages.availableSlots
                                         small: true
                                         text: page.loading ? qsTr("Cargando…")
                                             : page.failed ? qsTr("Reintentar")
@@ -2434,7 +1932,7 @@ Item {
                                                 width: plCard.width; height: plCard.width
                                                 radius: Theme.coverRadius; masked: true
                                                 title: String(plCard.modelData.media?.title || "")
-                                                source: String(plCard.modelData.media?.artworkUrl || "")
+                                                source: root.store.internetEnabled ? String(plCard.modelData.media?.artworkUrl || "") : ""
                                             }
                                             LabelText {
                                                 width: parent.width
@@ -2478,7 +1976,7 @@ Item {
                                                 anchors.horizontalCenter: parent.horizontalCenter
                                                 radius: width / 2; masked: true
                                                 title: String(simCard.modelData.media?.name || "")
-                                                source: String(simCard.modelData.media?.artworkUrl || "")
+                                                source: root.store.internetEnabled ? String(simCard.modelData.media?.artworkUrl || "") : ""
                                             }
                                             LabelText {
                                                 width: parent.width
@@ -2497,7 +1995,7 @@ Item {
                     Item {
                         id: discoverRow
                         width: parent.width
-                        visible: root.onlineSources.length === 0 && root.availableArtistSources.length > 0
+                        visible: root.store.internetEnabled && root.onlineSources.length === 0 && root.availableArtistSources.length > 0
                         readonly property bool narrow: width < 480
                         height: visible ? (narrow
                             ? discoverCopy.implicitHeight + (discoverBtn.visible ? discoverBtn.height + 12 : 0) + 8
@@ -2537,9 +2035,6 @@ Item {
                                 color: Theme.textSecondary
                                 text: root.checkingArtistSources
                                     ? qsTr("Buscando lanzamientos y canciones…")
-                                    : root.unverifiedCandidateSource
-                                        ? qsTr("Encontramos un perfil coincidente en %1. Cárgalo bajo demanda sin mezclar tu biblioteca.")
-                                            .arg(root.unverifiedCandidateSource.source.name || root.unverifiedCandidateSource.source.id)
                                         : root.unverifiedArtistSources
                                             ? qsTr("No se pudo vincular automáticamente este artista. Puedes reintentar o explorar el catálogo.")
                                             : qsTr("Explora lanzamientos adicionales sin mezclar tu biblioteca.")
@@ -2548,33 +2043,19 @@ Item {
 
                         Row {
                             id: discoverBtn
-                            visible: root.primary.length > 0 || !!root.unverifiedCandidateSource || root.unverifiedArtistSources
+                            visible: root.primary.length > 0 || root.unverifiedArtistSources
                             x: discoverRow.narrow ? 0 : Math.max(0, parent.width - width)
                             y: discoverRow.narrow ? discoverCopy.y + discoverCopy.implicitHeight + 10
                                                   : (parent.height - height) / 2
                             spacing: 8
 
                             ActionButton {
-                                objectName: "artistLoadUnverified"
-                                visible: !!root.unverifiedCandidateSource
-                                small: true
-                                text: qsTr("Cargar perfil")
-                                onClicked: {
-                                    if (root.unverifiedCandidateSource)
-                                        root.acceptUnverifiedCandidate(root.unverifiedCandidateSource.source.id);
-                                }
-                            }
-                            ActionButton {
                                 objectName: "artistRetryOnline"
-                                visible: !root.checkingArtistSources && root.unverifiedArtistSources && !root.unverifiedCandidateSource
+                                visible: !root.checkingArtistSources && root.unverifiedArtistSources
                                 small: true
                                 icon: "refresh"
                                 text: qsTr("Reintentar")
-                                onClicked: {
-                                    if (typeof root.store.requestArtistCatalog === "function")
-                                        root.store.requestArtistCatalog(root.artist, Object.keys(root.releaseEvidence), true);
-                                    root.retryHybridSources();
-                                }
+                                onClicked: root.retryHybridSources()
                             }
                             ActionButton {
                                 objectName: "artistFindOnline"
@@ -2594,6 +2075,8 @@ Item {
                     width: parent.width
                     viewport: details
                     store: root.store
+                    allowNameKeyedPluginPhoto: false
+                    verifiedProviderPhoto: root.verifiedArtistArtwork
                     artist: details.displayArtist
                     info: details.browsing ? null : root.info
                     onChoose: name => root.choose(name)

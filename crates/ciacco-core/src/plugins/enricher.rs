@@ -171,6 +171,31 @@ pub struct PluginEnricher {
 }
 
 impl PluginEnricher {
+    /// One verified source for a local artist. All catalogue I/O is isolated
+    /// from the caller's executor; the caller may invalidate this generation.
+    pub async fn resolve_artist_source(
+        &self,
+        name: &str,
+        provider: &str,
+        still_current: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> CoreResult<serde_json::Value> {
+        let (plugins, db, settings) =
+            (self.plugins.clone(), self.db.clone(), self.settings.clone());
+        let (name, provider) = (name.to_owned(), provider.to_owned());
+        tokio::task::spawn_blocking(move || {
+            super::unified_artist::source(
+                &plugins,
+                &db,
+                &settings,
+                &name,
+                &provider,
+                &still_current,
+            )
+        })
+        .await
+        .map_err(|err| CoreError::Internal(format!("artist source task failed: {err}")))?
+    }
+
     pub fn new(
         plugins: Arc<PluginManager>,
         db: Arc<Database>,
@@ -698,7 +723,7 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use serde_json::json;
@@ -782,10 +807,20 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct Outage {
+        third_namesake: AtomicBool,
+        fail: AtomicBool,
+        pause_once: AtomicBool,
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
     async fn spawn_mock_provider(
         search_artist_hits: Arc<AtomicUsize>,
         search_all_hits: Arc<AtomicUsize>,
         artist_tracks_hits: Arc<AtomicUsize>,
+        outage: Arc<Outage>,
     ) -> String {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -797,6 +832,7 @@ mod tests {
                 let search_artist_hits = Arc::clone(&search_artist_hits);
                 let search_all_hits = Arc::clone(&search_all_hits);
                 let artist_tracks_hits = Arc::clone(&artist_tracks_hits);
+                let outage = Arc::clone(&outage);
                 tokio::spawn(async move {
                     let mut reader = BufReader::new(stream);
                     let mut request_line = String::new();
@@ -813,7 +849,23 @@ mod tests {
                         }
                     }
 
-                    let body = if path.starts_with("/v1/search") && path.contains("kind=artist") {
+                    let body = if path.starts_with("/v1/search") && path.contains("q=Fixture") {
+                        search_artist_hits.fetch_add(1, Ordering::SeqCst);
+                        if outage.third_namesake.load(Ordering::SeqCst) && path.contains("page=1") {
+                            json!({"items":[{"kind":"artist", "remoteId":"BAND", "name":"Fixture"}]})
+                        } else {
+                            json!({"items":[
+                                {"kind":"artist","remoteId":"Band","name":"Fixture"},
+                                {"kind":"artist","remoteId":"band","name":"Fixture"}],
+                                "nextPage":outage.third_namesake.load(Ordering::SeqCst).then_some(1)})
+                        }
+                    } else if matches!(path, "/v1/artists/Band" | "/v1/artists/band") {
+                        search_all_hits.fetch_add(1, Ordering::SeqCst);
+                        let id = path.rsplit('/').next().unwrap();
+                        let mapped = if id == "Band" { "song" } else { "Song" };
+                        json!({"artist":{"name":"Fixture","remoteId":id, "artworkUrl":format!("http://{addr}/art.svg")},
+                            "tracks":[{"remoteId":mapped,"title":"Start","artists":["Fixture"]}]})
+                    } else if path.starts_with("/v1/search") && path.contains("kind=artist") {
                         search_artist_hits.fetch_add(1, Ordering::SeqCst);
                         json!({ "items": [] })
                     } else if path.starts_with("/v1/search") && path.contains("kind=all") {
@@ -881,8 +933,17 @@ mod tests {
                     };
 
                     let bytes = serde_json::to_vec(&body).unwrap();
+                    let status = if outage.fail.load(Ordering::SeqCst) {
+                        if outage.pause_once.swap(false, Ordering::SeqCst) {
+                            outage.entered.notify_one();
+                            outage.release.notified().await;
+                        }
+                        "503 Unavailable"
+                    } else {
+                        "200 OK"
+                    };
                     let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         bytes.len()
                     );
                     let mut stream = reader.into_inner();
@@ -990,6 +1051,145 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_artist_source_exact_copy_across_homonyms_cache_and_offline_without_imports() {
+        let searches = Arc::new(AtomicUsize::new(0));
+        let details = Arc::new(AtomicUsize::new(0));
+        let tracks = Arc::new(AtomicUsize::new(0));
+        let fail = Arc::new(Outage::default());
+        let endpoint = spawn_mock_provider(
+            searches.clone(),
+            details.clone(),
+            tracks.clone(),
+            fail.clone(),
+        )
+        .await;
+        let env = TestEnv::new("verified-source");
+        env.install_http_plugin("fixture-provider", &endpoint, false);
+        let initial_epoch = env.plugins.artist_source_epoch();
+        env.plugins.set_enabled("fixture-provider", false).unwrap();
+        env.plugins.set_enabled("fixture-provider", true).unwrap();
+        assert!(!env.plugins.artist_source_epoch_current(initial_epoch));
+        {
+            let _mutation = env.plugins.changing_artist_scope();
+            assert!(!env
+                .plugins
+                .artist_source_epoch_current(env.plugins.artist_source_epoch()));
+        }
+        env.db.lock_conn().unwrap().execute_batch(
+            "INSERT INTO Track (TrackID, Artists, AlbumArtists, TrackTitle, AlbumTitle, Path, SafePath, IndexingSuccess)
+             VALUES (1, ';Fixture;', ';Fixture;', 'Start', 'Release', 'fixture.wav','fixture.wav', 1);
+             INSERT INTO PluginTrackMap(PluginUri,LocalTrackID) VALUES('plugin://fixture-provider/Song',1);"
+        ).unwrap();
+        let enricher =
+            PluginEnricher::new(env.plugins.clone(), env.db.clone(), env.settings.clone());
+        let fetch = || enricher.resolve_artist_source("Fixture", "fixture-provider", || true);
+        fail.third_namesake.store(true, Ordering::SeqCst);
+        let ambiguous = fetch().await.unwrap();
+        assert_eq!(
+            ambiguous["status"], "unverified",
+            "page two contains a third namesake"
+        );
+        assert!(ambiguous["detail"].is_null());
+        assert_eq!(searches.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            details.load(Ordering::SeqCst),
+            0,
+            "do not probe or bind a truncated set"
+        );
+        fail.third_namesake.store(false, Ordering::SeqCst);
+        let first = fetch().await.unwrap();
+        assert_eq!(first["remoteArtistId"], "band");
+        assert_eq!(first["evidence"], "exactMap");
+        assert_eq!(first["coverage"], "popular");
+        assert_eq!(first["incomplete"], true);
+        assert_eq!(first["status"], "fresh");
+        assert_eq!(first["fromCache"], false);
+        let before_portrait = details.load(Ordering::SeqCst);
+        let warm = fetch().await.unwrap();
+        assert_eq!(warm["fromCache"], true);
+        assert!(warm["detail"]["artist"]["artworkUrl"]
+            .as_str()
+            .unwrap()
+            .starts_with("http://127.0.0.1:"));
+        assert_eq!(
+            details.load(Ordering::SeqCst),
+            before_portrait + 1,
+            "only the verified ID is revisited"
+        );
+        let stored: String = env
+            .db
+            .lock_conn()
+            .unwrap()
+            .query_row("SELECT Detail FROM ArtistSourceMetadata", [], |r| r.get(0))
+            .unwrap();
+        assert!(!stored.contains("127.0.0.1"));
+        assert!(stored.contains("needsLivePortrait"));
+        assert_eq!(
+            searches.load(Ordering::SeqCst),
+            3,
+            "the warm catalogue does not repeat search"
+        );
+        fail.fail.store(true, Ordering::SeqCst);
+        env.db
+            .lock_conn()
+            .unwrap()
+            .execute("UPDATE ArtistSourceMetadata SET FetchedAt=1", [])
+            .unwrap();
+        let stale = fetch().await.unwrap();
+        assert_eq!(stale["remoteArtistId"], "band");
+        assert_eq!(stale["status"], "stale");
+        let before_offline = searches.load(Ordering::SeqCst);
+        let before_offline_details = details.load(Ordering::SeqCst);
+        assert!(before_offline > 1);
+        env.settings
+            .patch(crate::SettingsPatch {
+                internet_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        let offline = fetch().await.unwrap();
+        assert_eq!(offline["status"], "offline");
+        assert_eq!(offline["remoteArtistId"], "band");
+        assert_eq!(searches.load(Ordering::SeqCst), before_offline);
+        assert_eq!(details.load(Ordering::SeqCst), before_offline_details);
+        assert!(offline["detail"]["artist"]["artworkUrl"].is_null());
+        assert_eq!(tracks.load(Ordering::SeqCst), 0);
+        env.settings
+            .patch(crate::SettingsPatch {
+                internet_enabled: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        fail.pause_once.store(true, Ordering::SeqCst);
+        let (changed, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(fetch(), async {
+                fail.entered.notified().await;
+                // The local copy lost its origin while the catalogue was in flight.
+                env.db
+                    .lock_conn()
+                    .unwrap()
+                    .execute("UPDATE PluginTrackMap SET LocalTrackID=NULL", [])
+                    .unwrap();
+                fail.release.notify_one();
+            })
+        })
+        .await
+        .expect("fixture never reached provider");
+        let changed = changed.unwrap();
+        assert_eq!(changed["status"], "unverified");
+        assert!(changed["detail"].is_null());
+        let conn = env.db.lock_conn().unwrap();
+        let counts = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM Track), (SELECT count(*) FROM PluginTrackMap)",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (1, 1));
+    }
+
+    #[tokio::test]
     async fn resolve_artist_catalog_falls_back_probes_tracks_and_caches() {
         let artist_hits = Arc::new(AtomicUsize::new(0));
         let all_hits = Arc::new(AtomicUsize::new(0));
@@ -998,6 +1198,7 @@ mod tests {
             Arc::clone(&artist_hits),
             Arc::clone(&all_hits),
             Arc::clone(&tracks_hits),
+            Arc::default(),
         )
         .await;
 
@@ -1064,6 +1265,7 @@ mod tests {
             Arc::clone(&artist_hits),
             Arc::clone(&all_hits),
             Arc::clone(&tracks_hits),
+            Arc::default(),
         )
         .await;
 

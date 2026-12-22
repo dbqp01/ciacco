@@ -160,6 +160,11 @@ public:
     Q_INVOKABLE int requestArtistCatalog(const QString &artistName,
                                          const QStringList &localAlbums = QStringList(),
                                          bool forceRefresh = false);
+    Q_INVOKABLE void cancelArtistRoute();
+    Q_INVOKABLE int requestLocalArtistForSource(const QString &provider, const QString &remoteId,
+                                               const QString &candidate);
+    Q_INVOKABLE void setArtistSourceGeneration(int generation);
+    Q_INVOKABLE int requestArtistSourceCatalog(const QString &artist, const QString &provider, int generation);
     Q_INVOKABLE QVariantMap cachedArtistPhotos() const;
     Q_INVOKABLE int warmArtistPhotos(const QStringList &artistNames, int limit = 24);
     Q_INVOKABLE QVariantMap previewAutoEqFile(const QUrl &url) const;
@@ -250,6 +255,9 @@ signals:
     void artistInfoReady(const QString &artist, const QVariantMap &info);
     void artistInfoFailed(const QString &artist, const QString &error);
     void artistCatalogReady(const QString &artist, const QVariantMap &payload);
+    void localArtistSourceReady(int requestId, const QString &name);
+    void artistSourceCatalogReady(const QString &artist, const QString &provider, int generation,
+                                  int requestId, const QVariantMap &payload);
     void artistPhotosWarmed(const QVariantMap &photos);
     void autoEqSearchReady(const QVariantList &models);
     void autoEqSearchFailed(const QString &error);
@@ -320,6 +328,8 @@ private:
         QString subject;
         QString collectionKind = {};
         qint64 collectionPage = 0;
+        QString provider = {};
+        int generation = 0;
     };
 
     void boot();

@@ -162,7 +162,7 @@ fn initializes_current_schema_and_all_tables() {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
         assert_eq!(version, CURRENT_SCHEMA_VERSION);
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
 
         let expected_tables = [
             "Folder",
@@ -181,6 +181,8 @@ fn initializes_current_schema_and_all_tables() {
             "TrackAnalysis",
             "EqDeviceProfile",
             "TrackEqOverride",
+            "ArtistSourceMetadata",
+            "ArtistSourceLink",
             "PluginState",
             "PluginTrackMap",
         ];

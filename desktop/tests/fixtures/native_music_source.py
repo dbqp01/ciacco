@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import re
 import socket
+import threading
 import time
 import wave
 from urllib.parse import parse_qs, urlsplit
@@ -81,6 +82,18 @@ class NativeFixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        if self.server.artist_release_proof:
+            if path == "/test/artist-requests":
+                # The observer has its own route, excluded from the counters.
+                with self.server.audit_lock:
+                    counts = dict(self.server.artist_requests)
+                self.result(counts)
+                return
+            group = ("art" if path == "/art.svg" else
+                     "catalog" if path.startswith(("/v1/search", "/v1/albums/", "/v1/artists/")) else None)
+            if group:
+                with self.server.audit_lock:
+                    self.server.artist_requests[group] += 1
         if self.server.account:
             if path == "/v1/auth/status":
                 self.result({"authenticated": self.server.account == "allowed",
@@ -160,6 +173,12 @@ class NativeFixture(BaseHTTPRequestHandler):
                     tracks.append({**song, "remoteId": "cuarteto-nube-detail-only",
                                    "title": "Solo en la ficha"})
                 self.result({"artist": {**artist, "artworkUrl": f"{self.origin()}/art.svg"},
+                             **({"description": (
+                                 "Biografía de muestra del catálogo de prueba. Dos grabaciones comparten "
+                                 "el mismo grupo de músicos, pero pertenecen a etapas distintas.\n\n"
+                                 "La primera edición reúne piezas escritas para un escenario pequeño. "
+                                 "La segunda vuelve sobre esas canciones con otros arreglos."
+                             )} if self.server.artist_release_proof else {}),
                              "tracks": tracks, "albums":
                     [album for album, _ in self.artist_release_evidence()] if self.server.artist_release_proof else [
                     {"remoteId": "record", "title": "Edición en directo", "artists": [artist["name"]], "year": 2025,
@@ -415,6 +434,9 @@ class NativeFixture(BaseHTTPRequestHandler):
             self.result({}, 404)
 
     def do_POST(self):
+        if self.server.artist_release_proof and self.path == "/v1/streams/resolve":
+            with self.server.audit_lock:
+                self.server.artist_requests["resolve"] += 1
         if self.path != "/v1/streams/resolve":
             self.result({}, 404)
             return
@@ -470,6 +492,8 @@ if __name__ == "__main__":
         fixture.delay_catalog_ms = args.delay_catalog_ms
         fixture.unified = args.unified
         fixture.artist_release_proof = args.artist_release_proof
+        fixture.audit_lock = threading.Lock()
+        fixture.artist_requests = {"catalog": 0, "art": 0, "resolve": 0}
         fixture.peer = args.peer or args.fail_home_second
         fixture.fail_home_second = args.fail_home_second
         fixture.account = args.account

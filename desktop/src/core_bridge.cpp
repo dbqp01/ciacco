@@ -572,6 +572,14 @@ void CoreBridge::handleResponse(qint64 requestId,
         } else {
             emit artistCatalogReady(pending.subject, data.toObject().toVariantMap());
         }
+    } else if (kind == QStringLiteral("localArtistForSource") && pending.kind == kind) {
+        emit localArtistSourceReady(int(requestId), error.isEmpty() ? data.toString() : QString());
+    } else if (kind == QStringLiteral("artistSourceCatalog") && pending.kind == kind) {
+        const QVariantMap result = error.isEmpty() ? data.toObject().toVariantMap()
+            : QVariantMap {{ QStringLiteral("providerId"), pending.provider },
+                           { QStringLiteral("status"), QStringLiteral("unavailable") }};
+        emit artistSourceCatalogReady(pending.subject, pending.provider, pending.generation,
+                                     int(requestId), result);
     } else if (kind == QStringLiteral("warmArtistPhotos") && pending.kind == kind) {
         if (!error.isEmpty()) {
             emit artistPhotosWarmed(cachedArtistPhotos());
@@ -1883,6 +1891,47 @@ int CoreBridge::requestArtistCatalog(const QString &artistName,
     }
     m_pending.insert(requestId, PendingRequest { QStringLiteral("artistCatalog"), -1, trimmed });
     return int(requestId);
+}
+
+void CoreBridge::cancelArtistRoute()
+{
+    if (m_ready) cancel_artist_route(**m_core->core);
+}
+
+int CoreBridge::requestLocalArtistForSource(const QString &provider, const QString &remoteId, const QString &candidate)
+{
+    if (!m_ready || provider.isEmpty() || remoteId.isEmpty()) return -1;
+    const QByteArray providerUtf8 = provider.toUtf8(), idUtf8 = remoteId.toUtf8(), candidateUtf8 = candidate.toUtf8();
+    QJsonValue data;
+    if (!applyEnvelope(rustString(local_artist_for_source_request(
+            **m_core->core, rustStr(providerUtf8), rustStr(idUtf8), rustStr(candidateUtf8))), &data, nullptr, false)) return -1;
+    const int requestId = data.toObject().value(QStringLiteral("requestId")).toInt(-1);
+    if (requestId > 0)
+        m_pending.insert(requestId, PendingRequest { QStringLiteral("localArtistForSource"), -1, {} });
+    return requestId;
+}
+
+void CoreBridge::setArtistSourceGeneration(int generation)
+{
+    if (m_ready && generation > 0)
+        set_artist_source_generation(**m_core->core, quint64(generation));
+}
+
+int CoreBridge::requestArtistSourceCatalog(const QString &artist, const QString &provider, int generation)
+{
+    if (!m_ready || artist.isEmpty() || provider.isEmpty() || generation <= 0) return -1;
+    const QByteArray artistUtf8 = artist.toUtf8(), providerUtf8 = provider.toUtf8();
+    QJsonValue data;
+    if (!applyEnvelope(rustString(artist_source_catalog_request(
+            **m_core->core, rustStr(artistUtf8), rustStr(providerUtf8), quint64(generation))),
+            &data, nullptr, false)) return -1;
+    const int requestId = data.toObject().value(QStringLiteral("requestId")).toInt(-1);
+    if (requestId <= 0) return -1;
+    PendingRequest pending { QStringLiteral("artistSourceCatalog"), -1, artist };
+    pending.provider = provider;
+    pending.generation = generation;
+    m_pending.insert(requestId, pending);
+    return requestId;
 }
 
 QVariantMap CoreBridge::cachedArtistPhotos() const

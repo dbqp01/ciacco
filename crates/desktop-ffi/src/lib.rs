@@ -85,6 +85,8 @@ pub struct DesktopCore {
     events: Arc<BufferedEventSink>,
     responses: Arc<Mutex<VecDeque<AsyncResponse>>>,
     requests: AtomicU64,
+    artist_source_generation: Arc<AtomicU64>,
+    artist_route_generation: Arc<AtomicU64>,
     plugin_play_cancel: Mutex<Option<(u64, PluginPlayCancellation)>>,
     plugin_covers: Mutex<BTreeMap<String, String>>,
     http: reqwest::Client,
@@ -248,6 +250,20 @@ mod ffi {
             artist_name: &str,
             local_albums_json: &str,
             force_refresh: bool,
+        ) -> String;
+        fn cancel_artist_route(core: &DesktopCore);
+        fn local_artist_for_source_request(
+            core: &DesktopCore,
+            provider: &str,
+            remote_id: &str,
+            candidate: &str,
+        ) -> String;
+        fn set_artist_source_generation(core: &DesktopCore, generation: u64);
+        fn artist_source_catalog_request(
+            core: &DesktopCore,
+            artist: &str,
+            provider: &str,
+            generation: u64,
         ) -> String;
         fn cached_artist_photos_json(core: &DesktopCore) -> String;
         fn warm_artist_photos_request(
@@ -526,6 +542,8 @@ pub fn boot_core(
         events,
         responses: Arc::new(Mutex::new(VecDeque::new())),
         requests: AtomicU64::new(0),
+        artist_source_generation: Arc::new(AtomicU64::new(0)),
+        artist_route_generation: Arc::new(AtomicU64::new(0)),
         plugin_play_cancel: Mutex::new(None),
         plugin_covers: Mutex::new(BTreeMap::new()),
         http,
@@ -2799,6 +2817,81 @@ pub fn artist_catalog_request(
     });
     match result {
         Ok(id) => request_started(id, "artistCatalog"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn cancel_artist_route(core: &DesktopCore) {
+    core.artist_route_generation.fetch_add(1, Ordering::AcqRel);
+}
+
+pub fn local_artist_for_source_request(
+    core: &DesktopCore,
+    provider: &str,
+    remote_id: &str,
+    candidate: &str,
+) -> String {
+    let inner = Arc::clone(&core.inner);
+    let clock = Arc::clone(&core.artist_route_generation);
+    let generation = clock.fetch_add(1, Ordering::AcqRel) + 1;
+    let provider = provider.to_owned();
+    let remote_id = remote_id.to_owned();
+    let candidate = candidate.to_owned();
+    match spawn_async(core, "localArtistForSource", async move {
+        let current = move || clock.load(Ordering::Acquire) == generation;
+        let reverse = inner
+            .local_artist_for_source(&provider, &remote_id)
+            .map_err(|e| e.to_string())?;
+        if reverse.is_some() || candidate.is_empty() || !current() {
+            return Ok(serde_json::json!(reverse));
+        }
+        // Auth-capable adapters are live-only: a spelling may nominate a candidate
+        // but joining requires fresh core evidence for this exact source ID.
+        let proof = inner
+            .resolve_artist_source(&candidate, &provider, current)
+            .await
+            .map_err(|e| e.to_string())?;
+        let same = proof["status"].as_str() == Some("fresh")
+            && proof["remoteArtistId"].as_str() == Some(remote_id.as_str())
+            && matches!(proof["evidence"].as_str(), Some("exactMap" | "releases"));
+        Ok(serde_json::json!(same.then_some(candidate)))
+    }) {
+        Ok(id) => request_started(id, "localArtistForSource"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn set_artist_source_generation(core: &DesktopCore, generation: u64) {
+    core.artist_source_generation
+        .store(generation, Ordering::Release);
+}
+
+pub fn artist_source_catalog_request(
+    core: &DesktopCore,
+    artist: &str,
+    provider: &str,
+    generation: u64,
+) -> String {
+    if generation == 0
+        || generation != core.artist_source_generation.load(Ordering::Acquire)
+        || artist.trim().is_empty()
+        || provider.is_empty()
+    {
+        return err_json("Consulta de artista inactiva");
+    }
+    let current = Arc::clone(&core.artist_source_generation);
+    let inner = Arc::clone(&core.inner);
+    let artist = artist.to_owned();
+    let provider = provider.to_owned();
+    match spawn_async(core, "artistSourceCatalog", async move {
+        inner
+            .resolve_artist_source(&artist, &provider, move || {
+                current.load(Ordering::Acquire) == generation
+            })
+            .await
+            .map_err(|err| err.to_string())
+    }) {
+        Ok(id) => request_started(id, "artistSourceCatalog"),
         Err(err) => err_json(err),
     }
 }

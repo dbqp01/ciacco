@@ -18,12 +18,6 @@ FolderCase {
     }
 
     SignalSpy {
-        id: artistDetailReply
-        target: core
-        signalName: "pluginArtistLinkFinished"
-    }
-
-    SignalSpy {
         id: providerReplies
         target: core
         signalName: "pluginCatalogSearchFinished"
@@ -401,7 +395,15 @@ FolderCase {
             [firstArtist, primary, "cuarteto-nube", "cuarteto-nube-detail-only"],
             [secondArtist, peer, "cuarteto-rio", "cuarteto-rio-track"]
         ]
-        verify(artistDetailReply.valid)
+        function verifyRemoteArtist(source, id, track) {
+            tryVerify(() => app.pluginSearchPluginId === source
+                && app.pluginDetail?.kind === "artist" && app.pluginDetail.remoteId === id
+                && app.pluginDetail.tracks.some(row => row.remoteId === track), 8000)
+            tryVerify(() => !!itemNamed("pluginDetailTitle"))
+            verify(app.pluginDetail.albums.some(row => row.remoteId === "record"))
+            verify(!itemNamed("artistOnlineTrack-" + primary + "-cuarteto-nube-detail-only"),
+                   "The remote homonym must not inherit the local artist's verified primary source")
+        }
         for (const [card, source, nativeId, detailTrack] of artistChoices) {
             click("pluginKind-artist")
             tryVerify(() => itemNamed("pluginKind-artist")?.selected)
@@ -413,22 +415,23 @@ FolderCase {
             }), 8000, "Both provider artists should be actionable in the filtered results")
             verifyTop("artist", artist, true)
 
-            artistDetailReply.clear()
             click(card)
-            tryCompare(app, "searchOpen", false)
-            tryCompare(app, "selectedArtist", artist)
-            tryVerify(() => artistDetailReply.signalArguments.some(reply =>
-                reply[1] === source && reply[2] === nativeId && !reply[4]
-                && reply[3]?.artist?.remoteId === nativeId), 8000,
-                "The visible artist card must request its own provider identity: " + source + "/" + nativeId)
-            tryVerify(() => !!itemNamed("artistOnlineTrack-" + source + "-" + detailTrack), 8000)
-            tryVerify(() => !!itemNamed("artistOnlineAlbum-" + source + "-record"))
+            if (source === primary) {
+                tryCompare(app, "searchOpen", false)
+                tryCompare(app, "selectedArtist", artist)
+                tryVerify(() => !!itemNamed("artistOnlineTrack-" + source + "-" + detailTrack), 8000)
+                tryVerify(() => !!itemNamed("artistOnlineAlbum-" + source + "-record"))
+            } else {
+                verifyRemoteArtist(source, nativeId, detailTrack)
+                click("pluginDetailBack")
+            }
 
             win.focusSearch()
             tryCompare(app, "searchOpen", true)
             typeQuery(query)
             catalogReady(primary, peer)
         }
+        click("pluginKind-")
         tryVerify(() => itemNamed("pluginKind-")?.selected)
         click("pluginSelect-" + peer)
         catalogReady(peer)
@@ -440,11 +443,8 @@ FolderCase {
         shot("buscar-cuarteto-proveedor")
 
         click("SearchTopAction")
-        tryCompare(app, "searchOpen", false)
-        tryCompare(app, "selectedArtist", artist)
-        tryVerify(() => !!itemNamed("artistOnlineTrack-" + peer + "-cuarteto-rio-track"), 8000)
-        // SearchTopAction routes through openUnifiedArtist (no localSearchReturn push);
-        // return to Search via focusSearch() and re-select the peer scope.
+        verifyRemoteArtist(peer, "cuarteto-rio", "cuarteto-rio-track")
+        click("pluginDetailBack")
         win.focusSearch()
         tryCompare(app, "searchOpen", true)
         typeQuery(query)
@@ -463,10 +463,24 @@ FolderCase {
                         && app.pluginSearchKind === "artist" && app.pluginSearchQuery === artist, 8000)
         tryVerify(() => itemNamed("pluginEntry-0-0")?.media?.remoteId === "cuarteto-rio", 8000)
         mouseClick(itemNamed("pluginEntry-0-0"))
-        tryCompare(app, "searchOpen", false)
+        verifyRemoteArtist(peer, "cuarteto-rio", "cuarteto-rio-track")
+        click("pluginDetailBack")
+
+        // The local search -> playable song -> artist credit must land on the
+        // same hybrid profile seen from the library, never the unlinked peer.
+        win.focusSearch()
+        tryCompare(app, "searchOpen", true)
+        click("searchLibraryScope")
+        typeQuery("Patio de papel")
+        verifyTop("track", "Patio de papel", true)
+        click("SearchTopAction")
+        tryVerify(() => app.playing && app.currentId === songs.find(t => t.title === "Patio de papel").id, 8000)
+        app.pause()
+        click("dockArtist-0")
         tryCompare(app, "selectedArtist", artist)
-        tryVerify(() => !!itemNamed("artistOnlineTrack-" + peer + "-cuarteto-rio-track"), 8000)
-        // Return to combined Search before entering the strictly private scope.
+        tryCompare(app, "searchOpen", false)
+        tryVerify(() => !!itemNamed("artistOnlineTrack-" + primary + "-cuarteto-nube-detail-only"), 8000)
+        verify(!itemNamed("artistOnlineTrack-" + peer + "-cuarteto-rio-track"))
         win.focusSearch()
         tryCompare(app, "searchOpen", true)
 

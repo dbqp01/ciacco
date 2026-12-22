@@ -353,7 +353,9 @@ public:
         if (!dir.mkpath(QStringLiteral(".")))
             return {};
         const QJsonObject spec {
-            {QStringLiteral("id"), peer ? QStringLiteral("fixture-rio") : QStringLiteral("fixture-nube")},
+            // The proof-enabled catalogue has different contents and its own identity/cache.
+            {QStringLiteral("id"), peer ? QStringLiteral("fixture-rio")
+                                        : releaseProof ? QStringLiteral("fixture-nube-proof") : QStringLiteral("fixture-nube")},
             {QStringLiteral("name"), peer ? QStringLiteral("Catálogo Río") : QStringLiteral("Catálogo Nube")},
             {QStringLiteral("version"), QStringLiteral("1")},
             {QStringLiteral("apiVersion"), 1},
