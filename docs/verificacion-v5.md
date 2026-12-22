@@ -344,7 +344,7 @@ binario nativo y revisar:
 
 | Superficie | Prueba de aceptación |
 |---|---|
-| Navegación y teclado | Tab/Shift+Tab en ventana y diálogos, foco visible, Enter/Espacio en botones, Esc cierra solo la capa superior y vuelve al disparador, Ctrl+K enfoca búsqueda; escribir con IME o Espacio en el campo no alterna la reproducción. |
+| Navegación y teclado | En la ventana propia, Tab/Shift+Tab no recorren ni seleccionan controles, Espacio pausa/reanuda aunque el último clic fuera un botón, Enter conserva las acciones explícitas; Esc cierra solo la capa superior, Ctrl+K enfoca búsqueda; escribir con IME o Espacio en el campo no alterna la reproducción. Los diálogos nativos conservan sus teclas propias. |
 | DPI y plano visual | 960×620 y 1536×864 en 100 %, 125 %, 150 % y 200 % si están disponibles; mover entre pantallas distintas y reabrir el flotante. Buscar recortes de título, texto, sliders, fila inferior y scroll detrás de controles. |
 | Contraste y accesibilidad | Tema claro/oscuro, portada clara y oscura, acento dinámico, foco, error/advertencia/éxito y movimiento reducido. Con Narrator, confirmar nombre, rol, estado, foco y acción; el harness offscreen no representa al lector de pantalla. |
 | Reproducción | Con autorización de salida de audio y solo el fixture: reproducir, pausar, buscar inicio/fin, avanzar, reordenar cola, repetir y comprobar EOF en bandeja. Con dos pistas distintas, verificar avance. Confirmar que el flotante comparte pista/cola y que reabrir la ventana no reinicia audio. |

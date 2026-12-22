@@ -41,6 +41,9 @@ public:
     void setCoreBridge(CoreBridge *bridge);
 
     Q_INVOKABLE void attachWindow(QObject *window);
+    // The native desktop keyboard policy is installed on the real window.
+    // Isolated component tests may explicitly attach it to their test window.
+    Q_INVOKABLE void setDesktopKeyboardWindow(QObject *window);
     Q_INVOKABLE void showWindow();
     Q_INVOKABLE void hideToTray();
     Q_INVOKABLE void minimize();
@@ -62,6 +65,9 @@ signals:
     void quittingChanged();
     void openPathsRequested(const QStringList &paths);
 
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
     void createTray();
     void updateTrayState();
@@ -75,6 +81,7 @@ private:
     bool m_windowVisible = true;
     bool m_quitting = false;
     QPointer<QQuickWindow> m_window;
+    QPointer<QQuickWindow> m_keyboardWindow;
     QPointer<CoreBridge> m_bridge;
     QSystemTrayIcon *m_tray = nullptr;
     QMenu *m_trayMenu = nullptr;

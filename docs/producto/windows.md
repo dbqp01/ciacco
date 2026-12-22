@@ -36,6 +36,8 @@ muestran otra distribución.
 
 ## Buscar música
 
+En la ventana de Ciacco, **Tab** y **Mayús+Tab** no recorren ni seleccionan controles. Fuera de editores y diálogos, **Espacio** pausa o reanuda la reproducción; conserva los atajos Ctrl+Izquierda y Ctrl+Derecha para cambiar de pista.
+
 Abre **Buscar** en la barra lateral o pulsa **Ctrl+K**. Prueba con un título,
 una lista local o el nombre de un artista. Revisa el resultado principal y el
 origen de cada coincidencia. Al volver de una ficha puedes retomar la búsqueda.
@@ -49,7 +51,7 @@ su catálogo a tu biblioteca.
 
 En [**Ajustes**](../screenshots/v5-ajustes-compacto.png), escribe «permiso», «ecualizador», «flotante» o «actualizacion»
 en **Buscar en ajustes**. Usa la flecha hacia abajo para elegir un resultado y
-Espacio para abrir su sección. La búsqueda admite palabras sin tildes. Abrir la
+Enter para abrir su sección. La búsqueda admite palabras sin tildes. Abrir la
 sección deja intactas las preferencias. **Esc** limpia la búsqueda.
 
 | Preferencia | Dónde está | Efecto |

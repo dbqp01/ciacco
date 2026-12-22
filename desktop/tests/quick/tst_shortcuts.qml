@@ -250,6 +250,65 @@ FolderCase {
         store.pause()
     }
 
+    function test_native_desktop_policy_after_pointer_focus() {
+        const store = win.store
+        // Component-level accessibility tests exercise Qt focus directly;
+        // this regression explicitly installs the shipping desktop policy.
+        shell.setDesktopKeyboardWindow(win)
+        try {
+            const focused = win.activeFocusItem
+            keyClick(Qt.Key_Tab)
+            compare(win.activeFocusItem, focused)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            compare(win.activeFocusItem, focused)
+            store.openNowPlaying()
+            tryVerify(() => !!itemNamed("nowTab0"))
+            waitForPolish(win)
+            const tabs = [itemNamed("nowTab1"), itemNamed("nowTab0")]
+            for (const tab of tabs) {
+                waitForRendering(tab, 500)
+                mouseClick(tab)
+                verify(tab.Accessible.selected)
+                const previousFocus = win.activeFocusItem
+                keyClick(Qt.Key_Tab)
+                compare(win.activeFocusItem, previousFocus)
+                keyClick(Qt.Key_Space)
+                tryCompare(store, "playing", true)
+                keyClick(Qt.Key_Space)
+                tryCompare(store, "playing", false)
+                verify(tab.Accessible.selected)
+            }
+            store.nowPlayingOpen = false
+            win.focusSearch()
+            const editor = itemNamed("railSearchField")
+            tryCompare(editor, "activeFocus", true)
+            keyClick(Qt.Key_A, Qt.ControlModifier)
+            keyClick("a")
+            keyClick(Qt.Key_Space)
+            keyClick("b")
+            compare(store.searchQuery, "a b")
+            verify(!store.playing)
+            keyClick(Qt.Key_Tab)
+            compare(win.activeFocusItem, editor)
+            keyClick(Qt.Key_Escape)
+            tryCompare(store, "searchOpen", false)
+            store.openNowPlaying()
+            tryVerify(() => !!itemNamed("nowEq"))
+            waitForPolish(win)
+            mouseClick(itemNamed("nowEq"))
+            tryVerify(() => store.eqOpen && itemNamed("eqDrawer")?.activeFocus)
+            const modalFocus = win.activeFocusItem
+            keyClick(Qt.Key_Tab)
+            compare(win.activeFocusItem, modalFocus)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            compare(win.activeFocusItem, modalFocus)
+            keyClick(Qt.Key_Escape)
+            tryCompare(store, "eqOpen", false)
+        } finally {
+            shell.setDesktopKeyboardWindow(null)
+        }
+    }
+
     function test_transport() {
         const store = win.store
         const volume = store.player.volume

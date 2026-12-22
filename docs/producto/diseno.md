@@ -70,7 +70,7 @@ Consulta los [valores del tema](#interfaz-nativa) y las [metas de contraste](#co
 | Superficie | Prueba concreta | Señal de regresión |
 |---|---|---|
 | Bienvenida e Inicio | Entrar sin carpeta, con una colección y sin Internet. Volver tras reproducir una pista. | Un ejemplo se confunde con un cambio real, se exige una cuenta o una tarjeta tapa la acción principal. |
-| Barra lateral y Buscar | Alternar ancho, recorrer con Tab, abrir Ctrl+K, escribir con IME, abrir un resultado y volver. | El foco cae en la página anterior, se pierde la consulta o escribir controla la reproducción. |
+| Barra lateral y Buscar | Alternar ancho, comprobar que Tab y Mayús+Tab no cambian la selección, abrir Ctrl+K, escribir con IME, abrir un resultado y volver. | El foco cae en la página anterior, se pierde la consulta o escribir controla la reproducción. |
 | Canciones y carpetas | Filtrar por origen, entrar desde una carpeta de nombre largo, buscar en la lista y volver a ver todas. | Se pierde la referencia a la carpeta, el catálogo empuja la lista fuera de la ventana o la barra inferior tapa la última fila. |
 | Artistas, álbumes y géneros | Comparar créditos con signos y alfabetos distintos, un artista sin retrato, un álbum sin portada y una pista sin género. Abrir el detalle y volver. | Se funden identidades distintas, cambia una miniatura ya vista o «Sin género» oculta la etiqueta literal. |
 | Plugins | Revisar Instalados y Disponibles en Servicios. Abrir permisos, cancelar una actualización y volver. Cambiar el ancho durante el recorrido. | Se duplica un servicio, se conserva un consentimiento cancelado o el foco se pierde al volver. |

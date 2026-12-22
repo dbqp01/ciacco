@@ -17,7 +17,9 @@
 #include <QLockFile>
 #include <QMenu>
 #include <QProcess>
+#include <QQuickItem>
 #include <QQuickWindow>
+#include <QKeyEvent>
 #include <QRect>
 #include <QScreen>
 #include <QSettings>
@@ -105,6 +107,7 @@ ShellController::ShellController(const QString &appDataDir, bool startInTray, QO
 
 ShellController::~ShellController()
 {
+    setDesktopKeyboardWindow(nullptr);
     saveWindowBounds();
     if (m_instanceLock)
         m_settings->sync();
@@ -247,6 +250,38 @@ void ShellController::handleServerConnection()
     }
 }
 
+void ShellController::setDesktopKeyboardWindow(QObject *object)
+{
+    if (qApp) qApp->removeEventFilter(this);
+    m_keyboardWindow = qobject_cast<QQuickWindow *>(object);
+    if (qApp && m_keyboardWindow) qApp->installEventFilter(this);
+}
+
+bool ShellController::eventFilter(QObject *watched, QEvent *event)
+{
+    if (!m_keyboardWindow || (event->type() != QEvent::ShortcutOverride
+            && event->type() != QEvent::KeyPress && event->type() != QEvent::KeyRelease))
+        return QObject::eventFilter(watched, event);
+    auto *window = qobject_cast<QQuickWindow *>(watched);
+    if (!window) {
+        if (auto *item = qobject_cast<QQuickItem *>(watched)) window = item->window();
+    }
+    if (window != m_keyboardWindow) return QObject::eventFilter(watched, event);
+
+    auto *key = static_cast<QKeyEvent *>(event);
+    // Tab and Shift+Tab are inert in Ciacco. Do not affect OS shortcuts such
+    // as Alt+Tab or native dialogs, and do not start Qt focus traversal.
+    const bool tab = (key->key() == Qt::Key_Tab || key->key() == Qt::Key_Backtab)
+        && !(key->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier));
+    const bool space = key->key() == Qt::Key_Space && key->modifiers() == Qt::NoModifier
+        && window->property("desktopSpaceTransport").toBool();
+    if (!tab && !space) return QObject::eventFilter(watched, event);
+    event->accept();
+    if (space && event->type() == QEvent::KeyPress && !key->isAutoRepeat())
+        QMetaObject::invokeMethod(window, "desktopTogglePlayback", Qt::DirectConnection);
+    return true;
+}
+
 void ShellController::attachWindow(QObject *object)
 {
     auto *window = qobject_cast<QQuickWindow *>(object);
@@ -254,6 +289,7 @@ void ShellController::attachWindow(QObject *object)
         return;
     }
     m_window = window;
+    setDesktopKeyboardWindow(window);
     window->setIcon(QIcon(QString::fromLatin1(kTrayIcon)));
 #ifdef Q_OS_WIN
     if (HWND hwnd = reinterpret_cast<HWND>(window->winId())) {

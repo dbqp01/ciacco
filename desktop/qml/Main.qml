@@ -1713,6 +1713,11 @@ Window {
     readonly property bool playbackKeys: shortcutsReady && !editorFocused && !sidebar.searchFocused
                                         && !app.queueOpen && !app.similarOpen && !app.eqOpen
                                         && activeFocusItem?.Accessible.role !== Accessible.Slider
+    // The native window handles Space before a pointer-focused button can
+    // consume it; editors and modal overlays keep their normal text input.
+    readonly property bool desktopSpaceTransport: shortcutsReady && !editorFocused && !sidebar.searchFocused
+                                                   && !app.queueOpen && !app.similarOpen && !app.eqOpen
+    function desktopTogglePlayback() { app.togglePlay(); }
     readonly property bool controlFocused: activeFocusItem instanceof Button
                                            || [Accessible.Button, Accessible.CheckBox, Accessible.PageTab,
                                                Accessible.Slider, Accessible.MenuItem].includes(activeFocusItem?.Accessible.role)
