@@ -601,7 +601,7 @@ Item {
                     LabelText {
                         id: sourceChipLabel
                         anchors.centerIn: parent
-                        width: Math.min(implicitWidth, parent.width - 10)
+                        width: Math.min(implicitWidth, Math.max(0, parent.width - 10))
                         text: root.linkedRemoteSource?.name || root.album?._providerLabel || ""
                         font.pixelSize: 10
                         font.weight: Font.DemiBold

@@ -125,32 +125,6 @@ Item {
                 font.pixelSize: 11
             }
         }
-
-        // Quiet origin pill for unified remote plugin albums.
-        Rectangle {
-            visible: root.sourceBadge.length > 0 && root.badgeIndex === 0
-            anchors.left: parent.left
-            anchors.top: parent.top
-            anchors.margins: 8
-            width: Math.min(parent.width - 16, sourceBadgeText.implicitWidth + 12)
-            height: 19
-            radius: 6
-            color: Qt.rgba(0, 0, 0, 0.58)
-            border.width: 1
-            border.color: Qt.rgba(1, 1, 1, 0.14)
-            Text {
-                id: sourceBadgeText
-                anchors.centerIn: parent
-                width: Math.min(implicitWidth, parent.width - 10)
-                text: root.sourceBadge
-                textFormat: Text.PlainText
-                color: "#f4f4f6"
-                font.family: Theme.font
-                font.pixelSize: 10
-                font.weight: 600
-                elide: Text.ElideRight
-            }
-        }
     }
 
     Rectangle {
@@ -172,6 +146,37 @@ Item {
             height: 32
             strokeWidth: 1.35
             color: Theme.muted
+        }
+    }
+
+    // Quiet origin pill for unified remote plugin albums, including offline/blank sleeves.
+    Rectangle {
+        objectName: "albumSourceBadge"
+        visible: root.sourceBadge.length > 0 && root.badgeIndex === 0
+        anchors.left: cover.left
+        anchors.top: cover.top
+        anchors.margins: 8
+        width: Math.min(Math.max(0, cover.width - 16), sourceBadgeText.implicitWidth + 12)
+        height: 19
+        radius: 6
+        color: Qt.rgba(0, 0, 0, 0.58)
+        border.width: 1
+        border.color: Qt.rgba(1, 1, 1, 0.14)
+        transform: Translate {
+            y: Theme.motion && hover.hovered ? -4 : 0
+            Behavior on y { NumberAnimation { duration: Theme.motion ? 240 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
+        }
+        Text {
+            id: sourceBadgeText
+            anchors.centerIn: parent
+            width: Math.min(implicitWidth, Math.max(0, parent.width - 10))
+            text: root.sourceBadge
+            textFormat: Text.PlainText
+            color: "#f4f4f6"
+            font.family: Theme.font
+            font.pixelSize: 10
+            font.weight: 600
+            elide: Text.ElideRight
         }
     }
 
