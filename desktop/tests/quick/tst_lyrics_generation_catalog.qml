@@ -31,6 +31,11 @@ FolderCase {
 
         const models = itemNamed("nowGenerationModels")
         verify(!!models && models.visible)
+        // Wait for the newly opened player to lay out the real link before clicking it.
+        waitForPolish(models.parent)
+        waitForPolish(win)
+        waitForRendering(models, 500)
+        verify(models.enabled && models.width > 0 && models.height > 0)
         mouseClick(models)
         tryCompare(store, "section", "lyrics")
         const selected = () => itemNamed("lyricsHubSelectedModel")
