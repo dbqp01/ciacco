@@ -137,15 +137,17 @@ FolderCase {
         verifyTop("track", "Amanecer", true)
         compare(itemNamed("SearchTopResult").height, firstHeight)
         tryVerify(() => !!itemNamed("catalogResult-" + primary + "-album-prefix-album-primary"))
+        let lastPeerRec = null
         tryVerify(() => {
             const rec = app.catalogRecord(peer)
+            lastPeerRec = rec
             const list = rec && rec.items ? rec.items : []
             if (!rec || rec.query !== "amanec" || rec.phase !== "ready") return false
             for (let i = 0; i < list.length; ++i) {
                 if (list[i] && list[i].remoteId === "prefix-album-peer") return true
             }
             return false
-        }, 12000)
+        }, 12000, "peer catalog missing prefix-album-peer: " + JSON.stringify(lastPeerRec))
 
         // An exact remote song must not be displaced by a partial local title.
         keyClick("e")
@@ -390,7 +392,8 @@ FolderCase {
         // Other identities are available when the listener asks specifically for artists.
         click("pluginKind-artist")
         tryVerify(() => itemNamed("pluginKind-artist")?.selected)
-        catalogReady(primary, peer)
+        tryVerify(() => app.catalogRecord(primary)?.kind === "artist" && app.catalogRecord(primary)?.phase === "ready"
+                     && app.catalogRecord(peer)?.kind === "artist" && app.catalogRecord(peer)?.phase === "ready", 12000)
         tryVerify(() => !!itemNamed(firstArtist)?.action.enabled && !!itemNamed(secondArtist)?.action.enabled, 12000)
         tryVerify(() => itemNamed("SearchTopResult")?.row?.kind === "artist")
         click("pluginKind-")

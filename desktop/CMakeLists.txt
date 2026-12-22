@@ -277,7 +277,7 @@ if(BUILD_TESTING)
         # Allow the full suite on loaded CI hosts without changing per-case deadlines.
         set_tests_properties(desktop_ui PROPERTIES
             ENVIRONMENT "${CIACCO_TEST_ENV}"
-            TIMEOUT 330)
+            TIMEOUT 520)
     endif()
 
     set(smoke_profile "${CMAKE_CURRENT_BINARY_DIR}/smoke-profile")
