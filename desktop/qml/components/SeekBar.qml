@@ -35,7 +35,7 @@ Item {
     readonly property real displayFraction: dragging ? previewFraction : clamped
     readonly property bool highlighted: pointer.containsMouse || dragging || showKeyFocus
     readonly property bool drawable: visible && Window.window !== null
-                                         && Window.window.visible
+                                         && Window.window.visible && Window.window.active
                                          && Window.window.visibility !== Window.Minimized
     readonly property bool canWave: wavy && Theme.motion && drawable
     // A paused player and digital silence show a stationary, legible rule.

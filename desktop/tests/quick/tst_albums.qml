@@ -32,6 +32,30 @@ FolderCase {
         }
     }
 
+    Component {
+        id: remoteCard
+        AlbumCard {
+            x: 370; y: 120; z: 100
+            cardWidth: 160
+            albumBrowser: true
+            album: ({ local: false, title: "Remoto", artists: ["Ana"],
+                      source: { name: "Qobuz" }, artworkId: "", artworkUrl: "" })
+            store: QtObject {
+                function coverUrlForTrack(row) { return "" }
+            }
+        }
+    }
+
+    function test_remote_blank_sleeve_shows_source_badge() {
+        const card = createTemporaryObject(remoteCard, win.contentItem)
+        verify(card && waitForRendering(card))
+        verify(card.blankSleeve)
+        const badge = findChild(card, "albumSourceBadge")
+        verify(badge && badge.visible)
+        verify(badge.width > 0 && badge.width <= card.cardWidth - 16,
+               "Source badge must fit inside the sleeve: " + badge.width)
+    }
+
     function test_card_activation_data() {
         return [true, false].map(browse => ({ tag: browse ? "browse" : "play", browse }))
     }
@@ -126,6 +150,82 @@ FolderCase {
                 function shuffleTracksList(list) { command = "shuffle:" + list.map(t => t.id).join(",") }
             }
         }
+    }
+
+    // Remote unified albums all carry albumKey "": identity must come from the
+    // provider and remote ID, and an empty key must not borrow untagged songs.
+    Component {
+        id: remoteBrowser
+        AlbumsView {
+            property int windowWidth: 1400
+            x: 216
+            y: Theme.titlebarHeight
+            z: 90
+            width: windowWidth - x
+            height: 620 - Theme.footerHeight - y
+            store: QtObject {
+                property var albums: [
+                    { albumKey: "z", title: "Zafiro", albumArtists: ["Sol"], artists: ["Sol"] },
+                    { albumKey: "", title: "Suelto", artists: ["Nadie"] },
+                    { local: false, albumKey: "", remoteId: "r1", title: "Aurora", artists: ["Ana"],
+                      source: { id: "qobuz", name: "Qobuz" }, trackCount: 7 },
+                    { local: false, albumKey: "", remoteId: "r2", title: "Bruma", artists: ["Eco"],
+                      source: { id: "qobuz", name: "Qobuz" } }
+                ]
+                property var providerList: [{ id: "local", name: "Local" }, { id: "qobuz", name: "Qobuz" }]
+                readonly property var selectedAlbum: null
+                readonly property var selectedAlbumTracks: []
+                property var currentTrack: null
+                property var player: ({ trackId: -1 })
+                property bool playing: false
+                property bool scanning: false
+                property var customPlaylists: []
+                property var streamingSources: [{ id: "qobuz" }]
+                property string command: ""
+                function unifiedLibraryProviders() { return providerList }
+                function albumTracks(key) {
+                    return key ? [] : [{ id: 501, title: "Sin álbum", albumKey: "", artists: ["Nadie"] }]
+                }
+                function albumDownloadState() { return null }
+                function formatTime(ms) { return "0:58" }
+                function openPluginHomeDetail(id, album) { command = "detail:" + id + ":" + album.remoteId }
+                function openAlbum(key) { command = "album:" + key }
+                function playAlbum(album) { command = "play:" + (album?.albumKey || album?.remoteId) }
+                function shuffleTracksList(list) { command = "shuffle:" + list.length }
+            }
+        }
+    }
+
+    function test_remote_album_identity_and_actions() {
+        const page = createTemporaryObject(remoteBrowser, win.contentItem)
+        verify(page && waitForRendering(page))
+        const named = name => visibleItem(item => item.objectName === name, page)
+        tryCompare(named("albumGrid"), "count", 4)
+        compare(page.selectedKey, "remote:qobuz:r1")
+        const tile = i => named("albumTile-" + i)
+        tryVerify(() => !!tile(0) && !!tile(1) && !!tile(2) && !!tile(3))
+        // Only the inspected remote album is highlighted. The sibling remote
+        // album and the untagged local album share albumKey "" but not identity.
+        verify(tile(0).Accessible.selected)
+        verify(!tile(1).Accessible.selected)
+        verify(!tile(2).Accessible.selected)
+        verify(!tile(3).Accessible.selected)
+        compare(page.tracks.length, 0)
+        compare(named("albumTrackList").count, 0)
+        compare(named("albumMeta").text, "7 CANCIONES")
+        const play = named("albumPlayAll")
+        verify(play && play.enabled)
+        verify(!named("albumShuffle").enabled)
+        mouseClick(play)
+        compare(page.store.command, "detail:qobuz:r1")
+    }
+
+    function test_provider_filter_resets_when_provider_disappears() {
+        const page = createTemporaryObject(remoteBrowser, win.contentItem)
+        verify(page && waitForRendering(page))
+        page.providerFilter = "qobuz"
+        page.store.providerList = [{ id: "local", name: "Local" }]
+        tryCompare(page, "providerFilter", "")
     }
 
     function test_monochrome_primary_action_has_readable_ink_data() {

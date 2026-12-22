@@ -108,6 +108,9 @@ FolderCase {
         verify(!itemNamed("homeSelect-" + peer))
         tryVerify(() => feed.shelves.some(shelf => shelf._sourceId === primary)
                          && feed.shelves.some(shelf => shelf._sourceId === peer))
+        // Album counts travel from the provider DTO through Store normalization.
+        tryVerify(() => app.unifiedLibraryCollections("album", primary)
+                         .some(row => row.remoteId === "record" && row.trackCount === 3), 9000)
         const mergedLocal = app.unifiedLibraryTracks("").find(row => row.id === app.tracks[0].id)
         verify(!!mergedLocal)
         verify(!mergedLocal.artworkId)
@@ -301,8 +304,21 @@ FolderCase {
 
         const localPath = app.currentTrack.path
         const localQueue = app.queue.map(entry => entry.entryId)
+        verify(app.unifiedLibraryProviders().some(provider => provider.id === primary))
+        const remoteCover = { path: "plugin://" + primary + "/first",
+                              artworkUrl: "https://example.invalid/art.png" }
+        compare(app.coverUrlForTrack(remoteCover), "https://example.invalid/art.png")
         verify(app.setSetting("internetEnabled", false))
         tryCompare(app, "internetEnabled", false)
+        // Offline the provider bar offers only local music, and remote artwork
+        // never becomes an Image source; local artwork is untouched.
+        compare(app.unifiedLibraryProviders().map(provider => provider.id).join(","), "local")
+        verify(!app.canBrowseStreamableMusic && !app.canFindStreamableMusic)
+        compare(app.unifiedLibraryCollections("album").filter(row => !row.local).length, 0)
+        compare(app.coverUrlForTrack(remoteCover), "")
+        compare(app.coverUrlForTrack({ artworkId: "/music/cover.jpg",
+                                       artworkUrl: "https://example.invalid/art.png" }),
+                "file:///music/cover.jpg")
         verify(!app.refreshPluginHome(true, false, primary))
         tryVerify(() => app.pluginHomeFor(primary).error.includes("Internet"))
         compare(app.fileUrl("https://example.invalid/art.png"), "")
@@ -310,6 +326,7 @@ FolderCase {
         compare(app.queue.map(entry => entry.entryId), localQueue)
         verify(app.setSetting("internetEnabled", true))
         tryCompare(app, "internetEnabled", true)
+        tryVerify(() => app.unifiedLibraryProviders().some(provider => provider.id === primary))
         tryVerify(() => !app.pluginHomeFor(primary).error && !app.pluginHomeFor(primary).loading, 9000)
     }
 

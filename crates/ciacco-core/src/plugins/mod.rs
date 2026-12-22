@@ -76,6 +76,8 @@ pub struct PluginAlbum {
     #[serde(default)]
     pub year: Option<u32>,
     #[serde(default)]
+    pub track_count: Option<u32>,
+    #[serde(default)]
     pub artwork_url: Option<String>,
 }
 

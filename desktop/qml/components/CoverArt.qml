@@ -133,6 +133,7 @@ Item {
 
         Image {
             id: cover
+            objectName: "coverImage"
             onStatusChanged: {
                 if (status === Image.Ready && Theme.motion && root.animateReveal && root.visible) reveal.restart();
             }

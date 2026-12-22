@@ -276,6 +276,8 @@ FocusScope {
         model: root.store.queue
         spacing: 2
         cacheBuffer: 400
+        // Keep one row's cover, text and handlers while the queue scrolls.
+        reuseItems: true
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
@@ -294,6 +296,11 @@ FocusScope {
             readonly property bool audioLive: current && root.visible && root.store.playing
                                               && Theme.motion && root.store.settings.liteMode !== true
             property bool pointerFocus: false
+            ListView.onPooled: {
+                // Pooled rows keep transient pointer/focus state until cleared.
+                pointerFocus = false;
+                focus = false;
+            }
             readonly property bool showKeyFocus: activeFocus && !pointerFocus
             readonly property string song: modelData.title || String(modelData.path || "").split(/[\\/]/).pop()
             readonly property string providerId: root.sourceId(modelData)

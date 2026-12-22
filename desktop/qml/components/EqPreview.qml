@@ -16,6 +16,8 @@ Item {
     property bool liteMode: false
     property var meters: null
     readonly property bool audioLive: playing && visible && applied && motion && !liteMode && meters !== null
+                                      && Window.window !== null && Window.window.active && Window.window.visible
+                                      && Window.window.visibility !== Window.Minimized
     readonly property var frequencies: ["32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
     readonly property color ink: Theme.accentInk
     readonly property color vivid: Theme.vividAccent(Theme.accent, Theme.dark)

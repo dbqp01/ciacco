@@ -279,6 +279,7 @@ Item {
 
     Timer {
         id: clock
+        objectName: "synesthesiaClock"
         // ~45 fps in Now Playing and ~30 fps in shell eliminates 144 Hz GUI/DWM churn.
         interval: field.immersive ? 22 : 33
         repeat: true

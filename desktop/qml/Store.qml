@@ -3750,9 +3750,11 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         const ref = pluginReferenceForPath(row?.path);
         if (ref) {
             if (pluginById(ref.pluginId)?.enabled !== true) return "";
-            return row?.artworkUrl || currentPluginCovers[row.path] || "";
+            const url = row?.artworkUrl || currentPluginCovers[row.path] || "";
+            return internetEnabled === false && /^https?:/i.test(url) ? "" : url;
         }
-        return row?.artworkUrl || "";
+        const url = row?.artworkUrl || "";
+        return internetEnabled === false && /^https?:/i.test(url) ? "" : url;
     }
 
     readonly property bool canExploreCurrentPlugin: {
@@ -4044,6 +4046,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             if (kind === "album") {
                 return { kind: kind, remoteId: item.remoteId || "", title: item.title || "",
                          artists: list(item.artists), year: item.year || 0,
+                         trackCount: item.trackCount || 0,
                          artworkUrl: item.artworkUrl || "" };
             }
             if (kind === "playlist") {
@@ -5913,7 +5916,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
 
     function unifiedLibraryProviders() {
         const localLossless = (tracks || []).some(unifiedTrackIsLossless);
-        const remote = (librarySources || []).map(source => ({
+        const remote = !internetEnabled ? [] : (librarySources || []).map(source => ({
             id: source.id, name: source.name || source.id,
             lossless: unifiedSourceIsLossless(source)
         }));
@@ -6114,6 +6117,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 artworkId: media.artworkId || null,
                 dateAdded: Number(media.dateAdded || 0),
                 durationMs: Number(media.durationMs || 0),
+                trackCount: Number(media.trackCount || 0),
                 source: remoteSource,
                 remoteSource: remoteSource,
                 linkedRemoteId: remoteId,

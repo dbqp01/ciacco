@@ -1296,7 +1296,7 @@ FolderCase {
         tryVerify(() => details.itemAtIndex(5) !== null)
         const collaboration = part(page, "artistTrack-5")
         compare(collaboration.number, 5)
-        compare(collaboration.height, 48)
+        compare(collaboration.height, 50)
         compare(collaboration.artistLine, "Luna, Sol, Mar")
         compare(part(page, "artistTrack-3").number, 3)
         mouseClick(part(page, "artistPlayFeatures"))

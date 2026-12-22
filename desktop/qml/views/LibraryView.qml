@@ -382,6 +382,8 @@ Item {
                 clip: true
                 model: root.favoriteContext
                 cacheBuffer: 600
+                // Recycle rows while scrolling instead of rebuilding each one.
+                reuseItems: true
                 WheelFlow { view: trackList }
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {
@@ -390,12 +392,24 @@ Item {
 
                 delegate: Item {
                     id: trackDelegate
+                    ListView.onPooled: {
+                        // Transient actions belong to the old song; retire them
+                        // before Qt binds this row to a different library entry.
+                        const menu = row.rowMenu;
+                        const picker = row.playlistPicker;
+                        row.rowMenu = null;
+                        row.playlistPicker = null;
+                        if (menu) { menu.close(); menu.destroy(); }
+                        if (picker) { picker.close(); picker.destroy(); }
+                        row.focus = false;
+                    }
                     required property var modelData
                     required property int index
                     width: ListView.view.width
                     height: 54
 
                     TrackRow {
+                        id: row
                         objectName: "libraryTrack-" + trackDelegate.index
                         width: parent.width
                         store: root.store

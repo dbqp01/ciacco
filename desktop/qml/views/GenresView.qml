@@ -553,11 +553,23 @@ Item {
                 WheelFlow { view: tracks }
                 objectName: "genreTracks"
                 clip: true; bottomMargin: 14; cacheBuffer: 264
+                reuseItems: true
                 boundsBehavior: Flickable.StopAtBounds
                 model: root.songs.length
                 ScrollBar.vertical: ScrollBar {}
                 delegate: TrackRow {
                     required index
+                    ListView.onPooled: {
+                        // Transient actions belong to the old song; retire them
+                        // before Qt binds this row to a different genre entry.
+                        const menu = rowMenu;
+                        const picker = playlistPicker;
+                        rowMenu = null;
+                        playlistPicker = null;
+                        if (menu) { menu.close(); menu.destroy(); }
+                        if (picker) { picker.close(); picker.destroy(); }
+                        focus = false;
+                    }
                     objectName: "genreTrack-" + index
                     width: tracks.width; height: 44
                     store: root.store

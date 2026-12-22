@@ -185,8 +185,18 @@ function RenderStats($profile,$scroll) {
       intervalP95Ms=$sorted[[int][Math]::Ceiling(.95*$sorted.Count)-1];
       intervalMaxMs=$sorted[-1]}
 }
+# Record the tree state too: HEAD alone cannot identify a dirty checkout.
+$checkout='unknown'; $dirty='unknown'; $gitError=''
+try {
+    $rev=@(& git -C $repo rev-parse --verify --quiet HEAD 2>$null)
+    if($LASTEXITCODE -eq 0 -and $rev.Count -gt 0 -and $rev[0]){ $checkout=[string]$rev[0] }
+    else { $gitError='git rev-parse failed' }
+    $status=@(& git -C $repo status --porcelain 2>$null)
+    if($LASTEXITCODE -eq 0){ $dirty=$status -join "`n" }
+    else { $gitError=@($gitError,'git status failed' | Where-Object { $_ }) -join '; ' }
+} catch { $gitError=[string]$_.Exception.Message }
 Write-Host "Results: $root"
-[ordered]@{sha256=(Get-FileHash -LiteralPath $exe).Hash;checkout=(git -C $repo rev-parse HEAD);rounds=$Rounds;operatingSystem=[Environment]::OSVersion.VersionString;profileScroll=[bool]$ProfileScroll;renderTrace=!$WithoutRenderTrace} | ConvertTo-Json | Set-Content (Join-Path $root "manifest.json")
+[ordered]@{sha256=(Get-FileHash -LiteralPath $exe).Hash;checkout=$checkout;dirty=$dirty;gitError=$gitError;rounds=$Rounds;operatingSystem=[Environment]::OSVersion.VersionString;profileScroll=[bool]$ProfileScroll;renderTrace=!$WithoutRenderTrace} | ConvertTo-Json | Set-Content (Join-Path $root "manifest.json")
 for($n=1;$n -le $Rounds;$n++) {
     $profile=Join-Path $root "round-$n"
     $null=New-Item -ItemType Directory -Path $profile

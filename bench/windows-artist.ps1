@@ -74,8 +74,19 @@ function Reveal($suffix){
     }
     throw "Control not visible after scrolling: $suffix"
 }
+# Record the commit and tree state: HEAD alone cannot identify a dirty checkout.
+$repo=Split-Path -Parent $PSScriptRoot
+$checkout='unknown'; $dirty='unknown'; $gitError=''
+try {
+    $rev=@(& git -C $repo rev-parse --verify --quiet HEAD 2>$null)
+    if($LASTEXITCODE -eq 0 -and $rev.Count -gt 0 -and $rev[0]){ $checkout=[string]$rev[0] }
+    else { $gitError='git rev-parse failed' }
+    $status=@(& git -C $repo status --porcelain 2>$null)
+    if($LASTEXITCODE -eq 0){ $dirty=$status -join "`n" }
+    else { $gitError=@($gitError,'git status failed' | Where-Object { $_ }) -join '; ' }
+} catch { $gitError=[string]$_.Exception.Message }
 Write-Host "Results: $root"
-[ordered]@{sha256=(Get-FileHash $exe).Hash;rounds=$Rounds} | ConvertTo-Json | Set-Content (Join-Path $root 'manifest.json')
+[ordered]@{sha256=(Get-FileHash $exe).Hash;checkout=$checkout;dirty=$dirty;gitError=$gitError;rounds=$Rounds} | ConvertTo-Json | Set-Content (Join-Path $root 'manifest.json')
 $env:QT_QPA_PLATFORM='windows'; $env:QSG_RHI_BACKEND='d3d11'
 $null=[ArtistBench]::SetThreadDpiAwarenessContext([intptr](-4))
 $scenarios=if($RapidOnly){'rapid'}else{'slow','failed','offline'}

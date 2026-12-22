@@ -570,6 +570,7 @@ struct PlayerInner {
     prefetch_tx: mpsc::Sender<PluginPrefetchJob>,
     queue_extend: Mutex<PluginExtendState>,
     extend_tx: mpsc::Sender<PluginExtendJob>,
+    seek_session_tx: mpsc::Sender<()>,
     state: Mutex<PlayerState>,
 }
 
@@ -978,6 +979,7 @@ impl Player {
         };
         let (prefetch_tx, prefetch_rx) = mpsc::channel::<PluginPrefetchJob>();
         let (extend_tx, extend_rx) = mpsc::channel::<PluginExtendJob>();
+        let (seek_session_tx, seek_session_rx) = mpsc::channel::<()>();
         let inner = Arc::new(PlayerInner {
             audio: Arc::clone(&audio),
             db,
@@ -991,6 +993,7 @@ impl Player {
             prefetch_tx,
             queue_extend: Mutex::new(PluginExtendState::default()),
             extend_tx,
+            seek_session_tx,
             state: Mutex::new(state),
         });
 
@@ -1015,6 +1018,28 @@ impl Player {
                         break;
                     };
                     Player { inner }.run_plugin_queue_extend(job);
+                }
+            });
+
+        // Seek writes are coalesced: dragging the scrubber must not persist
+        // the whole session on every request, but a crash after a seek still
+        // resumes at the last seeked position.
+        let weak = Arc::downgrade(&inner);
+        let _ = std::thread::Builder::new()
+            .name("ciacco-seek-session".into())
+            .spawn(move || {
+                while seek_session_rx.recv().is_ok() {
+                    loop {
+                        match seek_session_rx.recv_timeout(Duration::from_millis(250)) {
+                            Ok(()) => {}
+                            Err(mpsc::RecvTimeoutError::Timeout) => break,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        }
+                    }
+                    let Some(inner) = weak.upgrade() else {
+                        break;
+                    };
+                    Player { inner }.save_session();
                 }
             });
 
@@ -2662,7 +2687,7 @@ impl Player {
             }
         };
 
-        // Do not report or persist a position the engine could not reach
+        // Do not report a position the engine could not reach
         // (e.g. a non-seekable sequential HTTP stream).
         let reached = self
             .inner
@@ -2686,7 +2711,7 @@ impl Player {
         // A seek discards the engine's committed transition, so rebuild the
         // preload or the track ends with a hard gap instead of a crossfade.
         self.refresh_preload();
-        self.persist_session();
+        let _ = self.inner.seek_session_tx.send(());
         Ok(self.emit_snapshot())
     }
 
@@ -4228,6 +4253,29 @@ mod tests {
                 .play_count,
             0
         );
+    }
+
+    #[test]
+    fn seek_persists_the_session_after_a_short_debounce() {
+        let env = setup_env("seek-debounce");
+        let tracks = insert_db_tracks(&env, 1);
+        env.player.play_queue(tracks, 0).unwrap();
+        env.player.dispatch(PlayerCommand::Pause).unwrap();
+        env.player
+            .dispatch(PlayerCommand::Seek { position_ms: 120 })
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Ok(bytes) = fs::read(env.paths.session_path()) {
+                if let Ok(stored) = serde_json::from_slice::<PersistedSession>(&bytes) {
+                    if stored.position_ms == 120 {
+                        break;
+                    }
+                }
+            }
+            assert!(Instant::now() < deadline, "seek was never persisted");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

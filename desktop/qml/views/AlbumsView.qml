@@ -15,6 +15,9 @@ Item {
     readonly property bool remoteFilter: providerFilter !== "" && providerFilter !== "local"
     readonly property var providers: typeof store.unifiedLibraryProviders === "function"
         ? store.unifiedLibraryProviders() : []
+    onProvidersChanged: if (providerFilter && providerFilter !== "local"
+                           && !providers.some(provider => provider.id === providerFilter))
+        providerFilter = ""
     readonly property bool unified: (store.streamingSources || []).length > 0
         || providers.length > 1
     readonly property var providerChoices: unified
@@ -50,9 +53,12 @@ Item {
 
     // Show the first ordered sleeve without manufacturing a user selection.
     readonly property var album: store.selectedAlbum || orderedAlbums[0] || null
-    readonly property var tracks: !album ? [] : album === store.selectedAlbum
-                                  ? store.selectedAlbumTracks : store.albumTracks(album.albumKey)
-    readonly property string selectedKey: album?.albumKey || ""
+    readonly property var tracks: {
+        if (!album || remoteAlbum) return [];
+        return album === store.selectedAlbum ? store.selectedAlbumTracks
+                                             : store.albumTracks(album.albumKey);
+    }
+    readonly property string selectedKey: albumIdentity(album)
     readonly property var linkedRemoteSource: album
         ? (album.remoteSource || album.source || null) : null
     readonly property bool remoteAlbum: !!album && !!linkedRemoteSource?.id
@@ -87,6 +93,13 @@ Item {
     function credit(item) {
         const base = artist(item);
         return item?.local === false && item?._metaLabel ? base + " · " + item._metaLabel : base;
+    }
+    // A remote unified album has no albumKey; provider and remote ID are its identity.
+    function albumIdentity(item) {
+        if (!item) return "";
+        if (item.local === false)
+            return "remote:" + (item.source?.id || item._providerId || "") + ":" + (item.remoteId || "");
+        return item.albumKey || "";
     }
 
     component LabelText: Text {
@@ -403,6 +416,7 @@ Item {
             WheelFlow { view: grid }
             boundsBehavior: Flickable.StopAtBounds
             clip: true
+            reuseItems: true
             // Qt's software Shape renderer can paint transformed glyph paths past
             // GridView's clip onto PlaybackBar. Composite only on software API.
             layer.enabled: root.visible && GraphicsInfo.api === GraphicsInfo.Software
@@ -414,7 +428,10 @@ Item {
                 readonly property var sleeve: root.orderedAlbums[index]
                 width: grid.cellWidth
                 height: grid.cellHeight
-                readonly property bool selected: root.selectedKey === cell.sleeve?.albumKey
+                readonly property string identity: root.albumIdentity(cell.sleeve)
+                readonly property bool selected: cell.identity !== ""
+                                                 && root.selectedKey === cell.identity
+                ListView.onPooled: tile.clearPooledFocus()
 
                 Rectangle {
                     anchors.fill: tile
@@ -609,6 +626,7 @@ Item {
                     }
                 }
                 LabelText {
+                    objectName: "albumMeta"
                     width: parent.width
                     font.family: Theme.mono
                     font.features: ({ "tnum": 1 })
@@ -619,7 +637,11 @@ Item {
                     text: {
                         const parts = [];
                         if (root.album?.year > 0) parts.push(root.album.year);
-                        parts.push(root.tracks.length === 1 ? qsTr("1 canción") : qsTr("%1 canciones").arg(root.tracks.length));
+                        // A feed card only knows its advertised count; never borrow local untagged tracks.
+                        const count = root.remoteAlbum ? Number(root.album?.trackCount || 0)
+                                                       : root.tracks.length;
+                        if (!root.remoteAlbum || count > 0)
+                            parts.push(count === 1 ? qsTr("1 canción") : qsTr("%1 canciones").arg(count));
                         if (root.album?.durationMs > 0) parts.push(root.store.formatTime(root.album.durationMs));
                         return parts.join(" · ").toUpperCase();
                     }
@@ -635,6 +657,8 @@ Item {
                 AlbumAction {
                     objectName: "albumPlayAll"
                     primary: true
+                    // A remote album opens its provider page even before local tracks exist.
+                    enabled: root.tracks.length > 0 || root.remoteAlbum
                     glyph: "play"
                     width: Math.min(heroActions.width, Math.max(118, implicitWidth))
                     text: qsTr("Reproducir")
@@ -721,6 +745,7 @@ Item {
             WheelFlow { view: songs }
             boundsBehavior: Flickable.StopAtBounds
             clip: true
+            reuseItems: true
             // Qt's software Shape renderer can paint transformed glyph paths past
             // GridView's clip onto PlaybackBar. Composite only on software API.
             layer.enabled: root.visible && GraphicsInfo.api === GraphicsInfo.Software
@@ -732,6 +757,17 @@ Item {
             delegate: TrackRow {
                 id: row
                 required index
+                ListView.onPooled: {
+                    // Transient actions belong to the old song; retire them
+                    // before Qt binds this row to a different album entry.
+                    const menu = rowMenu;
+                    const picker = playlistPicker;
+                    rowMenu = null;
+                    playlistPicker = null;
+                    if (menu) { menu.close(); menu.destroy(); }
+                    if (picker) { picker.close(); picker.destroy(); }
+                    focus = false;
+                }
                 objectName: "albumTrack-" + index
                 width: songs.width
                 store: root.store

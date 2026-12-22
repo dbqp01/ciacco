@@ -2,7 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use image::{ImageBuffer, Rgb};
+use image::codecs::jpeg::JpegEncoder;
+use image::{ExtendedColorType, ImageBuffer, Rgb};
 use rusqlite::params;
 
 use crate::contracts::{AppPaths, CoreError, LibraryRepository};
@@ -1271,6 +1272,60 @@ fn extracts_and_resizes_folder_cover_art_to_max_1024px_jpeg() {
     assert!(decoded.width() <= 1024 && decoded.height() <= 1024);
     assert_eq!(decoded.width(), 1024);
     assert_eq!(decoded.height(), 640);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn jpeg_passthrough_cache_preserves_original_bytes() {
+    let tmp = unique_temp_dir("jpeg_passthrough");
+    let album_dir = tmp.join("Album");
+    let cover_dir = tmp.join("Cache").join("Covers");
+    fs::create_dir_all(&album_dir).expect("create album dir");
+    let dummy_audio = album_dir.join("track.flac");
+    fs::write(&dummy_audio, b"not-a-real-flac").expect("write dummy");
+
+    let img: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_pixel(640, 640, Rgb([20, 120, 220]));
+    let mut original = Vec::new();
+    JpegEncoder::new_with_quality(&mut original, 80)
+        .encode(&img, 640, 640, ExtendedColorType::Rgb8)
+        .expect("encode clean jpeg");
+
+    let artwork_id = extract_and_save_cover_art(
+        &dummy_audio,
+        ";Passthrough;;My Artist;",
+        &cover_dir,
+        Some(&original),
+    )
+    .expect("expected artwork id");
+    let cached = fs::read(cover_dir.join(format!("{artwork_id}.jpg"))).expect("read cached cover");
+    assert_eq!(
+        cached, original,
+        "a direct-cache-safe JPEG must be stored without re-encoding"
+    );
+
+    // A JPEG wider than 1024px must be resized, so the cache holds new bytes.
+    let wide: ImageBuffer<Rgb<u8>, Vec<u8>> =
+        ImageBuffer::from_pixel(1600, 1200, Rgb([200, 120, 20]));
+    let mut oversized = Vec::new();
+    JpegEncoder::new_with_quality(&mut oversized, 80)
+        .encode(&wide, 1600, 1200, ExtendedColorType::Rgb8)
+        .expect("encode wide jpeg");
+    let artwork_id = extract_and_save_cover_art(
+        &dummy_audio,
+        ";Oversized;;My Artist;",
+        &cover_dir,
+        Some(&oversized),
+    )
+    .expect("expected resized artwork id");
+    let resized_path = cover_dir.join(format!("{artwork_id}.jpg"));
+    assert_ne!(
+        fs::read(&resized_path).expect("read resized cover"),
+        oversized,
+        "an oversized JPEG must be re-encoded"
+    );
+    let decoded = image::open(&resized_path).expect("decode resized cover");
+    assert_eq!((decoded.width(), decoded.height()), (1024, 768));
 
     let _ = fs::remove_dir_all(&tmp);
 }

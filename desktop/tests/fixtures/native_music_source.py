@@ -115,8 +115,8 @@ class NativeFixture(BaseHTTPRequestHandler):
                 self.result({}, 503)
                 return
             self.result({"shelves": [{"id":"real-shelf", "title":"Fixture shelf", "items":[
-                {"kind":"album", "remoteId":"record", "title":("Primer álbum" if self.server.unified else "Fixture album")},
-                *([{"kind":"album", "remoteId":"saved", "title":"Guardable"},
+                {"kind":"album", "remoteId":"record", "title":("Primer álbum" if self.server.unified else "Fixture album"), "trackCount": len(self.tracks())},
+                *([{"kind":"album", "remoteId":"saved", "title":"Guardable", "trackCount": 2},
                    {"kind":"artist", "remoteId":"who", "name":"Primer artista"},
                    {"kind":"playlist", "remoteId":"list", "title":"Primera lista"},
                    {"kind":"track", **self.tracks()[0]},

@@ -838,11 +838,23 @@ Item {
             x: 14; width: Math.max(0, parent.width - 28)
             y: header.height + 8; height: Math.max(0, feedback.y - y)
             clip: true; bottomMargin: 16; cacheBuffer: 276
+            reuseItems: true
             boundsBehavior: Flickable.StopAtBounds
             model: root.songs.length
             ScrollBar.vertical: ScrollBar {}
             delegate: TrackRow {
                 required index
+                ListView.onPooled: {
+                    // Transient actions belong to the old song; retire them
+                    // before Qt binds this row to a different folder entry.
+                    const menu = rowMenu;
+                    const picker = playlistPicker;
+                    rowMenu = null;
+                    playlistPicker = null;
+                    if (menu) { menu.close(); menu.destroy(); }
+                    if (picker) { picker.close(); picker.destroy(); }
+                    focus = false;
+                }
                 objectName: "folderTrack-" + index
                 width: tracks.width
                 store: root.store

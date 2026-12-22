@@ -458,6 +458,7 @@ Column {
             orientation: ListView.Horizontal
             spacing: 18
             cacheBuffer: 190
+            reuseItems: true
             currentIndex: -1
             clip: true
             boundsBehavior: Flickable.StopAtBounds
@@ -476,6 +477,8 @@ Column {
                 objectName: "pluginHomeItem" + shelfRoot.shelfIndex + "-" + index
                 pluginId: shelfRoot.sourceId || root.sourceId
                 y: 5
+                // A pooled card must not keep the keyboard focus flag.
+                ListView.onPooled: focus = false
                 onLeaving: keyboard => root.leaving({ pluginId: pluginId,
                     shelfId: shelfRoot.shelfId,
                     remoteId: item.remoteId, kind, x: rail.contentX, keyboard })

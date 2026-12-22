@@ -749,12 +749,24 @@ Item {
             y: !head.visible ? 0 : picker.visible ? picker.y + picker.height + 12 : head.height + 12
             width: detail.width; height: Math.max(0, detail.height - y)
             clip: true
+            reuseItems: true
             boundsBehavior: Flickable.StopAtBounds
             model: root.songs.length
             ScrollBar.vertical: ScrollBar {}
             delegate: TrackRow {
                 id: line
                 required index
+                ListView.onPooled: {
+                    // Transient actions belong to the old song; retire them
+                    // before Qt binds this row to a different playlist entry.
+                    const menu = rowMenu;
+                    const picker = playlistPicker;
+                    rowMenu = null;
+                    playlistPicker = null;
+                    if (menu) { menu.close(); menu.destroy(); }
+                    if (picker) { picker.close(); picker.destroy(); }
+                    focus = false;
+                }
                 objectName: "playlistTrack-" + index
                 width: tracks.width
                 store: root.store

@@ -418,6 +418,9 @@ Item {
                 radius: 1.25
                 readonly property bool reactive: marker.selected && marker.visible && root.visible
                                                  && root.store.playing && Theme.motion
+                                                 && Window.window !== null && Window.window.active
+                                                 && Window.window.visible
+                                                 && Window.window.visibility !== Window.Minimized
                                                  && !(root.store.settings?.liteMode ?? false)
                 readonly property real beat: reactive && Number.isFinite(root.store.meters?.level)
                                              ? Math.max(0, Math.min(1, root.store.meters.level * 2.2)) : 0

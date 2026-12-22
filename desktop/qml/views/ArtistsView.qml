@@ -629,6 +629,7 @@ Item {
         readonly property string displayArtist: browsing ? "" : root.artist
         WheelFlow { view: details }
         cacheBuffer: browsing ? 0 : 320
+        reuseItems: true
         readonly property bool stacked: width <= 560
         readonly property real sideInset: browsing ? (width <= 560 ? 20 : Theme.pagePadding) : 18
         readonly property real tileGap: browsing ? (width <= 560 ? 16 : 22) : 14
@@ -1596,6 +1597,21 @@ Item {
             readonly property bool portraitRow: details.browsing
             readonly property int offset: index * details.columns
             Component.onCompleted: if (portraitRow && details.visible) root.schedulePortraitWindow()
+            // Pooled rows are rebound without rerunning onCompleted; refresh
+            // the portrait window for whatever grid rows are now on screen.
+            ListView.onReused: if (portraitRow && details.visible) root.schedulePortraitWindow()
+            ListView.onPooled: {
+                const track = trackLoader.item;
+                if (track) {
+                    const menu = track.rowMenu;
+                    const picker = track.playlistPicker;
+                    track.rowMenu = null;
+                    track.playlistPicker = null;
+                    if (menu) { menu.close(); menu.destroy(); }
+                    if (picker) { picker.close(); picker.destroy(); }
+                    track.focus = false;
+                }
+            }
             width: details.width
             readonly property bool songRow: !!modelData
             height: songRow ? (modelData.track ? 48 : 60) : Math.min(details.cardWidth, 168) + 66
@@ -1737,6 +1753,7 @@ Item {
                 }
             }
             Loader {
+                id: trackLoader
                 x: 20; width: parent.width - 40
                 active: line.songRow && !!line.modelData?.track
                 sourceComponent: TrackRow {

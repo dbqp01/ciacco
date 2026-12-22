@@ -32,6 +32,12 @@ Item {
     height: cardWidth + (albumBrowser ? 54 : 58)
     activeFocusOnTab: true
     onActiveFocusChanged: if (!activeFocus) pointerFocus = false
+    // A pooled card keeps its transient focus unless the list retires it.
+    function clearPooledFocus() {
+        focus = false;
+        pointerFocus = false;
+        playButton.focus = false;
+    }
     ButtonGesture {
         id: sleeve
         hovered: hover.hovered

@@ -10,6 +10,7 @@ CORE = ROOT / 'crates/ciacco-core/Cargo.toml'
 AUDIO_TESTS = (
     'audio::tests::crossfade_transitions_smoothly_to_preloaded_track',
     'audio::tests::gapless_preload_advances_to_next_track_on_eof',
+    'audio::tests::seek_on_full_ring_resumes_with_audio',
 )
 
 

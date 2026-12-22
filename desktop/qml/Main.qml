@@ -1021,6 +1021,7 @@ Window {
         }
         Loader {
             id: highlightsSlot
+            asynchronous: true
             anchors.fill: parent
             active: viewLoader.highlightsActive
             visible: viewLoader.highlightsActive
@@ -1029,6 +1030,7 @@ Window {
         }
         Loader {
             id: genreSlot
+            asynchronous: true
             anchors.fill: parent
             active: viewLoader.genresActive
             visible: viewLoader.genresActive

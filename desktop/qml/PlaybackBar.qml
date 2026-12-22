@@ -17,6 +17,8 @@ Item {
     readonly property bool ambientVolumeLocked: root.store.settings.ambientMode === true
     readonly property string ambientVolumeHint: qsTr("Ajusta el volumen de Ambiente en Ajustes → Reproducción.")
     readonly property bool audioLive: root.store.playing && root.visible && Theme.motion && !root.store.settings.liteMode
+                                     && Window.window !== null && Window.window.active && Window.window.visible
+                                     && Window.window.visibility !== Window.Minimized
     readonly property real bassEnergy: audioLive ? Math.max(0, Math.min(1, (root.store.meters?.low ?? root.store.meters?.level ?? 0) * 2.4)) : 0
     readonly property real midEnergy: audioLive ? Math.max(0, Math.min(1, (root.store.meters?.mid ?? root.store.meters?.level ?? 0) * 2.4)) : 0
     readonly property real highEnergy: audioLive ? Math.max(0, Math.min(1, (root.store.meters?.high ?? root.store.meters?.level ?? 0) * 2.4)) : 0
@@ -722,7 +724,7 @@ Item {
                 value: root.store.progressFraction
                 interactionKey: root.store.playbackInteractionKey
                 stepFraction: root.store.durationMs > 0 ? 5000 / root.store.durationMs : 0.02
-                wavy: true
+                wavy: root.visible
                 playing: root.store.playing
                 level: root.store.meters.level
                 trackColor: Theme.active

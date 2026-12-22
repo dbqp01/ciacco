@@ -221,6 +221,8 @@ ListView {
     objectName: "pluginBrowser"
     clip: true
     cacheBuffer: 200
+    // Recycle whole rows (and their cover surfaces) while scrolling.
+    reuseItems: true
     currentIndex: -1
     boundsBehavior: Flickable.StopAtBounds
     model: rows()

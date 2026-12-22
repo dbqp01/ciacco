@@ -39,11 +39,30 @@ impl PcmRingBuffer {
         }
     }
 
+    /// Consumer cursor including a flush the callback has not applied yet.
+    /// `request_flush(true)` publishes the current write cursor and the consumer
+    /// jumps there before reading, so the dead pre-flush samples must not count
+    /// as unread data or used space.
+    fn consumer_read(&self) -> usize {
+        let read = self.read_pos.0.load(Ordering::Acquire);
+        if !self.flush_pending.load(Ordering::Acquire) {
+            return read;
+        }
+        let target = self.flush_target.load(Ordering::Acquire);
+        // A stale duplicate flush points behind `read`; a real forward flush is
+        // at most one ring ahead (same guard as `pop_slice`).
+        let ahead = target.wrapping_sub(read);
+        if ahead > 0 && ahead <= self.capacity {
+            target
+        } else {
+            read
+        }
+    }
+
     /// Number of samples currently available to read.
     pub fn available_read(&self) -> usize {
         let write = self.write_pos.0.load(Ordering::Acquire);
-        let read = self.read_pos.0.load(Ordering::Acquire);
-        write.wrapping_sub(read)
+        write.wrapping_sub(self.consumer_read())
     }
 
     /// Number of samples that can currently be pushed without overwriting unread data.
@@ -57,8 +76,7 @@ impl PcmRingBuffer {
     pub fn push_slice(&self, samples: &[f32], channels: usize) -> usize {
         let ch = channels.max(1);
         let write = self.write_pos.0.load(Ordering::Relaxed);
-        let read = self.read_pos.0.load(Ordering::Acquire);
-        let used = write.wrapping_sub(read);
+        let used = write.wrapping_sub(self.consumer_read());
         let free = self.capacity.saturating_sub(used);
         let to_write = samples.len().min(free) / ch * ch;
 
@@ -78,30 +96,48 @@ impl PcmRingBuffer {
     pub fn pop_slice(&self, out: &mut [f32], channels: usize) -> usize {
         let ch = channels.max(1);
         let mut read = self.read_pos.0.load(Ordering::Relaxed);
-
-        if self.flush_pending.swap(false, Ordering::AcqRel) {
-            let target = self.flush_target.load(Ordering::Acquire);
-            // The flag can refer to a target the previous callback already
-            // used. A real forward flush cannot skip more than one ring.
-            if target.wrapping_sub(read) <= self.capacity {
-                read = target;
-                self.read_pos.0.store(read, Ordering::Release);
+        let mut retries = 0;
+        loop {
+            if self.flush_pending.swap(false, Ordering::AcqRel) {
+                let target = self.flush_target.load(Ordering::Acquire);
+                // The flag can refer to a target the previous callback already
+                // used. A real forward flush cannot skip more than one ring.
+                if target.wrapping_sub(read) <= self.capacity {
+                    read = target;
+                    self.read_pos.0.store(read, Ordering::Release);
+                }
             }
+
+            let write = self.write_pos.0.load(Ordering::Acquire);
+            let available = write.wrapping_sub(read);
+            let to_read = out.len().min(available) / ch * ch;
+
+            for (i, slot) in out[..to_read].iter_mut().enumerate() {
+                let idx = read.wrapping_add(i) & self.mask;
+                *slot = f32::from_bits(self.buf[idx].load(Ordering::Relaxed));
+            }
+
+            // A flush published while this copy ran may have already freed the
+            // slots just read for post-flush pushes (push_slice credits the
+            // pending target). Discard the mixed copy and restart from the new
+            // target instead of returning overwritten samples.
+            if to_read > 0 && self.flush_pending.load(Ordering::Acquire) {
+                let target = self.flush_target.load(Ordering::Acquire);
+                let ahead = target.wrapping_sub(read);
+                if ahead > 0 && ahead <= self.capacity {
+                    retries += 1;
+                    if retries <= 4 {
+                        continue;
+                    }
+                    return 0;
+                }
+            }
+
+            self.read_pos
+                .0
+                .store(read.wrapping_add(to_read), Ordering::Release);
+            return to_read;
         }
-
-        let write = self.write_pos.0.load(Ordering::Acquire);
-        let available = write.wrapping_sub(read);
-        let to_read = out.len().min(available) / ch * ch;
-
-        for (i, slot) in out[..to_read].iter_mut().enumerate() {
-            let idx = read.wrapping_add(i) & self.mask;
-            *slot = f32::from_bits(self.buf[idx].load(Ordering::Relaxed));
-        }
-
-        self.read_pos
-            .0
-            .store(read.wrapping_add(to_read), Ordering::Release);
-        to_read
     }
 
     /// Producer side: scales every buffered, not-yet-consumed sample by `factor`.
@@ -111,9 +147,12 @@ impl PcmRingBuffer {
         if !factor.is_finite() || (factor - 1.0).abs() <= f32::EPSILON {
             return;
         }
-        let read = self.read_pos.0.load(Ordering::Acquire);
+        // Start from the effective (post-flush) cursor: raw read_pos..write_pos
+        // can span more than one ring while a flush is pending, which would
+        // scale post-flush samples twice.
+        let read = self.consumer_read();
         let write = self.write_pos.0.load(Ordering::Acquire);
-        let len = write.wrapping_sub(read);
+        let len = write.wrapping_sub(read).min(self.capacity);
         for i in 0..len {
             let idx = read.wrapping_add(i) & self.mask;
             let sample = f32::from_bits(self.buf[idx].load(Ordering::Relaxed));
@@ -192,6 +231,47 @@ mod tests {
             let count = ring.pop_slice(&mut remaining, 1);
             assert_eq!(&remaining[..count], &[4.0]);
         }
+    }
+
+    #[test]
+    fn pending_flush_frees_ring_space_for_post_flush_audio() {
+        let ring = PcmRingBuffer::new(1024);
+        let stale: Vec<f32> = (0..1024).map(|i| i as f32).collect();
+        assert_eq!(ring.push_slice(&stale, 1), stale.len());
+        assert_eq!(ring.available_write(), 0);
+
+        // The callback has not run yet: the pending flush target is the true
+        // consumer cursor, so the dead samples must not block the producer.
+        ring.request_flush(true);
+        assert_eq!(ring.available_read(), 0);
+        assert_eq!(ring.available_write(), ring.capacity);
+
+        let fresh = [7.0_f32, 8.0];
+        assert_eq!(ring.push_slice(&fresh, 1), fresh.len());
+        assert_eq!(ring.available_read(), fresh.len());
+
+        let mut out = [0.0_f32; 4];
+        assert_eq!(ring.pop_slice(&mut out, 1), fresh.len());
+        assert_eq!(
+            &out[..fresh.len()],
+            &fresh,
+            "pop must return the post-flush samples, not stale ones"
+        );
+        assert_eq!(ring.available_read(), 0);
+    }
+
+    #[test]
+    fn scale_unread_applies_once_to_post_flush_audio() {
+        let ring = PcmRingBuffer::new(1024);
+        let stale = vec![1.0_f32; 1024];
+        assert_eq!(ring.push_slice(&stale, 1), stale.len());
+        ring.request_flush(true);
+        let fresh = [2.0_f32; 4];
+        assert_eq!(ring.push_slice(&fresh, 1), fresh.len());
+        ring.scale_unread(4.0);
+        let mut out = [0.0_f32; 8];
+        assert_eq!(ring.pop_slice(&mut out, 1), fresh.len());
+        assert_eq!(&out[..fresh.len()], &[8.0; 4]);
     }
 
     #[test]

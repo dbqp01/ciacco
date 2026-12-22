@@ -34,6 +34,29 @@ Item {
             verify(cover.decodeTarget.width >= cover.width * cover.coverDpr)
         }
 
+        function test_internal_image_tracks_decode_target() {
+            const image = findChild(cover, "coverImage")
+            verify(image)
+            compare(image.asynchronous, true)
+            tryVerify(() => image.sourceSize.width === cover.decodeTarget.width
+                            && image.sourceSize.height === cover.decodeTarget.height)
+            // Resizing the surface must update the decode budget, not reload at a stale size.
+            const surface = cover.parent
+            const oldWidth = surface.width
+            const oldHeight = surface.height
+            try {
+                surface.width = 64
+                surface.height = 64
+                tryCompare(cover, "width", 64)
+                const resized = Theme.rasterPixels(64, cover.coverDpr, 1.06)
+                tryVerify(() => image.sourceSize.width === resized
+                                && image.sourceSize.height === resized)
+            } finally {
+                surface.width = oldWidth
+                surface.height = oldHeight
+            }
+        }
+
         function test_surface_data() {
             return [
                 { tag: "square", round: false, blur: true },

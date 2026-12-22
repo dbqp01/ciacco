@@ -758,9 +758,9 @@ function createScene(palette, randomSource) {
         kickEnv = bassDuckEnv = 0;
         if (!isPlaying) { reflectionOrb = null; lastGlintHigh = glintCooldown = 0; }
         ambientGain = isPlaying && fluidInk ? .24 : isPlaying && full ? 0 : 1;
-        // The QML timer already budgets Lava to 22/33 ms. A 42 ms second
-        // gate on the 33 ms timer drops every other frame in the shell.
-        const scoreInterval = mode.immersive && isPlaying ? 1000 / 60 - 1.5 : 1000 / 24;
+        // The QML timer already budgets Lava to 22/33 ms. Keep the shell gate
+        // under the 33 ms tick so every tick advances (~30 fps), not every other.
+        const scoreInterval = mode.immersive && isPlaying ? 1000 / 60 - 1.5 : 1000 / 30 - 1.5;
         frameInterval = style === "aurora" && !mode.immersive ? 24 : scoreInterval;
         lastTs = now - scoreInterval;
         frame.settled = false;

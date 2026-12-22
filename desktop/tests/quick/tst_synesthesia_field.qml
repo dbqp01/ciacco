@@ -199,6 +199,43 @@ TestCase {
         verify(scene.frame.orbs.every(o => o.kind === "ambient"))
     }
 
+    function test_clock_cadence() {
+        const clock = findChild(field, "synesthesiaClock")
+        verify(!!clock)
+        compare(clock.interval, 22)
+        field.immersive = false
+        tryCompare(clock, "interval", 33)
+        compare(clock.running, false)
+        field.playing = true
+        field.levels = beat
+        tryCompare(clock, "running", true)
+        compare(clock.running, field.wantClock)
+        field.focused = false
+        tryCompare(clock, "running", false)
+        compare(clock.running, field.wantClock)
+        field.focused = true
+        tryCompare(clock, "running", true)
+        compare(clock.running, field.wantClock)
+        field.immersive = true
+        tryCompare(clock, "interval", 22)
+    }
+
+    function test_shell_scenes_advance_every_33ms_tick() {
+        const scene = field.scene
+        const tuning = { kickBoost: 1, flowSpeed: 1, vibrance: 1, separation: .85 }
+        const low = { low: .022, mid: .010, high: .008, kick: 0 }
+        for (const rorschach of [false, true]) {
+            const mode = { immersive: false, playing: true, light: false, subtle: false,
+                           lava: false, rorschach: rorschach, useGpu: false }
+            scene.begin(0, mode)
+            verify(scene.advance(0, low, tuning))
+            for (let i = 1; i <= 30; ++i)
+                verify(scene.advance(i * 33, low, tuning),
+                       "shell scene skipped tick " + i + " (rorschach=" + rorschach + ")")
+            verify(!scene.advance(30 * 33 + 31, low, tuning))
+        }
+    }
+
     function test_destroy_with_cover_pending() {
         for (let i = 0; i < 4; ++i) {
             const temporary = createTemporaryObject(sample, null)

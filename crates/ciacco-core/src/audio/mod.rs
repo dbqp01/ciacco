@@ -1962,10 +1962,12 @@ impl WorkerContext {
             .output_fade_target_bits
             .store(0.0_f32.to_bits(), Ordering::Release);
         let started = Instant::now();
-        let deadline = started + Duration::from_millis(25);
+        // Large device buffers can need two callback periods to apply the 4 ms
+        // ramp; a shorter deadline hard-snapped the unfinished tail to silence.
+        let deadline = started + Duration::from_millis(100);
         while self.shared.output_fade_ack.load(Ordering::Acquire) == start {
             let now = Instant::now();
-            if now >= deadline {
+            if now >= deadline || !self.shared.stream_active.load(Ordering::Acquire) {
                 break;
             }
             // Avoid Windows 15.6 ms sleep granularity turning a 4 ms ramp into 16–62 ms.
@@ -2328,7 +2330,19 @@ impl WorkerContext {
         self.decoded_frames_in_track = frames;
 
         if was_playing {
-            self.pump_decoder_once();
+            // Prefill ~100 ms so the first callback after the seek never starts
+            // on the dead pre-seek samples; a stalled network read returns false.
+            let want = self.output_rate as u64 / 10;
+            let start = self.written_frames_in_track;
+            for _ in 0..64 {
+                if self.written_frames_in_track.saturating_sub(start) >= want {
+                    break;
+                }
+                let before = self.written_frames_in_track;
+                if !self.pump_decoder_step(true) || self.written_frames_in_track == before {
+                    break;
+                }
+            }
         }
 
         let state = {
@@ -2653,7 +2667,11 @@ impl WorkerContext {
         if (ratio - 1.0).abs() > f32::EPSILON {
             if self.ring_gain_is_homogeneous() {
                 self.ring_may_hold_previous_track = false;
+                // Rescaling slots the callback is about to pop would step the
+                // gain mid-buffer; fade the live output around the rewrite.
+                self.fade_output_out();
                 self.shared.pcm_ring.scale_unread(ratio);
+                self.fade_output_in();
             }
             if self.active_crossfade.is_none() && self.pending_offset <= self.pending_samples.len()
             {
@@ -3504,12 +3522,25 @@ mod tests {
         duration_secs: f32,
         freq: f32,
     ) -> PathBuf {
+        write_two_tone_wav(name, sample_rate, channels, duration_secs, 0.0, freq, freq)
+    }
+
+    fn write_two_tone_wav(
+        name: &str,
+        sample_rate: u32,
+        channels: u16,
+        first_secs: f32,
+        second_secs: f32,
+        first_hz: f32,
+        second_hz: f32,
+    ) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
             "ciacco_core_test_{}_{}.wav",
             std::process::id(),
             name
         ));
-        let num_frames = (sample_rate as f32 * duration_secs) as u32;
+        let first_frames = (sample_rate as f32 * first_secs) as u32;
+        let num_frames = first_frames + (sample_rate as f32 * second_secs) as u32;
         let bits_per_sample: u16 = 16;
         let byte_rate = sample_rate * channels as u32 * (bits_per_sample as u32 / 8);
         let block_align = channels * (bits_per_sample / 8);
@@ -3531,9 +3562,17 @@ mod tests {
         f.write_all(b"data").unwrap();
         f.write_all(&data_size.to_le_bytes()).unwrap();
 
+        let rate = sample_rate.max(1);
         for i in 0..num_frames {
-            let s = (2.0 * PI * freq * i as f32 / sample_rate as f32).sin();
-            let sample_i16 = (s * 24_000.0) as i16;
+            let freq = if i < first_frames {
+                first_hz
+            } else {
+                second_hz
+            };
+            // Integer Hz tones restart in phase every second; keep the argument
+            // small so f32 precision holds over long files.
+            let phase = 2.0 * PI * freq * (i % rate) as f32 / rate as f32;
+            let sample_i16 = (phase.sin() * 24_000.0) as i16;
             for _ in 0..channels {
                 f.write_all(&sample_i16.to_le_bytes()).unwrap();
             }
@@ -3899,6 +3938,89 @@ mod tests {
     #[test]
     fn gapless_accepts_preload_after_decoder_eof_before_audible_eof() {
         verify_preloaded_transition("gapless_late", 0, 80, 500, 0, true);
+    }
+
+    #[test]
+    fn seek_on_full_ring_resumes_with_audio() {
+        const RATE: u32 = 48_000;
+        const CH: usize = 2;
+        // 2 s of 440 Hz then 8 s of 880 Hz; the ring holds ~5.5 s, so the seek
+        // past the tone boundary still has almost 5 s left to decode.
+        let wav = write_two_tone_wav("seek_full_ring", RATE, CH as u16, 2.0, 8.0, 440.0, 880.0);
+        let mut ctx = test_worker_context();
+        ctx.audio_initialized = true;
+        ctx.shared.set_volume(1.0);
+        ctx.shared.meter_enabled.store(false, Ordering::Relaxed);
+        let track = Track {
+            id: 7,
+            ..preload_track(&wav)
+        };
+        assert!(ctx.handle_play(track, None).expect("play").is_playing);
+        // A live callback defers the flush to its next pop, the full-ring case.
+        ctx.shared.stream_active.store(true, Ordering::Release);
+        for _ in 0..512 {
+            if ctx.shared.pcm_ring.available_write() < 2048 {
+                break;
+            }
+            assert!(
+                ctx.pump_decoder_once(),
+                "decoder stalled while filling the ring"
+            );
+        }
+        assert!(
+            ctx.shared.pcm_ring.available_write() < 2048,
+            "the ring must be near full before the seek"
+        );
+
+        let seek_ms = 5_000;
+        let state = ctx.handle_seek(seek_ms).expect("seek while playing");
+        assert!((4_900..=5_100).contains(&state.position_ms));
+        let want_frames = u64::from(RATE) / 10;
+        assert!(
+            ctx.shared.played_frames.load(Ordering::Acquire)
+                >= (seek_ms - 100) * u64::from(RATE) / 1000,
+            "seek must reposition the playhead near the target"
+        );
+        assert!(
+            ctx.shared.pcm_ring.available_read() >= want_frames as usize * CH,
+            "seek must prefill ~100 ms instead of leaving dead samples for the callback"
+        );
+        let played_before = ctx.shared.played_frames.load(Ordering::Acquire);
+
+        // A fresh callback fades in from silence over ~4 ms at the start.
+        let mut dsp = CallbackState::new(RATE);
+        let mut out = vec![0.0_f32; want_frames as usize * CH];
+        fill_audio_callback_with_meter(&mut out, &ctx.shared, CH, &mut dsp);
+        assert_eq!(
+            ctx.shared.played_frames.load(Ordering::Acquire),
+            played_before + want_frames
+        );
+
+        let strength = |samples: &[f32], hz: f64| {
+            let (sin, cos) = samples.iter().step_by(CH).enumerate().fold(
+                (0.0, 0.0),
+                |(sin, cos), (i, &sample)| {
+                    let phase = std::f64::consts::TAU * hz * i as f64 / f64::from(RATE);
+                    let sample = f64::from(sample);
+                    (sin + sample * phase.sin(), cos + sample * phase.cos())
+                },
+            );
+            2.0 * sin.hypot(cos) / (samples.len() / CH) as f64
+        };
+        let audible = &out[200 * CH..];
+        let second_tone = strength(audible, 880.0);
+        let first_tone = strength(audible, 440.0);
+        assert!(
+            second_tone > 0.5,
+            "post-seek buffer is silent: {second_tone}"
+        );
+        assert!(
+            second_tone > first_tone * 4.0,
+            "post-seek audio is not the second tone: 880 Hz {second_tone}, 440 Hz {first_tone}"
+        );
+
+        drop(ctx);
+        let _ = fs::remove_file(wav);
     }
 
     #[test]
