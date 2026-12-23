@@ -26,6 +26,8 @@ set(CIACCO_CORE_SOURCES
     src/startup_problem.cpp
     src/core_bridge.h
     src/core_bridge.cpp
+    src/track_catalog.cpp
+    src/track_catalog.h
     src/profile_network.h
     src/profile_network.cpp
     src/shell_controller.h

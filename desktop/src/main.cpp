@@ -32,6 +32,7 @@
 #endif
 
 #include "core_bridge.h"
+#include "track_catalog.h"
 #include "desktop-ffi/src/lib.rs.h"
 #include "profile_network.h"
 #include "shell_controller.h"
@@ -284,6 +285,8 @@ int main(int argc, char *argv[])
         bridge.shutdown();
     });
 
+    qmlRegisterType<TrackCatalog>("Ciacco.Desktop", 5, 0, "TrackCatalog");
+    qmlRegisterType<TrackListingModel>("Ciacco.Desktop", 5, 0, "TrackListingModel");
     qmlRegisterType<SynesthesiaPass>("Ciacco.Desktop", 5, 0, "SynesthesiaPass");
 
     const auto internetEnabled = [&bridge] {

@@ -156,15 +156,12 @@ Item {
     readonly property bool paused: player.paused === true
     readonly property int currentId: player.trackId !== undefined && player.trackId !== null ? player.trackId : -1
     readonly property real positionMs: progress.positionMs !== undefined ? progress.positionMs : (player.positionMs || 0)
-    readonly property var trackById: {
-        const map = Object.create(null);
-        for (let i = 0; i < tracks.length; ++i) {
-            const t = tracks[i];
-            if (t && t.id !== undefined) map[t.id] = t;
-        }
-        return map;
+    readonly property TrackCatalog trackCatalog: TrackCatalog { librarySource: core }
+    function localTrackById(id) {
+        // count is notified on metadata replacements as well as row count changes.
+        return id != null && trackCatalog.count ? trackCatalog.byId(id) || null : null;
     }
-    readonly property var indexedCurrentTrack: currentId < 0 ? null : (trackById[currentId] || null)
+    readonly property var indexedCurrentTrack: currentId < 0 ? null : localTrackById(currentId)
     // Queue updates replace the array even when the playing row is identical.
     // Compare just this occurrence and its displayed metadata by value so a
     // tail refill cannot replay a track change or reset its lyrics.
@@ -908,38 +905,20 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     readonly property bool installingMood: moodInstalling || isActive(moodJob)
 
     // ----- Library summaries -----
-    readonly property int trackCount: tracks.length
+    readonly property int trackCount: trackCatalog.count
     readonly property int albumCount: albums.length
     readonly property int artistCount: artists.length
     readonly property int genreCount: genres.length
     readonly property int moodTrackCount: library.moodTrackCount || 0
-    readonly property real totalHours: {
-        let total = 0;
-        for (let i = 0; i < tracks.length; ++i) {
-            total += tracks[i].durationMs || 0;
-        }
-        return total / 3600000;
-    }
+    readonly property real totalHours: trackCatalog.totalHours
     // The full sorted list is only needed when a play-all action asks for it;
     // each real collection view already sorts its own active subset.
     function sortedTracksForPlayback() { return sortTrackList(tracks); }
     readonly property var sortedAlbums: sortAlbumList(albums)
-    readonly property var recentTracks: {
-        const list = tracks.filter(function (track) { return (track.dateLastPlayed || 0) > 0; });
-        list.sort(function (a, b) { return (b.dateLastPlayed || 0) - (a.dateLastPlayed || 0); });
-        return list.slice(0, 8);
-    }
-    readonly property var mostPlayedTracks: {
-        const list = tracks.filter(function (track) { return (track.playCount || 0) > 0; });
-        list.sort(function (a, b) { return (b.playCount || 0) - (a.playCount || 0); });
-        return list.slice(0, 8);
-    }
-    readonly property var recentlyAdded: {
-        const list = tracks.slice();
-        list.sort(function (a, b) { return (b.dateAdded || 0) - (a.dateAdded || 0); });
-        return list.slice(0, 12);
-    }
-    readonly property var favoriteTracks: tracks.filter(function (track) { return (track.love || 0) > 0; })
+    readonly property var recentTracks: trackCatalog.recent
+    readonly property var mostPlayedTracks: trackCatalog.mostPlayed
+    readonly property var recentlyAdded: trackCatalog.added
+    readonly property var favoriteTracks: trackCatalog.favorites
     readonly property var recentAlbums: albumsFromTracks(recentTracks)
     readonly property var recentAddedAlbums: albumsFromTracks(recentlyAdded)
     readonly property var homeAlbums: sortedAlbums.slice(0, 10)
@@ -3833,7 +3812,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         const prefix = "plugin://" + pluginId + "/";
         const name = String(localName || "").trim().toLowerCase();
         return !!name && Object.keys(library.savedPluginTracks || {}).some(uri =>
-            uri.startsWith(prefix) && Array.from(trackById[library.savedPluginTracks[uri]]?.artists || [])
+            uri.startsWith(prefix) && Array.from(localTrackById(library.savedPluginTracks[uri])?.artists || [])
                 .some(artist => String(artist).trim().toLowerCase() === name));
     }
 
@@ -4116,7 +4095,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     function downloadedPluginTrack(pluginId, remoteId) {
-        return trackById[library.savedPluginTracks?.[pluginTrackDownloadKey(pluginId, remoteId)]] || null;
+        return localTrackById(library.savedPluginTracks?.[pluginTrackDownloadKey(pluginId, remoteId)]);
     }
 
     function setTrackDownloadState(key, state, requestId = -1) {
@@ -5582,7 +5561,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     function localMatchForRemote(providerId, item) {
         if (!providerId || !item?.remoteId || (item.kind && item.kind !== "track")) return null;
         const id = library.savedPluginTracks?.["plugin://" + providerId + "/" + item.remoteId];
-        const row = id > 0 ? trackById[id] : null;
+        const row = id > 0 ? localTrackById(id) : null;
         return row && row.path && !String(row.path).startsWith("plugin://") ? row : null;
     }
 

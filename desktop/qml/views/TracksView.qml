@@ -24,12 +24,15 @@ Item {
         && ((store.streamingSources || []).length > 0 || providers.length > 1)
     readonly property var providerChoices: unified
         ? [{ id: "", name: qsTr("Todo"), lossless: false }].concat(providers) : []
-    readonly property var source: folder ? store.tracksInFolder(folder, store.tracks)
-        : unified && typeof store.unifiedLibraryTracks === "function"
-            ? store.unifiedLibraryTracks(providerFilter) : store.tracks
-    readonly property var ordered: {
+    // The hybrid resolver already owns JS records, including exact-provider identity
+    // and labels. Keep them in JS rather than copying every record back to QVariant.
+    readonly property bool merged: !!folder || unified
+    readonly property var mergedSource: !merged ? [] : folder ? store.tracksInFolder(folder, store.tracks)
+        : typeof store.unifiedLibraryTracks === "function" ? store.unifiedLibraryTracks(providerFilter) : store.tracks
+    readonly property var mergedOrdered: {
+        if (!merged) return [];
         const mode = sortBy;
-        const rows = source.map((track, index) => ({ track, index, key: keyFor(track, mode) }));
+        const rows = mergedSource.map((track, index) => ({ track, index, key: keyFor(track, mode) }));
         const sign = ascending ? 1 : -1;
         rows.sort((a, b) => {
             const delta = typeof a.key === "string" ? a.key.localeCompare(b.key) : a.key - b.key;
@@ -37,16 +40,29 @@ Item {
         });
         return rows.map(row => row.track);
     }
-    readonly property var songs: {
-        if (!query) return ordered;
-        return ordered.filter(t => fold([t.title, t.albumTitle, t.fileName,
+    readonly property var mergedSongs: {
+        if (!merged) return [];
+        if (!query) return mergedOrdered;
+        return mergedOrdered.filter(t => fold([t.title, t.albumTitle, t.fileName,
             t.artists?.join(" "), t.genres?.join(" "), t._metaLabel || ""].join(" ")).includes(query));
     }
-    readonly property var localSongs: songs.filter(t => !isRemoteTrack(t))
-    readonly property var remoteSongs: songs.filter(t => isRemoteTrack(t))
+    TrackListingModel {
+        id: listing
+        catalog: root.merged ? null : root.store.trackCatalog ?? null
+        suppliedRows: root.merged || catalog ? [] : root.store.tracks
+        sortMode: root.sortBy
+        ascending: root.ascending
+        filter: root.query
+        unknownArtist: qsTr("Artista desconocido")
+    }
+    readonly property int songCount: merged ? mergedSongs.length : listing.count
+    readonly property int sourceCount: merged ? mergedSource.length : listing.sourceCount
+    function songAt(index) { return merged ? mergedSongs[index] : listing.at(index); }
+    // Materialize the native projection only for explicit transport actions.
+    function shownTracks() { return merged ? mergedSongs : listing.snapshot(); }
     readonly property string total: {
-        let ms = 0;
-        for (const t of songs) if (t.durationMs > 0) ms += t.durationMs;
+        const ms = merged ? mergedSongs.reduce((sum, row) => sum + Math.max(0, row.durationMs || 0), 0)
+                          : listing.durationMs;
         const min = Math.round(ms / 60000);
         return min < 60 ? qsTr("%1 min").arg(min)
             : qsTr("%1 h %2 min").arg(Math.floor(min / 60)).arg(min % 60);
@@ -61,42 +77,45 @@ Item {
     }
 
     function playFrom(index, replaceQueue = false) {
-        const track = root.songs[index];
+        const songs = shownTracks();
+        const track = songs[index];
         if (!track) return;
         if (!replaceQueue && !root.isRemoteTrack(track) && typeof root.store.playLocalRow === "function"
-                && root.songs.every(row => !root.isRemoteTrack(row))) {
-            root.store.playLocalRow(root.songs, index);
+                && songs.every(row => !root.isRemoteTrack(row))) {
+            root.store.playLocalRow(songs, index);
             return;
         }
         if (root.store && typeof root.store.playUnifiedTracks === "function") {
-            root.store.playUnifiedTracks(root.songs, index);
+            root.store.playUnifiedTracks(songs, index);
             return;
         }
         if (root.isRemoteTrack(track)) {
-            const group = root.songs.filter(row => root.isRemoteTrack(row)
+            const group = songs.filter(row => root.isRemoteTrack(row)
                 && row._pluginId === track._pluginId);
             const remoteIndex = Math.max(0, group.findIndex(row => row.path === track.path));
             root.store.playPluginTracks(track._pluginId,
                 group.map(row => row._remote), remoteIndex);
             return;
         }
-        const locals = root.songs.filter(row => !root.isRemoteTrack(row));
+        const locals = songs.filter(row => !root.isRemoteTrack(row));
         const localIndex = Math.max(0, locals.findIndex(row => row.path === track.path
             && row.id === track.id));
         root.store.playTracksList(locals, localIndex);
     }
 
     function playAllShown() {
-        if (!root.songs.length) return;
+        const songs = shownTracks();
+        if (!songs.length) return;
         if (root.store && typeof root.store.playUnifiedTracks === "function") {
-            root.store.playUnifiedTracks(root.songs, 0);
+            root.store.playUnifiedTracks(songs, 0);
             return;
         }
-        if (root.localSongs.length > 0) {
-            root.store.playTracksList(root.localSongs, 0);
+        const localSongs = songs.filter(t => !isRemoteTrack(t));
+        if (localSongs.length > 0) {
+            root.store.playTracksList(localSongs, 0);
             return;
         }
-        const remote = root.remoteSongs;
+        const remote = songs.filter(isRemoteTrack);
         if (!remote.length) return;
         const first = remote[0];
         const group = remote.filter(row => row._pluginId === first._pluginId);
@@ -104,9 +123,10 @@ Item {
     }
 
     function shuffleShown() {
-        if (!root.songs.length) return;
+        const songs = shownTracks();
+        if (!songs.length) return;
         if (root.store && typeof root.store.playUnifiedTracks === "function") {
-            const list = root.songs.slice();
+            const list = songs.slice();
             for (let i = list.length - 1; i > 0; --i) {
                 const j = Math.floor(Math.random() * (i + 1));
                 const swap = list[i]; list[i] = list[j]; list[j] = swap;
@@ -114,11 +134,12 @@ Item {
             root.store.playUnifiedTracks(list, 0);
             return;
         }
-        if (root.localSongs.length > 0) {
-            root.store.shuffleTracksList(root.localSongs);
+        const localSongs = songs.filter(t => !isRemoteTrack(t));
+        if (localSongs.length > 0) {
+            root.store.shuffleTracksList(localSongs);
             return;
         }
-        const remote = root.remoteSongs.slice();
+        const remote = songs.filter(isRemoteTrack);
         if (!remote.length) return;
         const first = remote[0];
         const group = remote.filter(row => row._pluginId === first._pluginId)
@@ -159,7 +180,7 @@ Item {
     function rememberBrowsing() {
         const index = list.indexAt(list.contentX + list.width / 2, list.contentY + 1);
         const first = index >= 0 ? list.itemAtIndex(index) : null;
-        const firstTrack = first ? songs[index] : null;
+        const firstTrack = first ? songAt(index) : null;
         return {
             folder: folder,
             sortBy: sortBy,
@@ -182,9 +203,12 @@ Item {
         providerFilter = providerChoices.some(p => p.id === savedProvider) ? savedProvider : "";
         filter.text = location.filter;
         let index = -1;
-        if (location.trackPath) index = songs.findIndex(song => song.path === location.trackPath);
-        if (index < 0 && location.trackId != null)
-            index = songs.findIndex(song => song.id === location.trackId);
+        if (merged) {
+            if (location.trackPath) index = mergedSongs.findIndex(row => row.path === location.trackPath);
+            if (index < 0 && location.trackId != null) index = mergedSongs.findIndex(row => row.id === location.trackId);
+        } else {
+            index = listing.indexOf(location.trackPath || "", location.trackId);
+        }
         list.forceLayout();
         if (index < 0) {
             list.positionViewAtBeginning();
@@ -340,8 +364,8 @@ Item {
             LabelText {
                 height: 34
                 bottomPadding: 4
-                text: (root.songs.length === 1 ? qsTr("1 canción") : qsTr("%1 canciones").arg(root.songs.length.toLocaleString(Qt.locale(), "f", 0)))
-                      + (root.songs.length ? " · " + root.total : "")
+                text: (root.songCount === 1 ? qsTr("1 canción") : qsTr("%1 canciones").arg(root.songCount.toLocaleString(Qt.locale(), "f", 0)))
+                      + (root.songCount ? " · " + root.total : "")
                 color: Theme.textSecondary
                 font.pixelSize: 13
                 verticalAlignment: Text.AlignBottom
@@ -392,8 +416,8 @@ Item {
             ActionButton {
                 id: play
                 objectName: "songPlay"
-                visible: root.source.length > 0 || root.unified
-                enabled: root.songs.length > 0
+                visible: root.sourceCount > 0 || root.unified
+                enabled: root.songCount > 0
                 text: qsTr("Reproducir")
                 Accessible.name: qsTr("Reproducir las canciones que se muestran")
                 icon: "play"; primary: true; height: 34
@@ -570,7 +594,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             anchors.right: parent.right; anchors.rightMargin: 12
             spacing: 2
-            visible: root.source.length > 0
+            visible: root.sourceCount > 0
             IconButton {
                 id: extra
                 panelOpen: extraOrders.opened
@@ -642,7 +666,7 @@ Item {
         reuseItems: true
         WheelFlow { view: list }
         boundsBehavior: Flickable.StopAtBounds
-        model: root.songs.length
+        model: root.merged ? root.mergedSongs.length : listing
         ScrollBar.vertical: ScrollBar { policy: list.contentHeight > list.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
         delegate: Item {
             id: line
@@ -658,6 +682,7 @@ Item {
                 song.focus = false;
             }
             required property int index
+            required property var model
             width: ListView.view.width
             height: song.height
             TrackRow {
@@ -667,7 +692,7 @@ Item {
                 songColumns: columns
                 store: root.store
                 index: line.index
-                track: root.songs[line.index] || null
+                track: (root.merged ? root.mergedSongs[line.index] : line.model.trackData) || null
                 metaLabel: root.unified && !root.providerFilter && remoteTrack ? (track?._providerLabel || "") : ""
                 currentBackground: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, Theme.light ? 0.09 : 0.11)
                 externalPlayback: true
@@ -678,7 +703,7 @@ Item {
 
     Column {
         id: empty
-        visible: root.songs.length === 0
+        visible: root.songCount === 0
         anchors.centerIn: list
         anchors.verticalCenterOffset: -4
         width: Math.min(320, list.width - 24)

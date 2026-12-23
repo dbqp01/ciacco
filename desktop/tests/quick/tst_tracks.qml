@@ -81,9 +81,76 @@ FolderCase {
         return item
     }
 
+    Component {
+        id: catalogFixture
+        QtObject {
+            id: fixture
+            property var library: ({tracks: []})
+            readonly property TrackCatalog catalog: TrackCatalog { librarySource: fixture }
+            readonly property TrackListingModel listing: TrackListingModel { catalog: fixture.catalog }
+        }
+    }
+
+    function test_native_catalog_refresh_and_shared_projection() {
+        const fixture = createTemporaryObject(catalogFixture, win.contentItem)
+        verify(fixture)
+        const rows = sample().map((row, i) => Object.assign({}, row, {
+            dateLastPlayed: i ? 1 : 0, love: i === 2 ? 1 : 0, path: "synthetic/" + row.id
+        }))
+        fixture.library = {tracks: rows}
+        compare(fixture.catalog.count, 4)
+        compare(fixture.catalog.recent.map(t => t.id).join(","), "5,2,7")
+        compare(fixture.catalog.mostPlayed.map(t => t.id).join(","), "5,8,7")
+        compare(fixture.catalog.added.map(t => t.id).join(","), "2,8,7,5")
+        compare(fixture.catalog.favorites.map(t => t.id).join(","), "2")
+        compare(fixture.listing.snapshot().map(t => t.id).join(","), "5,2,8,7")
+        compare(fixture.listing.durationMs, 3704250)
+        verify(!fixture.catalog.byId(12345))
+        compare(fixture.listing.indexOf("synthetic/2", 5), 1, "Exact path wins over ID fallback")
+        // A metadata-only replacement can change ordering/heart without a count change.
+        rows[2] = Object.assign({}, rows[2], {title: "Zeta", love: 0})
+        fixture.library = {tracks: rows.slice()}
+        compare(fixture.catalog.byId(2).title, "Zeta")
+        compare(fixture.catalog.favorites.length, 0)
+        compare(fixture.listing.at(3).id, 2)
+        fixture.listing.filter = "zeta"
+        compare(fixture.listing.count, 1)
+        compare(fixture.listing.at(0).id, 2)
+        fixture.library = {tracks: []}
+        compare(fixture.listing.sourceCount, 0)
+        compare(fixture.listing.count, 0)
+        verify(!fixture.catalog.byId(2))
+    }
+
+    Component {
+        id: fallbackListing
+        TrackListingModel { suppliedRows: [{id: 99, title: "Offline"}] }
+    }
+
+    function test_native_source_and_catalog_lifetimes() {
+        const main = createTemporaryObject(catalogFixture, win.contentItem)
+        const external = createTemporaryObject(catalogFixture, win.contentItem)
+        const list = createTemporaryObject(fallbackListing, win.contentItem)
+        external.library = {tracks: sample()}
+        main.catalog.librarySource = external
+        list.catalog = main.catalog
+        compare(list.count, 4)
+        external.destroy()
+        tryCompare(list, "count", 0)
+        compare(main.catalog.byId(8) || null, null)
+        compare(list.snapshot().length, 0)
+        main.library = {tracks: sample()}
+        main.catalog.librarySource = main
+        compare(list.count, 4)
+        main.destroy()
+        tryCompare(list, "count", 1)
+        compare(list.at(0).id, 99)
+        compare(list.indexOf("", 99), 0)
+    }
+
     function test_order_and_filter() {
         const page = pageWith(sample())
-        const ids = () => page.songs.map(t => t.id).join(",")
+        const ids = () => page.shownTracks().map(t => t.id).join(",")
         compare(ids(), "5,2,8,7")
         compare(page.total, "1 h 2 min")
         const last = part(page, "libraryTrack-3")
@@ -192,7 +259,7 @@ FolderCase {
             mouseClick(menu.itemAt(2))
             tryCompare(menu, "visible", false)
             compare(page.sortBy, "year")
-            compare(page.songs.map(t => t.id).join(","), "7,5,8,2")
+            compare(page.shownTracks().map(t => t.id).join(","), "7,5,8,2")
         }
     }
 
@@ -211,6 +278,9 @@ FolderCase {
         keyClick(Qt.Key_Return)
         const menu = findChild(page, "songSourceMenu")
         tryCompare(menu, "opened", true)
+        // With reduced motion the popup may have already painted its only frame.
+        // Request another before waiting for it, then hit the actual source item.
+        menu.contentItem.Window.window.update()
         verify(waitForRendering(menu.contentItem))
         mouseClick(menu.itemAt(2))
         tryCompare(menu, "opened", false)
@@ -222,7 +292,7 @@ FolderCase {
         page.providerFilter = ""
         page.resumeBrowsing(place)
         compare(page.providerFilter, "fixture")
-        compare(page.songs[0].path, "plugin://fixture/1")
+        compare(page.songAt(0).path, "plugin://fixture/1")
         page.store.streamingSources = []
         compare(page.providerFilter, "")
     }
@@ -421,7 +491,7 @@ FolderCase {
         const head = itemNamed("songOrder-title")
         mouseClick(head)
         compare(page.ascending, false)
-        compare(page.songs[0].id, second.id)
+        compare(page.songAt(0).id, second.id)
         store.setInfiniteQueue(false)
         mouseClick(itemNamed("songPlay"))
         const reversed = [second.id, first.id].join(",")
@@ -486,7 +556,7 @@ FolderCase {
         tryVerify(() => store.scanJob?.state === "done", 10000)
         store.openFolder(albumFolder)
         tryCompare(page, "folder", albumFolder.path)
-        compare(page.songs.length, 2)
+        compare(page.songCount, 2)
         mouseClick(itemNamed("songPlay"))
         compare(store.queue.map(t => t.trackId).join(","), reversed)
         tryCompare(store, "currentId", second.id)
@@ -499,7 +569,7 @@ FolderCase {
         keyClick(Qt.Key_U)
         keyClick(Qt.Key_M)
         tryCompare(page, "query", "um")
-        compare(page.songs.length, 1)
+        compare(page.songCount, 1)
         mouseClick(itemNamed("songPlay"))
         compare(store.queue.map(t => t.trackId).join(","), String(second.id))
         mouseClick(itemNamed("songShuffle"))
@@ -508,7 +578,7 @@ FolderCase {
         mouseClick(itemNamed("songAllFolders"))
         compare(store.selectedFolderPath, "")
         compare(page.query, "")
-        compare(page.songs.length, 3)
+        compare(page.songCount, 3)
         compare(store.queue.length, 1)
         compare(store.currentId, second.id)
         compare(store.trackSort, "title")
@@ -523,7 +593,7 @@ FolderCase {
         tryCompare(soloFilter, "activeFocus", true)
         soloFilter.text = "um"
         tryCompare(page, "query", "um")
-        tryVerify(() => page.songs.length === 1)
+        tryVerify(() => page.songCount === 1)
         tryVerify(() => itemNamed("libraryTrack-0")?.track?.id === second.id)
         const solo = itemNamed("libraryTrack-0")
         mouseClick(solo, 160, 24)

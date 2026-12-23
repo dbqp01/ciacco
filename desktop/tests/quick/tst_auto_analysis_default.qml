@@ -51,8 +51,23 @@ FolderCase {
             tryCompare(win, "height", size[1])
             verify(waitForPolish(viewport))
 
-            viewport.contentY = Math.max(0, Math.min(viewport.contentHeight - viewport.height,
-                            toggle.mapToItem(viewport.contentItem, 0, 0).y - viewport.height / 2))
+            // Window size changes before the async panel and Flickable finish layout.
+            tryVerify(() => {
+                const corner = viewport.mapToItem(win.contentItem, viewport.width, viewport.height)
+                const top = toggle.mapToItem(viewport.contentItem, 0, 0).y
+                return viewport.width > 0 && viewport.height > 0
+                        && corner.x <= size[0] && corner.y <= size[1]
+                        && top + toggle.height <= viewport.contentHeight
+            })
+            // Scroll like a user: raw contentY assignment can be overridden by
+            // a queued initial reveal and does not exercise the actual wheel path.
+            for (let step = 0; step < 12; ++step) {
+                const top = toggle.mapToItem(viewport, 0, 0).y
+                if (top >= 0 && top + toggle.height <= viewport.height) break
+                const previous = viewport.contentY
+                mouseWheel(viewport, 5, viewport.height / 2, 0, top < 0 ? 120 : -120)
+                tryVerify(() => viewport.contentY !== previous)
+            }
             verify(waitForPolish(viewport))
             mouseMove(toggle)
             tryVerify(() => {

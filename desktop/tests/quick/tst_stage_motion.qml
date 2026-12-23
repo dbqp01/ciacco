@@ -157,8 +157,10 @@ FolderCase {
         compare(page.route, "settings")
         verify(page.offsetX > 0 && !page.offsetY)
         tryCompare(route, "progress", 1)
+        // The route transition is independent of the SettingsView async Loader.
+        tryVerify(() => page.item && !!findChild(page.item, "settingsPanelMotion")
+                  && !!itemNamed("settingsTab-1"))
         const panels = findChild(page.item, "settingsPanelMotion")
-        verify(!!panels)
         mouseClick(itemNamed("settingsTab-1"))
         verify(panels.running)
         verify(win.store.setSetting("reducedMotion", true))
@@ -185,7 +187,7 @@ FolderCase {
         tryVerify(() => !!itemNamed("songFilter"))
         compare(itemNamed("songFilter").text, tracks[0].title)
         compare(itemNamed("tracksView").sortBy, "duration")
-        compare(itemNamed("tracksView").songs.length, 1)
+        compare(itemNamed("tracksView").songCount, 1)
 
         keyClick(Qt.Key_K, Qt.ControlModifier)
         tryCompare(win.store, "searchOpen", true)

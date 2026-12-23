@@ -311,7 +311,16 @@ FolderCase {
         compare(app.selectedAlbumKey, "Álbum de prueba")
         app.toggleSettings()
         tryCompare(app, "settingsTab", 3)
-        tryVerify(() => !!tabAt(0))
+        // Reopening can expose the tab before the async rail gives it a hit target.
+        tryVerify(() => {
+            const audio = tabAt(1), rail = itemNamed("settingsNavigation")
+            if (!audio || !rail || !audio.enabled || audio.width <= 0 || audio.height <= 0)
+                return false
+            const pos = audio.mapToItem(rail, 0, 0)
+            return pos.x >= 0 && pos.x + audio.width <= rail.width
+                    && pos.y >= 0 && pos.y + audio.height <= rail.height
+                    && itemNamed("settingsPanel-3") !== null
+        })
         mouseClick(tabAt(1))
         compare(app.settingsTab, 1)
         keyClick(Qt.Key_Escape)
