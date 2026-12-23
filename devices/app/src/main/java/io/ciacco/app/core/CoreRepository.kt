@@ -565,6 +565,10 @@ class CoreRepository(context: Context) : AndroidEventSink {
         scope.launch { runCore { it.syncCancel() } }
     }
 
+    fun cancelDelegate() {
+        scope.launch { runCore { it.delegateCancel() } }
+    }
+
     suspend fun delegateTrack(kind: String, trackId: Long, trackTitle: String): Result<String> {
         _delegateState.value = DelegateState.Running(kind, trackTitle)
         return runCore { it.delegateTrackJob(kind, trackId) }

@@ -12,7 +12,9 @@ use crate::db::schema::{
     compute_album_key, format_delimited, is_path_under_folder, parse_delimited, safe_path,
     CURRENT_SCHEMA_VERSION,
 };
-use crate::db::{Database, Indexer, PluginStateRow, PluginTrackMapRow, PluginTrackReaction};
+use crate::db::{
+    Database, Indexer, PluginArtistCacheRow, PluginStateRow, PluginTrackMapRow, PluginTrackReaction,
+};
 use crate::models::{
     AnalysisFeatures, AutoEqProfile, BloomIntensity, EqSettings, FilterKind, LocalSyncPlan,
     MultibandBandConfig, MultibandConfig, ParametricFilter, ReplayGainMode, SyncTrackStats,
@@ -30,6 +32,51 @@ fn unique_temp_dir(label: &str) -> PathBuf {
     ));
     fs::create_dir_all(&dir).expect("create temp test dir");
     dir
+}
+
+#[cfg(unix)]
+fn make_dir_link(target: &Path, link: &Path) -> bool {
+    std::os::unix::fs::symlink(target, link).is_ok()
+}
+
+#[cfg(windows)]
+fn make_dir_link(target: &Path, link: &Path) -> bool {
+    if std::os::windows::fs::symlink_dir(target, link).is_ok() {
+        return true;
+    }
+    // Junctions normally do not require the developer-mode privilege needed
+    // for symlink_dir. Pass paths via environment, not script text.
+    std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$ErrorActionPreference='Stop'; $null = New-Item -ItemType Junction -Path $env:CIACCO_TEST_LINK -Target $env:CIACCO_TEST_TARGET",
+        ])
+        .env("CIACCO_TEST_LINK", link)
+        .env("CIACCO_TEST_TARGET", target)
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(unix)]
+fn make_file_link(target: &Path, link: &Path) -> bool {
+    std::os::unix::fs::symlink(target, link).is_ok()
+}
+
+#[cfg(windows)]
+fn make_file_link(target: &Path, link: &Path) -> bool {
+    std::os::windows::fs::symlink_file(target, link).is_ok()
+}
+
+#[cfg(unix)]
+fn remove_dir_link(link: &Path) {
+    let _ = fs::remove_file(link);
+}
+
+#[cfg(windows)]
+fn remove_dir_link(link: &Path) {
+    let _ = fs::remove_dir(link);
 }
 
 #[test]
@@ -53,6 +100,100 @@ fn recovery_preserves_valid_databases_on_schema_errors() {
     drop(Database::open_with_paths_recovering(&paths).unwrap());
     assert_eq!(fs::read(backup).unwrap(), b"not a database");
     fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn recovery_moves_all_sidecars_or_aborts_without_creating_a_new_database() {
+    let tmp = unique_temp_dir("recovery-sidecars");
+    let db_path = tmp.join("ciacco-v5.db");
+    fs::write(&db_path, b"not a database").unwrap();
+    for suffix in ["-wal", "-shm", "-journal"] {
+        fs::write(tmp.join(format!("ciacco-v5.db{suffix}")), suffix.as_bytes()).unwrap();
+    }
+    // A stale backup using the default base forces a unique backup base.
+    fs::write(tmp.join("ciacco-v5.db.corrupt-wal"), b"stale").unwrap();
+
+    // A sidecar that cannot be moved aborts and restores the original files.
+    let result = super::move_corrupt_database_files(&db_path, &mut |from, to| {
+        if from.ends_with("ciacco-v5.db-wal") {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "wal locked",
+            ))
+        } else {
+            fs::rename(from, to)
+        }
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(&db_path).unwrap(), b"not a database");
+    for suffix in ["-wal", "-shm", "-journal"] {
+        assert_eq!(
+            fs::read(tmp.join(format!("ciacco-v5.db{suffix}"))).unwrap(),
+            suffix.as_bytes()
+        );
+    }
+    assert!(!tmp.join("ciacco-v5.db.corrupt-1").exists());
+
+    // A rename that reports success without removing the sidecar must also abort.
+    let result = super::move_corrupt_database_files(&db_path, &mut |from, to| {
+        if from.ends_with("ciacco-v5.db-shm") {
+            Ok(())
+        } else {
+            fs::rename(from, to)
+        }
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(&db_path).unwrap(), b"not a database");
+    for suffix in ["-wal", "-shm", "-journal"] {
+        assert_eq!(
+            fs::read(tmp.join(format!("ciacco-v5.db{suffix}"))).unwrap(),
+            suffix.as_bytes()
+        );
+    }
+
+    // Success moves the database and every sidecar to the unique backup base.
+    let backup = super::move_corrupt_database_files(&db_path, &mut |from, to| fs::rename(from, to))
+        .expect("move corrupt files");
+    assert_eq!(backup, tmp.join("ciacco-v5.db.corrupt-1"));
+    assert_eq!(fs::read(&backup).unwrap(), b"not a database");
+    for suffix in ["-wal", "-shm", "-journal"] {
+        assert_eq!(
+            fs::read(tmp.join(format!("ciacco-v5.db.corrupt-1{suffix}"))).unwrap(),
+            suffix.as_bytes()
+        );
+        assert!(!tmp.join(format!("ciacco-v5.db{suffix}")).exists());
+    }
+    assert_eq!(
+        fs::read(tmp.join("ciacco-v5.db.corrupt-wal")).unwrap(),
+        b"stale"
+    );
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        fs::remove_file(tmp.join(format!("ciacco-v5.db.corrupt-1{suffix}"))).unwrap();
+    }
+
+    // Full recovery propagates a move failure, then succeeds with a unique backup.
+    let paths = AppPaths::from_root(tmp.clone(), tmp.join("playlists"));
+    fs::write(paths.db_path(), b"not a database").unwrap();
+    let result = Database::open_with_paths_recovering_with(&paths, &mut |_, _| {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "locked",
+        ))
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(paths.db_path()).unwrap(), b"not a database");
+    drop(Database::open_with_paths_recovering(&paths).expect("recover"));
+    assert_eq!(
+        fs::read(tmp.join("ciacco-v5.db.corrupt-1")).unwrap(),
+        b"not a database"
+    );
+    let conn = rusqlite::Connection::open(paths.db_path()).unwrap();
+    let version: i32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, CURRENT_SCHEMA_VERSION);
+    drop(conn);
+    let _ = fs::remove_dir_all(&tmp);
 }
 
 #[test]
@@ -521,6 +662,212 @@ fn get_playlist_entries_rejects_paths_outside_the_playlists_folder() {
         .get_playlist_entries(&inside.with_extension("txt").to_string_lossy())
         .is_err());
 
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[cfg(unix)]
+#[test]
+fn custom_playlist_paths_reject_symlinks_and_symlink_traversal() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = unique_temp_dir("playlist_symlink");
+    let playlists_dir = tmp.join("Playlists");
+    let db = Database::open_in_memory(tmp.clone(), playlists_dir.clone()).expect("open mem db");
+    let created = db
+        .create_custom_playlist("Safe", &["keep.wav".into()], None)
+        .expect("create playlist");
+    let managed = db.custom_playlists_dir();
+    let outside = tmp.join("outside");
+    fs::create_dir_all(outside.join("sub")).unwrap();
+    let victim = outside.join("victim.m3u8");
+    fs::write(&victim, b"#EXTM3U\nvictim.wav\n").unwrap();
+    symlink(outside.join("sub"), managed.join("link")).unwrap();
+    let escaped = managed
+        .join("link")
+        .join("..")
+        .join("victim.m3u8")
+        .to_string_lossy()
+        .to_string();
+
+    assert!(db
+        .set_custom_playlist_tracks(&escaped, &["x.wav".into()])
+        .is_err());
+    assert!(db.add_custom_playlist_track(&escaped, "x.wav").is_err());
+    assert!(db.rename_custom_playlist(&escaped, "Renamed").is_err());
+    assert!(db.delete_custom_playlist(&escaped).is_err());
+    assert!(db
+        .remove_custom_playlist_track(&escaped, "victim.wav")
+        .is_err());
+    assert!(db.get_playlist_entries(&escaped).is_err());
+    assert_eq!(fs::read(&victim).unwrap(), b"#EXTM3U\nvictim.wav\n");
+
+    // A symlinked playlist file inside the managed folder is rejected too.
+    let alias = managed.join("alias.m3u8");
+    symlink(&victim, &alias).unwrap();
+    assert!(db.get_playlist_entries(&alias.to_string_lossy()).is_err());
+    assert!(db.delete_custom_playlist(&alias.to_string_lossy()).is_err());
+    assert_eq!(fs::read(&victim).unwrap(), b"#EXTM3U\nvictim.wav\n");
+
+    // A symlinked directory under the playlists root cannot be read through.
+    let outside_playlist = outside.join("mix.m3u");
+    fs::write(&outside_playlist, b"outside.wav\n").unwrap();
+    symlink(&outside, playlists_dir.join("linked")).unwrap();
+    assert!(db
+        .get_playlist_entries(
+            &playlists_dir
+                .join("linked")
+                .join("mix.m3u")
+                .to_string_lossy()
+        )
+        .is_err());
+
+    // A real managed playlist still works.
+    let entries = db.get_playlist_entries(&created.path).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].ends_with("keep.wav"));
+    drop(db);
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn custom_playlist_creation_rejects_a_linked_managed_folder() {
+    let tmp = unique_temp_dir("playlist_symlink_create");
+    let playlists_dir = tmp.join("Playlists");
+    let outside = tmp.join("outside");
+    fs::create_dir_all(&playlists_dir).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let managed = playlists_dir.join("Ciacco");
+    if !make_dir_link(&outside, &managed) {
+        eprintln!("Directory symlink/junction unavailable; skipping");
+        let _ = fs::remove_dir_all(&tmp);
+        return;
+    }
+    let db = Database::open_in_memory(tmp.clone(), playlists_dir).expect("open mem db");
+
+    assert!(db.create_custom_playlist("Escaped", &[], None).is_err());
+    assert!(fs::read_dir(&outside).unwrap().next().is_none());
+    drop(db);
+    remove_dir_link(&managed);
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn playlist_listing_skips_linked_files_and_folders() {
+    let tmp = unique_temp_dir("playlist_listing_links");
+    let playlists_dir = tmp.join("Playlists");
+    let outside = tmp.join("outside");
+    fs::create_dir_all(&playlists_dir).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let outside_list = outside.join("outside.m3u");
+    fs::write(&outside_list, b"outside.wav\n").unwrap();
+    let real = playlists_dir.join("real.m3u");
+    fs::write(&real, b"inside.wav\n").unwrap();
+    let linked_file = playlists_dir.join("linked-file.m3u");
+    let file_link_created = make_file_link(&outside_list, &linked_file);
+    let linked_dir = playlists_dir.join("linked-dir");
+    let dir_link_created = make_dir_link(&outside, &linked_dir);
+    if !file_link_created && !dir_link_created {
+        eprintln!("Symlink fixtures unavailable; skipping");
+        let _ = fs::remove_dir_all(&tmp);
+        return;
+    }
+    let db = Database::open_in_memory(tmp.clone(), playlists_dir.clone()).expect("open mem db");
+
+    let listed = db.get_playlists().expect("list playlists");
+    assert_eq!(
+        listed.len(),
+        1,
+        "only the real playlist must be listed: {listed:?}"
+    );
+    assert_eq!(listed[0].name, "real");
+    for playlist in &listed {
+        assert!(
+            db.get_playlist_entries(&playlist.path).is_ok(),
+            "listed playlist must open: {}",
+            playlist.path
+        );
+    }
+    assert!(db
+        .get_playlist_entries(&linked_file.to_string_lossy())
+        .is_err());
+    if dir_link_created {
+        assert!(db
+            .get_playlist_entries(&linked_dir.join("outside.m3u").to_string_lossy())
+            .is_err());
+    }
+
+    let managed = db.custom_playlists_dir();
+    if make_dir_link(&outside, &managed) {
+        assert!(db.get_custom_playlists().expect("list custom").is_empty());
+        assert_eq!(db.get_playlists().expect("list playlists").len(), 1);
+        remove_dir_link(&managed);
+    }
+    drop(db);
+    if file_link_created {
+        let _ = fs::remove_file(&linked_file);
+    }
+    if dir_link_created {
+        remove_dir_link(&linked_dir);
+    }
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn linked_playlists_root_keeps_relative_entries_consistent() {
+    let tmp = unique_temp_dir("playlist_linked_root");
+    let real_root = tmp.join("RealPlaylists");
+    fs::create_dir_all(&real_root).unwrap();
+    let playlists_dir = tmp.join("Playlists");
+    if !make_dir_link(&real_root, &playlists_dir) {
+        eprintln!("Directory symlink/junction unavailable; skipping");
+        let _ = fs::remove_dir_all(&tmp);
+        return;
+    }
+    let db = Database::open_in_memory(tmp.clone(), playlists_dir.clone()).expect("open mem db");
+    let list = db
+        .create_custom_playlist("Mix", &["song.wav".into()], None)
+        .expect("create on linked root");
+    let expected = playlists_dir
+        .join("Ciacco")
+        .join("song.wav")
+        .to_string_lossy()
+        .to_string();
+    assert_eq!(list.track_paths, vec![expected.clone()]);
+    assert_eq!(
+        db.get_playlist_entries(&list.path).expect("entries"),
+        vec![expected.clone()]
+    );
+    assert_eq!(
+        db.get_custom_playlists().expect("list custom")[0].track_paths,
+        vec![expected.clone()]
+    );
+    assert!(!db.add_custom_playlist_track(&list.path, &expected).unwrap());
+    assert!(!db
+        .add_custom_playlist_track(&list.path, "song.wav")
+        .unwrap());
+
+    fs::write(&list.path, "#EXTM3U\n#EXTINF:5,First\nsong.wav\n").unwrap();
+    db.set_custom_playlist_tracks(&list.path, std::slice::from_ref(&expected))
+        .expect("rewrite");
+    let saved = fs::read_to_string(&list.path).unwrap();
+    assert!(
+        saved.contains("#EXTINF:5,First"),
+        "annotation kept: {saved}"
+    );
+    assert_eq!(
+        db.get_playlist_entries(&list.path).expect("entries"),
+        vec![expected.clone()]
+    );
+    assert!(db
+        .remove_custom_playlist_track(&list.path, &expected)
+        .unwrap());
+    assert!(db
+        .get_playlist_entries(&list.path)
+        .expect("entries")
+        .is_empty());
+
+    drop(db);
+    remove_dir_link(&playlists_dir);
     let _ = fs::remove_dir_all(&tmp);
 }
 
@@ -1762,6 +2109,106 @@ fn removing_a_folder_prunes_orphaned_album_artwork_and_cached_jpegs() {
 }
 
 #[test]
+fn changing_album_key_prunes_the_previous_artwork_unless_manual() {
+    let tmp = unique_temp_dir("album_key_art_prune");
+    let album_dir = tmp.join("Album");
+    fs::create_dir_all(&album_dir).expect("create album dir");
+    let wav = album_dir.join("song.wav");
+    write_minimal_wav(&wav);
+    let img: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_pixel(80, 80, Rgb([40, 90, 160]));
+    img.save(album_dir.join("cover.png"))
+        .expect("save cover.png");
+
+    let db = Database::open_at(tmp.clone()).expect("open db");
+    db.add_folder(&album_dir.to_string_lossy())
+        .expect("add folder");
+    let indexer = Indexer::new();
+
+    let write_sidecar = |album: &str| {
+        fs::write(
+            wav.with_file_name("song.wav.ciacco.json"),
+            format!(r#"{{"album":"{album}","artists":["Artist"]}}"#),
+        )
+        .expect("write sidecar");
+    };
+    let art_rows = |db: &Database| -> Vec<(String, String, i64)> {
+        let conn = db.lock_conn().expect("lock");
+        let mut stmt = conn
+            .prepare(
+                "SELECT AlbumKey, COALESCE(ArtworkID, ''), COALESCE(IsManuallySet, 0)
+                 FROM AlbumArtwork",
+            )
+            .expect("prepare");
+        stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+        .expect("query")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect")
+    };
+    let key_for = |album: &str| compute_album_key(album, &[], &["Artist".to_string()]);
+    let cover_dir = db.cover_art_dir();
+
+    write_sidecar("Album A");
+    indexer.index_all_sync(&db).expect("first scan");
+    let key_a = key_for("Album A");
+    let row_a = art_rows(&db)
+        .into_iter()
+        .find(|(key, _, _)| key == &key_a)
+        .expect("artwork for album A");
+    assert!(cover_dir.join(format!("{}.jpg", row_a.1)).exists());
+
+    // Retag to album B and change the file size so the incremental scan updates it.
+    write_sidecar("Album B");
+    write_minimal_wav_with_samples(&wav, 8820);
+    indexer.index_all_sync(&db).expect("second scan");
+    let key_b = key_for("Album B");
+    let rows_b = art_rows(&db);
+    assert!(
+        !rows_b.iter().any(|(key, _, _)| key == &key_a),
+        "old AlbumArtwork row must be pruned"
+    );
+    let row_b = rows_b
+        .iter()
+        .find(|(key, _, _)| key == &key_b)
+        .expect("artwork for album B");
+    assert!(cover_dir.join(format!("{}.jpg", row_b.1)).exists());
+    assert!(
+        !cover_dir.join(format!("{}.jpg", row_a.1)).exists(),
+        "old cached JPEG must be removed after commit"
+    );
+
+    // A manually chosen cover for album B survives a later AlbumKey change.
+    {
+        let conn = db.lock_conn().expect("lock");
+        conn.execute(
+            "UPDATE AlbumArtwork SET IsManuallySet = 1 WHERE AlbumKey = ?1",
+            params![key_b],
+        )
+        .expect("mark manual");
+    }
+    write_sidecar("Album C");
+    write_minimal_wav_with_samples(&wav, 13230);
+    indexer.index_all_sync(&db).expect("third scan");
+    let key_c = key_for("Album C");
+    let rows_c = art_rows(&db);
+    let manual_b = rows_c
+        .iter()
+        .find(|(key, _, _)| key == &key_b)
+        .expect("manual artwork for album B must survive");
+    assert_eq!(manual_b.2, 1);
+    assert!(cover_dir.join(format!("{}.jpg", manual_b.1)).exists());
+    assert!(rows_c.iter().any(|(key, _, _)| key == &key_c));
+
+    drop(db);
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn newer_schema_version_is_not_downgraded() {
     let tmp = unique_temp_dir("newer_schema");
     {
@@ -1780,6 +2227,61 @@ fn newer_schema_version_is_not_downgraded() {
         .expect("user_version");
     assert_eq!(version, 99, "a newer database must not be downgraded");
 
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn artist_enrichment_methods_do_not_create_schema_on_newer_databases() {
+    let tmp = unique_temp_dir("artist_cache_newer_schema");
+    {
+        let db = Database::open_at(tmp.clone()).expect("open db");
+        db.lock_conn()
+            .expect("lock")
+            .execute_batch(
+                "DROP TABLE plugin_artist_cache;
+                 PRAGMA user_version = 99;",
+            )
+            .expect("prepare newer schema without cache table");
+    }
+
+    let db = Database::open_at(tmp.clone()).expect("reopen newer db");
+    assert!(db
+        .get_cached_artist_enrichment("artist")
+        .expect("get enrichment")
+        .is_none());
+    assert!(db
+        .list_cached_artist_photos()
+        .expect("list photos")
+        .is_empty());
+    assert_eq!(
+        db.prune_stale_artist_enrichment(10)
+            .expect("prune enrichment"),
+        0
+    );
+    assert!(db
+        .upsert_artist_enrichment(&PluginArtistCacheRow {
+            artist_key: "artist".into(),
+            plugin_id: "plugin".into(),
+            ..Default::default()
+        })
+        .is_err());
+
+    let conn = db.lock_conn().expect("lock");
+    let version: i32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("user_version");
+    assert_eq!(version, 99);
+    for name in ["plugin_artist_cache", "idx_plugin_artist_cache_fetched"] {
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = ?1",
+                params![name],
+                |row| row.get(0),
+            )
+            .expect("sqlite_master");
+        assert_eq!(count, 0, "{name} must not be created on a newer schema");
+    }
+    drop(conn);
     let _ = fs::remove_dir_all(&tmp);
 }
 
@@ -2402,6 +2904,103 @@ fn add_folder_reenables_hidden_folder_in_collection() {
 }
 
 #[test]
+fn concurrent_add_folder_creates_one_row_and_returns_the_same_id() {
+    let tmp = unique_temp_dir("add_folder_concurrent");
+    let music_dir = tmp.join("Music");
+    fs::create_dir_all(&music_dir).expect("create music dir");
+    let paths = AppPaths::from_root(tmp.clone(), tmp.join("playlists"));
+    let first = Database::open_with_paths(&paths).expect("open first");
+    let second = Database::open_with_paths(&paths).expect("open second");
+    let path = music_dir.to_string_lossy().to_string();
+    let barrier = std::sync::Barrier::new(3);
+    let ids = std::thread::scope(|scope| {
+        let barrier = &barrier;
+        let one = scope.spawn(|| {
+            barrier.wait();
+            first.add_folder(&path).map(|folder| folder.id)
+        });
+        let two = scope.spawn(|| {
+            barrier.wait();
+            second.add_folder(&path).map(|folder| folder.id)
+        });
+        barrier.wait();
+        (one.join().unwrap().unwrap(), two.join().unwrap().unwrap())
+    });
+    assert_eq!(ids.0, ids.1);
+
+    let db = Database::open_with_paths(&paths).expect("open check");
+    let folders = db.get_folders().expect("get folders");
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].id, ids.0);
+    assert!(folders[0].show_in_collection);
+    drop((first, second, db));
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn duplicate_folder_rows_are_merged_on_open_without_bumping_the_schema_version() {
+    let tmp = unique_temp_dir("folder_dedupe");
+    let paths = AppPaths::from_root(tmp.clone(), tmp.join("playlists"));
+    {
+        let db = Database::open_with_paths(&paths).expect("open db");
+        let conn = db.lock_conn().expect("lock");
+        conn.execute_batch(
+            "DROP INDEX IF EXISTS FolderSafePathUniqueIndex;
+             INSERT INTO Folder (FolderID, Path, SafePath, ShowInCollection) VALUES
+                 (10, 'C:\\Music', 'c:\\music', 0),
+                 (11, 'C:/Music', 'c:/music', 1),
+                 (12, 'D:\\Other', 'd:\\other', 1);
+             INSERT INTO FolderTrack (FolderID, TrackID) VALUES (10, 1), (11, 1), (12, 2);",
+        )
+        .expect("seed duplicate folders");
+    }
+
+    let db = Database::open_with_paths(&paths).expect("reopen db");
+    let folders = db.get_folders().expect("get folders");
+    assert_eq!(folders.len(), 2);
+    let merged = folders
+        .iter()
+        .find(|folder| folder.path.contains("Music"))
+        .expect("merged folder");
+    assert_eq!(merged.id, 10);
+    assert!(merged.show_in_collection);
+
+    let conn = db.lock_conn().expect("lock");
+    let version: i32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("user_version");
+    assert_eq!(version, CURRENT_SCHEMA_VERSION);
+    let links: Vec<(i64, i64)> = {
+        let mut stmt = conn
+            .prepare("SELECT FolderID, TrackID FROM FolderTrack ORDER BY FolderID, TrackID")
+            .expect("prepare links");
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("query links")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect links")
+    };
+    assert_eq!(links, vec![(10, 1), (12, 2)]);
+    let index_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type = 'index' AND name = 'FolderSafePathUniqueIndex'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("index exists");
+    assert_eq!(index_count, 1);
+    assert!(conn
+        .execute(
+            "INSERT INTO Folder (Path, SafePath, ShowInCollection) VALUES ('C:/Music', 'c:/music', 1)",
+            [],
+        )
+        .is_err());
+    drop(conn);
+    drop(db);
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn safe_path_and_containment_block_dotdot_traversal_and_normalize_separators() {
     assert_eq!(
         safe_path("C:/Users\\You/./Music\\"),
@@ -2606,10 +3205,13 @@ fn table_has_column(conn: &rusqlite::Connection, table: &str, column: &str) -> b
 }
 
 fn write_minimal_wav(path: &Path) {
+    write_minimal_wav_with_samples(path, 4410);
+}
+
+fn write_minimal_wav_with_samples(path: &Path, num_samples: u32) {
     let sample_rate: u32 = 44100;
     let num_channels: u16 = 1;
     let bits_per_sample: u16 = 16;
-    let num_samples: u32 = 4410;
     let data_size = num_samples * (num_channels as u32) * (bits_per_sample as u32 / 8);
     let chunk_size = 36 + data_size;
     let byte_rate = sample_rate * (num_channels as u32) * (bits_per_sample as u32 / 8);

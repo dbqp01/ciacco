@@ -181,6 +181,84 @@ fn resolve_cover_art_path_in(cover_dir: &Path, id: &str) -> Option<String> {
     Some(cover_dir.join(file_name).to_string_lossy().to_string())
 }
 
+/// Moves a corrupt database and its sidecars to a unique backup base. Any failure
+/// restores the files and aborts recovery so a fresh database never opens next to
+/// stale WAL/SHM/journal files.
+fn move_corrupt_database_files(
+    db_path: &Path,
+    rename: &mut impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> DbResult<PathBuf> {
+    let parent = db_path.parent().unwrap_or_else(|| Path::new("."));
+    let base_name = db_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(DB_FILE);
+    let suffixes = ["-wal", "-shm", "-journal"];
+    let mut backup_name = format!("{base_name}.corrupt");
+    let mut n = 1;
+    while ["", "-wal", "-shm", "-journal"]
+        .iter()
+        .any(|suffix| fs::symlink_metadata(parent.join(format!("{backup_name}{suffix}"))).is_ok())
+    {
+        backup_name = format!("{base_name}.corrupt-{n}");
+        n += 1;
+    }
+    let backup = parent.join(&backup_name);
+    if let Err(err) = rename(db_path, &backup) {
+        log::error!(
+            "[Database] Failed to move unusable database '{}' to '{}': {err}",
+            db_path.display(),
+            backup.display()
+        );
+        return Err(DbError::Io(err));
+    }
+    let mut moved: Vec<(PathBuf, PathBuf)> = vec![(db_path.to_path_buf(), backup.clone())];
+    let result = (|| -> DbResult<()> {
+        for suffix in suffixes {
+            let sidecar = parent.join(format!("{base_name}{suffix}"));
+            match fs::symlink_metadata(&sidecar) {
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(DbError::Io(err)),
+            }
+            let target = parent.join(format!("{backup_name}{suffix}"));
+            if let Err(err) = rename(&sidecar, &target) {
+                log::error!(
+                    "[Database] Failed to move sidecar '{}' to '{}': {err}",
+                    sidecar.display(),
+                    target.display()
+                );
+                return Err(DbError::Message(format!(
+                    "Failed to move database sidecar '{}' aside: {err}",
+                    sidecar.display()
+                )));
+            }
+            moved.push((sidecar, target));
+        }
+        for suffix in suffixes {
+            let sidecar = parent.join(format!("{base_name}{suffix}"));
+            match fs::symlink_metadata(&sidecar) {
+                Ok(_) => {
+                    return Err(DbError::Message(format!(
+                        "Database sidecar '{}' still exists after moving aside",
+                        sidecar.display()
+                    )))
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(DbError::Io(err)),
+            }
+        }
+        Ok(())
+    })();
+    if let Err(err) = result {
+        for (from, to) in moved.into_iter().rev() {
+            let _ = rename(&to, &from);
+        }
+        return Err(err);
+    }
+    Ok(backup)
+}
+
 const TRACK_COLUMNS_SQL: &str = "
     t.TrackID,
     COALESCE(t.Path, ''),
@@ -296,6 +374,13 @@ impl Database {
 
     /// Only confirmed corruption warrants a fresh database, never a lock or I/O error.
     pub fn open_with_paths_recovering(paths: &AppPaths) -> DbResult<Self> {
+        Self::open_with_paths_recovering_with(paths, &mut |from, to| fs::rename(from, to))
+    }
+
+    fn open_with_paths_recovering_with(
+        paths: &AppPaths,
+        rename: &mut impl FnMut(&Path, &Path) -> std::io::Result<()>,
+    ) -> DbResult<Self> {
         use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
         match Self::open_with_paths(paths) {
             Ok(db) => Ok(db),
@@ -307,31 +392,7 @@ impl Database {
                 if !db_path.exists() {
                     return Err(err);
                 }
-                let parent = db_path.parent().unwrap_or(&paths.app_data);
-                let base_name = db_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(DB_FILE);
-                let mut backup = parent.join(format!("{base_name}.corrupt"));
-                let mut n = 1;
-                while backup.exists() {
-                    backup = parent.join(format!("{base_name}.corrupt-{n}"));
-                    n += 1;
-                }
-                if let Err(rename_err) = fs::rename(&db_path, &backup) {
-                    log::error!("[Database] Failed to move unusable database aside: {rename_err}");
-                    return Err(err);
-                }
-                let backup_name = backup
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| format!("{base_name}.corrupt"));
-                for suffix in ["-wal", "-shm", "-journal"] {
-                    let sidecar = parent.join(format!("{base_name}{suffix}"));
-                    if sidecar.exists() {
-                        let _ = fs::rename(&sidecar, parent.join(format!("{backup_name}{suffix}")));
-                    }
-                }
+                let backup = move_corrupt_database_files(&db_path, rename)?;
                 log::error!(
                     "[Database] Database unusable ({err}); moved to '{}' and starting fresh",
                     backup.display()
@@ -518,13 +579,28 @@ impl Database {
             return Err(DbError::Message("Folder path cannot be empty".into()));
         }
         let sp = safe_path(trimmed);
-        let conn = self.lock_conn()?;
-
-        if let Some(mut existing) = conn
-            .query_row(
+        let mut conn = self.lock_conn()?;
+        // BEGIN IMMEDIATE takes the write lock before the insert so two connections
+        // (e.g. parallel one-shot CLIs) cannot both miss and insert the same folder.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // The unique index on normalized SafePath turns any remaining race into a
+        // no-op; read back the stored row so both callers get the same FolderID.
+        let inserted = tx.execute(
+            "INSERT OR IGNORE INTO Folder (Path, SafePath, ShowInCollection) VALUES (?1, ?2, 1)",
+            params![trimmed, sp],
+        )?;
+        let mut folder = if inserted == 1 {
+            Folder {
+                id: tx.last_insert_rowid(),
+                path: trimmed.to_string(),
+                show_in_collection: true,
+            }
+        } else {
+            tx.query_row(
                 "SELECT FolderID, COALESCE(Path, ''), COALESCE(ShowInCollection, 1)
                  FROM Folder
-                 WHERE REPLACE(SafePath, '\\', '/') = REPLACE(?1, '\\', '/')",
+                 WHERE REPLACE(SafePath, '\\', '/') = REPLACE(?1, '\\', '/')
+                 ORDER BY FolderID ASC LIMIT 1",
                 params![sp],
                 |row| {
                     Ok(Folder {
@@ -533,29 +609,17 @@ impl Database {
                         show_in_collection: col_bool(row, 2)?,
                     })
                 },
-            )
-            .optional()?
-        {
-            if !existing.show_in_collection {
-                conn.execute(
-                    "UPDATE Folder SET ShowInCollection = 1 WHERE FolderID = ?1",
-                    params![existing.id],
-                )?;
-                existing.show_in_collection = true;
-            }
-            return Ok(existing);
+            )?
+        };
+        if !folder.show_in_collection {
+            tx.execute(
+                "UPDATE Folder SET ShowInCollection = 1 WHERE FolderID = ?1",
+                params![folder.id],
+            )?;
+            folder.show_in_collection = true;
         }
-
-        conn.execute(
-            "INSERT INTO Folder (Path, SafePath, ShowInCollection) VALUES (?1, ?2, 1)",
-            params![trimmed, sp],
-        )?;
-        let id = conn.last_insert_rowid();
-        Ok(Folder {
-            id,
-            path: trimmed.to_string(),
-            show_in_collection: true,
-        })
+        tx.commit()?;
+        Ok(folder)
     }
 
     pub fn remove_folder(&self, folder_id: i64) -> DbResult<()> {
@@ -1284,7 +1348,9 @@ impl Database {
             return Ok(None);
         }
         let conn = self.lock_conn()?;
-        ensure_plugin_artist_cache_table(&conn)?;
+        if !ensure_plugin_artist_cache_table_if_supported(&conn)? {
+            return Ok(None);
+        }
         conn.query_row(
             "SELECT artist_key, plugin_id, remote_id, display_name, artwork_url,
                     description, subscriber_count, albums_json, tracks_json,
@@ -1358,7 +1424,11 @@ impl Database {
             row.similar_artists_json.as_str()
         };
         let conn = self.lock_conn()?;
-        ensure_plugin_artist_cache_table(&conn)?;
+        if !ensure_plugin_artist_cache_table_if_supported(&conn)? {
+            return Err(DbError::Message(
+                "Artist cache is unavailable for this database schema".into(),
+            ));
+        }
         conn.execute(
             "INSERT INTO plugin_artist_cache (
                  artist_key, plugin_id, remote_id, display_name, artwork_url,
@@ -1396,7 +1466,9 @@ impl Database {
 
     pub fn list_cached_artist_photos(&self) -> DbResult<BTreeMap<String, String>> {
         let conn = self.lock_conn()?;
-        ensure_plugin_artist_cache_table(&conn)?;
+        if !ensure_plugin_artist_cache_table_if_supported(&conn)? {
+            return Ok(BTreeMap::new());
+        }
         let mut stmt = conn.prepare(
             "SELECT artist_key, artwork_url
              FROM plugin_artist_cache
@@ -1416,7 +1488,9 @@ impl Database {
 
     pub fn prune_stale_artist_enrichment(&self, max_entries: usize) -> DbResult<usize> {
         let conn = self.lock_conn()?;
-        ensure_plugin_artist_cache_table(&conn)?;
+        if !ensure_plugin_artist_cache_table_if_supported(&conn)? {
+            return Ok(0);
+        }
         if max_entries == 0 {
             return Ok(conn.execute("DELETE FROM plugin_artist_cache", [])?);
         }
@@ -2425,8 +2499,7 @@ impl Database {
 
     /// Hold across the entire read-modify-write, including one-shot CLI processes.
     pub(crate) fn lock_playlist_writes(&self) -> DbResult<fs::File> {
-        let dir = self.custom_playlists_dir();
-        fs::create_dir_all(&dir)?;
+        let dir = playlists::ensure_managed_custom_dir(&self.paths.playlists)?;
         let guard = fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -2488,15 +2561,8 @@ impl Database {
     /// Reads the track entries of one playlist. Restricted to playlist files inside the
     /// managed playlists folder so callers cannot read arbitrary files.
     pub fn get_playlist_entries(&self, path: &str) -> DbResult<Vec<String>> {
-        let playlist_path = Path::new(path);
-        if !is_path_under_folder(path, &self.paths.playlists.to_string_lossy())
-            || !playlists::is_playlist_file(playlist_path)
-        {
-            return Err(DbError::Message(format!(
-                "Not a playlist in the playlists folder: {path}"
-            )));
-        }
-        playlists::read_playlist_entries(playlist_path)
+        let playlist_path = playlists::existing_playlist_for_read(&self.paths.playlists, path)?;
+        playlists::read_playlist_entries(&playlist_path)
     }
 
     // --- Settings Persistence (`v5-settings.json`) ---
@@ -2640,9 +2706,10 @@ impl Database {
             .query_row("SELECT 1 FROM Lyrics LIMIT 1", [], |_| Ok(true))
             .optional()?
             .unwrap_or(false);
+        let mut changed_art_keys: HashSet<String> = HashSet::new();
         {
-            let mut find_track_stmt =
-                tx.prepare("SELECT TrackID FROM Track WHERE SafePath = ?1")?;
+            let mut find_track_stmt = tx
+                .prepare("SELECT TrackID, COALESCE(AlbumKey, '') FROM Track WHERE SafePath = ?1")?;
             let update_sql = if has_lyrics_rows {
                 "UPDATE Track SET
                     Artists = ?1,
@@ -2838,11 +2905,18 @@ impl Database {
                 {
                     continue;
                 }
-                let existing_id: Option<i64> = find_track_stmt
-                    .query_row(params![data.safe_path], |row| col_i64(row, 0))
+                let existing_id: Option<(i64, String)> = find_track_stmt
+                    .query_row(params![data.safe_path], |row| {
+                        Ok((col_i64(row, 0)?, col_string(row, 1)?))
+                    })
                     .optional()?;
 
-                if let Some(id) = existing_id {
+                if let Some((id, previous_album_key)) = existing_id {
+                    changed_art_keys.insert(if previous_album_key.is_empty() {
+                        format!("{PER_TRACK_ART_PREFIX}{}", data.safe_path)
+                    } else {
+                        previous_album_key
+                    });
                     update_track_stmt.execute(params![
                         data.artists_delimited,
                         data.genres_delimited,
@@ -2949,7 +3023,14 @@ impl Database {
             }
         }
 
-        let stale_covers = self.remove_missing_tracks(&tx, missing, &check_scan)?;
+        let mut stale_covers = self.remove_missing_tracks(&tx, missing, &check_scan)?;
+        if !changed_art_keys.is_empty() {
+            stale_covers.extend(self.prune_orphan_album_artwork(
+                &tx,
+                &changed_art_keys,
+                &check_scan,
+            )?);
+        }
         begin_commit()?;
         tx.commit()?;
         drop(conn);
@@ -3343,12 +3424,18 @@ fn col_opt_string(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<Optio
     }
 }
 
-fn ensure_plugin_artist_cache_table_if_supported(conn: &Connection) -> DbResult<()> {
+fn ensure_plugin_artist_cache_table_if_supported(conn: &Connection) -> DbResult<bool> {
     let user_version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if user_version > schema::CURRENT_SCHEMA_VERSION {
-        return Ok(());
+        return Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                           WHERE type = 'table' AND name = 'plugin_artist_cache')",
+            [],
+            |row| row.get(0),
+        )?);
     }
-    ensure_plugin_artist_cache_table(conn)
+    ensure_plugin_artist_cache_table(conn)?;
+    Ok(true)
 }
 
 fn ensure_plugin_artist_cache_table(conn: &Connection) -> DbResult<()> {

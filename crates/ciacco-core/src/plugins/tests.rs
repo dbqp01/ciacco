@@ -4,7 +4,7 @@ use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -155,7 +155,7 @@ struct TestEnv {
     paths: AppPaths,
     db: Arc<Database>,
     settings: Arc<SettingsStore>,
-    plugins: PluginManager,
+    plugins: Arc<PluginManager>,
 }
 
 impl TestEnv {
@@ -174,12 +174,12 @@ impl TestEnv {
         let sink = Arc::new(NullEventSink);
         let db = Arc::new(Database::open_with_paths(&paths).expect("open db"));
         let settings = Arc::new(SettingsStore::load_or_default(&paths, sink));
-        let plugins = PluginManager::new(
+        let plugins = Arc::new(PluginManager::new(
             paths.plugins_dir(),
             paths.plugin_registry_cache_dir(),
             Arc::clone(&db),
             Arc::clone(&settings),
-        );
+        ));
         Self {
             root,
             paths,
@@ -3980,4 +3980,1242 @@ fn managed_service_connect_discovers_token_checks_health_and_stops() {
     let service = disconnected.service.expect("service status");
     assert!(!service.running);
     assert_eq!(service.state, PluginServiceState::Stopped);
+}
+
+fn free_loopback_port() -> u16 {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind free port");
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    port
+}
+
+fn loopback_port_accepts(port: u16) -> bool {
+    std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_millis(150),
+    )
+    .is_ok()
+}
+
+#[cfg(target_os = "windows")]
+fn compile_service_fixture(env: &TestEnv, name: &str, source: &str) -> (String, Vec<u8>) {
+    let source_path = env.root.join(format!("{name}.rs"));
+    let exe_name = format!("{name}.exe");
+    let executable = env.root.join(&exe_name);
+    fs::write(&source_path, source).expect("write fixture source");
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let output = std::process::Command::new(rustc)
+        .arg("--edition=2021")
+        .arg(&source_path)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .expect("run rustc on fixture");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (
+        exe_name,
+        fs::read(&executable).expect("read compiled fixture"),
+    )
+}
+
+#[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
+fn install_managed_fixture(
+    env: &TestEnv,
+    id: &str,
+    exe_name: &str,
+    payload: Vec<u8>,
+    args: Vec<String>,
+    endpoint: String,
+) -> (PluginManifest, MockServer) {
+    let hash = sha256_hex(&payload);
+    let route = format!("/{exe_name}");
+    let served = payload.clone();
+    let server = spawn_test_server(move |target, _, _| {
+        if target == route {
+            (200, Vec::new(), served.clone())
+        } else {
+            (404, Vec::new(), b"missing".to_vec())
+        }
+    });
+    let mut manifest = service_manifest(
+        id,
+        format!("{}/{}", server.base_url, exe_name),
+        hash,
+        exe_name,
+        args,
+    );
+    manifest.endpoint = Some(endpoint);
+    manifest.service.as_mut().unwrap().artifacts[0].file = exe_name.to_string();
+    let src = env.root.join(format!("{id}_src"));
+    write_test_plugin(&src, &manifest, "");
+    env.plugins
+        .install_from_dir(&src)
+        .expect("install managed fixture");
+    (manifest, server)
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn managed_service_stops_on_offline_and_requires_internet_for_start_paths() {
+    let env = TestEnv::new("managed-offline");
+    let id = "managed-offline";
+    let port = free_loopback_port();
+    let (exe_name, payload) = compile_service_fixture(
+        &env,
+        "managed-health-offline",
+        include_str!("fixtures/managed_health.rs.txt"),
+    );
+    let (manifest, _server) = install_managed_fixture(
+        &env,
+        id,
+        &exe_name,
+        payload,
+        vec![port.to_string()],
+        format!("http://127.0.0.1:{port}"),
+    );
+    let config: std::collections::HashMap<String, serde_json::Value> =
+        serde_json::from_value(json!({})).unwrap();
+    let connected = env.plugins.connect_plugin(id).expect("connect online");
+    assert!(connected.enabled);
+    let service = connected.service.expect("service status");
+    assert!(service.running);
+    assert_eq!(service.state, PluginServiceState::Running);
+
+    let stale_lease = env.settings.internet().lease().unwrap();
+    env.settings
+        .patch(SettingsPatch {
+            internet_enabled: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    let stopped = env.plugins.get_plugin(id).unwrap();
+    assert!(
+        stopped.enabled,
+        "disabling Internet does not discard the persisted plugin state"
+    );
+    let service = stopped.service.expect("service status");
+    assert!(!service.running, "managed sidecar still running offline");
+    assert_eq!(service.state, PluginServiceState::Stopped);
+
+    assert!(
+        env.plugins
+            .services
+            .start(&manifest, &config, &stale_lease)
+            .is_err(),
+        "a stale Internet lease must not start a sidecar"
+    );
+    assert_eq!(
+        env.plugins.get_plugin(id).unwrap().service.unwrap().state,
+        PluginServiceState::Stopped
+    );
+
+    // Saving local settings for a stopped provider stays available, but it
+    // must not spawn the sidecar while Internet is off.
+    let saved = env
+        .plugins
+        .set_config(
+            id,
+            json!({ "baseUrl": format!("http://127.0.0.1:{port}") }),
+            None,
+        )
+        .expect("offline config save");
+    assert!(saved.enabled);
+    assert_eq!(saved.service.unwrap().state, PluginServiceState::Stopped);
+
+    let home = env.plugins.get_home(id);
+    assert!(home.is_err(), "provider operations require Internet");
+    assert_eq!(
+        env.plugins.get_plugin(id).unwrap().service.unwrap().state,
+        PluginServiceState::Stopped
+    );
+
+    let disconnected = env
+        .plugins
+        .disconnect_plugin(id)
+        .expect("stopping a local service stays available offline");
+    assert!(!disconnected.enabled);
+    assert!(!disconnected.service.unwrap().running);
+
+    let enable_err = env.plugins.set_enabled(id, true).unwrap_err();
+    assert!(enable_err.to_string().contains("Internet"), "{enable_err}");
+    let connect_err = env.plugins.connect_plugin(id).unwrap_err();
+    assert!(
+        connect_err.to_string().contains("Internet"),
+        "{connect_err}"
+    );
+    let config_err = env
+        .plugins
+        .set_config(
+            id,
+            json!({ "baseUrl": format!("http://127.0.0.1:{port}") }),
+            Some(true),
+        )
+        .unwrap_err();
+    assert!(config_err.to_string().contains("Internet"), "{config_err}");
+    let final_info = env.plugins.get_plugin(id).unwrap();
+    assert!(!final_info.enabled);
+    let service = final_info.service.expect("service status");
+    assert!(!service.running);
+    assert_eq!(service.state, PluginServiceState::Stopped);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn managed_service_exit_during_startup_does_not_deadlock_status() {
+    let env = TestEnv::new("managed-exit-race");
+    let id = "managed-exit-race";
+    let source = r#"
+use std::time::Duration;
+fn main() {
+    if let Ok(data) = std::env::var("CIACCO_PLUGIN_DATA_DIR") {
+        let _ = std::fs::write(std::path::Path::new(&data).join("started.marker"), b"started");
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    std::process::exit(7);
+}
+"#;
+    let (exe_name, payload) = compile_service_fixture(&env, "managed-exit-race-fixture", source);
+    let endpoint_port = free_loopback_port();
+    let (manifest, _server) = install_managed_fixture(
+        &env,
+        id,
+        &exe_name,
+        payload,
+        Vec::new(),
+        format!("http://127.0.0.1:{endpoint_port}"),
+    );
+    let lease = env.settings.internet().lease().unwrap();
+    env.plugins
+        .services
+        .ensure_installed(&manifest, Some(lease))
+        .expect("install fixture artifact");
+    let marker = env
+        .paths
+        .plugins_dir()
+        .parent()
+        .expect("plugins parent")
+        .join("services")
+        .join(id)
+        .join("data")
+        .join("started.marker");
+    let config: std::collections::HashMap<String, serde_json::Value> =
+        serde_json::from_value(json!({})).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let plugins = Arc::clone(&env.plugins);
+    let manifest_thread = manifest.clone();
+    let config_thread = config.clone();
+    let settings = Arc::clone(&env.settings);
+    let thread = std::thread::spawn(move || {
+        let lease = settings.internet().lease().expect("lease in start thread");
+        let result = plugins
+            .services
+            .start(&manifest_thread, &config_thread, &lease);
+        let _ = tx.send(result);
+    });
+
+    let started_by = Instant::now() + Duration::from_secs(5);
+    while !marker.exists() {
+        assert!(Instant::now() < started_by, "fixture never started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let status_deadline = Instant::now() + Duration::from_secs(5);
+    let mut observed_failed = false;
+    while Instant::now() < status_deadline {
+        let failed = env
+            .plugins
+            .get_plugin(id)
+            .ok()
+            .and_then(|info| info.service)
+            .is_some_and(|service| service.state == PluginServiceState::Failed);
+        if failed {
+            observed_failed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        observed_failed,
+        "status must observe the exited child during startup"
+    );
+    let result = rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("start must not deadlock after status observes the exit");
+    assert!(result.is_err());
+    let _ = thread.join();
+    let after = env
+        .plugins
+        .get_plugin(id)
+        .expect("plugin still listed")
+        .service
+        .expect("service status");
+    assert_eq!(after.state, PluginServiceState::Failed);
+    assert!(!after.running);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn managed_service_setup_failure_records_failed_and_allows_retry() {
+    let env = TestEnv::new("managed-setup");
+    let id = "managed-setup";
+    let port = free_loopback_port();
+    let (exe_name, payload) = compile_service_fixture(
+        &env,
+        "managed-health-setup",
+        include_str!("fixtures/managed_health.rs.txt"),
+    );
+    let (manifest, _server) = install_managed_fixture(
+        &env,
+        id,
+        &exe_name,
+        payload,
+        vec![port.to_string()],
+        format!("http://127.0.0.1:{port}"),
+    );
+    let lease = env.settings.internet().lease().unwrap();
+    env.plugins
+        .services
+        .ensure_installed(&manifest, Some(lease))
+        .unwrap();
+    let base = env
+        .paths
+        .plugins_dir()
+        .parent()
+        .unwrap()
+        .join("services")
+        .join(id);
+    fs::create_dir_all(&base).unwrap();
+    let blocker = base.join("logs");
+    fs::write(&blocker, b"not a directory").unwrap();
+
+    let first = env.plugins.connect_plugin(id);
+    assert!(first.is_err());
+    let failed = env.plugins.get_plugin(id).unwrap();
+    let service = failed.service.expect("service status");
+    assert!(service.installed);
+    assert_eq!(
+        service.state,
+        PluginServiceState::Failed,
+        "preparation errors must not leave the service Starting"
+    );
+    assert!(!service.running);
+    assert!(
+        service
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("No se pudo preparar"),
+        "{:?}",
+        service.error
+    );
+
+    fs::remove_file(&blocker).unwrap();
+    let connected = env
+        .plugins
+        .connect_plugin(id)
+        .expect("retry succeeds after fixing the setup path");
+    assert!(connected.enabled);
+    let service = connected.service.expect("service status");
+    assert!(service.running);
+    assert_eq!(service.state, PluginServiceState::Running);
+    env.plugins.disconnect_plugin(id).unwrap();
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn reinstalling_or_updating_running_service_stops_the_old_sidecar() {
+    let env = TestEnv::new("managed-reinstall");
+    let id = "managed-reinstall";
+    let port = free_loopback_port();
+    let (exe_name, payload) = compile_service_fixture(
+        &env,
+        "managed-health-reinstall",
+        include_str!("fixtures/managed_health.rs.txt"),
+    );
+    let (manifest, _server) = install_managed_fixture(
+        &env,
+        id,
+        &exe_name,
+        payload,
+        vec![port.to_string()],
+        format!("http://127.0.0.1:{port}"),
+    );
+    let src = env.root.join(format!("{id}_src"));
+    let connected = env.plugins.connect_plugin(id).unwrap();
+    assert!(connected.service.as_ref().unwrap().running);
+
+    let reinstalled = env
+        .plugins
+        .install_from_dir(&src)
+        .expect("reinstall same manifest");
+    assert!(
+        reinstalled.enabled,
+        "reinstalling the same manifest preserves enabled state"
+    );
+    let service = reinstalled.service.expect("service status");
+    assert!(
+        !service.running,
+        "old sidecar must stop before replacing its directory"
+    );
+    assert_eq!(service.state, PluginServiceState::Stopped);
+    assert!(!loopback_port_accepts(port), "old sidecar still listening");
+
+    let reconnected = env.plugins.connect_plugin(id).unwrap();
+    assert!(reconnected.service.as_ref().unwrap().running);
+
+    let mut updated = manifest.clone();
+    updated.version = "0.2.0".into();
+    updated.service = None;
+    updated.capabilities = vec![PluginCapability::Home];
+    let next_src = env.root.join(format!("{id}_next_src"));
+    write_test_plugin(&next_src, &updated, "");
+    let replaced = env
+        .plugins
+        .install_from_dir(&next_src)
+        .expect("update removing the managed service");
+    assert!(replaced.manifest.service.is_none());
+    assert!(!replaced.enabled, "changed access resets consent");
+    assert!(
+        !loopback_port_accepts(port),
+        "update removing the service must stop the old sidecar"
+    );
+    env.plugins.disconnect_plugin(id).unwrap();
+}
+
+fn files_with_suffix(dir: &Path, suffix: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(files_with_suffix(&path, suffix));
+        } else if path.to_string_lossy().ends_with(suffix) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+struct HangingHttpServer {
+    base_url: String,
+    accepted: Arc<std::sync::atomic::AtomicUsize>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl HangingHttpServer {
+    fn new(response_prefix: Option<Vec<u8>>) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind hanging server");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let accepted_srv = Arc::clone(&accepted);
+        let stop_srv = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            let mut streams = Vec::new();
+            while !stop_srv.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        accepted_srv.fetch_add(1, Ordering::SeqCst);
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                        let mut buf = [0u8; 2048];
+                        let _ = std::io::Read::read(&mut stream, &mut buf);
+                        if let Some(prefix) = response_prefix.as_ref() {
+                            let _ = stream.write_all(prefix);
+                            let _ = stream.flush();
+                        }
+                        streams.push(stream);
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            drop(streams);
+        });
+        Self {
+            base_url,
+            accepted,
+            stop,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for HangingHttpServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn install_js_download_plugin(
+    env: &TestEnv,
+    id: &str,
+    base_url: &str,
+    capabilities: Vec<PluginCapability>,
+    script: &str,
+) {
+    let src = env.root.join(format!("src_{id}"));
+    let mut manifest = sample_js_manifest(id, Vec::new(), true);
+    manifest.capabilities = capabilities;
+    manifest.endpoint = Some(base_url.to_string());
+    write_test_plugin(&src, &manifest, script);
+    env.plugins.install_from_dir(&src).unwrap();
+    env.plugins
+        .set_config(id, json!({ "baseUrl": base_url }), Some(true))
+        .unwrap();
+}
+
+#[test]
+fn download_cancel_while_waiting_for_headers_returns_promptly_and_releases_reservation() {
+    use crate::db::Indexer;
+    use crate::jobs::{JobManager, JobState};
+
+    let server = HangingHttpServer::new(None);
+    let env = TestEnv::new("dl-hang-headers");
+    install_js_download_plugin(
+        &env,
+        "dl-hang-headers",
+        &server.base_url,
+        vec![PluginCapability::Download],
+        r#"
+            globalThis.plugin = {
+                resolveStream() {
+                    return { url: ciacco.config.get("baseUrl") + "/hang.wav", mime: "audio/wav" };
+                }
+            };
+        "#,
+    );
+    let jobs = Arc::new(JobManager::new());
+    let track = super::PluginTrack {
+        remote_id: "hang-1".into(),
+        title: "Hanging".into(),
+        artists: vec!["Artist".into()],
+        album: "Album".into(),
+        ..Default::default()
+    };
+    let (tx, rx) = mpsc::channel();
+    let worker = {
+        let plugins = Arc::clone(&env.plugins);
+        let db = Arc::clone(&env.db);
+        let jobs = Arc::clone(&jobs);
+        let downloads = env.paths.downloads_dir();
+        let track = track.clone();
+        std::thread::spawn(move || {
+            let indexer = Indexer::new();
+            let result = super::downloader::download_plugin_track(
+                &plugins,
+                &db,
+                &indexer,
+                &jobs,
+                &downloads,
+                "dl-hang-headers",
+                &track,
+                None,
+            );
+            let _ = tx.send(result);
+        })
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let job_id = loop {
+        if let Some(job) = jobs
+            .list()
+            .into_iter()
+            .find(|job| job.kind == "plugin_download")
+        {
+            break job.id;
+        }
+        assert!(Instant::now() < deadline, "download job was not created");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    while server.accepted.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "request never reached server");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let started = Instant::now();
+    assert!(jobs.cancel(&job_id));
+    let result = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("hanging-header download must return promptly after cancellation");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    worker.join().expect("download thread");
+    assert!(result.is_err());
+    assert_eq!(jobs.get(&job_id).unwrap().state, JobState::Cancelled);
+    assert!(env
+        .plugins
+        .active_track_downloads
+        .lock()
+        .unwrap()
+        .is_empty());
+    assert!(files_with_suffix(&env.paths.downloads_dir(), ".part").is_empty());
+    assert!(!env.paths.downloads_dir().join("dl-hang-headers").exists());
+    assert!(env.db.saved_plugin_track_ids().unwrap().is_empty());
+}
+
+#[test]
+fn download_cancel_while_streaming_body_cleans_part_file() {
+    use crate::db::Indexer;
+    use crate::jobs::{JobManager, JobState};
+
+    let mut response = b"HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n".to_vec();
+    response.extend(std::iter::repeat(b'x').take(512));
+    let server = HangingHttpServer::new(Some(response));
+    let env = TestEnv::new("dl-hang-body");
+    install_js_download_plugin(
+        &env,
+        "dl-hang-body",
+        &server.base_url,
+        vec![PluginCapability::Download],
+        r#"
+            globalThis.plugin = {
+                resolveStream() {
+                    return { url: ciacco.config.get("baseUrl") + "/hang.wav", mime: "audio/wav" };
+                }
+            };
+        "#,
+    );
+    let downloads = env.paths.downloads_dir();
+    let jobs = Arc::new(JobManager::new());
+    let track = super::PluginTrack {
+        remote_id: "hang-2".into(),
+        title: "Streaming".into(),
+        artists: vec!["Artist".into()],
+        album: "Album".into(),
+        ..Default::default()
+    };
+    let (tx, rx) = mpsc::channel();
+    let worker = {
+        let plugins = Arc::clone(&env.plugins);
+        let db = Arc::clone(&env.db);
+        let jobs = Arc::clone(&jobs);
+        let downloads = downloads.clone();
+        let track = track.clone();
+        std::thread::spawn(move || {
+            let indexer = Indexer::new();
+            let result = super::downloader::download_plugin_track(
+                &plugins,
+                &db,
+                &indexer,
+                &jobs,
+                &downloads,
+                "dl-hang-body",
+                &track,
+                None,
+            );
+            let _ = tx.send(result);
+        })
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let job_id = loop {
+        if let Some(job) = jobs
+            .list()
+            .into_iter()
+            .find(|job| job.kind == "plugin_download")
+        {
+            break job.id;
+        }
+        assert!(Instant::now() < deadline, "download job was not created");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    while files_with_suffix(&downloads, ".part").is_empty() {
+        assert!(Instant::now() < deadline, "part file was not created");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let started = Instant::now();
+    assert!(jobs.cancel(&job_id));
+    let result = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("body-hanging download must return promptly after cancellation");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    worker.join().expect("download thread");
+    assert!(result.is_err());
+    assert_eq!(jobs.get(&job_id).unwrap().state, JobState::Cancelled);
+    assert!(
+        files_with_suffix(&downloads, ".part").is_empty(),
+        "cancelled download left a .part file"
+    );
+    assert!(files_with_suffix(&downloads, "").is_empty());
+    assert!(env
+        .plugins
+        .active_track_downloads
+        .lock()
+        .unwrap()
+        .is_empty());
+    assert!(env.db.saved_plugin_track_ids().unwrap().is_empty());
+}
+
+#[test]
+fn album_cancel_propagates_to_current_track_and_prevents_indexing() {
+    use crate::db::Indexer;
+    use crate::jobs::{JobManager, JobState};
+
+    let mut response = b"HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n".to_vec();
+    response.extend(std::iter::repeat(b'z').take(512));
+    let server = HangingHttpServer::new(Some(response));
+    let env = TestEnv::new("album-cancel");
+    install_js_download_plugin(
+        &env,
+        "album-cancel",
+        &server.base_url,
+        vec![PluginCapability::Search, PluginCapability::Download],
+        r#"
+            globalThis.plugin = {
+                getAlbum(remoteId) {
+                    return {
+                        album: { remoteId, title: "Cancel Album", artists: ["Artist"] },
+                        tracks: [
+                            { remoteId: "one", title: "One", artists: ["Artist"],
+                              album: "Cancel Album", durationMs: 200 },
+                            { remoteId: "two", title: "Two", artists: ["Artist"],
+                              album: "Cancel Album", durationMs: 200 }
+                        ]
+                    };
+                },
+                resolveStream(remoteId) {
+                    return {
+                        url: ciacco.config.get("baseUrl") + "/dl/" + remoteId + ".wav",
+                        mime: "audio/wav"
+                    };
+                }
+            };
+        "#,
+    );
+    let downloads = env.paths.downloads_dir();
+    let jobs = Arc::new(JobManager::new());
+    let (tx, rx) = mpsc::channel();
+    let worker = {
+        let plugins = Arc::clone(&env.plugins);
+        let db = Arc::clone(&env.db);
+        let jobs = Arc::clone(&jobs);
+        let downloads = downloads.clone();
+        std::thread::spawn(move || {
+            let indexer = Indexer::new();
+            let result = super::downloader::download_plugin_album(
+                &plugins,
+                &db,
+                &indexer,
+                &jobs,
+                &downloads,
+                "album-cancel",
+                "album-1",
+                None,
+            );
+            let _ = tx.send(result);
+        })
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (outer_id, inner_id) = loop {
+        let list = jobs.list();
+        let outer = list
+            .iter()
+            .find(|job| job.kind == "plugin_album_download")
+            .map(|job| job.id.clone());
+        let inner = list
+            .iter()
+            .find(|job| job.kind == "plugin_download")
+            .map(|job| job.id.clone());
+        if let (Some(outer), Some(inner)) = (outer, inner) {
+            if !files_with_suffix(&downloads, ".part").is_empty() {
+                break (outer, inner);
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "album download never reached the current track stream"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(server.accepted.load(Ordering::SeqCst), 1);
+
+    let started = Instant::now();
+    assert!(jobs.cancel(&outer_id));
+    let result = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("album download must return promptly after cancellation");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    worker.join().expect("album thread");
+    let album = result.expect("album cancellation returns a result");
+    assert!(album.cancelled);
+    assert_eq!(album.downloaded, 0);
+    assert_eq!(album.reused, 0);
+    assert_eq!(album.failed, 0);
+    assert!(album.errors.is_empty(), "{:?}", album.errors);
+    assert_eq!(jobs.get(&outer_id).unwrap().state, JobState::Cancelled);
+    assert_eq!(jobs.get(&inner_id).unwrap().state, JobState::Cancelled);
+    assert_eq!(server.accepted.load(Ordering::SeqCst), 1);
+    assert!(files_with_suffix(&downloads, ".part").is_empty());
+    assert!(files_with_suffix(&downloads, "").is_empty());
+    assert!(env
+        .plugins
+        .active_track_downloads
+        .lock()
+        .unwrap()
+        .is_empty());
+    assert!(env.db.saved_plugin_track_ids().unwrap().is_empty());
+    for remote in ["one", "two"] {
+        assert!(env
+            .db
+            .get_plugin_track_map(&format!("plugin://album-cancel/{remote}"))
+            .unwrap()
+            .is_none());
+    }
+}
+
+#[test]
+fn concurrent_identical_metadata_downloads_reserve_distinct_destinations() {
+    use crate::db::Indexer;
+    use crate::jobs::JobManager;
+
+    let wav = Arc::new(build_wav_bytes(44_100, 1, 0.2));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind concurrent server");
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let wav_srv = Arc::clone(&wav);
+    let server = std::thread::spawn(move || {
+        let mut streams = Vec::new();
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().expect("accept download");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut head = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                let read = std::io::Read::read(&mut stream, &mut buf).expect("read request");
+                if read == 0 {
+                    break;
+                }
+                head.extend_from_slice(&buf[..read]);
+            }
+            let response_head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                wav_srv.len()
+            );
+            stream.write_all(response_head.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            streams.push(stream);
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        for mut stream in streams {
+            let _ = stream.write_all(&wav_srv);
+            let _ = stream.flush();
+        }
+    });
+    let env = TestEnv::new("dl-concurrent");
+    install_js_download_plugin(
+        &env,
+        "dl-concurrent",
+        &base_url,
+        vec![PluginCapability::Download],
+        r#"
+            globalThis.plugin = {
+                resolveStream(remoteId) {
+                    return {
+                        url: ciacco.config.get("baseUrl") + "/dl/" + remoteId + ".wav",
+                        mime: "audio/wav"
+                    };
+                }
+            };
+        "#,
+    );
+    let jobs = Arc::new(JobManager::new());
+    let downloads = env.paths.downloads_dir();
+    let spawn_download = |remote_id: &str| {
+        let plugins = Arc::clone(&env.plugins);
+        let db = Arc::clone(&env.db);
+        let jobs = Arc::clone(&jobs);
+        let downloads = downloads.clone();
+        let track = super::PluginTrack {
+            remote_id: remote_id.into(),
+            title: "Same Title".into(),
+            artists: vec!["Same Artist".into()],
+            album: "Same Album".into(),
+            duration_ms: 200,
+            ..Default::default()
+        };
+        std::thread::spawn(move || {
+            let indexer = Indexer::new();
+            super::downloader::download_plugin_track(
+                &plugins,
+                &db,
+                &indexer,
+                &jobs,
+                &downloads,
+                "dl-concurrent",
+                &track,
+                None,
+            )
+        })
+    };
+    let first_thread = spawn_download("remote-one");
+    let second_thread = spawn_download("remote-two");
+    let first = first_thread
+        .join()
+        .expect("first download thread")
+        .expect("first concurrent download");
+    let second = second_thread
+        .join()
+        .expect("second download thread")
+        .expect("second concurrent download");
+    server.join().expect("concurrent server thread");
+
+    assert!(!first.reused_existing && !second.reused_existing);
+    assert_ne!(
+        first.local_path, second.local_path,
+        "concurrent downloads with equal metadata must use distinct destinations"
+    );
+    assert!(Path::new(&first.local_path).is_file());
+    assert!(Path::new(&second.local_path).is_file());
+    assert!(fs::metadata(&first.local_path).unwrap().len() > 0);
+    assert!(fs::metadata(&second.local_path).unwrap().len() > 0);
+
+    let one = env
+        .db
+        .get_plugin_track_map("plugin://dl-concurrent/remote-one")
+        .unwrap()
+        .expect("first mapping");
+    let two = env
+        .db
+        .get_plugin_track_map("plugin://dl-concurrent/remote-two")
+        .unwrap()
+        .expect("second mapping");
+    let one_id = one.local_track_id.expect("first local track");
+    let two_id = two.local_track_id.expect("second local track");
+    assert_ne!(one_id, two_id);
+    let one_path = env.db.get_track_by_id(one_id).unwrap().unwrap().path;
+    let two_path = env.db.get_track_by_id(two_id).unwrap().unwrap().path;
+    assert_eq!(one_path, first.local_path);
+    assert_eq!(two_path, second.local_path);
+    assert_eq!(env.db.saved_plugin_track_ids().unwrap().len(), 2);
+    assert!(files_with_suffix(&downloads, ".part").is_empty());
+    assert!(env
+        .plugins
+        .active_track_downloads
+        .lock()
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn download_rename_failure_removes_part_file_and_releases_reservation() {
+    use crate::db::Indexer;
+    use crate::jobs::JobManager;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind rename server");
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let (gate_tx, gate_rx) = mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept rename server");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut head = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+            let read = std::io::Read::read(&mut stream, &mut buf).expect("read request");
+            if read == 0 {
+                break;
+            }
+            head.extend_from_slice(&buf[..read]);
+        }
+        let prefix = b"HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n";
+        stream.write_all(prefix).unwrap();
+        stream.write_all(&[0x11u8; 128]).unwrap();
+        stream.flush().unwrap();
+        let _ = gate_rx.recv_timeout(Duration::from_secs(5));
+        let _ = stream.write_all(&[0x22u8; 1024 - 128]);
+        let _ = stream.flush();
+    });
+    let env = TestEnv::new("dl-rename-failure");
+    install_js_download_plugin(
+        &env,
+        "dl-rename-failure",
+        &base_url,
+        vec![PluginCapability::Download],
+        r#"
+            globalThis.plugin = {
+                resolveStream() {
+                    return { url: ciacco.config.get("baseUrl") + "/dl/rename.wav", mime: "audio/wav" };
+                }
+            };
+        "#,
+    );
+    let downloads = env.paths.downloads_dir();
+    let jobs = Arc::new(JobManager::new());
+    let track = super::PluginTrack {
+        remote_id: "rename-1".into(),
+        title: "Rename Target".into(),
+        artists: vec!["Artist".into()],
+        album: "Album".into(),
+        ..Default::default()
+    };
+    let (tx, rx) = mpsc::channel();
+    let worker = {
+        let plugins = Arc::clone(&env.plugins);
+        let db = Arc::clone(&env.db);
+        let jobs = Arc::clone(&jobs);
+        let downloads = downloads.clone();
+        let track = track.clone();
+        std::thread::spawn(move || {
+            let indexer = Indexer::new();
+            let result = super::downloader::download_plugin_track(
+                &plugins,
+                &db,
+                &indexer,
+                &jobs,
+                &downloads,
+                "dl-rename-failure",
+                &track,
+                None,
+            );
+            let _ = tx.send(result);
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let part = loop {
+        if let Some(part) = files_with_suffix(&downloads, ".part").into_iter().next() {
+            break part;
+        }
+        assert!(Instant::now() < deadline, "part file was not created");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let name = part.file_name().unwrap().to_string_lossy().into_owned();
+    let marker = format!(".{}.", std::process::id());
+    let idx = name.rfind(&marker).expect("part name contains pid");
+    let dest = part.parent().unwrap().join(&name[..idx]);
+    fs::create_dir(&dest).expect("block rename destination with a directory");
+    gate_tx.send(()).unwrap();
+
+    let result = rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("rename failure must finish the download");
+    worker.join().expect("download thread");
+    server.join().expect("rename server thread");
+    assert!(result.is_err());
+    assert!(dest.is_dir(), "blocking directory must remain");
+    assert!(
+        files_with_suffix(&downloads, ".part").is_empty(),
+        "part file must be removed when rename fails"
+    );
+    assert!(files_with_suffix(&downloads, "").is_empty());
+    assert!(env.db.saved_plugin_track_ids().unwrap().is_empty());
+    assert!(env
+        .plugins
+        .active_track_downloads
+        .lock()
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn download_redirect_does_not_forward_plugin_headers_cross_origin() {
+    use crate::db::Indexer;
+    use crate::jobs::JobManager;
+
+    let wav = Arc::new(build_wav_bytes(44_100, 1, 0.2));
+    let final_headers = Arc::new(Mutex::new(
+        Vec::<std::collections::HashMap<String, String>>::new(),
+    ));
+    let recorded_final = Arc::clone(&final_headers);
+    let wav_final = Arc::clone(&wav);
+    let second = spawn_test_server(move |target, headers, _| {
+        recorded_final.lock().unwrap().push(headers);
+        if target == "/redirected.wav" {
+            (
+                200,
+                vec![("Content-Type".into(), "audio/wav".into())],
+                (*wav_final).clone(),
+            )
+        } else {
+            (404, Vec::new(), b"missing".to_vec())
+        }
+    });
+    let second_url = second.base_url.clone();
+    let first_headers = Arc::new(Mutex::new(
+        Vec::<std::collections::HashMap<String, String>>::new(),
+    ));
+    let recorded_first = Arc::clone(&first_headers);
+    let first = spawn_test_server(move |target, headers, _| {
+        recorded_first.lock().unwrap().push(headers);
+        if target == "/start.wav" {
+            (
+                302,
+                vec![("Location".into(), format!("{second_url}/redirected.wav"))],
+                Vec::new(),
+            )
+        } else {
+            (404, Vec::new(), b"missing".to_vec())
+        }
+    });
+    let env = TestEnv::new("dl-cross-origin");
+    install_js_download_plugin(
+        &env,
+        "dl-cross-origin",
+        &first.base_url,
+        vec![PluginCapability::Download],
+        r#"
+            globalThis.plugin = {
+                resolveStream() {
+                    return {
+                        url: ciacco.config.get("baseUrl") + "/start.wav",
+                        headers: {
+                            "Authorization": "Bearer cross-origin-secret",
+                            "Cookie": "session=secret-cookie",
+                            "X-Stream-Token": "stream-secret",
+                            "X-Plugin-Header": "plugin-value"
+                        },
+                        mime: "audio/wav"
+                    };
+                }
+            };
+        "#,
+    );
+    let jobs = JobManager::new();
+    let indexer = Indexer::new();
+    let track = super::PluginTrack {
+        remote_id: "redirect-1".into(),
+        title: "Redirected".into(),
+        artists: vec!["Artist".into()],
+        album: "Album".into(),
+        ..Default::default()
+    };
+    let downloaded = super::downloader::download_plugin_track(
+        &env.plugins,
+        &env.db,
+        &indexer,
+        &jobs,
+        &env.paths.downloads_dir(),
+        "dl-cross-origin",
+        &track,
+        None,
+    )
+    .expect("redirected download");
+    assert!(Path::new(&downloaded.local_path).is_file());
+
+    let first_headers = first_headers.lock().unwrap();
+    assert_eq!(first_headers.len(), 1);
+    assert_eq!(
+        first_headers[0].get("authorization").map(String::as_str),
+        Some("Bearer cross-origin-secret")
+    );
+    assert_eq!(
+        first_headers[0].get("x-stream-token").map(String::as_str),
+        Some("stream-secret")
+    );
+    assert!(first_headers[0].contains_key("range"));
+    let final_headers = final_headers.lock().unwrap();
+    assert_eq!(final_headers.len(), 1);
+    for sensitive in [
+        "authorization",
+        "cookie",
+        "x-stream-token",
+        "x-plugin-header",
+    ] {
+        assert!(
+            !final_headers[0].contains_key(sensitive),
+            "cross-origin redirect forwarded {sensitive}"
+        );
+    }
+    assert!(final_headers[0].contains_key("range"));
+}
+
+#[test]
+fn download_same_origin_redirect_keeps_plugin_headers() {
+    use crate::db::Indexer;
+    use crate::jobs::JobManager;
+
+    let wav = Arc::new(build_wav_bytes(44_100, 1, 0.2));
+    let landing = Arc::new(Mutex::new(
+        Vec::<std::collections::HashMap<String, String>>::new(),
+    ));
+    let recorded = Arc::clone(&landing);
+    let wav_srv = Arc::clone(&wav);
+    let server = spawn_test_server(move |target, headers, _| {
+        if target == "/start.wav" {
+            (
+                302,
+                vec![("Location".into(), "/landing.wav".into())],
+                Vec::new(),
+            )
+        } else if target == "/landing.wav" {
+            recorded.lock().unwrap().push(headers);
+            (
+                200,
+                vec![("Content-Type".into(), "audio/wav".into())],
+                (*wav_srv).clone(),
+            )
+        } else {
+            (404, Vec::new(), b"missing".to_vec())
+        }
+    });
+    let env = TestEnv::new("dl-same-origin");
+    install_js_download_plugin(
+        &env,
+        "dl-same-origin",
+        &server.base_url,
+        vec![PluginCapability::Download],
+        r#"
+            globalThis.plugin = {
+                resolveStream() {
+                    return {
+                        url: ciacco.config.get("baseUrl") + "/start.wav",
+                        headers: {
+                            "Authorization": "Bearer same-origin-secret",
+                            "X-Stream-Token": "stream-secret"
+                        },
+                        mime: "audio/wav"
+                    };
+                }
+            };
+        "#,
+    );
+    let jobs = JobManager::new();
+    let indexer = Indexer::new();
+    let track = super::PluginTrack {
+        remote_id: "redirect-2".into(),
+        title: "Same Origin".into(),
+        artists: vec!["Artist".into()],
+        album: "Album".into(),
+        ..Default::default()
+    };
+    let downloaded = super::downloader::download_plugin_track(
+        &env.plugins,
+        &env.db,
+        &indexer,
+        &jobs,
+        &env.paths.downloads_dir(),
+        "dl-same-origin",
+        &track,
+        None,
+    )
+    .expect("same-origin redirect download");
+    assert!(Path::new(&downloaded.local_path).is_file());
+    let landing = landing.lock().unwrap();
+    assert_eq!(landing.len(), 1);
+    assert_eq!(
+        landing[0].get("authorization").map(String::as_str),
+        Some("Bearer same-origin-secret")
+    );
+    assert_eq!(
+        landing[0].get("x-stream-token").map(String::as_str),
+        Some("stream-secret")
+    );
+    assert!(landing[0].contains_key("range"));
 }

@@ -3657,6 +3657,54 @@ pub fn init_media_controls_json(core: &DesktopCore, hwnd: usize) -> String {
     ok_json(serde_json::Value::Null)
 }
 
+/// Stamp the update synchronously at dispatch so a late-finishing track lookup
+/// can never outrank a newer update in the worker.
+#[allow(clippy::too_many_arguments)]
+fn spawn_discord_presence_update<F>(
+    rt: &tokio::runtime::Runtime,
+    discord: Arc<DiscordPresence>,
+    http: reqwest::Client,
+    settings: AppSettings,
+    internet: Option<ciacco_core::network::InternetLease>,
+    track_id: Option<i64>,
+    lookup: F,
+    is_playing: bool,
+    position_ms: u64,
+) where
+    F: FnOnce(i64) -> Option<Track> + Send + 'static,
+{
+    let captured_at = std::time::SystemTime::now();
+    rt.spawn(async move {
+        let track = match track_id {
+            Some(id) => tokio::task::spawn_blocking(move || lookup(id))
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
+        if track.is_none() && !settings.discord_idle_presence {
+            let _ = discord.clear();
+            return;
+        }
+        let update = discord.sync_with_settings(
+            &http,
+            &settings,
+            track.as_ref(),
+            is_playing,
+            position_ms,
+            None,
+            captured_at,
+        );
+        let outcome = match internet {
+            Some(lease) => lease.run(update).await.ok(),
+            None => Some(update.await),
+        };
+        if let Some(Err(err)) = outcome {
+            log::warn!("[Discord] Failed to update presence: {err}");
+        }
+    });
+}
+
 pub fn update_discord_presence(core: &DesktopCore, is_playing: bool, position_ms: u64) {
     let settings = core.inner.settings.get();
     if !settings.enable_discord_rich_presence {
@@ -3681,34 +3729,17 @@ pub fn update_discord_presence(core: &DesktopCore, is_playing: bool, position_ms
         }
     };
     let db = Arc::clone(&core.inner.db);
-    let discord = Arc::clone(&core.discord);
-    let http = core.http_client();
-    rt.spawn(async move {
-        let track = match track_id {
-            Some(id) => tokio::task::spawn_blocking(move || db.get_track_by_id(id).ok().flatten())
-                .await
-                .ok()
-                .flatten(),
-            None => None,
-        };
-        if track.is_none() && !settings.discord_idle_presence {
-            let _ = discord.clear();
-            return;
-        }
-        if let Ok(Err(err)) = internet
-            .run(discord.sync_with_settings(
-                &http,
-                &settings,
-                track.as_ref(),
-                is_playing,
-                position_ms,
-                None,
-            ))
-            .await
-        {
-            log::warn!("[Discord] Failed to update presence: {err}");
-        }
-    });
+    spawn_discord_presence_update(
+        rt,
+        Arc::clone(&core.discord),
+        core.http_client(),
+        settings,
+        Some(internet),
+        track_id,
+        move |id| db.get_track_by_id(id).ok().flatten(),
+        is_playing,
+        position_ms,
+    );
 }
 
 pub fn check_for_updates_request(core: &DesktopCore) -> String {
@@ -5973,6 +6004,93 @@ mod tests {
         assert_eq!(poll_responses_json(&core), "[]");
 
         shutdown_core(&mut core);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stale_discord_update_completing_last_keeps_newer_track() {
+        let root = temp_root("discord-order");
+        let core = boot_core(
+            root.to_str().expect("utf8 temp path"),
+            "",
+            false,
+            false,
+            false,
+        )
+        .expect("boot headless");
+        let rt = core.inner.ensure_runtime().expect("runtime");
+        let lease = core
+            .inner
+            .settings
+            .internet()
+            .lease()
+            .expect("internet lease");
+        let mut settings = AppSettings::default();
+        settings.enable_discord_rich_presence = true;
+        settings.discord_show_cover = false;
+        let discord = Arc::new(DiscordPresence::new());
+        let http = core.http_client();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        spawn_discord_presence_update(
+            rt,
+            Arc::clone(&discord),
+            http.clone(),
+            settings.clone(),
+            Some(lease),
+            Some(1),
+            move |_| {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+                let _ = done_tx.send(());
+                Some(Track {
+                    title: "Pista anterior".to_string(),
+                    ..Track::default()
+                })
+            },
+            false,
+            0,
+        );
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("older lookup began");
+        // The newer update is dispatched while the older lookup is still blocked.
+        spawn_discord_presence_update(
+            rt,
+            Arc::clone(&discord),
+            http,
+            settings,
+            None,
+            Some(2),
+            |_| {
+                Some(Track {
+                    title: "Pista nueva".to_string(),
+                    ..Track::default()
+                })
+            },
+            false,
+            0,
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while discord.observed_applied_details().as_deref() != Some("Pista nueva") {
+            assert!(Instant::now() < deadline, "newer update never applied");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        release_tx.send(()).unwrap();
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("older lookup released");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while discord.observed_rejected_count() == 0 {
+            assert!(Instant::now() < deadline, "stale update was never rejected");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            discord.observed_applied_details().as_deref(),
+            Some("Pista nueva")
+        );
         drop(core);
         let _ = fs::remove_dir_all(root);
     }

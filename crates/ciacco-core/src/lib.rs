@@ -693,6 +693,7 @@ impl CiaccoCore {
         // Quitting never pauses playback, so the live position must be saved here.
         self.player.save_session();
         self.sync.cancel_client();
+        self.sync.cancel_delegate();
         self.plugins.stop_services();
         for job in self.jobs.list() {
             if !job.state.is_terminal() {

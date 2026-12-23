@@ -579,4 +579,99 @@ FolderCase {
         mouseClick(slider, 61, 26)
         compare(slider.value, 33)
     }
+
+    function test_flush_before_shutdown_persists_debounced_edit() {
+        const app = win.store
+        const panel = itemNamed("eqDrawer").item
+        verify(!!panel)
+        // editEq only arms the 160 ms debounce timer.
+        panel.editEq({ bands: { 4: 0.75 }, preset: "Custom", enabled: true })
+        verify(panel.draftEq !== null)
+        // aboutToQuit flushes through this hook before CoreBridge::shutdown.
+        shell.flushPendingEdits()
+        compare(panel.draftEq, null)
+        tryCompare(live, "preset", "Custom")
+        tryVerify(() => live.bands[4] === 0.75)
+        verify(live.enabled)
+        core.refreshAll()
+        tryCompare(live, "preset", "Custom")
+        tryVerify(() => live.bands[4] === 0.75)
+        verify(live.enabled)
+    }
+
+    QtObject {
+        id: rejectedSave
+        property var settings: win.store.settings
+        property bool eqOpen: false
+        property int currentId: -1
+        property var currentTrack: null
+        property var autoEqProfile: null
+        property bool autoEqSearching: false
+        property bool accepted: false
+        property int attempted: 0
+        function saveEqualizer(eq) { ++attempted; return accepted }
+        function showToast(message) {}
+    }
+
+    Component {
+        id: rejectedEqualizer
+        EqualizerView { store: rejectedSave; width: 640; height: 541; z: -1 }
+    }
+
+    function test_rejected_flush_keeps_draft() {
+        const view = createTemporaryObject(rejectedEqualizer, win.contentItem)
+        verify(!!view)
+        view.editEq({ bassGainDb: 3.5 })
+        verify(view.draftEq !== null)
+        view.flushEq()
+        compare(rejectedSave.attempted, 1)
+        verify(view.draftEq !== null)
+        compare(view.draftEq.bassGainDb, 3.5)
+        rejectedSave.accepted = true
+        view.flushEq()
+        compare(rejectedSave.attempted, 2)
+        compare(view.draftEq, null)
+    }
+
+    function test_enabled_indicators() {
+        const app = win.store
+        const folder = fixture.createHighlightsFixture()
+        verify(folder && app.addFolder(folder))
+        tryCompare(app, "trackCount", 2, 10000)
+        app.playTrack(app.tracks[0])
+        tryCompare(app, "currentId", app.tracks[0].id)
+        tryCompare(app, "playing", true)
+        verify(app.setSetting("reducedMotion", false))
+        win.width = 1400
+        win.height = 926
+        win.requestActivate()
+        tryCompare(win, "active", true)
+        tryCompare(Theme, "motion", true)
+        try {
+            app.eqOpen = false
+            tryVerify(() => itemNamed("eqDrawer") === null)
+            const dockEq = itemNamed("dockEq")
+            verify(!!dockEq)
+            tryCompare(dockEq, "active", false)
+            const next = clone(fixtureEq)
+            next.enabled = true
+            verify(app.saveEqualizer(next))
+            tryCompare(live, "enabled", true)
+            tryCompare(dockEq, "active", true)
+            app.meters = { low: 0, mid: 0.5, high: 0, level: 0.5,
+                           kick: 0, pan: 0, centroid: 0 }
+            compare(dockEq.audioPulse, 1)
+            app.openNowPlaying()
+            tryCompare(app, "nowPlayingOpen", true)
+            tryVerify(() => itemNamed("nowEq") !== null)
+            tryCompare(itemNamed("nowEq"), "active", true)
+        } finally {
+            app.pause()
+            app.nowPlayingOpen = false
+            app.meters = ({ low: 0, mid: 0, high: 0, level: 0, kick: 0, pan: 0, centroid: 0 })
+            app.setSetting("reducedMotion", true)
+            app.saveEqualizer(fixtureEq)
+            tryVerify(() => itemNamed("eqDrawer") === null)
+        }
+    }
 }

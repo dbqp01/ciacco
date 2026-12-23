@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArray>
 #include <QObject>
 #include <QPointer>
 #include <QScreen>
@@ -52,6 +53,8 @@ public:
     Q_INVOKABLE void minimize();
     Q_INVOKABLE void toggleMaximize();
     Q_INVOKABLE void quit();
+    // Persist pending debounced QML edits before CoreBridge shuts down.
+    Q_INVOKABLE void flushPendingEdits();
     Q_INVOKABLE bool captureWindow(QObject *window, const QString &path);
     // QA only: ask Windows to decommit free heap pages and trim the working set.
     Q_INVOKABLE void qaTrimHeap();
@@ -78,6 +81,7 @@ private:
     void saveWindowBounds();
     void restoreWindowBounds();
     void handleServerConnection();
+    void processForwardedPayload(const QByteArray &payload);
     void updateVisibleState(bool visible);
 
     QString m_appDataDir;

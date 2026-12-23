@@ -113,7 +113,7 @@ rust::Str rustStr(const QByteArray &bytes)
     return rust::Str(bytes.constData(), size_t(bytes.size()));
 }
 
-void startFrameProbe(QQuickWindow *window, const QString &profile, int probeMs)
+void startFrameProbe(QQuickWindow *window, const QString &profile, int probeMs, const CoreBridge *bridge)
 {
     const auto frames = std::make_shared<std::atomic<quint64>>(0);
     QObject::connect(window, &QQuickWindow::afterFrameEnd, window, [frames] {
@@ -123,7 +123,7 @@ void startFrameProbe(QQuickWindow *window, const QString &profile, int probeMs)
     QElapsedTimer elapsed;
     elapsed.start();
     const QString path = QDir(profile).filePath(QStringLiteral(".qa-frame-count.json"));
-    QObject::connect(timer, &QTimer::timeout, window, [window, frames, path, elapsed] {
+    QObject::connect(timer, &QTimer::timeout, window, [window, frames, path, elapsed, bridge] {
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly))
             return;
@@ -166,6 +166,7 @@ void startFrameProbe(QQuickWindow *window, const QString &profile, int probeMs)
             sample.insert(QStringLiteral("tracks"), store->property("trackCount").toInt());
             sample.insert(QStringLiteral("playing"), store->property("playing").toBool());
             sample.insert(QStringLiteral("positionMs"), store->property("positionMs").toDouble());
+            sample.insert(QStringLiteral("queueCount"), bridge ? bridge->queue().size() : 0);
         }
         file.write(QJsonDocument(sample).toJson(QJsonDocument::Compact));
         file.commit();
@@ -274,7 +275,11 @@ int main(int argc, char *argv[])
 
     shell.setCoreBridge(&bridge);
     QObject::connect(&shell, &ShellController::openPathsRequested, &bridge, &CoreBridge::openPaths);
-    QObject::connect(&app, &QCoreApplication::aboutToQuit, &bridge, &CoreBridge::shutdown);
+    // Persist pending debounced QML edits before shutdown rejects patchSettings.
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&shell, &bridge]() {
+        shell.flushPendingEdits();
+        bridge.shutdown();
+    });
 
     qmlRegisterType<SynesthesiaPass>("Ciacco.Desktop", 5, 0, "SynesthesiaPass");
 
@@ -333,7 +338,7 @@ int main(int argc, char *argv[])
             return;
         }
         if (qaFrameProbe)
-            startFrameProbe(window, options.appData, options.qaProbeMs);
+            startFrameProbe(window, options.appData, options.qaProbeMs, &bridge);
         bridge.initMediaControls(quint64(window->winId()));
         if (!options.importFolder.isEmpty()) {
             if (bridge.addFolder(options.importFolder)) {

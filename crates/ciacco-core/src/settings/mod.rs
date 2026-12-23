@@ -26,6 +26,7 @@ pub struct SettingsStore {
     /// Name of the output device the audio engine actually opened (runtime only,
     /// never persisted). Used to route per-device EQ while a fallback is active.
     active_output_device: Mutex<Option<String>>,
+    internet_disabled_hooks: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
     sink: Arc<dyn EventSink>,
 }
 
@@ -38,7 +39,26 @@ impl SettingsStore {
             internet: InternetAccess::new(loaded.internet_enabled),
             settings: Mutex::new(loaded),
             active_output_device: Mutex::new(None),
+            internet_disabled_hooks: Mutex::new(Vec::new()),
             sink,
+        }
+    }
+
+    pub fn on_internet_disabled(&self, hook: impl Fn() + Send + Sync + 'static) {
+        self.internet_disabled_hooks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Arc::new(hook));
+    }
+
+    fn notify_internet_disabled(&self) {
+        let hooks: Vec<Arc<dyn Fn() + Send + Sync>> = self
+            .internet_disabled_hooks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        for hook in hooks {
+            hook();
         }
     }
 
@@ -60,15 +80,20 @@ impl SettingsStore {
 
     pub fn replace(&self, mut next: AppSettings) -> CoreResult<AppSettings> {
         sanitize_app_settings(&mut next);
-        {
+        let disabled = {
             let mut guard = self.lock_settings();
             // Only the explicit desktop control may grant or revoke background watching.
             next.library_auto_watch = guard.library_auto_watch;
             // Bookmarks are changed only by the dedicated local action.
             next.saved_artists = guard.saved_artists.clone();
             write_settings_atomic(&self.paths.settings_path(), &next)?;
+            let disabled = guard.internet_enabled && !next.internet_enabled;
             self.internet.set_enabled(next.internet_enabled);
             *guard = next.clone();
+            disabled
+        };
+        if disabled {
+            self.notify_internet_disabled();
         }
         self.sink.emit(CoreEvent::SettingsChanged);
         Ok(next)
@@ -76,16 +101,20 @@ impl SettingsStore {
 
     pub fn patch(&self, patch: SettingsPatch) -> CoreResult<AppSettings> {
         let active_device = self.active_output_device();
-        let updated = {
+        let (updated, disabled) = {
             let mut guard = self.lock_settings();
             let mut next = guard.clone();
             apply_patch(&mut next, patch, active_device.as_deref());
             sanitize_app_settings(&mut next);
             write_settings_atomic(&self.paths.settings_path(), &next)?;
+            let disabled = guard.internet_enabled && !next.internet_enabled;
             self.internet.set_enabled(next.internet_enabled);
             *guard = next.clone();
-            next
+            (next, disabled)
         };
+        if disabled {
+            self.notify_internet_disabled();
+        }
         self.sink.emit(CoreEvent::SettingsChanged);
         Ok(updated)
     }

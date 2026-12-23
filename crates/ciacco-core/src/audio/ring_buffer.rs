@@ -3,11 +3,18 @@
 //! Implemented using atomic `u32` sample slots (`f32::to_bits` / `f32::from_bits`)
 //! so the audio output callback never allocates and never blocks on a mutex.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 /// Isolates producer/consumer cursors on separate cache lines to avoid SPSC false sharing.
 #[repr(align(64))]
 struct CachePadded<T>(T);
+
+/// A forward flush target, ignoring stale duplicates behind `read` whose
+/// wrapping distance is negative as an `isize`. Consecutive flushes pending
+/// before a callback can legitimately sit more than one ring ahead.
+fn flush_target_ahead(read: usize, target: usize) -> bool {
+    (target.wrapping_sub(read) as isize) > 0
+}
 
 /// Single-Producer Single-Consumer (SPSC) lock-free ring buffer for interleaved `f32` PCM samples.
 pub struct PcmRingBuffer {
@@ -49,10 +56,7 @@ impl PcmRingBuffer {
             return read;
         }
         let target = self.flush_target.load(Ordering::Acquire);
-        // A stale duplicate flush points behind `read`; a real forward flush is
-        // at most one ring ahead (same guard as `pop_slice`).
-        let ahead = target.wrapping_sub(read);
-        if ahead > 0 && ahead <= self.capacity {
+        if flush_target_ahead(read, target) {
             target
         } else {
             read
@@ -62,7 +66,7 @@ impl PcmRingBuffer {
     /// Number of samples currently available to read.
     pub fn available_read(&self) -> usize {
         let write = self.write_pos.0.load(Ordering::Acquire);
-        write.wrapping_sub(self.consumer_read())
+        write.wrapping_sub(self.consumer_read()).min(self.capacity)
     }
 
     /// Number of samples that can currently be pushed without overwriting unread data.
@@ -101,8 +105,8 @@ impl PcmRingBuffer {
             if self.flush_pending.swap(false, Ordering::AcqRel) {
                 let target = self.flush_target.load(Ordering::Acquire);
                 // The flag can refer to a target the previous callback already
-                // used. A real forward flush cannot skip more than one ring.
-                if target.wrapping_sub(read) <= self.capacity {
+                // used; a newer forward flush replaces any earlier pending one.
+                if flush_target_ahead(read, target) {
                     read = target;
                     self.read_pos.0.store(read, Ordering::Release);
                 }
@@ -120,16 +124,20 @@ impl PcmRingBuffer {
             // A flush published while this copy ran may have already freed the
             // slots just read for post-flush pushes (push_slice credits the
             // pending target). Discard the mixed copy and restart from the new
-            // target instead of returning overwritten samples.
-            if to_read > 0 && self.flush_pending.load(Ordering::Acquire) {
-                let target = self.flush_target.load(Ordering::Acquire);
-                let ahead = target.wrapping_sub(read);
-                if ahead > 0 && ahead <= self.capacity {
-                    retries += 1;
-                    if retries <= 4 {
-                        continue;
+            // target instead of returning overwritten samples. The fence pairs
+            // with the one in request_flush so observing any post-flush slot
+            // implies this flag load observes the pending flush.
+            if to_read > 0 {
+                fence(Ordering::SeqCst);
+                if self.flush_pending.load(Ordering::Acquire) {
+                    let target = self.flush_target.load(Ordering::Acquire);
+                    if flush_target_ahead(read, target) {
+                        retries += 1;
+                        if retries <= 4 {
+                            continue;
+                        }
+                        return 0;
                     }
-                    return 0;
                 }
             }
 
@@ -167,6 +175,9 @@ impl PcmRingBuffer {
         if consumer_active {
             self.flush_target.store(write, Ordering::Release);
             self.flush_pending.store(true, Ordering::Release);
+            // Paired with pop_slice's post-copy fence: post-flush slot stores
+            // cannot become visible before this flag.
+            fence(Ordering::SeqCst);
         } else {
             self.flush_pending.store(false, Ordering::Release);
             self.read_pos.0.store(write, Ordering::Release);
@@ -370,6 +381,204 @@ mod tests {
             }
         }
         producer.join().expect("producer thread");
+    }
+
+    #[test]
+    fn consecutive_pending_flushes_discard_stale_and_post_flush_audio() {
+        let ring = PcmRingBuffer::new(1024);
+        let stale = vec![1.0_f32; 1024];
+        assert_eq!(ring.push_slice(&stale, 1), stale.len());
+        ring.request_flush(true);
+        let flushed = vec![2.0_f32; 1024];
+        assert_eq!(ring.push_slice(&flushed, 1), flushed.len());
+        // A second flush before any callback pops is more than one ring ahead
+        // of the raw read cursor and must still replace the pending target.
+        ring.request_flush(true);
+
+        assert_eq!(ring.available_read(), 0);
+        assert_eq!(ring.available_write(), ring.capacity);
+
+        let mut out = [0.0_f32; 64];
+        assert_eq!(
+            ring.pop_slice(&mut out, 1),
+            0,
+            "pop must not replay discarded generations"
+        );
+        assert_eq!(ring.available_read(), 0);
+
+        let fresh = [7.0_f32, 8.0, 9.0, 10.0];
+        assert_eq!(ring.push_slice(&fresh, 1), fresh.len());
+        assert_eq!(ring.available_read(), fresh.len());
+        assert_eq!(ring.pop_slice(&mut out, 1), fresh.len());
+        assert_eq!(&out[..fresh.len()], &fresh);
+        assert_eq!(ring.available_read(), 0);
+    }
+
+    #[test]
+    fn consecutive_pending_flushes_scale_only_the_newest_post_flush_audio() {
+        let ring = PcmRingBuffer::new(1024);
+        assert_eq!(ring.push_slice(&vec![1.0_f32; 1024], 1), 1024);
+        ring.request_flush(true);
+        assert_eq!(ring.push_slice(&vec![2.0_f32; 1024], 1), 1024);
+        ring.request_flush(true);
+
+        // Everything in the ring predates the second flush: scaling must leave
+        // those discarded slots untouched.
+        ring.scale_unread(3.0);
+        assert!(
+            ring.buf
+                .iter()
+                .all(|slot| slot.load(Ordering::Relaxed) == 2.0_f32.to_bits()),
+            "scale_unread rewrote discarded slots"
+        );
+
+        let fresh = [4.0_f32; 4];
+        assert_eq!(ring.push_slice(&fresh, 1), fresh.len());
+        ring.scale_unread(0.5);
+        let mut out = [0.0_f32; 8];
+        assert_eq!(ring.pop_slice(&mut out, 1), fresh.len());
+        assert_eq!(&out[..fresh.len()], &[2.0_f32; 4]);
+        assert!(
+            ring.buf[4..]
+                .iter()
+                .all(|slot| slot.load(Ordering::Relaxed) == 2.0_f32.to_bits()),
+            "scale_unread touched slots outside the post-flush range"
+        );
+    }
+
+    #[test]
+    fn spsc_back_to_back_flushes_never_mix_or_deadlock() {
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+        use std::time::{Duration, Instant};
+
+        const TAG: f32 = 1024.0;
+        let ring = Arc::new(PcmRingBuffer::new(1024));
+        let done = Arc::new(AtomicBool::new(false));
+        let abort = Arc::new(AtomicBool::new(false));
+
+        let producer_ring = Arc::clone(&ring);
+        let producer_done = Arc::clone(&done);
+        let producer_abort = Arc::clone(&abort);
+        let producer = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let channels = 2_usize;
+            let mut generation = 1_u64;
+            let mut counter = 0_u64;
+            let mut total_frames = 0_u64;
+            let mut cycle = 0_u64;
+            let mut chunk = Vec::with_capacity(128);
+            let push_all = |ring: &PcmRingBuffer, chunk: &[f32], total: &mut u64| {
+                let mut offset = 0;
+                while offset < chunk.len() {
+                    let pushed = ring.push_slice(&chunk[offset..], channels);
+                    if pushed == 0 {
+                        if Instant::now() >= deadline {
+                            return false;
+                        }
+                        thread::yield_now();
+                        continue;
+                    }
+                    offset += pushed;
+                    *total += (pushed / channels) as u64;
+                }
+                true
+            };
+            while total_frames < 20_000 {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                let frames = if cycle.is_multiple_of(5) {
+                    480
+                } else {
+                    1 + (cycle as usize % 37)
+                };
+                chunk.clear();
+                for _ in 0..frames {
+                    let value = generation as f32 * TAG + counter as f32;
+                    chunk.push(value);
+                    chunk.push(-value);
+                    counter += 1;
+                }
+                if !push_all(&producer_ring, &chunk, &mut total_frames) {
+                    break;
+                }
+                cycle += 1;
+                if cycle.is_multiple_of(4) {
+                    // Flush twice before any callback is guaranteed to pop: the
+                    // second target sits more than one ring past the raw cursor.
+                    producer_ring.request_flush(true);
+                    generation += 1;
+                    let doomed: Vec<f32> = (0..8)
+                        .flat_map(|i| {
+                            let value = generation as f32 * TAG + i as f32;
+                            [value, -value]
+                        })
+                        .collect();
+                    if !push_all(&producer_ring, &doomed, &mut total_frames) {
+                        break;
+                    }
+                    producer_ring.request_flush(true);
+                    generation += 1;
+                    counter = 0;
+                }
+            }
+            if Instant::now() >= deadline {
+                producer_abort.store(true, AtomicOrdering::Release);
+            }
+            producer_done.store(true, AtomicOrdering::Release);
+        });
+
+        let mut out = vec![0.0_f32; 128];
+        let mut last_generation = 0_u64;
+        let mut last_counter: Option<u64> = None;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while (!done.load(AtomicOrdering::Acquire) || ring.available_read() > 0)
+            && !abort.load(AtomicOrdering::Acquire)
+        {
+            assert!(Instant::now() < deadline, "consumer stalled");
+            let popped = ring.pop_slice(&mut out, 2);
+            if popped == 0 {
+                thread::yield_now();
+                continue;
+            }
+            let mut generation_in_pop = None;
+            for frame in out[..popped].chunks_exact(2) {
+                let left = frame[0];
+                assert_eq!(left, -frame[1], "channel pair corrupted");
+                let generation = (left / TAG).floor() as u64;
+                let counter = (left - generation as f32 * TAG).round() as u64;
+                assert!(counter < TAG as u64, "counter overflow {counter}");
+                if let Some(seen) = generation_in_pop {
+                    assert_eq!(generation, seen, "one pop mixed generations");
+                }
+                generation_in_pop = Some(generation);
+                assert!(
+                    generation >= last_generation,
+                    "stale generation {generation} after {last_generation}"
+                );
+                if generation > last_generation {
+                    assert_eq!(
+                        counter, 0,
+                        "generation {generation} did not start at counter 0"
+                    );
+                    last_generation = generation;
+                    last_counter = None;
+                }
+                if let Some(prev) = last_counter {
+                    assert_eq!(
+                        counter,
+                        prev + 1,
+                        "gap or duplicate inside generation {generation}"
+                    );
+                }
+                last_counter = Some(counter);
+            }
+        }
+        producer.join().expect("producer thread");
+        assert!(
+            !abort.load(AtomicOrdering::Acquire),
+            "producer blocked on a flushed ring"
+        );
     }
 
     #[test]

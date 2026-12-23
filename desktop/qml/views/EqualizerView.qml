@@ -341,8 +341,9 @@ Item {
     function flushEq() {
         if (draftEq === null) return;
         const pending = currentEq;
-        discardEdits();
-        store.saveEqualizer(pending);
+        if (store.saveEqualizer(pending)) {
+            discardEdits();
+        }
     }
 
     function saveNow(mutator) {

@@ -168,9 +168,12 @@ ShellController::InstanceResult ShellController::claimSingleInstance(
                 continue;
             // An empty invocation is still a request to restore the window.
             const QByteArray payload = forwardArguments.join(QLatin1Char('\n')).toUtf8() + '\n';
-            if (socket.write(payload) != payload.size()
-                || (socket.bytesToWrite() && !socket.waitForBytesWritten(1000)))
+            if (socket.write(payload) != payload.size())
                 return InstanceResult::Busy;
+            while (socket.bytesToWrite() > 0) {
+                if (!socket.waitForBytesWritten(1000))
+                    return InstanceResult::Busy;
+            }
             socket.disconnectFromServer();
             return InstanceResult::Forwarded;
         }
@@ -216,37 +219,98 @@ void ShellController::setCoreBridge(CoreBridge *bridge)
 
 void ShellController::handleServerConnection()
 {
+    // Newline-joined payloads are a byte stream: accumulate each connection
+    // asynchronously until the sender disconnects (EOF) or the deadline fires.
+    // A trailing newline cannot delimit the end because it also separates
+    // paths. Nothing here may block the GUI event loop.
+    constexpr int kReadDeadlineMs = 3000;
+    constexpr qint64 kMaxPayloadBytes = 8 * 1024 * 1024;
     while (m_server && m_server->hasPendingConnections()) {
         QLocalSocket *socket = m_server->nextPendingConnection();
-        if (!socket) {
+        if (!socket)
             continue;
-        }
-        if (!socket->bytesAvailable())
-            socket->waitForReadyRead(200);
-        const QByteArray payload = socket->readAll();
-        QStringList paths;
-        for (const QByteArray &line : payload.split('\n')) {
-            const QString candidate = QString::fromUtf8(line).trimmed();
-            if (!candidate.isEmpty() && QFileInfo(candidate).isFile()) {
-                paths.append(QFileInfo(candidate).absoluteFilePath());
+
+        struct Forwarded {
+            QByteArray payload;
+            qint64 bytesRead = 0;
+            bool overflowed = false;
+            bool finished = false;
+        };
+        auto state = std::make_shared<Forwarded>();
+        auto *timer = new QTimer(socket);
+        timer->setSingleShot(true);
+
+        auto drain = [socket, state, kMaxPayloadBytes]() {
+            const QByteArray chunk = socket->readAll();
+            state->bytesRead += chunk.size();
+            if (state->bytesRead > kMaxPayloadBytes) {
+                state->overflowed = true;
+                state->payload.clear();
+            } else {
+                state->payload.append(chunk);
             }
+        };
+        auto finish = [this, socket, timer, state](bool deliver) {
+            if (state->finished)
+                return;
+            state->finished = true;
+            timer->stop();
+            socket->disconnect(this);
+            socket->disconnectFromServer();
+            socket->deleteLater();
+            if (!deliver || state->overflowed)
+                return;
+            processForwardedPayload(state->payload);
+            state->payload.clear();
+        };
+
+        connect(socket, &QLocalSocket::readyRead, this, [drain, finish, state]() {
+            if (state->finished)
+                return;
+            drain();
+            if (state->overflowed)
+                finish(false);
+        });
+        connect(socket, &QLocalSocket::disconnected, this, [drain, finish, state]() {
+            if (state->finished)
+                return;
+            // Read everything still buffered before treating EOF as the end.
+            drain();
+            finish(!state->overflowed);
+        });
+        connect(timer, &QTimer::timeout, this, [finish]() { finish(true); });
+
+        timer->start(kReadDeadlineMs);
+        drain();
+        if (state->overflowed)
+            finish(false);
+        else if (socket->state() == QLocalSocket::UnconnectedState)
+            finish(true);
+    }
+}
+
+void ShellController::processForwardedPayload(const QByteArray &payload)
+{
+    QStringList paths;
+    for (const QByteArray &line : payload.split('\n')) {
+        const QString candidate = QString::fromUtf8(line).trimmed();
+        if (!candidate.isEmpty() && QFileInfo(candidate).isFile()) {
+            paths.append(QFileInfo(candidate).absoluteFilePath());
         }
-        if (!m_window) {
-            // Recovery runs before QML exists. Keep dropped/opened files until
-            // retry succeeds, and bring the actionable dialog to the front.
-            m_pendingActivation = true;
-            m_pendingPaths.append(paths);
-            if (auto *dialog = QApplication::activeModalWidget()) {
-                dialog->raise();
-                dialog->activateWindow();
-            }
-        } else {
-            if (!paths.isEmpty())
-                emit openPathsRequested(paths);
-            showWindow();
+    }
+    if (!m_window) {
+        // Recovery runs before QML exists. Keep dropped/opened files until
+        // retry succeeds, and bring the actionable dialog to the front.
+        m_pendingActivation = true;
+        m_pendingPaths.append(paths);
+        if (auto *dialog = QApplication::activeModalWidget()) {
+            dialog->raise();
+            dialog->activateWindow();
         }
-        socket->disconnectFromServer();
-        socket->deleteLater();
+    } else {
+        if (!paths.isEmpty())
+            emit openPathsRequested(paths);
+        showWindow();
     }
 }
 
@@ -464,6 +528,17 @@ void ShellController::toggleMaximize()
         m_window->showNormal();
     } else {
         m_window->showMaximized();
+    }
+}
+
+void ShellController::flushPendingEdits()
+{
+    for (QWindow *window : QGuiApplication::topLevelWindows()) {
+        const auto loaders = window->findChildren<QObject *>(QStringLiteral("eqDrawer"));
+        for (QObject *loader : loaders) {
+            if (QObject *view = loader->property("item").value<QObject *>())
+                QMetaObject::invokeMethod(view, "flushEq", Qt::DirectConnection);
+        }
     }
 }
 

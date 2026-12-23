@@ -779,6 +779,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_create_playlist_json(
     ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_delegate_cancel(
+    ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_delegate_track_job(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_delete_playlist(
@@ -945,6 +947,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_create_playlist_json(`ptr`: Long,`name`: RustBuffer.ByValue,`trackPaths`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_delegate_cancel(`ptr`: Long,uniffi_out_err: Pointer,
+    ): Unit
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_delegate_track_job(`ptr`: Long,`kind`: RustBuffer.ByValue,`trackId`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_delete_playlist(`ptr`: Long,`playlistPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1215,6 +1219,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_create_playlist_json() and 0xFFFF) != 59078) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_delegate_cancel() and 0xFFFF) != 32525) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_delegate_track_job() and 0xFFFF) != 46893) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1368,7 +1375,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_sync_mirror_root() and 0xFFFF) != 29838) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_sync_pair_json() and 0xFFFF) != 62389) {
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_sync_pair_json() and 0xFFFF) != 47867) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_sync_pairing_json() and 0xFFFF) != 25912) {
@@ -1899,6 +1906,8 @@ public interface CoreHandleInterface {
     
     fun `createPlaylistJson`(`name`: kotlin.String, `trackPaths`: List<kotlin.String>): kotlin.String
     
+    fun `delegateCancel`()
+
     /**
      * Waits for the paired desktop to align lyrics (`kind = "align"`) or run
      * Mood v2 (`kind = "mood"`) and imports the result locally. Returns the
@@ -2032,6 +2041,10 @@ public interface CoreHandleInterface {
     
     fun `syncMirrorRoot`(): kotlin.String
     
+    /**
+     * Verifies the PC answers with this token before persisting the pairing,
+     * so a wrong token or unreachable host keeps the previous pairing intact.
+     */
     fun `syncPairJson`(`pairingUrl`: kotlin.String, `token`: kotlin.String?): kotlin.String
     
     fun `syncPairingJson`(): kotlin.String
@@ -2305,6 +2318,18 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
     }
     )
     }
+
+
+    override fun `delegateCancel`()
+        =
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_delegate_cancel(
+        it,
+        _status)
+}
+    }
+
     
 
     
@@ -3107,6 +3132,10 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
     
 
     
+    /**
+     * Verifies the PC answers with this token before persisting the pairing,
+     * so a wrong token or unreachable host keeps the previous pairing intact.
+     */
     @Throws(FfiException::class)override fun `syncPairJson`(`pairingUrl`: kotlin.String, `token`: kotlin.String?): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {

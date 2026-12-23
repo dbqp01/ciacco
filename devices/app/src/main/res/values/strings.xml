@@ -246,6 +246,7 @@
     <string name="notif_sync_failed">La sincronización falló: %1$s</string>
     <string name="notif_delegate">Trabajo delegado al PC</string>
     <string name="action_cancel_sync">Cancelar sync</string>
+    <string name="action_cancel_delegate">Cancelar trabajo</string>
     <string name="sync_notification_title">Ciacco Sync</string>
     <string name="sync_preparing">Preparando la sincronización…</string>
     <string name="delegate_preparing">Preparando el trabajo en el PC…</string>

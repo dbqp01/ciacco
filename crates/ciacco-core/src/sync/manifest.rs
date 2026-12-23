@@ -20,6 +20,8 @@ use crate::sync::transcode::{cached_opus_path, profile_kbps, transcode_cache_key
 
 pub const PARTIAL_HASH_CHUNK_BYTES: usize = 64 * 1024;
 pub const MANIFEST_VERSION: u32 = crate::sync::SYNC_PROTOCOL_VERSION;
+/// Response header carrying the partial hash of the bytes `/file` actually serves.
+pub const SERVED_SHA256_PARTIAL_HEADER: &str = "x-ciacco-sha256-partial";
 
 /// Deliberate allowlist: output devices, volume, account and pairing data stay local.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

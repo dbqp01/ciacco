@@ -5,8 +5,8 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, OnceLock};
-use std::time::Duration;
+use std::sync::{mpsc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use lofty::config::WriteOptions;
 use lofty::picture::{MimeType, Picture, PictureType};
@@ -38,6 +38,9 @@ const MAX_DOWNLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const MAX_ARTWORK_BYTES: usize = 8 * 1024 * 1024;
 const ARTWORK_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
+const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(20);
+static RESERVED_DESTINATIONS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 static DOWNLOAD_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 static PART_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -84,6 +87,74 @@ pub struct AlbumDownloadResult {
 enum StreamEvent {
     Progress(f32),
     Done(CoreResult<(PathBuf, u64, Option<DownloadedArtwork>)>),
+}
+
+#[derive(Clone, Copy)]
+struct DownloadCancel<'a> {
+    inner: &'a CancelToken,
+    parent: Option<&'a CancelToken>,
+}
+
+impl<'a> DownloadCancel<'a> {
+    fn new(inner: &'a CancelToken) -> Self {
+        Self {
+            inner,
+            parent: None,
+        }
+    }
+
+    fn with_parent(inner: &'a CancelToken, parent: &'a CancelToken) -> Self {
+        Self {
+            inner,
+            parent: Some(parent),
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.inner.is_cancelled() || self.parent.is_some_and(|token| token.is_cancelled())
+    }
+
+    async fn wait(&self) {
+        while !self.is_cancelled() {
+            tokio::time::sleep(CANCEL_POLL_INTERVAL).await;
+        }
+    }
+}
+
+fn any_cancelled(cancel: &CancelToken, parent: Option<&CancelToken>) -> bool {
+    cancel.is_cancelled() || parent.is_some_and(|token| token.is_cancelled())
+}
+
+fn download_cancelled() -> CoreError {
+    CoreError::Internal("Download cancelled".into())
+}
+
+struct PartCleanup {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl Drop for PartCleanup {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+struct DestReservation {
+    path: PathBuf,
+}
+
+impl Drop for DestReservation {
+    fn drop(&mut self) {
+        if let Some(reserved) = RESERVED_DESTINATIONS.get() {
+            reserved
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&self.path);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -137,6 +208,34 @@ pub fn download_plugin_track(
     track: &PluginTrack,
     quality: Option<&str>,
 ) -> CoreResult<DownloadResult> {
+    download_plugin_track_with_cancel(
+        plugins,
+        db,
+        indexer,
+        jobs,
+        downloads_dir,
+        plugin_id,
+        track,
+        quality,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn download_plugin_track_with_cancel(
+    plugins: &PluginManager,
+    db: &Database,
+    indexer: &Indexer,
+    jobs: &JobManager,
+    downloads_dir: &Path,
+    plugin_id: &str,
+    track: &PluginTrack,
+    quality: Option<&str>,
+    parent_cancel: Option<&CancelToken>,
+) -> CoreResult<DownloadResult> {
+    if parent_cancel.is_some_and(|token| token.is_cancelled()) {
+        return Err(download_cancelled());
+    }
     let operation = plugins.prepare_operation(plugin_id, PluginCapability::Download)?;
     let remote_id = track.remote_id.trim();
     if remote_id.is_empty() {
@@ -147,6 +246,9 @@ pub fn download_plugin_track(
 
     let plugin_uri = format_plugin_uri(plugin_id, remote_id);
     let _download = TrackDownload::start(plugins, &plugin_uri)?;
+    if parent_cancel.is_some_and(|token| token.is_cancelled()) {
+        return Err(download_cancelled());
+    }
     if let Ok(Some(mapped)) = db.get_plugin_track_map(&plugin_uri) {
         if let Some(track_id) = mapped.local_track_id {
             if let Ok(Some(local)) = db.get_track_by_id(track_id) {
@@ -201,6 +303,9 @@ pub fn download_plugin_track(
         header_map.insert(name, val);
     }
 
+    if parent_cancel.is_some_and(|token| token.is_cancelled()) {
+        return Err(download_cancelled());
+    }
     let (job_id, cancel) = jobs.create("plugin_download", None, None);
     jobs.start(&job_id);
     let label = if effective_track.title.trim().is_empty() {
@@ -238,7 +343,8 @@ pub fn download_plugin_track(
         artwork_url.clone(),
         allowed_domains,
         internet,
-        cancel,
+        cancel.clone(),
+        parent_cancel.cloned(),
         jobs,
         &job_id,
         label,
@@ -247,7 +353,7 @@ pub fn download_plugin_track(
     let (dest_path, bytes_written, artwork) = match download_outcome {
         Ok(res) => res,
         Err(err) => {
-            if err.to_string().contains("cancelled") {
+            if err.to_string().contains("cancelled") || any_cancelled(&cancel, parent_cancel) {
                 jobs.cancel(&job_id);
             } else {
                 jobs.fail(&job_id, &err.to_string());
@@ -256,9 +362,18 @@ pub fn download_plugin_track(
         }
     };
 
+    if any_cancelled(&cancel, parent_cancel) {
+        let _ = fs::remove_file(&dest_path);
+        jobs.cancel(&job_id);
+        return Err(download_cancelled());
+    }
+
     // Every error past this point must end the job: a Running job is never
     // evicted and keeps the UI stuck on a download that already failed.
     let finalized = (|| -> CoreResult<(String, Option<i64>)> {
+        if any_cancelled(&cancel, parent_cancel) {
+            return Err(download_cancelled());
+        }
         let tagged = write_basic_tags(&dest_path, &effective_track, artwork.as_ref());
         if !tagged {
             if let Some(artwork) = artwork.as_ref() {
@@ -268,8 +383,14 @@ pub fn download_plugin_track(
         }
 
         fs::create_dir_all(downloads_dir)?;
+        if any_cancelled(&cancel, parent_cancel) {
+            return Err(download_cancelled());
+        }
         db.add_folder(&downloads_dir.to_string_lossy())
             .map_err(CoreError::from)?;
+        if any_cancelled(&cancel, parent_cancel) {
+            return Err(download_cancelled());
+        }
         indexer
             .index_file_sync(db, &dest_path)
             .map_err(CoreError::from)?;
@@ -314,7 +435,12 @@ pub fn download_plugin_track(
     let (final_path, local_track_id) = match finalized {
         Ok(result) => result,
         Err(err) => {
-            jobs.fail(&job_id, &err.to_string());
+            if err.to_string().contains("cancelled") {
+                let _ = fs::remove_file(&dest_path);
+                jobs.cancel(&job_id);
+            } else {
+                jobs.fail(&job_id, &err.to_string());
+            }
             return Err(err);
         }
     };
@@ -401,7 +527,7 @@ pub fn download_plugin_album(
             index as f32 / total as f32,
             &format!("Guardando {}/{}: {label}", index + 1, total),
         );
-        match download_plugin_track(
+        match download_plugin_track_with_cancel(
             plugins,
             db,
             indexer,
@@ -410,16 +536,24 @@ pub fn download_plugin_album(
             plugin_id,
             track,
             quality,
+            Some(&cancel),
         ) {
             Ok(result) if result.reused_existing => reused += 1,
             Ok(_) => downloaded += 1,
             Err(err) => {
+                if cancel.is_cancelled() || err.to_string().contains("cancelled") {
+                    cancelled = true;
+                    break;
+                }
                 failed += 1;
                 errors.push(format!("{label}: {err}"));
             }
         }
     }
 
+    if cancel.is_cancelled() {
+        cancelled = true;
+    }
     if cancelled {
         jobs.cancel(&job_id);
     } else if downloaded + reused == 0 {
@@ -466,42 +600,88 @@ fn run_stream_download(
     allowed_domains: Vec<String>,
     internet: InternetLease,
     cancel: CancelToken,
+    parent_cancel: Option<CancelToken>,
     jobs: &JobManager,
     job_id: &str,
     label: &str,
 ) -> CoreResult<(PathBuf, u64, Option<DownloadedArtwork>)> {
     let rt = plugin_runtime()?;
     let (tx, rx) = mpsc::channel::<StreamEvent>();
-    rt.handle().spawn(async move {
-        let result = stream_to_disk(
-            &url,
-            headers,
-            mime_hint,
-            &target_dir,
-            &file_stem,
-            allow_localhost,
-            artwork_url,
-            allowed_domains,
-            internet,
-            &cancel,
-            &tx,
-        )
-        .await;
-        let _ = tx.send(StreamEvent::Done(result));
+    let handle = rt.handle().spawn({
+        let cancel = cancel.clone();
+        let parent_cancel = parent_cancel.clone();
+        async move {
+            let scope = match parent_cancel.as_ref() {
+                Some(parent) => DownloadCancel::with_parent(&cancel, parent),
+                None => DownloadCancel::new(&cancel),
+            };
+            let result = stream_to_disk(
+                &url,
+                headers,
+                mime_hint,
+                &target_dir,
+                &file_stem,
+                allow_localhost,
+                artwork_url,
+                allowed_domains,
+                internet,
+                scope,
+                &tx,
+            )
+            .await;
+            let _ = tx.send(StreamEvent::Done(result));
+        }
     });
 
-    for event in rx {
-        match event {
-            StreamEvent::Progress(pct) => {
+    loop {
+        let cancelled = cancel.is_cancelled()
+            || parent_cancel
+                .as_ref()
+                .is_some_and(|token| token.is_cancelled());
+        if cancelled {
+            // Let the worker observe cancellation and clean its `.part` file.
+            let mut deadline = Instant::now() + Duration::from_millis(500);
+            let mut aborted = false;
+            loop {
+                match rx.try_recv() {
+                    Ok(StreamEvent::Done(result)) => return result,
+                    Ok(StreamEvent::Progress(_)) => continue,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        return Err(download_cancelled());
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+                if Instant::now() >= deadline {
+                    if aborted {
+                        return Err(download_cancelled());
+                    }
+                    handle.abort();
+                    aborted = true;
+                    deadline = Instant::now() + Duration::from_millis(500);
+                }
+                match rx.recv_timeout(CANCEL_POLL_INTERVAL) {
+                    Ok(StreamEvent::Done(result)) => return result,
+                    Ok(StreamEvent::Progress(_)) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(download_cancelled());
+                    }
+                }
+            }
+        }
+        match rx.recv_timeout(CANCEL_POLL_INTERVAL) {
+            Ok(StreamEvent::Progress(pct)) => {
                 jobs.progress(job_id, pct, &format!("Downloading {label}"));
             }
-            StreamEvent::Done(result) => return result,
+            Ok(StreamEvent::Done(result)) => return result,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(CoreError::Internal(
+                    "Download task exited unexpectedly".into(),
+                ));
+            }
         }
     }
-
-    Err(CoreError::Internal(
-        "Download task exited unexpectedly".into(),
-    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -515,21 +695,27 @@ async fn stream_to_disk(
     artwork_url: Option<String>,
     allowed_domains: Vec<String>,
     internet: InternetLease,
-    cancel: &CancelToken,
+    cancel: DownloadCancel<'_>,
     tx: &mpsc::Sender<StreamEvent>,
 ) -> CoreResult<(PathBuf, u64, Option<DownloadedArtwork>)> {
+    if cancel.is_cancelled() {
+        return Err(download_cancelled());
+    }
     let client = download_http_client()?;
-    let mut current = reqwest::Url::parse(url)
+    let origin = reqwest::Url::parse(url)
         .map_err(|err| CoreError::InvalidArgument(format!("Invalid stream URL: {err}")))?;
+    let mut current = origin.clone();
     // Ask for one bounded chunk first; origins that ignore Range answer 200 and
     // stay on the plain sequential streaming path.
     let first_resp = internet
         .run(send_download_request(
             client,
             &mut current,
+            &origin,
             &headers,
             Some((0, RANGE_CHUNK_BYTES - 1)),
             allow_localhost,
+            cancel,
         ))
         .await??;
     let status = first_resp.status();
@@ -590,8 +776,11 @@ async fn stream_to_disk(
     )
     .unwrap_or_else(|| "audio".to_string());
 
+    if cancel.is_cancelled() {
+        return Err(download_cancelled());
+    }
     fs::create_dir_all(target_dir)?;
-    let dest = unique_dest_path(target_dir, file_stem, &ext);
+    let (dest, _reservation) = reserve_dest_path(target_dir, file_stem, &ext)?;
     // Unique per attempt: two concurrent downloads of the same track must not
     // interleave writes into one `.part` file.
     let part = dest.with_extension(format!(
@@ -600,10 +789,15 @@ async fn stream_to_disk(
         PART_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
 
+    let mut cleanup = PartCleanup {
+        path: part.clone(),
+        keep: false,
+    };
     let outcome = internet
         .run(write_download(
             client,
             current,
+            origin,
             &headers,
             allow_localhost,
             first_resp,
@@ -617,19 +811,36 @@ async fn stream_to_disk(
         .and_then(|result| result);
     let written = match outcome {
         Ok(written) => written,
-        Err(err) => {
-            let _ = fs::remove_file(&part);
-            return Err(err);
-        }
+        Err(err) => return Err(err),
     };
+    if cancel.is_cancelled() {
+        return Err(download_cancelled());
+    }
 
     fs::rename(&part, &dest)?;
+    cleanup.keep = true;
+    if cancel.is_cancelled() {
+        let _ = fs::remove_file(&dest);
+        return Err(download_cancelled());
+    }
     let artwork = match artwork_url.as_deref() {
         Some(url) => {
-            fetch_plugin_artwork(client, &internet, url, &allowed_domains, allow_localhost).await
+            fetch_plugin_artwork(
+                client,
+                &internet,
+                url,
+                &allowed_domains,
+                allow_localhost,
+                cancel,
+            )
+            .await
         }
         None => None,
     };
+    if cancel.is_cancelled() {
+        let _ = fs::remove_file(&dest);
+        return Err(download_cancelled());
+    }
     Ok((dest, written, artwork))
 }
 
@@ -700,8 +911,10 @@ async fn fetch_plugin_artwork(
     url: &str,
     allowed_domains: &[String],
     allow_localhost: bool,
+    cancel: DownloadCancel<'_>,
 ) -> Option<DownloadedArtwork> {
-    if !is_allowed_download_artwork(url, allowed_domains, allow_localhost) {
+    if cancel.is_cancelled() || !is_allowed_download_artwork(url, allowed_domains, allow_localhost)
+    {
         return None;
     }
     let request = async {
@@ -742,31 +955,82 @@ async fn fetch_plugin_artwork(
         }
         Some((bytes, mime))
     };
-    let (bytes, mime) = tokio::time::timeout(ARTWORK_FETCH_TIMEOUT, internet.run(request))
-        .await
-        .ok()?
-        .ok()??;
+    let joined = tokio::select! {
+        biased;
+        _ = cancel.wait() => None,
+        result = tokio::time::timeout(ARTWORK_FETCH_TIMEOUT, internet.run(request)) => Some(result),
+    };
+    let (bytes, mime) = joined?.ok()?.ok()??;
+    if cancel.is_cancelled() {
+        return None;
+    }
     normalize_artwork_image(bytes, &mime)
 }
 
 async fn send_download_request(
     client: &reqwest::Client,
     current: &mut reqwest::Url,
+    origin: &reqwest::Url,
     headers: &HeaderMap,
     range: Option<(u64, u64)>,
     allow_localhost: bool,
+    cancel: DownloadCancel<'_>,
+) -> CoreResult<reqwest::Response> {
+    send_download_request_with_timeout(
+        client,
+        current,
+        origin,
+        headers,
+        range,
+        allow_localhost,
+        cancel,
+        HEADER_READ_TIMEOUT,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_download_request_with_timeout(
+    client: &reqwest::Client,
+    current: &mut reqwest::Url,
+    origin: &reqwest::Url,
+    headers: &HeaderMap,
+    range: Option<(u64, u64)>,
+    allow_localhost: bool,
+    cancel: DownloadCancel<'_>,
+    header_timeout: Duration,
 ) -> CoreResult<reqwest::Response> {
     for hop in 0..=MAX_REDIRECTS {
-        let mut req = client.get(current.clone()).headers(headers.clone());
+        if cancel.is_cancelled() {
+            return Err(download_cancelled());
+        }
+        let mut req = client.get(current.clone());
+        if same_origin(current, origin) {
+            req = req.headers(headers.clone());
+        }
         if let Some((start, end)) = range {
             req = req.header(RANGE, format!("bytes={start}-{end}"));
         }
-        let candidate = req
-            .send()
-            .await
-            .map_err(|err| CoreError::Internal(format!("Download request failed: {err}")))?;
+        let candidate = tokio::select! {
+            biased;
+            _ = cancel.wait() => return Err(download_cancelled()),
+            result = tokio::time::timeout(header_timeout, req.send()) => match result {
+                Ok(Ok(response)) => response,
+                Ok(Err(err)) => {
+                    return Err(CoreError::Internal(format!("Download request failed: {err}")));
+                }
+                Err(_) => {
+                    return Err(CoreError::Internal(
+                        "Timed out waiting for download response headers".into(),
+                    ));
+                }
+            },
+        };
         if !candidate.status().is_redirection() {
             return Ok(candidate);
+        }
+        if cancel.is_cancelled() {
+            return Err(download_cancelled());
         }
         let location = candidate
             .headers()
@@ -778,17 +1042,38 @@ async fn send_download_request(
         let next = current.join(location).map_err(|err| {
             CoreError::Internal(format!("Invalid download redirect target: {err}"))
         })?;
-        if !is_safe_stream_url(next.as_str(), allow_localhost) {
-            return Err(CoreError::InvalidArgument(
-                "Download redirect target is not allowed".into(),
-            ));
-        }
+        validate_redirect_target(current, &next, allow_localhost)?;
         if hop == MAX_REDIRECTS {
             return Err(CoreError::Internal("Too many download redirects".into()));
         }
         *current = next;
     }
     Err(CoreError::Internal("Download redirect loop".into()))
+}
+
+fn validate_redirect_target(
+    current: &reqwest::Url,
+    next: &reqwest::Url,
+    allow_localhost: bool,
+) -> CoreResult<()> {
+    if !is_safe_stream_url(next.as_str(), allow_localhost) {
+        return Err(CoreError::InvalidArgument(
+            "Download redirect target is not allowed".into(),
+        ));
+    }
+    if current.scheme().eq_ignore_ascii_case("https") && next.scheme().eq_ignore_ascii_case("http")
+    {
+        return Err(CoreError::InvalidArgument(
+            "Download redirect cannot downgrade HTTPS to HTTP".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
+    a.scheme().eq_ignore_ascii_case(b.scheme())
+        && a.host_str().map(str::to_ascii_lowercase) == b.host_str().map(str::to_ascii_lowercase)
+        && a.port_or_known_default() == b.port_or_known_default()
 }
 
 fn parse_content_range(raw: &str) -> Option<(u64, u64, Option<u64>)> {
@@ -810,13 +1095,14 @@ fn parse_content_range(raw: &str) -> Option<(u64, u64, Option<u64>)> {
 async fn write_download(
     client: &reqwest::Client,
     mut current: reqwest::Url,
+    origin: reqwest::Url,
     headers: &HeaderMap,
     allow_localhost: bool,
     first_resp: reqwest::Response,
     total_len: Option<u64>,
     expected_total: Option<u64>,
     part: &Path,
-    cancel: &CancelToken,
+    cancel: DownloadCancel<'_>,
     tx: &mpsc::Sender<StreamEvent>,
 ) -> CoreResult<u64> {
     let mut file = File::create(part)?;
@@ -834,14 +1120,19 @@ async fn write_download(
 
     if let Some(total) = expected_total {
         while written < total {
+            if cancel.is_cancelled() {
+                return Err(download_cancelled());
+            }
             let start = written;
             let end = start.saturating_add(RANGE_CHUNK_BYTES - 1).min(total - 1);
             let resp = send_download_request(
                 client,
                 &mut current,
+                &origin,
                 headers,
                 Some((start, end)),
                 allow_localhost,
+                cancel,
             )
             .await?;
             if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
@@ -891,20 +1182,36 @@ async fn write_response_body(
     written: &mut u64,
     total_hint: Option<u64>,
     hard_limit: Option<u64>,
-    cancel: &CancelToken,
+    cancel: DownloadCancel<'_>,
     tx: &mpsc::Sender<StreamEvent>,
 ) -> CoreResult<()> {
     loop {
         if cancel.is_cancelled() {
-            return Err(CoreError::Internal("Download cancelled".into()));
+            return Err(download_cancelled());
         }
-        let next = tokio::time::timeout(CHUNK_READ_TIMEOUT, resp.chunk())
-            .await
-            .map_err(|_| CoreError::Internal("Timed out reading download stream".into()))?
-            .map_err(|err| CoreError::Internal(format!("Download stream read error: {err}")))?;
+        let next = tokio::select! {
+            biased;
+            _ = cancel.wait() => return Err(download_cancelled()),
+            result = tokio::time::timeout(CHUNK_READ_TIMEOUT, resp.chunk()) => match result {
+                Ok(Ok(chunk)) => chunk,
+                Ok(Err(err)) => {
+                    return Err(CoreError::Internal(format!(
+                        "Download stream read error: {err}"
+                    )));
+                }
+                Err(_) => {
+                    return Err(CoreError::Internal(
+                        "Timed out reading download stream".into(),
+                    ));
+                }
+            },
+        };
         let Some(chunk) = next else {
             break;
         };
+        if cancel.is_cancelled() {
+            return Err(download_cancelled());
+        }
         file.write_all(&chunk)?;
         *written = written.saturating_add(chunk.len() as u64);
         if *written > MAX_DOWNLOAD_BYTES {
@@ -1041,14 +1348,27 @@ fn sanitize_segment(raw: &str) -> String {
     }
 }
 
-fn unique_dest_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
-    let mut candidate = dir.join(format!("{stem}.{ext}"));
-    let mut n = 2usize;
-    while candidate.exists() {
-        candidate = dir.join(format!("{stem} ({n}).{ext}"));
+fn reserve_dest_path(dir: &Path, stem: &str, ext: &str) -> CoreResult<(PathBuf, DestReservation)> {
+    let reserved = RESERVED_DESTINATIONS.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut active = reserved.lock().unwrap_or_else(|p| p.into_inner());
+    let mut n = 1usize;
+    loop {
+        let name = if n == 1 {
+            format!("{stem}.{ext}")
+        } else {
+            format!("{stem} ({n}).{ext}")
+        };
+        let candidate = dir.join(name);
+        if !active.contains(&candidate) && !candidate.exists() && active.insert(candidate.clone()) {
+            return Ok((candidate.clone(), DestReservation { path: candidate }));
+        }
         n += 1;
+        if n > 100_000 {
+            return Err(CoreError::Internal(
+                "No se pudo reservar un archivo de descarga".into(),
+            ));
+        }
     }
-    candidate
 }
 
 #[cfg(test)]
@@ -1243,7 +1563,7 @@ mod tests {
             None,
             Vec::new(),
             crate::network::InternetAccess::new(true).lease().unwrap(),
-            &cancel,
+            DownloadCancel::new(&cancel),
             &tx,
         ));
         server.join().expect("range server finished");
@@ -1261,5 +1581,103 @@ mod tests {
             ]
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redirect_validation_rejects_downgrade_and_compares_origin() {
+        let https = reqwest::Url::parse("https://cdn.example.com/a").unwrap();
+        let same = reqwest::Url::parse("https://cdn.example.com:443/b").unwrap();
+        let other_port = reqwest::Url::parse("https://cdn.example.com:444/b").unwrap();
+        let http = reqwest::Url::parse("http://cdn.example.com/a").unwrap();
+        assert!(same_origin(&https, &same));
+        assert!(!same_origin(&https, &other_port));
+        assert!(!same_origin(&https, &http));
+        assert!(validate_redirect_target(&https, &http, false).is_err());
+        assert!(validate_redirect_target(&https, &same, false).is_ok());
+
+        let https_local = reqwest::Url::parse("https://127.0.0.1:9/a").unwrap();
+        let http_local = reqwest::Url::parse("http://127.0.0.1:9/a").unwrap();
+        assert!(validate_redirect_target(&https_local, &http_local, true).is_err());
+        assert!(validate_redirect_target(&http, &http_local, false).is_err());
+        assert!(validate_redirect_target(&http, &http_local, true).is_ok());
+    }
+
+    #[test]
+    fn header_wait_enforces_timeout_and_cancel_before_headers() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind header server");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let server = std::thread::spawn(move || {
+            let mut streams = Vec::new();
+            while !stop_srv.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => streams.push(stream),
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            drop(streams);
+        });
+
+        let rt = plugin_runtime().expect("plugin runtime");
+        let client = download_http_client().expect("download client");
+        let jobs = Arc::new(crate::jobs::JobManager::new());
+        let (job_id, token) = jobs.create("test", None, None);
+        let cancel = DownloadCancel::new(&token);
+        let (timed_out, cancel_err) = rt.block_on(async {
+            let headers = HeaderMap::new();
+            let mut current = reqwest::Url::parse(&format!("{base}/hang.wav")).unwrap();
+            let origin = current.clone();
+            let started = Instant::now();
+            let timeout_err = send_download_request_with_timeout(
+                client,
+                &mut current,
+                &origin,
+                &headers,
+                None,
+                true,
+                cancel,
+                Duration::from_millis(120),
+            )
+            .await
+            .expect_err("headers must time out")
+            .to_string();
+            assert!(started.elapsed() < Duration::from_secs(2));
+
+            let mut current = reqwest::Url::parse(&format!("{base}/hang.wav")).unwrap();
+            let origin = current.clone();
+            let jobs_cancel = Arc::clone(&jobs);
+            let cancel_id = job_id.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                jobs_cancel.cancel(&cancel_id);
+            });
+            let started = Instant::now();
+            let cancel_err = send_download_request_with_timeout(
+                client,
+                &mut current,
+                &origin,
+                &headers,
+                None,
+                true,
+                cancel,
+                Duration::from_secs(5),
+            )
+            .await
+            .expect_err("cancel must interrupt header wait")
+            .to_string();
+            assert!(started.elapsed() < Duration::from_secs(2));
+            (timeout_err, cancel_err)
+        });
+        stop.store(true, Ordering::SeqCst);
+        server.join().expect("header server thread");
+        assert!(timed_out.contains("Timed out"), "{timed_out}");
+        assert!(cancel_err.contains("cancelled"), "{cancel_err}");
     }
 }

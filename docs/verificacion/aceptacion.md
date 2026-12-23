@@ -65,7 +65,7 @@ En ambos pases la sesión del PID mostró señal en la salida predeterminada, la
 | [ ] | Biblioteca | D/M | Canciones, Álbumes, Favoritas, Listas y Archivos locales en Windows. Búsqueda, orden y filtros conservan contexto en cada interfaz. |
 | [ ] | Artistas | D/M | El [banco Windows de Artistas](rendimiento-ola5.md#flujo-de-artista) comprobó que se ve la portada en el mosaico y abre la ficha local con fuente lenta, con fallo y sin conexión; con la fuente lenta comprobó además biografía y paginación. Cotejar también una [identidad híbrida](../../desktop/tests/quick/tst_artist_hybrid.qml) y un homónimo sin corroborar al abrir desde Buscar y Biblioteca. Distinguir portada de álbum de foto del artista. En móvil, comprobar la pestaña de Biblioteca. |
 | [ ] | Géneros | D/M | En Windows, filtrar álbumes y pistas, distinguir «Sin género» de la etiqueta literal y volver del detalle. En móvil, revisar la pestaña de Biblioteca. |
-| [ ] | Metadatos de uso | C | Rating, love, reproducciones, skips, recientes y más escuchados sobreviven a reindexados y sync. |
+| [x] | Metadatos de uso | C | Ola 10, 23 dic 2026, Windows, base `93f77cba` + parche. En `cargo test --workspace --locked -j 1`, `db::tests` y `sync::tests` ejercitaron `records_plays_skips`, `full_scan_rereads_sidecars_without_resetting_usage`, `keeps_tracks_of_missing_folder_and_restores_stats_on_reinsert`, `stats_follow_the_audio_hash_when_a_folder_is_renamed` y `sync_stats_merge_keeps_local_progress`: rating, love, reproducciones y skips sobreviven a reindexado, renombrado de carpeta, reinserción y mezcla de sync. Son pruebas de core; no cubren la interfaz ni Android. |
 | [ ] | Artistas: info externa | D/M | Biografía y fotos con caché, refresco configurable y opción de desactivar; sin bloquear la vista. |
 | [ ] | Portadas y paleta | C | Arte embebido/carpeta, caché, portada por álbum y paleta OKLCH extraída en el core. |
 | [ ] | Acciones de pista | D/M | Menú contextual, multi-selección, añadir a cola/playlist, revelar archivo y copiar metadatos. |
@@ -74,7 +74,7 @@ En ambos pases la sesión del PID mostró señal en la salida predeterminada, la
 
 | | Función | Plat. | Criterio |
 |---|---|---|---|
-| [ ] | Player en el core | C | Cola, índice, shuffle, repeat, sleep timer, sesión y EOF automático viven en Rust; shells solo dibujan y envían comandos. |
+| [x] | Player en el core | C | Ola 10, 23 dic 2026, Windows, base `93f77cba` + parche. En `cargo test --workspace --locked -j 1`, `player::tests` y `audio::tests` ejercitaron `eof_advances_queue_and_records_play_stats`, `repeat_one_all_and_off_behave_accurately_on_eof`, `sleep_timer_end_of_track_stops_on_eof_and_resets`, `session_save_and_missing_file_restore_guard`, cola, shuffle, reordenado y promoción gapless/crossfade. Son pruebas del core; no acreditan la salida física ni los shells Android/Qt. |
 | [ ] | Transporte | C | Play/pause/resume/stop/seek/volumen desde Qt (`cxx`), Android (`UniFFI`) y API agéntica con estado único. |
 | [ ] | Now Playing | D/M | Vista completa en desktop; en móvil safe areas y controles táctiles; sin regresiones de fps. |
 | [ ] | Cola | D/M | Reordenar, quitar y limpiar desde el player. En Windows verificar que la pista suelta desde Biblioteca o Buscar puede continuar sin perder inserciones manuales; «solo esta pista» no activa la radio. Comparar con la [prueba local](../../desktop/tests/quick/tst_local_queue_continuation.qml); validar el proveedor por separado. |
@@ -84,7 +84,7 @@ En ambos pases la sesión del PID mostró señal en la salida predeterminada, la
 | [ ] | Lyrics Studio | D/M | Se abre desde Letras/Now Playing, no desde la barra; editar y guardar tiempos sin perder la pista. |
 | [ ] | Motores de letras | D | Probar [Lite, Turbo y Studio](../producto/windows.md#qué-significa-cada-ejemplo-de-letra). Distinguir alineación con wav2vec2 de la transcripción con Whisper. Comprobar descarga bajo demanda, compatibilidad, cancelación y reparación. |
 | [ ] | Alineado en móvil | M | Sin ONNX en el APK: `.lrc`/LRCLIB local y delegación de Lite/Turbo/Studio al desktop por LAN. |
-| [ ] | Gapless y crossfade audibles | C/D | Las [dos pruebas obligatorias en Windows](../../scripts/windows/test-ci-rust.py) verifican la transición sobre PCM en memoria. Escuchar dos pistas distinguibles en salida física, con y sin crossfade, al cambiar de app y mientras carga la cola. |
+| [ ] | Gapless y crossfade audibles | C/D | Las [tres pruebas obligatorias en Windows](../../scripts/windows/test-ci-rust.py) verifican la transición y la reanudación de seek sobre PCM en memoria. Escuchar dos pistas distinguibles en salida física, con y sin crossfade, al cambiar de app y mientras carga la cola. |
 | [ ] | ReplayGain y loudness | C | Modos track/album/off y loudness ISO 226 dependiente de volumen, sin bombear. |
 | [ ] | Salida de audio | D | Selección de dispositivo, persistencia en `SettingsStore` y fallback al predeterminado si desaparece. |
 | [ ] | Medidores y modo ambiente | D/M | Medidores lock-free y modo ambiente con volumen persistido en `SettingsStore`. |
@@ -94,13 +94,13 @@ En ambos pases la sesión del PID mostró señal en la salida predeterminada, la
 
 | | Función | Plat. | Criterio |
 |---|---|---|---|
-| [ ] | Playlists | C | Crear, renombrar, borrar, añadir/quitar pistas y leer `.m3u8` sin corromper archivos del usuario. |
+| [x] | Playlists | C | Ola 10, 23 dic 2026, Windows, base `93f77cba` + parche. `cargo test --workspace --locked -j 1` pasó `db::tests` (62 pruebas, incluidas creación, renombrado, borrado, añadir/quitar pistas, M3U/EXTINF, codificación ANSI, contención de rutas y enlaces simbólicos/junctions en la carpeta gestionada). No prueba listas de usuario corruptas ni la interfaz de escritorio o Android. |
 | [ ] | Accesos contextuales | D/M | Comprobar Listas y Favoritas desde la barra de Windows y sus accesos en móvil. Distinguir listas editables, archivos escaneados y colecciones de cuenta. |
 | [ ] | Playlists de agente | C | La API/CLI puede leer mood/embeddings y crear o editar playlists con validación del core. |
 | [x] | Inferencia CLAP del core en Windows | C | La [prueba ONNX del tag v5.0.1](https://github.com/dbqp01/ciacco/actions/runs/50976087505) calculó un vector normalizado de 512 dimensiones a partir de un tono sintético. No mide calidad de recomendaciones, tempo ni tonalidad. Repetir [M6](../verificacion-v5.md#m6--modelos-onnx-opcional-ci-en-tags-v5) en el próximo corte. |
 | [ ] | Análisis al importar | C/D | Apagado por defecto, también con preferencia ausente. Probar acción manual, activación explícita, cancelación y reintento sin bloquear audio ni interfaz. |
 | [ ] | Delegación al desktop | M | El móvil usa fallback DSP rápido offline y delega Mood v2 ONNX al desktop por LAN; cero nube. |
-| [ ] | Similitud | C | `find_similar_tracks` usa embeddings CLAP + features DSP con resultados estables y explicables. |
+| [x] | Similitud | C | Ola 10, 23 dic 2026, Windows, base `93f77cba` + parche. `ml::tests` de `cargo test --workspace --locked -j 1`: `find_similar_tracks_scored_orders_by_clap_and_dsp_descending` y `stores_analyses_by_hash_and_ranks_similar_tracks`. Usa vectores y análisis sintéticos; no mide calidad de recomendaciones ni ejecuta ONNX con audio real. |
 | [ ] | Badge de análisis | D/M | Muestra dimensiones y etiquetas útiles; se actualiza al terminar el análisis. |
 | [ ] | CLI y arranque perezoso | C | Con perfil aislado probar consulta por HTTP a un agente vivo y, sin agente, lectura local en modo one-shot. Para transporte, comprobar arranque del escritorio o rechazo con `--no-launch`; probar daemon aparte. Ver [modos de la CLI](../../cli/README.md). |
 
@@ -125,14 +125,14 @@ En ambos pases la sesión del PID mostró señal en la salida predeterminada, la
 
 | | Función | Plat. | Criterio |
 |---|---|---|---|
-| [ ] | EQ paramétrico | C | Hasta 32 bandas (`PK`/`LSC`/`HSC`/`LP`/`HP`) con ganancia/frecuencia/Q; sin zipper noise ni denormales. |
+| [x] | EQ paramétrico | C | Ola 10, 23 dic 2026, Windows, base `93f77cba` + parche. En `audio::tests` (`cargo test --workspace --locked -j 1`), `parametric_32_bands_support_all_five_filter_kinds` y `biquad_flushes_denormals_and_smooths_parameter_jumps` cubren los cinco tipos, 32 bandas, denormales y saltos suavizados. No mide respuesta audible con micrófono ni prueba los editores de interfaz. |
 | [ ] | Editor de bandas | D/M | Ajustar las 10 bandas en [Windows](../../desktop/qml/views/EqualizerView.qml). En [Android](../../devices/app/src/main/java/io/ciacco/app/ui/Sheets.kt), editar las 8 visibles y comprobar que se conservan las otras dos. |
 | [ ] | Editor avanzado | D | 32 bandas, tipos de filtro y valores numéricos en Qt/QML conservando el lenguaje visual de Ciacco. |
-| [ ] | Perfiles por salida | C | Un perfil por dispositivo de salida, con fallback al predeterminado y sin mezclar curvas. |
-| [ ] | Override por pista | C | Ajuste manual por pista que no contamina el perfil del dispositivo ni el álbum. |
-| [ ] | AutoEQ | C | Importar perfiles y base incluida; buscar, previsualizar y aplicar. |
+| [x] | Perfiles por salida | C | Ola 10, 23 dic 2026, Windows, base `93f77cba` + parche. `eq_patches_target_default_and_active_device_profiles` y `device_eq_profiles_fall_back_to_default` pasaron en `cargo test --workspace --locked -j 1`: cada dispositivo conserva su curva, el parche por defecto se aplica donde falta perfil y la curva activa no se mezcla. No prueba cambio de dispositivo WASAPI real. |
+| [x] | Override por pista | C | Ola 10, 23 dic 2026, Windows, base `93f77cba` + parche. `eq_device_profiles_and_track_overrides_roundtrip`, `per_track_override_survives_unrelated_settings_sync` y `recycled_queue_id_cannot_apply_another_recording_equalizer` pasaron en `cargo test --workspace --locked -j 1`: el ajuste manual por pista no contamina el perfil del dispositivo y no se reaplica a otra grabación. Son pruebas de core, no de la interfaz. |
+| [ ] | AutoEQ | C | Importar perfiles locales y buscar perfiles bajo demanda con red (el árbol de resultados no se empaqueta); previsualizar y aplicar. |
 | [ ] | Compresión multibanda | C | 3 bandas (crossover Linkwitz-Riley) con umbral, ratio, ataque/release y makeup; sin pumping. |
-| [ ] | Bass shelf, balance y loudness | C | Controles conservados en la nueva cadena DSP con limitador único al final. |
+| [x] | Bass shelf, balance y loudness | C | Ola 10, 23 dic 2026, Windows, base `93f77cba` + parche. `bass_shelf_and_preamp_shape_low_end_as_configured`, `balance_attenuates_only_the_opposite_channel`, `loudness_shelves_follow_volume_curve` y `linear_processing_keeps_headroom_for_post_volume_limiting` pasaron en `cargo test --workspace --locked -j 1`. Son pruebas de DSP en memoria; no miden salida física ni pumping con música real. |
 
 ## Sync
 
@@ -141,7 +141,7 @@ En ambos pases la sesión del PID mostró señal en la salida predeterminada, la
 | [ ] | Servidor LAN | D | Arranque/parada, puerto y token estables; sobrevive reinicios si está activado. |
 | [ ] | Emparejamiento | D/M | QR y código manual; cámara Android con **CameraX 1.7.0 + ML Kit 17.3.0 bundled** y código manual de respaldo. |
 | [x] | Listas LAN homónimas con extensiones distintas | C | Ola 6, base `4116cbfe` + parche. Las [dos regresiones](../../crates/ciacco-core/src/sync/tests.rs) fallaron antes del arreglo y pasaron en Windows con el módulo `sync::tests` (18/18). El manifiesto conserva los IDs de `Mix.m3u` y `Mix.m3u8`: reordenar/reintentar no crea copias, borrar una en el PC conserva la otra y no modifica una lista propia del receptor. Se probó la migración de un marcador previo y el rechazo de IDs repetidos. Es una prueba de archivos sintéticos, no una prueba en teléfono. |
-| [ ] | Espejo completo | C | Archivos, playlists, reproducciones y ajustes; ajustes ligados al dispositivo quedan locales. |
+| [x] | Espejo completo | C | Ola 10, 23 dic 2026, Windows, base `93f77cba` + parche. `localhost_e2e_sync_range_resume_cancellation_and_incremental_prune` (módulo `sync::tests`, `cargo test --workspace --locked -j 1`, servidor LAN local con archivos sintéticos) comprobó archivos, listas, reproducciones, letras y ajustes espejados; `theme`, acento y volumen viajan, mientras `sync_token` y `output_device` quedan locales. No es una prueba en teléfono ni valida el protocolo contra una versión anterior. |
 | [x] | Cancelar una letra lateral mientras se esperan sus cabeceras | C | Ola 5 sobre `b117be9a` + parche local. En la [regresión LAN con servidor de prueba](../../crates/ciacco-core/src/sync/tests.rs), el cliente canceló en menos de 2 s sin esperar el timeout de lectura de 60 s; audio y `.lrc` anteriores intactos, sin temporal residual. No acredita la sincronización completa en un teléfono. |
 | [ ] | Programación | M | Diaria a hora configurable; se salta sin red o batería baja y se reanuda después. |
 | [ ] | Sin espacio y reintentos | M | Pausa y avisa sin borrar datos; tres intentos con backoff y espera a la próxima ejecución. |

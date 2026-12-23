@@ -36,6 +36,7 @@ object Notifications {
         text: String,
         ongoing: Boolean,
         addCancelAction: Boolean = false,
+        cancelAction: String? = null,
     ): Notification {
         val open = PendingIntent.getActivity(
             context,
@@ -56,14 +57,22 @@ object Notifications {
             .setProgress(0, 0, ongoing)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
         if (addCancelAction) {
+            val action = cancelAction ?: io.ciacco.app.sync.SyncForegroundService.ACTION_CANCEL
+            val requestCode =
+                if (action == io.ciacco.app.sync.SyncForegroundService.ACTION_CANCEL_DELEGATE) 2 else 1
             val cancel = PendingIntent.getService(
                 context,
-                1,
+                requestCode,
                 Intent(context, io.ciacco.app.sync.SyncForegroundService::class.java)
-                    .setAction(io.ciacco.app.sync.SyncForegroundService.ACTION_CANCEL),
+                    .setAction(action),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
-            builder.addAction(0, context.getString(R.string.action_cancel_sync), cancel)
+            val label = if (action == io.ciacco.app.sync.SyncForegroundService.ACTION_CANCEL_DELEGATE) {
+                R.string.action_cancel_delegate
+            } else {
+                R.string.action_cancel_sync
+            }
+            builder.addAction(0, context.getString(label), cancel)
         }
         return builder.build()
     }

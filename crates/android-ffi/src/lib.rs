@@ -646,12 +646,21 @@ impl CoreHandle {
         to_json(&servers)
     }
 
+    /// Verifies the PC answers with this token before persisting the pairing,
+    /// so a wrong token or unreachable host keeps the previous pairing intact.
     pub fn sync_pair_json(
         &self,
         pairing_url: String,
         token: Option<String>,
     ) -> Result<String, FfiError> {
-        let pairing = pairing_store::save_pairing(&self.core.db, &pairing_url, token.as_deref())
+        let pairing = self
+            .core
+            .block_on(sync_client::pair_and_save(
+                &self.core.db,
+                &pairing_url,
+                token.as_deref(),
+            ))
+            .map_err(to_ffi_err)?
             .map_err(to_ffi_err)?;
         to_json(&pairing)
     }
@@ -681,6 +690,10 @@ impl CoreHandle {
 
     pub fn sync_cancel(&self) {
         self.core.sync.cancel_client();
+    }
+
+    pub fn delegate_cancel(&self) {
+        self.core.sync.cancel_delegate();
     }
 
     pub fn sync_mirror_root(&self) -> Result<String, FfiError> {
@@ -728,13 +741,13 @@ impl CoreHandle {
     /// Mood v2 (`kind = "mood"`) and imports the result locally. Returns the
     /// desktop job id once the result is stored.
     pub fn delegate_track_job(&self, kind: String, track_id: i64) -> Result<String, FfiError> {
-        let cancel = self.core.sync.cancel_flag();
+        let run = self.core.sync.acquire_delegate_run();
         self.core
             .block_on(sync_client::delegate_track_and_import(
                 &self.core.db,
                 &kind,
                 track_id,
-                &cancel,
+                run.cancel_flag(),
             ))
             .map_err(to_ffi_err)?
             .map_err(to_ffi_err)
@@ -933,7 +946,7 @@ mod tests {
     use super::*;
     use serde_json::Value;
     use std::fs;
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -984,6 +997,58 @@ mod tests {
             .iter()
             .map(|raw| serde_json::from_str(raw).expect("valid CoreEvent json"))
             .collect()
+    }
+
+    /// Minimal loopback `/server-info` responder for pairing verification tests.
+    fn spawn_server_info_server(expected_token: &'static str, requests: usize) -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind server-info");
+        let port = listener.local_addr().expect("server-info addr").port();
+        std::thread::spawn(move || {
+            for _ in 0..requests {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 2048];
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            request.extend_from_slice(&chunk[..n]);
+                            if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let request = String::from_utf8_lossy(&request);
+                let lower = request.to_ascii_lowercase();
+                let first = request.lines().next().unwrap_or("");
+                let expected_auth = format!(
+                    "authorization: bearer {}",
+                    expected_token.to_ascii_lowercase()
+                );
+                let valid = first.starts_with("GET /server-info ")
+                    && lower.contains(&expected_auth)
+                    && lower.contains("x-ciacco-sync-version: 5");
+                let (status, body) = if valid {
+                    ("200 OK", r#"{"version":5,"trackCount":0}"#)
+                } else if first.starts_with("GET /server-info ") {
+                    ("401 Unauthorized", r#"{"error":"unauthorized"}"#)
+                } else {
+                    ("404 Not Found", r#"{"error":"not found"}"#)
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        port
     }
 
     fn write_test_wav(dir: &std::path::Path, name: &str) -> PathBuf {
@@ -1275,14 +1340,15 @@ mod tests {
         assert_eq!(saved["equalizer"]["preset"], "Mobile");
         assert_eq!(saved["equalizer"]["bands"][0], 3.0);
 
+        let pairing_port = spawn_server_info_server("abc", 1);
         let pairing = handle
-            .sync_pair_json(
-                "ciacco-sync://192.168.1.20:47823?token=abc".to_string(),
-                None,
-            )
+            .sync_pair_json(format!("http://127.0.0.1:{pairing_port}?token=abc"), None)
             .expect("pairing");
         let pairing_val: Value = serde_json::from_str(&pairing).unwrap();
-        assert_eq!(pairing_val["url"], "http://192.168.1.20:47823");
+        assert_eq!(
+            pairing_val["url"],
+            format!("http://127.0.0.1:{pairing_port}")
+        );
         assert_eq!(pairing_val["token"], "abc");
 
         let loaded: Value = serde_json::from_str(&handle.sync_pairing_json().unwrap()).unwrap();
@@ -1293,6 +1359,54 @@ mod tests {
         assert_eq!(handle.sync_pairing_json().unwrap(), "null");
 
         assert!(handle.sync_pair_json("not a url".into(), None).is_err());
+
+        handle.shutdown();
+    }
+
+    #[test]
+    fn sync_pair_json_rejects_wrong_token_and_unreachable_host_keeping_pairing() {
+        let dir = TempDir::new("android-ffi-pairing-keep");
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let handle = boot_handle(&dir, Arc::clone(&events));
+        let port = spawn_server_info_server("tok-new", 2);
+        pairing_store::save_pairing(
+            &handle.core.db,
+            "http://192.168.1.10:47823",
+            Some("tok-old"),
+        )
+        .expect("seed pairing");
+
+        let wrong_token =
+            handle.sync_pair_json(format!("http://127.0.0.1:{port}?token=tok-bad"), None);
+        assert!(wrong_token.is_err());
+        let saved: Value = serde_json::from_str(&handle.sync_pairing_json().unwrap()).unwrap();
+        assert_eq!(saved["url"], "http://192.168.1.10:47823");
+        assert_eq!(saved["token"], "tok-old");
+        assert_eq!(saved["pendingSync"], false);
+
+        let dead_port = {
+            let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("probe bind");
+            probe.local_addr().unwrap().port()
+        };
+        let unreachable =
+            handle.sync_pair_json(format!("http://127.0.0.1:{dead_port}?token=tok-new"), None);
+        assert!(unreachable.is_err());
+        let saved: Value = serde_json::from_str(&handle.sync_pairing_json().unwrap()).unwrap();
+        assert_eq!(saved["url"], "http://192.168.1.10:47823");
+        assert_eq!(saved["token"], "tok-old");
+
+        let paired = handle
+            .sync_pair_json(
+                format!("ciacco-sync://127.0.0.1:{port}?token=tok-new"),
+                None,
+            )
+            .expect("verified pairing");
+        let paired: Value = serde_json::from_str(&paired).unwrap();
+        assert_eq!(paired["url"], format!("http://127.0.0.1:{port}"));
+        assert_eq!(paired["token"], "tok-new");
+        let saved: Value = serde_json::from_str(&handle.sync_pairing_json().unwrap()).unwrap();
+        assert_eq!(saved["token"], "tok-new");
+        assert_eq!(saved["pendingSync"], false);
 
         handle.shutdown();
     }

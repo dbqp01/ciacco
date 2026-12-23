@@ -1,8 +1,8 @@
 //! Clean Ciacco v5 SQLite schema and path/column helpers.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 
 use crate::db::DbResult;
 
@@ -36,11 +36,73 @@ pub fn initialize_database(conn: &Connection) -> DbResult<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute_batch(V5_SCHEMA_SQL)?;
     ensure_plugin_track_quality_columns(&tx)?;
+    ensure_unique_folder_paths(&tx)?;
     if user_version < CURRENT_SCHEMA_VERSION {
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
     }
 
     tx.commit()?;
+    Ok(())
+}
+
+/// Adds the `Folder.SafePath` unique index idempotently without bumping the schema
+/// version: existing duplicate rows (from older concurrent `add_folder` races) are
+/// merged first, keeping the lowest FolderID and repointing FolderTrack links.
+fn ensure_unique_folder_paths(conn: &Connection) -> DbResult<()> {
+    let has_index: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master
+         WHERE type = 'index' AND name = 'FolderSafePathUniqueIndex'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_index == 0 {
+        let rows: Vec<(i64, String, bool)> = {
+            let mut stmt = conn.prepare(
+                "SELECT FolderID, COALESCE(SafePath, ''), COALESCE(ShowInCollection, 1) != 0
+                 FROM Folder ORDER BY FolderID ASC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let mut survivors: HashMap<String, i64> = HashMap::new();
+        for (id, safe_path, visible) in rows {
+            let key = safe_path.replace('\\', "/");
+            if let Some(&survivor_id) = survivors.get(&key) {
+                conn.execute(
+                    "INSERT INTO FolderTrack (FolderID, TrackID)
+                     SELECT ?1, TrackID FROM FolderTrack
+                     WHERE FolderID = ?2
+                       AND NOT EXISTS (
+                           SELECT 1 FROM FolderTrack existing
+                           WHERE existing.FolderID = ?1 AND existing.TrackID = FolderTrack.TrackID
+                       )",
+                    params![survivor_id, id],
+                )?;
+                conn.execute("DELETE FROM FolderTrack WHERE FolderID = ?1", params![id])?;
+                conn.execute("DELETE FROM Folder WHERE FolderID = ?1", params![id])?;
+                if visible {
+                    conn.execute(
+                        "UPDATE Folder SET ShowInCollection = 1 WHERE FolderID = ?1",
+                        params![survivor_id],
+                    )?;
+                }
+            } else {
+                survivors.insert(key, id);
+            }
+        }
+    }
+    conn.execute_batch(
+        r#"
+        CREATE UNIQUE INDEX IF NOT EXISTS FolderSafePathUniqueIndex
+            ON Folder (REPLACE(SafePath, '\', '/'));
+        "#,
+    )?;
     Ok(())
 }
 

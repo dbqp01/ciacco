@@ -91,12 +91,15 @@ Item {
     onInternetEnabledChanged: {
         pendingLocalArtistLookup = -1;
         if (!internetEnabled) {
+            serviceResumeChecked = false;
+            pendingServiceResumeIds = [];
             for (const source of homeSources) {
                 setPluginHomeRecord(source.id, { loading: false, checked: false,
                     health: "unavailable", error: qsTr("Sin Internet · plugin no disponible") });
             }
             catalogDebounce.stop();
             clearCatalogSearch();
+            if (typeof core.refreshPlugins === "function") core.refreshPlugins();
         } else {
             artistPrefetchFailed = {};
             if (canAutoCatalogSearch()) catalogDebounce.restart();
@@ -3117,6 +3120,10 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     function connectPlugin(pluginId) {
         const info = pluginById(pluginId);
         if (!info || pluginConnecting) return false;
+        if (info.manifest?.service != null && !internetEnabled) {
+            showToast(qsTr("Activa Internet para conectar este plugin."));
+            return false;
+        }
         if (typeof core.connectPlugin !== "function")
             return setPluginEnabledPlain(pluginId, true);
         pluginConnecting = true;

@@ -42,6 +42,8 @@ impl From<&AppSettings> for DiscordOptions {
 mod desktop {
     use std::collections::HashMap;
     use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+    #[cfg(test)]
+    use std::sync::Arc;
     use std::sync::Mutex;
     use std::thread;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -136,11 +138,59 @@ mod desktop {
         cache.insert(key, entry);
     }
 
+    #[cfg(test)]
+    #[derive(Default)]
+    struct ObservedPresence {
+        applied: Option<(SystemTime, String)>,
+        rejected: usize,
+    }
+
+    #[cfg(test)]
+    type PresenceObserver = Arc<Mutex<ObservedPresence>>;
+    #[cfg(not(test))]
+    #[derive(Clone, Copy)]
+    struct PresenceObserver;
+
+    #[cfg(test)]
+    fn new_observer() -> PresenceObserver {
+        Arc::new(Mutex::new(ObservedPresence::default()))
+    }
+    #[cfg(not(test))]
+    fn new_observer() -> PresenceObserver {
+        PresenceObserver
+    }
+
+    #[cfg(test)]
+    fn note_applied(observer: &PresenceObserver, captured_at: SystemTime, details: &str) {
+        observer.lock().unwrap_or_else(|p| p.into_inner()).applied =
+            Some((captured_at, details.to_string()));
+    }
+    #[cfg(not(test))]
+    fn note_applied(_observer: &PresenceObserver, _captured_at: SystemTime, _details: &str) {}
+
+    #[cfg(test)]
+    fn note_rejected(observer: &PresenceObserver) {
+        observer.lock().unwrap_or_else(|p| p.into_inner()).rejected += 1;
+    }
+    #[cfg(not(test))]
+    fn note_rejected(_observer: &PresenceObserver) {}
+
+    /// Latest dispatch wins: a lower captured timestamp is stale even if its
+    /// artwork lookup or HTTP request finishes later.
+    fn apply_update_order(last_applied: &mut Option<SystemTime>, captured_at: SystemTime) -> bool {
+        if last_applied.is_some_and(|last| captured_at < last) {
+            return false;
+        }
+        *last_applied = Some(captured_at);
+        true
+    }
+
     /// Non-blocking Discord Rich Presence controller with a background IPC thread
     /// and an in-memory LRU/TTL cache for Deezer/iTunes album cover URLs.
     pub struct DiscordPresence {
         tx: Mutex<Option<Sender<DiscordCommand>>>,
         cover_cache: Mutex<HashMap<String, CoverCacheEntry>>,
+        observer: PresenceObserver,
     }
 
     impl Default for DiscordPresence {
@@ -154,7 +204,36 @@ mod desktop {
             Self {
                 tx: Mutex::new(None),
                 cover_cache: Mutex::new(HashMap::new()),
+                observer: new_observer(),
             }
+        }
+
+        #[cfg(test)]
+        pub(crate) fn observed_applied_details(&self) -> Option<String> {
+            self.observer
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .applied
+                .as_ref()
+                .map(|(_, details)| details.clone())
+        }
+
+        #[cfg(test)]
+        pub(crate) fn observed_rejected_count(&self) -> usize {
+            self.observer
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .rejected
+        }
+
+        #[cfg(test)]
+        fn observer_handle(&self) -> PresenceObserver {
+            Arc::clone(&self.observer)
+        }
+
+        #[cfg(not(test))]
+        fn observer_handle(&self) -> PresenceObserver {
+            self.observer
         }
 
         fn queue_command(&self, command: DiscordCommand, start_worker: bool) -> Result<(), String> {
@@ -181,10 +260,11 @@ mod desktop {
                 None => return Ok(()),
             };
 
+            let observer = self.observer_handle();
             let (tx, rx) = mpsc::channel::<DiscordCommand>();
             thread::Builder::new()
                 .name("ciacco-discord-rpc".to_string())
-                .spawn(move || discord_worker_loop(rx))
+                .spawn(move || discord_worker_loop(rx, observer))
                 .map_err(|error| {
                     log::error!("[Discord] Failed to start IPC worker: {error}");
                     format!("Failed to start Discord IPC worker: {error}")
@@ -260,6 +340,7 @@ mod desktop {
             url
         }
 
+        #[allow(clippy::too_many_arguments)]
         pub async fn sync_with_settings(
             &self,
             http: &reqwest::Client,
@@ -268,6 +349,7 @@ mod desktop {
             is_playing: bool,
             position_ms: u64,
             source: Option<&str>,
+            captured_at: SystemTime,
         ) -> Result<(), String> {
             if !settings.enable_discord_rich_presence {
                 return self.clear();
@@ -275,16 +357,26 @@ mod desktop {
             let options = DiscordOptions::from(settings);
             match track {
                 Some(t) => {
-                    self.update(http, Some(t), is_playing, position_ms, source, options)
-                        .await
+                    self.update(
+                        http,
+                        Some(t),
+                        is_playing,
+                        position_ms,
+                        source,
+                        options,
+                        captured_at,
+                    )
+                    .await
                 }
                 None if settings.discord_idle_presence => {
-                    self.update(http, None, false, 0, None, options).await
+                    self.update(http, None, false, 0, None, options, captured_at)
+                        .await
                 }
                 None => self.clear(),
             }
         }
 
+        #[allow(clippy::too_many_arguments)]
         pub async fn update(
             &self,
             http: &reqwest::Client,
@@ -293,10 +385,10 @@ mod desktop {
             position_ms: u64,
             source: Option<&str>,
             options: DiscordOptions,
+            captured_at: SystemTime,
         ) -> Result<(), String> {
-            // Capture wall-clock time before cover lookup so HTTP latency does not skew timestamps.
-            let captured_at = SystemTime::now();
-
+            // `captured_at` is stamped synchronously at dispatch so a delayed
+            // track lookup cannot make a stale update look newer.
             let Some(track) = track else {
                 return self.queue_command(
                     DiscordCommand::Update {
@@ -679,43 +771,70 @@ mod desktop {
         client: &mut Option<DiscordIpcClient>,
         prepared: &PreparedActivity,
     ) -> bool {
-        let mut fresh = DiscordIpcClient::new(DISCORD_CLIENT_ID);
-        match fresh.connect() {
-            Ok(()) => match fresh.set_activity(prepared.to_activity()) {
-                Ok(()) => {
-                    *client = Some(fresh);
-                    true
-                }
+        // Unit tests observe the worker state without touching a real Discord client.
+        #[cfg(test)]
+        {
+            let _ = (client, prepared, DISCORD_CLIENT_ID);
+            return false;
+        }
+        #[cfg(not(test))]
+        {
+            let mut fresh = DiscordIpcClient::new(DISCORD_CLIENT_ID);
+            match fresh.connect() {
+                Ok(()) => match fresh.set_activity(prepared.to_activity()) {
+                    Ok(()) => {
+                        *client = Some(fresh);
+                        true
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "[Discord] Activity update on a fresh connection failed: {error:?}"
+                        );
+                        false
+                    }
+                },
                 Err(error) => {
-                    log::warn!("[Discord] Activity update on a fresh connection failed: {error:?}");
+                    log::debug!("[Discord] IPC connection unavailable: {error:?}");
                     false
                 }
-            },
-            Err(error) => {
-                log::debug!("[Discord] IPC connection unavailable: {error:?}");
-                false
             }
         }
     }
 
-    /// Latest command wins, except that a `Clear` is never overwritten by an
-    /// `Update` that may have been in flight when the user disabled presence.
+    /// A pending `Clear` is never overwritten by an `Update` that may have been
+    /// in flight when the user disabled presence; between Updates, the greatest
+    /// dispatch timestamp wins even if an older lookup finishes last.
     fn coalesce_commands(
         rx: &mpsc::Receiver<DiscordCommand>,
         mut cmd: DiscordCommand,
     ) -> DiscordCommand {
         while let Ok(newer) = rx.try_recv() {
-            if matches!(&newer, DiscordCommand::Clear) {
+            if matches!(newer, DiscordCommand::Clear) {
                 return newer;
             }
-            if !matches!(&cmd, DiscordCommand::Clear) {
+            if matches!(cmd, DiscordCommand::Clear) {
+                continue;
+            }
+            let replace = match (&cmd, &newer) {
+                (
+                    DiscordCommand::Update {
+                        captured_at: current,
+                        ..
+                    },
+                    DiscordCommand::Update {
+                        captured_at: next, ..
+                    },
+                ) => next >= current,
+                _ => true,
+            };
+            if replace {
                 cmd = newer;
             }
         }
         cmd
     }
 
-    fn discord_worker_loop(rx: mpsc::Receiver<DiscordCommand>) {
+    fn discord_worker_loop(rx: mpsc::Receiver<DiscordCommand>, observer: PresenceObserver) {
         let mut client: Option<DiscordIpcClient> = None;
         let mut connected = false;
         let mut last_connect_attempt: Option<Instant> = None;
@@ -760,10 +879,11 @@ mod desktop {
                     activity,
                     captured_at,
                 } => {
-                    if last_applied_captured_at.is_some_and(|last| captured_at < last) {
+                    if !apply_update_order(&mut last_applied_captured_at, captured_at) {
+                        note_rejected(&observer);
                         continue;
                     }
-                    last_applied_captured_at = Some(captured_at);
+                    note_applied(&observer, captured_at, &activity.details);
                     last_activity = Some(activity);
 
                     let Some(prepared) = last_activity.as_ref() else {
@@ -1102,6 +1222,16 @@ mod desktop {
         }
 
         #[test]
+        fn stale_dispatch_capture_is_rejected_even_when_it_completes_last() {
+            let newer = UNIX_EPOCH + Duration::from_secs(1_796_266_500);
+            let older = newer - Duration::from_millis(5);
+            let mut last = None;
+            assert!(apply_update_order(&mut last, newer));
+            assert!(!apply_update_order(&mut last, older));
+            assert_eq!(last, Some(newer));
+        }
+
+        #[test]
         fn clear_is_never_coalesced_away_by_a_queued_update() {
             let update = |secs| DiscordCommand::Update {
                 activity: Box::new(PreparedActivity::idle(DiscordOptions::default())),
@@ -1124,13 +1254,27 @@ mod desktop {
                 DiscordCommand::Clear
             ));
 
-            // Otherwise the newest Update wins.
+            // Otherwise the greatest dispatch timestamp wins, whichever order
+            // the lookups finished and entered the queue.
+            let captured = |command: DiscordCommand| match command {
+                DiscordCommand::Update { captured_at, .. } => Some(captured_at),
+                DiscordCommand::Clear => None,
+            };
             let (tx, rx) = mpsc::channel();
             tx.send(update(2)).unwrap();
-            assert!(matches!(
-                coalesce_commands(&rx, update(1)),
-                DiscordCommand::Update { .. }
-            ));
+            let coalesced = coalesce_commands(&rx, update(1));
+            assert_eq!(
+                captured(coalesced),
+                Some(UNIX_EPOCH + Duration::from_secs(2))
+            );
+
+            let (tx, rx) = mpsc::channel();
+            tx.send(update(1)).unwrap();
+            let coalesced = coalesce_commands(&rx, update(2));
+            assert_eq!(
+                captured(coalesced),
+                Some(UNIX_EPOCH + Duration::from_secs(2))
+            );
         }
 
         #[test]
@@ -1373,6 +1517,8 @@ pub use desktop::DiscordPresence;
 
 #[cfg(target_os = "android")]
 mod android {
+    use std::time::SystemTime;
+
     use ciacco_core::models::{AppSettings, Track};
 
     use super::DiscordOptions;
@@ -1390,6 +1536,7 @@ mod android {
             Self
         }
 
+        #[allow(clippy::too_many_arguments)]
         pub async fn sync_with_settings(
             &self,
             _http: &reqwest::Client,
@@ -1398,10 +1545,12 @@ mod android {
             _is_playing: bool,
             _position_ms: u64,
             _source: Option<&str>,
+            _captured_at: SystemTime,
         ) -> Result<(), String> {
             Ok(())
         }
 
+        #[allow(clippy::too_many_arguments)]
         pub async fn update(
             &self,
             _http: &reqwest::Client,
@@ -1410,6 +1559,7 @@ mod android {
             _position_ms: u64,
             _source: Option<&str>,
             _options: DiscordOptions,
+            _captured_at: SystemTime,
         ) -> Result<(), String> {
             Ok(())
         }

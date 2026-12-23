@@ -39,8 +39,8 @@ class SyncForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: return stopNow(startId)
-        if (action == ACTION_CANCEL) {
-            repository.cancelSync()
+        if (action == ACTION_CANCEL || action == ACTION_CANCEL_DELEGATE) {
+            if (action == ACTION_CANCEL_DELEGATE) repository.cancelDelegate() else repository.cancelSync()
             return stopNow(startId)
         }
 
@@ -52,7 +52,14 @@ class SyncForegroundService : Service() {
             ACTION_DELEGATE -> getString(R.string.delegate_preparing)
             else -> getString(R.string.sync_preparing)
         }
-        val foreground = Notifications.build(this, title, text, ongoing = true, addCancelAction = true)
+        val foreground = Notifications.build(
+            this,
+            title,
+            text,
+            ongoing = true,
+            addCancelAction = true,
+            cancelAction = if (action == ACTION_DELEGATE) ACTION_CANCEL_DELEGATE else ACTION_CANCEL,
+        )
         startForegroundCompat(NOTIFICATION_ID, foreground)
 
         when (action) {
@@ -114,6 +121,7 @@ class SyncForegroundService : Service() {
     // stop cleanly and tell the user instead of being killed mid-mirror.
     override fun onTimeout(startId: Int, fgsType: Int) {
         repository.cancelSync()
+        repository.cancelDelegate()
         progressJob?.cancel()
         scope.cancel()
         Notifications.post(
@@ -166,6 +174,7 @@ class SyncForegroundService : Service() {
         const val ACTION_SYNC = "io.ciacco.app.action.SYNC"
         const val ACTION_DELEGATE = "io.ciacco.app.action.DELEGATE"
         const val ACTION_CANCEL = "io.ciacco.app.action.CANCEL_SYNC"
+        const val ACTION_CANCEL_DELEGATE = "io.ciacco.app.action.CANCEL_DELEGATE"
         const val EXTRA_KIND = "kind"
         const val EXTRA_TRACK_ID = "trackId"
         const val EXTRA_TITLE = "title"

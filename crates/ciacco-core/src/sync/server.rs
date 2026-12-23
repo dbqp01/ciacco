@@ -28,7 +28,10 @@ use crate::http_util::{
 use crate::models::{SyncControlRequest, SyncNowPlaying, SyncProfile, SyncServerInfo};
 use crate::sync::discovery::{self, MdnsRegistration};
 use crate::sync::gateway::{self, RunningGateway};
-use crate::sync::manifest::{build_sync_manifest, ManifestServeItem, ManifestServeKind};
+use crate::sync::manifest::{
+    build_sync_manifest, compute_partial_sha256, ManifestServeItem, ManifestServeKind,
+    SERVED_SHA256_PARTIAL_HEADER,
+};
 use crate::sync::transcode::{ensure_ffmpeg_available, transcode_cache_dir, transcode_to_opus};
 use crate::sync::{decode_url_component, is_safe_rel_path, SYNC_PROTOCOL_VERSION};
 
@@ -1122,10 +1125,25 @@ async fn serve_file<W: AsyncWriteExt + Unpin>(
         .map_err(|e| format!("Failed stating served file: {e}"))?
         .len();
 
+    // Compact files may not have cached manifest metadata yet; publish the
+    // served hash alongside size so the client can verify before renaming.
+    let hash_header =
+        if ctx.profile != SyncProfile::Original && item.kind == ManifestServeKind::Audio {
+            let hash_path = file_to_serve.clone();
+            tokio::task::spawn_blocking(move || compute_partial_sha256(&hash_path).ok())
+                .await
+                .ok()
+                .flatten()
+                .map(|hash| format!("{SERVED_SHA256_PARTIAL_HEADER}: {hash}\r\n"))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+
     if let Some(range_header) = headers.get("range") {
         let Some((start, end)) = parse_http_range(range_header, total_len) else {
             let resp = format!(
-                "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total_len}\r\nAccept-Ranges: bytes\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total_len}\r\n{hash_header}Accept-Ranges: bytes\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             );
             writer
                 .write_all(resp.as_bytes())
@@ -1143,7 +1161,7 @@ async fn serve_file<W: AsyncWriteExt + Unpin>(
             .map_err(|e| format!("File seek failed: {e}"))?;
 
         let resp_head = format!(
-            "HTTP/1.1 206 Partial Content\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total_len}\r\nContent-Length: {slice_len}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: {}\r\n{hash_header}Accept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total_len}\r\nContent-Length: {slice_len}\r\nConnection: close\r\n\r\n",
             item.mime_type
         );
         writer
@@ -1161,7 +1179,7 @@ async fn serve_file<W: AsyncWriteExt + Unpin>(
     }
 
     let resp_head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\nContent-Length: {total_len}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\n{hash_header}Accept-Ranges: bytes\r\nContent-Length: {total_len}\r\nConnection: close\r\n\r\n",
         item.mime_type
     );
     writer
@@ -1293,16 +1311,18 @@ mod tests {
     }
 
     #[test]
-    fn only_v4_or_newer_clients_are_served() {
+    fn only_v5_or_newer_clients_are_served() {
         let mut headers = HashMap::new();
         assert!(!client_protocol_ok(&headers, ""));
         headers.insert("x-ciacco-sync-version".to_string(), "3".to_string());
         assert!(!client_protocol_ok(&headers, ""));
         headers.insert("x-ciacco-sync-version".to_string(), "4".to_string());
+        assert!(!client_protocol_ok(&headers, ""));
+        headers.insert("x-ciacco-sync-version".to_string(), "5".to_string());
         assert!(client_protocol_ok(&headers, ""));
         let none = HashMap::new();
-        assert!(client_protocol_ok(&none, "v=4&token=t"));
         assert!(client_protocol_ok(&none, "v=5&token=t"));
+        assert!(!client_protocol_ok(&none, "v=4&token=t"));
         assert!(!client_protocol_ok(&none, "v=3&token=t"));
     }
 
@@ -1321,5 +1341,96 @@ mod tests {
     async fn listener_without_preference_uses_ephemeral_port() {
         let listener = bind_sync_listener(0).await.expect("bind ephemeral");
         assert_ne!(listener.local_addr().expect("addr").port(), 0);
+    }
+
+    #[tokio::test]
+    async fn compact_file_serves_verified_hash_header() {
+        use crate::db::Database;
+        use crate::sync::manifest::ManifestServeItem;
+        use crate::sync::transcode::{cached_opus_path, transcode_cache_key};
+        use std::fs;
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("ciacco-sync-header-{}-{stamp}", std::process::id()));
+        let appdata = root.join("appdata");
+        let playlists = root.join("playlists");
+        let library = root.join("library");
+        let cache = root.join("cache");
+        fs::create_dir_all(&appdata).unwrap();
+        fs::create_dir_all(&playlists).unwrap();
+        fs::create_dir_all(&library).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        let db = Database::open_at_with_playlists(appdata, playlists).unwrap();
+        let src = library.join("track.wav");
+        fs::write(&src, b"original audio").unwrap();
+        let source_hash = compute_partial_sha256(&src).unwrap();
+        let cached = cached_opus_path(&cache, &transcode_cache_key(&src, &source_hash), 192);
+        fs::write(&cached, b"opusdata").unwrap();
+        let served_hash = compute_partial_sha256(&cached).unwrap();
+
+        let mut serve_map = HashMap::new();
+        serve_map.insert(
+            "track.opus".to_string(),
+            ManifestServeItem {
+                source_path: src.clone(),
+                rel_path: "track.wav".into(),
+                serve_rel_path: "track.opus".into(),
+                sha256_partial: source_hash,
+                mime_type: "audio/ogg".into(),
+                kind: ManifestServeKind::Audio,
+            },
+        );
+        let ctx = ServerContext {
+            token: "tok".into(),
+            profile: SyncProfile::Compact192,
+            db,
+            cache_dir: cache.clone(),
+            manifest: Arc::new(Mutex::new(CachedManifest {
+                built_at: Instant::now(),
+                track_count: 1,
+                manifest_json: Arc::new(Vec::new()),
+                serve_map: Arc::new(serve_map),
+                allowed_folders: Arc::new(vec![library.to_string_lossy().into_owned()]),
+            })),
+            now_playing: Arc::new(SyncNowPlaying::default),
+            control: Arc::new(|_| Ok(())),
+            delegate_job: None,
+            results: Arc::new(Mutex::new(HashMap::new())),
+            device: "test".into(),
+            wan_url: Arc::new(std::sync::Mutex::new(None)),
+        };
+
+        let mut out = Vec::new();
+        let headers = HashMap::new();
+        serve_file(&mut out, "rel=track.opus", &headers, &ctx, false)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(text.contains(&format!(
+            "{SERVED_SHA256_PARTIAL_HEADER}: {served_hash}\r\n"
+        )));
+        assert!(text.contains("Content-Length: 8\r\n"));
+        assert!(out.ends_with(b"opusdata"));
+
+        let mut range_headers = HashMap::new();
+        range_headers.insert("range".to_string(), "bytes=1-4".to_string());
+        let mut out = Vec::new();
+        serve_file(&mut out, "rel=track.opus", &range_headers, &ctx, false)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.starts_with("HTTP/1.1 206 Partial Content\r\n"));
+        assert!(text.contains(&format!(
+            "{SERVED_SHA256_PARTIAL_HEADER}: {served_hash}\r\n"
+        )));
+        assert!(text.contains("Content-Range: bytes 1-4/8\r\n"));
+        assert!(out.ends_with(b"pusd"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

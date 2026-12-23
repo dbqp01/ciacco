@@ -19,9 +19,9 @@ use crate::sync::server::RunningSyncServer;
 
 pub const SYNC_PROGRESS_EVENT: &str = "sync-progress";
 
-/// LAN sync wire protocol. Both sides must be v4 or newer: older builds are
+/// LAN sync wire protocol. Both sides must be v5 or newer: older builds are
 /// rejected instead of half-working, and there is no legacy fallback.
-pub const SYNC_PROTOCOL_VERSION: u32 = 4;
+pub const SYNC_PROTOCOL_VERSION: u32 = 5;
 
 pub(super) fn is_lan_ip(ip: std::net::IpAddr) -> bool {
     match ip {
@@ -33,11 +33,27 @@ pub(super) fn is_lan_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
+/// LAN-only host shared by the client endpoint check and pairing persistence:
+/// localhost, a literal private/loopback/link-local IP, or `<label>.local`.
+pub(crate) fn is_lan_host(host: &str) -> bool {
+    let host = host.trim_matches(['[', ']']);
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if host.parse::<std::net::IpAddr>().is_ok_and(is_lan_ip) {
+        return true;
+    }
+    host.to_ascii_lowercase()
+        .strip_suffix(".local")
+        .is_some_and(|label| !label.is_empty() && !label.starts_with('.') && !label.ends_with('.'))
+}
+
 /// Holds active LAN sync server state and client cancellation/concurrency flags.
 pub struct SyncManager {
     server: Mutex<Option<RunningSyncServer>>,
     client_running: AtomicBool,
     client_cancel: Arc<AtomicBool>,
+    delegate_cancels: std::sync::Mutex<Vec<Arc<AtomicBool>>>,
 }
 
 impl Default for SyncManager {
@@ -52,6 +68,7 @@ impl SyncManager {
             server: Mutex::new(None),
             client_running: AtomicBool::new(false),
             client_cancel: Arc::new(AtomicBool::new(false)),
+            delegate_cancels: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -152,10 +169,54 @@ impl SyncManager {
         self.client_cancel.store(true, Ordering::SeqCst);
     }
 
-    /// Same flag `cancel_client` raises; long-running delegations poll it so
-    /// the notification's Cancel also aborts the wait.
+    /// Sync-only cancellation flag. Delegations own separate per-run tokens.
     pub fn cancel_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.client_cancel)
+    }
+
+    /// Registers a fresh cancellation token for one delegation run. Cancelling
+    /// sync never touches it; `cancel_delegate` cancels only delegations.
+    pub fn acquire_delegate_run(&self) -> DelegateRunGuard<'_> {
+        let flag = Arc::new(AtomicBool::new(false));
+        self.delegate_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Arc::clone(&flag));
+        DelegateRunGuard {
+            flag,
+            manager: self,
+        }
+    }
+
+    pub fn cancel_delegate(&self) {
+        let cancels = self
+            .delegate_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for flag in cancels.iter() {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+pub struct DelegateRunGuard<'a> {
+    flag: Arc<AtomicBool>,
+    manager: &'a SyncManager,
+}
+
+impl DelegateRunGuard<'_> {
+    pub fn cancel_flag(&self) -> &AtomicBool {
+        &self.flag
+    }
+}
+
+impl Drop for DelegateRunGuard<'_> {
+    fn drop(&mut self) {
+        self.manager
+            .delegate_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|flag| !Arc::ptr_eq(flag, &self.flag));
     }
 }
 

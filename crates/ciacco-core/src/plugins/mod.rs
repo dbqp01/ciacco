@@ -541,7 +541,7 @@ pub trait PluginProvider: Send + Sync {
 pub struct PluginManager {
     plugins_dir: PathBuf,
     registry_cache_dir: PathBuf,
-    services: service::ManagedServices,
+    services: Arc<service::ManagedServices>,
     db: Arc<Database>,
     settings: Arc<SettingsStore>,
     // Sticky for this process. Uninstalling or replacing a provider does not
@@ -592,8 +592,18 @@ impl PluginManager {
             .parent()
             .map(|parent| parent.join("services"))
             .unwrap_or_else(|| plugins_dir.join(".services"));
+        let services = Arc::new(service::ManagedServices::new(
+            services_root,
+            plugins_dir.clone(),
+        ));
+        let weak_services = Arc::downgrade(&services);
+        settings.on_internet_disabled(move || {
+            if let Some(services) = weak_services.upgrade() {
+                services.stop_all();
+            }
+        });
         let manager = Self {
-            services: service::ManagedServices::new(services_root, plugins_dir.clone()),
+            services,
             plugins_dir,
             registry_cache_dir,
             db,
@@ -765,6 +775,7 @@ impl PluginManager {
                 .upsert_plugin_state(&manifest.id, false, config)
                 .map_err(CoreError::from)?;
         }
+        self.services.stop(&manifest.id);
         Ok((guard, epoch))
     }
 
@@ -966,9 +977,14 @@ impl PluginManager {
             .map(|s| s.config_json.as_str())
             .unwrap_or("{}");
         if info.manifest.service.is_some() && enabled {
+            let internet = self.settings.internet().lease()?;
             let config: HashMap<String, Value> =
                 serde_json::from_str(config_json).unwrap_or_default();
-            self.services.start(&info.manifest, &config)?;
+            self.services.start(&info.manifest, &config, &internet)?;
+            if let Err(err) = internet.check() {
+                self.services.stop(plugin_id);
+                return Err(err);
+            }
             if let Err(err) = self
                 .db
                 .upsert_plugin_state(&info.manifest.id, enabled, config_json)
@@ -1004,12 +1020,19 @@ impl PluginManager {
         let internet = self.settings.internet().lease()?;
         if let Err(err) = self
             .services
-            .ensure_installed(&info.manifest, Some(internet))
+            .ensure_installed(&info.manifest, Some(internet.clone()))
         {
-            self.services.record_error(plugin_id, err.to_string());
+            if internet.check().is_ok() {
+                self.services.record_error(plugin_id, err.to_string());
+            }
             return Err(err);
         }
-        self.services.start(&info.manifest, &config)?;
+        internet.check()?;
+        self.services.start(&info.manifest, &config, &internet)?;
+        if let Err(err) = internet.check() {
+            self.services.stop(plugin_id);
+            return Err(err);
+        }
         if let Err(err) = self
             .db
             .upsert_plugin_state(plugin_id, true, &config_json)
@@ -1095,17 +1118,22 @@ impl PluginManager {
             && next_enabled
             && ((changed && service_was_running) || !previous_enabled);
         if should_start {
+            let internet = self.settings.internet().lease()?;
             let config: HashMap<String, Value> =
                 serde_json::from_str(&serialized).unwrap_or_default();
             if service_was_running {
                 self.services.stop(plugin_id);
             }
-            if let Err(err) = self.services.start(&info.manifest, &config) {
+            if let Err(err) = self.services.start(&info.manifest, &config, &internet) {
                 if service_was_running {
                     let previous: HashMap<String, Value> =
                         serde_json::from_str(previous_config).unwrap_or_default();
-                    let _ = self.services.start(&info.manifest, &previous);
+                    let _ = self.services.start(&info.manifest, &previous, &internet);
                 }
+                return Err(err);
+            }
+            if let Err(err) = internet.check() {
+                self.services.stop(plugin_id);
                 return Err(err);
             }
         }
@@ -1650,11 +1678,13 @@ impl PluginManager {
                             .as_ref()
                             .and_then(|s| serde_json::from_str(&s.config_json).ok())
                             .unwrap_or_default();
-                        self.services.start(&manifest, &config).map_err(|err| {
-                            CoreError::Conflict(format!(
-                                "No se pudo iniciar el servicio externo: {err}"
-                            ))
-                        })?;
+                        self.services
+                            .start(&manifest, &config, &internet)
+                            .map_err(|err| {
+                                CoreError::Conflict(format!(
+                                    "No se pudo iniciar el servicio externo: {err}"
+                                ))
+                            })?;
                     }
                 }
             }

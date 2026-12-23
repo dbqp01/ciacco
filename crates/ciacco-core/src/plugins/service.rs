@@ -73,6 +73,7 @@ struct RunningService {
     job: Option<usize>,
     health: Option<String>,
     terminated: bool,
+    startup_id: u64,
 }
 
 impl RunningService {
@@ -104,7 +105,48 @@ impl Drop for RunningService {
 struct ServiceStore {
     processes: HashMap<String, RunningService>,
     errors: HashMap<String, String>,
-    starting: std::collections::HashSet<String>,
+    starting: HashMap<String, u64>,
+    next_start: u64,
+}
+
+struct StartupGuard<'a> {
+    services: &'a ManagedServices,
+    plugin_id: &'a str,
+    startup_id: u64,
+    message: Option<String>,
+    armed: bool,
+}
+
+impl<'a> StartupGuard<'a> {
+    fn new(services: &'a ManagedServices, plugin_id: &'a str, startup_id: u64) -> Self {
+        Self {
+            services,
+            plugin_id,
+            startup_id,
+            message: None,
+            armed: true,
+        }
+    }
+
+    fn fail(&mut self, message: impl Into<String>) -> CoreError {
+        let message = message.into();
+        self.message = Some(message.clone());
+        CoreError::Internal(message)
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StartupGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let message = self.message.take().unwrap_or_default();
+            self.services
+                .finish_start_failure(self.plugin_id, self.startup_id, &message);
+        }
+    }
 }
 
 pub(super) struct ManagedServices {
@@ -127,10 +169,11 @@ impl ManagedServices {
         let installed = self.installed_dir(manifest).ok().flatten().is_some();
         let installed_version = installed.then(|| manifest.version.clone());
         let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-        let starting = store.starting.contains(&manifest.id);
+        let starting = store.starting.contains_key(&manifest.id);
 
         let mut exited = None;
         if let Some(process) = store.processes.get_mut(&manifest.id) {
+            let startup_id = process.startup_id;
             match process.child.try_wait() {
                 Ok(None) => {
                     return Some(PluginServiceStatus {
@@ -153,20 +196,28 @@ impl ManagedServices {
                         .code()
                         .map(|code| code.to_string())
                         .unwrap_or_else(|| "desconocido".to_string());
-                    exited = Some(format!(
-                        "El servicio externo se detuvo inesperadamente (código {code})."
+                    exited = Some((
+                        format!("El servicio externo se detuvo inesperadamente (código {code})."),
+                        startup_id,
                     ));
                 }
                 Err(err) => {
-                    exited = Some(format!("No se pudo consultar el servicio externo: {err}"));
+                    exited = Some((
+                        format!("No se pudo consultar el servicio externo: {err}"),
+                        startup_id,
+                    ));
                 }
             }
         }
-        if let Some(error) = exited {
+        if let Some((error, startup_id)) = exited {
             store.processes.remove(&manifest.id);
             store.errors.insert(manifest.id.clone(), error);
-            store.starting.remove(&manifest.id);
+            if store.starting.get(&manifest.id) == Some(&startup_id) {
+                store.starting.remove(&manifest.id);
+            }
         }
+
+        let starting = store.starting.contains_key(&manifest.id);
 
         let error = store.errors.get(&manifest.id).cloned();
         let state = if starting {
@@ -296,7 +347,9 @@ impl ManagedServices {
         &self,
         manifest: &PluginManifest,
         config: &HashMap<String, Value>,
+        internet: &InternetLease,
     ) -> CoreResult<PluginServiceStatus> {
+        internet.check()?;
         let spec = manifest.service.as_ref().ok_or_else(|| {
             CoreError::InvalidArgument(format!(
                 "Plugin '{}' does not declare a managed service",
@@ -314,9 +367,9 @@ impl ManagedServices {
             self.record_error(&manifest.id, err.to_string());
         })?;
 
-        {
+        let startup_id = {
             let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-            if store.starting.contains(&manifest.id) {
+            if store.starting.contains_key(&manifest.id) {
                 return Err(CoreError::Conflict(
                     "El servicio externo ya se está iniciando".into(),
                 ));
@@ -336,21 +389,41 @@ impl ManagedServices {
                 }
                 store.processes.remove(&manifest.id);
             }
-            store.starting.insert(manifest.id.clone());
+            let startup_id = store.next_start.wrapping_add(1);
+            store.next_start = startup_id;
+            store.starting.insert(manifest.id.clone(), startup_id);
             store.errors.remove(&manifest.id);
-        }
+            startup_id
+        };
+        let mut startup = StartupGuard::new(self, &manifest.id, startup_id);
 
         let base = self.root.join(&manifest.id);
         let data_dir = base.join("data");
         let log_dir = base.join("logs");
-        fs::create_dir_all(&data_dir)?;
-        fs::create_dir_all(&log_dir)?;
         let log_path = log_dir.join("service.log");
-        let log = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&log_path)?;
+        let prepared = (|| -> std::io::Result<(fs::File, fs::File)> {
+            fs::create_dir_all(&data_dir)?;
+            fs::create_dir_all(&log_dir)?;
+            let log = OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(&log_path)?;
+            let stdout_log = log.try_clone()?;
+            Ok((log, stdout_log))
+        })();
+        let (log, stdout_log) = match prepared {
+            Ok(logs) => logs,
+            Err(err) => {
+                return Err(startup.fail(format!("No se pudo preparar el servicio externo: {err}")));
+            }
+        };
+
+        if let Err(err) = internet.check() {
+            drop(self.cancel_start(&manifest.id, startup_id));
+            startup.disarm();
+            return Err(err);
+        }
 
         let mut command = Command::new(&program);
         command
@@ -362,7 +435,7 @@ impl ManagedServices {
             .env("CIACCO_PLUGIN_ID", &manifest.id)
             .env("CIACCO_PLUGIN_VERSION", &manifest.version)
             .stdin(Stdio::null())
-            .stdout(Stdio::from(log.try_clone()?))
+            .stdout(Stdio::from(stdout_log))
             .stderr(Stdio::from(log));
         #[cfg(target_os = "windows")]
         {
@@ -370,13 +443,12 @@ impl ManagedServices {
             command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
 
-        let spawned = command.spawn();
-        let child = match spawned {
+        let child = match command.spawn() {
             Ok(child) => child,
             Err(err) => {
-                let message = format!("No se pudo iniciar '{}': {err}", program.display());
-                self.finish_failure(&manifest.id, &message);
-                return Err(CoreError::Internal(message));
+                return Err(
+                    startup.fail(format!("No se pudo iniciar '{}': {err}", program.display()))
+                );
             }
         };
 
@@ -387,84 +459,154 @@ impl ManagedServices {
                 let mut child = child;
                 let _ = child.kill();
                 let _ = child.wait();
-                let message = format!("No se pudo aislar el proceso del servicio: {err}");
-                self.finish_failure(&manifest.id, &message);
-                return Err(CoreError::Internal(message));
+                return Err(
+                    startup.fail(format!("No se pudo aislar el proceso del servicio: {err}"))
+                );
             }
         };
 
+        let rejected_child;
+        #[cfg(target_os = "windows")]
+        let rejected_job;
         {
             let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-            if !store.starting.contains(&manifest.id) {
-                drop(store);
-                let mut child = child;
-                let _ = child.kill();
-                let _ = child.wait();
+            if store.starting.get(&manifest.id) == Some(&startup_id) {
+                store.processes.insert(
+                    manifest.id.clone(),
+                    RunningService {
+                        child,
+                        #[cfg(target_os = "windows")]
+                        job: Some(job),
+                        health: None,
+                        terminated: false,
+                        startup_id,
+                    },
+                );
+                rejected_child = None;
                 #[cfg(target_os = "windows")]
                 {
-                    unsafe {
-                        let handle =
-                            windows::Win32::Foundation::HANDLE(job as *mut std::ffi::c_void);
-                        let _ = windows::Win32::Foundation::CloseHandle(handle);
-                    }
+                    rejected_job = None;
                 }
-                return Err(CoreError::Conflict("Inicio del servicio cancelado".into()));
+            } else {
+                rejected_child = Some(child);
+                #[cfg(target_os = "windows")]
+                {
+                    rejected_job = Some(job);
+                }
             }
-            store.processes.insert(
-                manifest.id.clone(),
-                RunningService {
-                    child,
-                    #[cfg(target_os = "windows")]
-                    job: Some(job),
-                    health: None,
-                    terminated: false,
-                },
-            );
+        }
+        if let Some(mut child) = rejected_child {
+            let _ = child.kill();
+            let _ = child.wait();
+            #[cfg(target_os = "windows")]
+            if let Some(job) = rejected_job {
+                unsafe {
+                    let handle = windows::Win32::Foundation::HANDLE(job as *mut std::ffi::c_void);
+                    let _ = windows::Win32::Foundation::CloseHandle(handle);
+                }
+            }
+            startup.disarm();
+            return Err(CoreError::Conflict("Inicio del servicio cancelado".into()));
         }
 
+        enum StartupPoll {
+            Running,
+            Exited(String),
+            Cancelled,
+        }
         let deadline = Instant::now() + Duration::from_millis(spec.startup_timeout_ms);
         loop {
-            let exited = {
-                let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-                let Some(process) = store.processes.get_mut(&manifest.id) else {
-                    self.finish_failure(&manifest.id, "");
-                    return Err(CoreError::Conflict("Inicio del servicio cancelado".into()));
-                };
-                match process.child.try_wait() {
-                    Ok(None) => None,
-                    Ok(Some(status)) => Some(format!(
-                        "El servicio externo se cerró durante el inicio (código {}).",
-                        status
-                            .code()
-                            .map(|code| code.to_string())
-                            .unwrap_or_else(|| "desconocido".to_string())
-                    )),
-                    Err(err) => Some(format!(
-                        "No se pudo supervisar el servicio externo durante el inicio: {err}"
-                    )),
-                }
-            };
-            if let Some(message) = exited {
-                {
-                    let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-                    store.processes.remove(&manifest.id);
-                }
-                let message = with_log_tail(message, &log_path);
-                self.finish_failure(&manifest.id, &message);
-                return Err(CoreError::Internal(message));
+            if let Err(err) = internet.check() {
+                drop(self.cancel_start(&manifest.id, startup_id));
+                startup.disarm();
+                return Err(err);
             }
 
-            if let Ok(health) = probe_health(manifest, config, &self.plugins_dir) {
+            let poll = {
+                let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+                if store.starting.get(&manifest.id) != Some(&startup_id)
+                    || store
+                        .processes
+                        .get(&manifest.id)
+                        .is_none_or(|process| process.startup_id != startup_id)
+                {
+                    StartupPoll::Cancelled
+                } else {
+                    let outcome = {
+                        let process = store
+                            .processes
+                            .get_mut(&manifest.id)
+                            .expect("checked managed process");
+                        match process.child.try_wait() {
+                            Ok(None) => None,
+                            Ok(Some(status)) => Some(format!(
+                                "El servicio externo se cerró durante el inicio (código {}).",
+                                status
+                                    .code()
+                                    .map(|code| code.to_string())
+                                    .unwrap_or_else(|| "desconocido".to_string())
+                            )),
+                            Err(err) => Some(format!(
+                                "No se pudo supervisar el servicio externo durante el inicio: {err}"
+                            )),
+                        }
+                    };
+                    match outcome {
+                        None => StartupPoll::Running,
+                        Some(message) => {
+                            store.processes.remove(&manifest.id);
+                            StartupPoll::Exited(message)
+                        }
+                    }
+                }
+            };
+            match poll {
+                StartupPoll::Running => {}
+                StartupPoll::Exited(message) => {
+                    let message = with_log_tail(message, &log_path);
+                    return Err(startup.fail(message));
+                }
+                StartupPoll::Cancelled => {
+                    drop(self.cancel_start(&manifest.id, startup_id));
+                    startup.disarm();
+                    return Err(CoreError::Conflict("Inicio del servicio cancelado".into()));
+                }
+            }
+
+            if let Ok(health) = probe_health(manifest, config, &self.plugins_dir, internet) {
                 let label = match health.status {
                     PluginHealthStatus::Ok => "ok",
                     PluginHealthStatus::Degraded => "degraded",
                 };
-                let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-                store.starting.remove(&manifest.id);
-                store.errors.remove(&manifest.id);
-                if let Some(process) = store.processes.get_mut(&manifest.id) {
-                    process.health = Some(label.to_string());
+                if let Err(err) = internet.check() {
+                    drop(self.cancel_start(&manifest.id, startup_id));
+                    startup.disarm();
+                    return Err(err);
                 }
+                let published = {
+                    let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+                    if store.starting.get(&manifest.id) == Some(&startup_id)
+                        && store
+                            .processes
+                            .get(&manifest.id)
+                            .is_some_and(|process| process.startup_id == startup_id)
+                    {
+                        store.starting.remove(&manifest.id);
+                        store.errors.remove(&manifest.id);
+                        if let Some(process) = store.processes.get_mut(&manifest.id) {
+                            process.health = Some(label.to_string());
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !published {
+                    drop(self.cancel_start(&manifest.id, startup_id));
+                    startup.disarm();
+                    return Err(CoreError::Conflict("Inicio del servicio cancelado".into()));
+                }
+                startup.disarm();
                 return Ok(PluginServiceStatus {
                     installed: true,
                     version: Some(manifest.version.clone()),
@@ -476,6 +618,11 @@ impl ManagedServices {
                     artifact_count: spec.artifacts.len(),
                 });
             }
+            if let Err(err) = internet.check() {
+                drop(self.cancel_start(&manifest.id, startup_id));
+                startup.disarm();
+                return Err(err);
+            }
             if Instant::now() >= deadline {
                 let message = with_log_tail(
                     format!(
@@ -484,12 +631,20 @@ impl ManagedServices {
                     ),
                     &log_path,
                 );
-                {
+                let removed = {
                     let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-                    store.processes.remove(&manifest.id);
-                }
-                self.finish_failure(&manifest.id, &message);
-                return Err(CoreError::Internal(message));
+                    if store
+                        .processes
+                        .get(&manifest.id)
+                        .is_some_and(|process| process.startup_id == startup_id)
+                    {
+                        store.processes.remove(&manifest.id)
+                    } else {
+                        None
+                    }
+                };
+                drop(removed);
+                return Err(startup.fail(message));
             }
             std::thread::sleep(HEALTH_POLL_INTERVAL);
         }
@@ -534,6 +689,36 @@ impl ManagedServices {
         }
     }
 
+    fn finish_start_failure(&self, plugin_id: &str, startup_id: u64, message: &str) {
+        let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        if store.starting.get(plugin_id) != Some(&startup_id) {
+            return;
+        }
+        store.starting.remove(plugin_id);
+        if !message.trim().is_empty() {
+            store
+                .errors
+                .insert(plugin_id.to_string(), message.to_string());
+        }
+    }
+
+    fn cancel_start(&self, plugin_id: &str, startup_id: u64) -> Option<RunningService> {
+        let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        let removed = if store
+            .processes
+            .get(plugin_id)
+            .is_some_and(|process| process.startup_id == startup_id)
+        {
+            store.processes.remove(plugin_id)
+        } else {
+            None
+        };
+        if store.starting.get(plugin_id) == Some(&startup_id) {
+            store.starting.remove(plugin_id);
+        }
+        removed
+    }
+
     fn finish_failure(&self, plugin_id: &str, message: &str) {
         let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
         store.starting.remove(plugin_id);
@@ -567,9 +752,11 @@ fn probe_health(
     manifest: &PluginManifest,
     config: &HashMap<String, Value>,
     token_root: &Path,
+    internet: &InternetLease,
 ) -> CoreResult<PluginHealth> {
     HttpPluginAdapter::new(manifest.clone(), config.clone())?
         .with_token_root(token_root.to_path_buf())
+        .with_internet(internet.clone())
         .get_health()
 }
 

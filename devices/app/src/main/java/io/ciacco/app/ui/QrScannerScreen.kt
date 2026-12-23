@@ -345,7 +345,7 @@ private fun ManualPairing(
             value = url,
             onValueChange = onUrlChange,
             label = { Text("URL del PC") },
-            placeholder = { Text("ciacco-sync://192.168.1.20:47823?v=4&token=…") },
+            placeholder = { Text("ciacco-sync://192.168.1.20:47823?v=5&token=…") },
             singleLine = true,
             shape = RoundedCornerShape(6.dp),
             modifier = Modifier.fillMaxWidth(),

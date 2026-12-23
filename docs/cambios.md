@@ -3,6 +3,13 @@
 Este registro reúne cambios que afectan al uso, la integración o el desarrollo.
 Sigue la [regla de documentación](README.md#qué-documentar). Los [resultados de pruebas](verificacion/resultados.md) identifican la revisión comprobada. Los cambios de `main` posteriores al tag no forman parte de la última descarga publicada.
 
+## 23 de diciembre de 2026
+
+- **Sincronización LAN · protocolo v5.** Actualiza el PC y el teléfono juntos: un cliente v4 ya no empareja ni descarga de un servidor v5. Las descargas compactas exigen el hash parcial anunciado y validan `Content-Range`; el emparejamiento guarda como servidor la URL que respondió de verdad y una vinculación fallida no sustituye la pareja activa. Sólo se aceptan destinos IP privados o `.local`. Ver [aceptación de sync](verificacion/aceptacion.md#sync).
+- **Delegación y conexión.** Cancelar una delegación de letras o análisis usa su propio control y no interrumpe la sincronización en curso. Al desactivar internet o perder la conexión se detienen los servicios gestionados y las operaciones con red pendientes fallan sin tocar la reproducción local; al volver, los servicios arrancan según la configuración. Las descargas de plugins ya no bajan de HTTPS a HTTP ni reenvían cabeceras sensibles a otro origen. Ver [plugins](integraciones/plugins.md).
+- **Listas locales.** La carpeta gestionada y sus listas rechazan enlaces simbólicos, junctions y rutas que salen de ella, también al listar o crear; el bloqueo de escritura se crea dentro de la carpeta canónica. Leer o editar una lista nunca escribe fuera del directorio de listas. Ver [contrato de listas](integraciones/api-local.md#listas-y-ocurrencias).
+- **Escritorio.** Varias instancias pueden entregar archivos a la ventana principal sin bloquearla mientras otra conexión tarda o se corta; un envío grande espera a que el receptor termine de leer antes de salir. Un cambio de ReplayGain a mitad de búfer no mezcla ganancias y un seek durante la reproducción no pierde un aviso de promoción gapless/crossfade pendiente. El estado de Discord sigue siempre el último título capturado, aunque llegue una respuesta antigua. Ver [verificación](verificacion-v5.md#m2---escritorio-release-gate-local-de-qt).
+
 ## Después de v5.0.1 · 22 de diciembre de 2026
 
 - **Saltos y búfer de audio.** Un seek sobre un búfer lleno reanuda con las muestras nuevas en vez de silencio, y el fundido tolera dispositivos de búfer grande. Un cambio de ReplayGain mientras el vaciado está pendiente ya no escala dos veces el audio nuevo. La posición buscada se guarda en la sesión tras una pausa breve, no en cada gesto del deslizador.

@@ -306,7 +306,7 @@ impl WatchedScope {
     }
 }
 
-fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
+pub(crate) fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -1166,37 +1166,57 @@ fn save_cover_bytes_scoped(
     }
     let artwork_id = deterministic_artwork_id(COVER_ART_ID_PREFIX, album_key);
     let out_path = cover_art_dir.join(format!("{artwork_id}.jpg"));
-    // Write-then-rename with a per-write temp name so concurrent scans of case-differing
-    // albums cannot race on the same `.tmp` file.
-    let tmp_path = cover_art_dir.join(format!(
-        "{artwork_id}.{}.jpg.tmp",
-        COVER_TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    if watched {
-        if fs::symlink_metadata(&out_path).is_ok_and(|md| is_link_or_reparse(&md)) {
-            return None;
-        }
-        // create_new also rejects an existing dangling reparse point.
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)
-            .ok()?;
-        let write = std::io::Write::write_all(&mut file, &encoded);
-        drop(file);
-        if write.is_err() {
-            let _ = fs::remove_file(&tmp_path);
-            return None;
-        }
-    } else {
-        fs::write(&tmp_path, encoded.as_ref()).ok()?;
+    if watched && fs::symlink_metadata(&out_path).is_ok_and(|md| is_link_or_reparse(&md)) {
+        return None;
     }
+    let tmp_path = write_cover_temp_file(
+        cover_art_dir,
+        &artwork_id,
+        encoded.as_ref(),
+        &COVER_TMP_COUNTER,
+    )?;
     if fs::rename(&tmp_path, &out_path).is_err() {
         let _ = fs::remove_file(&tmp_path);
         return None;
     }
 
     Some(artwork_id)
+}
+
+/// Writes `bytes` to a unique temp file beside the cover, created exclusively and
+/// retried when a name is already taken so leftover files from a crash never block it.
+fn write_cover_temp_file(
+    cover_art_dir: &Path,
+    artwork_id: &str,
+    bytes: &[u8],
+    counter: &std::sync::atomic::AtomicU64,
+) -> Option<PathBuf> {
+    for _ in 0..64 {
+        let tmp_path = cover_art_dir.join(format!(
+            "{artwork_id}.{}.{}.jpg.tmp",
+            std::process::id(),
+            counter.fetch_add(1, Ordering::Relaxed)
+        ));
+        // create_new also rejects an existing dangling reparse point.
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+        {
+            Ok(mut file) => {
+                let write = std::io::Write::write_all(&mut file, bytes);
+                drop(file);
+                if write.is_err() {
+                    let _ = fs::remove_file(&tmp_path);
+                    return None;
+                }
+                return Some(tmp_path);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 fn read_embedded_art_from_file(audio_path: &Path) -> Option<Vec<u8>> {
@@ -1320,6 +1340,95 @@ mod tests {
                 &["Artista Uno".into(), "Artista Dos".into()]
             )
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cover_temp_files_include_pid_retry_leftovers_and_clean_up_on_errors() {
+        let dir = std::env::temp_dir().join(format!(
+            "ciacco-indexer-cover-tmp-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let img = image::RgbImage::from_pixel(64, 64, image::Rgb([30, 140, 220]));
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, 85)
+            .encode(&img, 64, 64, ExtendedColorType::Rgb8)
+            .expect("encode jpeg");
+
+        // A leftover from an older build without PID/nonce must not block watched writes.
+        let leftover_key = ";Leftover;;Artist;";
+        let leftover_id = deterministic_artwork_id(COVER_ART_ID_PREFIX, leftover_key);
+        fs::write(dir.join(format!("{leftover_id}.0.jpg.tmp")), b"stale").unwrap();
+        assert_eq!(
+            save_cover_bytes_scoped(&jpeg, leftover_key, &dir, true).as_deref(),
+            Some(leftover_id.as_str())
+        );
+        assert!(dir.join(format!("{leftover_id}.jpg")).is_file());
+        fs::remove_file(dir.join(format!("{leftover_id}.0.jpg.tmp"))).unwrap();
+
+        // An existing temp with the next PID+nonce name is skipped, not fatal.
+        let retry_key = ";Retry;;Artist;";
+        let retry_id = deterministic_artwork_id(COVER_ART_ID_PREFIX, retry_key);
+        let counter = std::sync::atomic::AtomicU64::new(0);
+        let blocked = dir.join(format!("{retry_id}.{}.0.jpg.tmp", std::process::id()));
+        fs::write(&blocked, b"blocked").unwrap();
+        let written = write_cover_temp_file(&dir, &retry_id, &jpeg, &counter)
+            .expect("retry with the next nonce");
+        let expected_name = format!("{retry_id}.{}.1.jpg.tmp", std::process::id());
+        assert_eq!(
+            written.file_name().and_then(|name| name.to_str()),
+            Some(expected_name.as_str())
+        );
+        assert_eq!(fs::read(&written).unwrap(), jpeg);
+        assert_eq!(counter.load(Ordering::Relaxed), 2);
+        fs::remove_file(&written).unwrap();
+        fs::remove_file(&blocked).unwrap();
+
+        // A failed rename removes our own temp file.
+        let fail_key = ";RenameFails;;Artist;";
+        let fail_id = deterministic_artwork_id(COVER_ART_ID_PREFIX, fail_key);
+        fs::create_dir(dir.join(format!("{fail_id}.jpg"))).unwrap();
+        assert!(save_cover_bytes_scoped(&jpeg, fail_key, &dir, false).is_none());
+        let leaked_tmp = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.starts_with(&fail_id) && name.ends_with(".jpg.tmp")
+            });
+        assert!(!leaked_tmp, "failed rename must clean up its temp file");
+
+        // Concurrent writers to the same artwork use distinct temps and publish a valid JPEG.
+        let shared_key = ";Concurrent;;Artist;";
+        let shared_id = deterministic_artwork_id(COVER_ART_ID_PREFIX, shared_key);
+        let results: Vec<Option<String>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| save_cover_bytes_scoped(&jpeg, shared_key, &dir, false)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        assert!(results
+            .iter()
+            .all(|result| result.as_deref() == Some(shared_id.as_str())));
+        let published = fs::read(dir.join(format!("{shared_id}.jpg"))).unwrap();
+        assert!(image::load_from_memory(&published).is_ok());
+        let shared_tmp = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.starts_with(&shared_id) && name.ends_with(".jpg.tmp")
+            });
+        assert!(!shared_tmp);
+
         let _ = fs::remove_dir_all(&dir);
     }
 

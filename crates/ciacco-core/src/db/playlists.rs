@@ -9,7 +9,10 @@ use std::time::SystemTime;
 use icu_normalizer::ComposingNormalizerBorrowed;
 use walkdir::WalkDir;
 
-use crate::db::schema::{is_path_under_folder, safe_path, trim_trailing_path_separators};
+use crate::db::indexer::is_link_or_reparse;
+use crate::db::schema::{
+    canonicalize_clean, is_path_under_folder, safe_path, trim_trailing_path_separators,
+};
 use crate::db::{DbError, DbResult};
 use crate::models::{CustomPlaylist, Playlist};
 
@@ -42,29 +45,72 @@ pub fn custom_playlists_dir(playlists_dir: &Path) -> PathBuf {
     playlists_dir.join(CUSTOM_PLAYLIST_DIR)
 }
 
+/// Creates the managed folder when missing and verifies it is a real directory
+/// directly under `playlists_dir`, returning its canonical path. Refuses links
+/// and reparse points before any caller creates or opens files inside it.
+pub(crate) fn ensure_managed_custom_dir(playlists_dir: &Path) -> DbResult<PathBuf> {
+    let dir = custom_playlists_dir(playlists_dir);
+    let not_managed = || DbError::Message("Custom playlists folder is not managed".into());
+    match fs::symlink_metadata(&dir) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => fs::create_dir_all(&dir)?,
+        Err(err) => return Err(err.into()),
+    }
+    let meta = fs::symlink_metadata(&dir)?;
+    if is_link_or_reparse(&meta) || !meta.file_type().is_dir() {
+        return Err(not_managed());
+    }
+    let managed = canonicalize_clean(&dir)?;
+    let root = canonicalize_clean(playlists_dir)?;
+    if managed.parent() != Some(root.as_path())
+        || !managed
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case(CUSTOM_PLAYLIST_DIR))
+    {
+        return Err(not_managed());
+    }
+    Ok(managed)
+}
+
 /// Scans `playlists_dir` for `.m3u` / `.m3u8` files (including nested playlist folders).
 /// The app-managed subfolder is excluded: those playlists are edited, not scanned.
 pub fn list_playlists(playlists_dir: &Path) -> DbResult<Vec<Playlist>> {
     if !playlists_dir.exists() {
         return Ok(Vec::new());
     }
+    let Ok(walk_root) = canonicalize_clean(playlists_dir) else {
+        return Ok(Vec::new());
+    };
 
     let custom_dir = custom_playlists_dir(playlists_dir);
     let custom_dir_str = custom_dir.to_string_lossy().to_string();
     let mut playlists = Vec::new();
-    for entry in WalkDir::new(playlists_dir)
-        .follow_links(true)
+    for entry in WalkDir::new(&walk_root)
+        .follow_links(false)
         .into_iter()
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || fs::symlink_metadata(entry.path()).is_ok_and(|meta| !is_link_or_reparse(&meta))
+        })
         .filter_map(Result::ok)
     {
         if !entry.file_type().is_file() {
             continue;
         }
-        let path = entry.path();
-        if !is_playlist_file(path) || is_path_under_folder(&path.to_string_lossy(), &custom_dir_str)
+        let Ok(relative) = entry.path().strip_prefix(&walk_root) else {
+            continue;
+        };
+        let path = playlists_dir.join(relative);
+        if !is_playlist_file(&path)
+            || is_path_under_folder(&path.to_string_lossy(), &custom_dir_str)
         {
             continue;
         }
+        let Ok(validated) = existing_playlist_for_read(playlists_dir, &path.to_string_lossy())
+        else {
+            continue;
+        };
 
         let name = path
             .file_stem()
@@ -78,7 +124,7 @@ pub fn list_playlists(playlists_dir: &Path) -> DbResult<Vec<Playlist>> {
             .map(|rel| rel.to_string_lossy().replace('\\', "/"))
             .unwrap_or_default();
 
-        let track_paths = read_playlist_entries(path).unwrap_or_default();
+        let track_paths = read_playlist_entries(&validated).unwrap_or_default();
 
         playlists.push(Playlist {
             name,
@@ -174,7 +220,12 @@ pub(crate) fn is_playlist_file(path: &Path) -> bool {
 
 pub fn list_custom_playlists(playlists_dir: &Path) -> DbResult<Vec<CustomPlaylist>> {
     let dir = custom_playlists_dir(playlists_dir);
-    if !dir.exists() {
+    let meta = match fs::symlink_metadata(&dir) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
+    if is_link_or_reparse(&meta) || !meta.file_type().is_dir() {
         return Ok(Vec::new());
     }
 
@@ -183,6 +234,9 @@ pub fn list_custom_playlists(playlists_dir: &Path) -> DbResult<Vec<CustomPlaylis
         let entry = entry?;
         let path = entry.path();
         if !entry.file_type()?.is_file() || !is_playlist_file(&path) {
+            continue;
+        }
+        if existing_playlist_for_read(playlists_dir, &path.to_string_lossy()).is_err() {
             continue;
         }
         playlists.push(custom_playlist_from_file(&path));
@@ -205,8 +259,8 @@ pub fn create_custom_playlist(
 ) -> DbResult<CustomPlaylist> {
     let clean = sanitize_playlist_name(name)
         .ok_or_else(|| DbError::Message("Invalid playlist name".to_string()))?;
+    ensure_managed_custom_dir(playlists_dir)?;
     let dir = custom_playlists_dir(playlists_dir);
-    fs::create_dir_all(&dir)?;
     let path = unique_playlist_path(&dir, &clean);
     write_playlist_file(&path, track_paths, created_at, PlaylistStructure::default())?;
     Ok(custom_playlist_from_file(&path))
@@ -415,7 +469,12 @@ pub fn rename_custom_playlist(
 }
 
 pub fn delete_custom_playlist(playlists_dir: &Path, path: &str) -> DbResult<()> {
-    let file = validate_custom_playlist_path(playlists_dir, path)?;
+    let file = match validate_custom_playlist_path(playlists_dir, path) {
+        Ok(file) => file,
+        // Deleting an already-missing playlist stays idempotent.
+        Err(DbError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
     match fs::remove_file(&file) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -445,45 +504,96 @@ fn custom_playlist_from_file(path: &Path) -> CustomPlaylist {
     }
 }
 
+/// Resolves an existing regular file below `root`, rejecting symlink/reparse
+/// components and `..` traversal above `root`.
+fn regular_file_under(
+    root: &Path,
+    path: &Path,
+    not_allowed: impl Fn() -> DbError,
+) -> DbResult<PathBuf> {
+    let relative = path.strip_prefix(root).map_err(|_| not_allowed())?;
+    let mut cur = fs::canonicalize(root)?;
+    let root_real = cur.clone();
+    let mut parts = relative.components().peekable();
+    while let Some(part) = parts.next() {
+        match part {
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                if cur == root_real || !cur.pop() || !cur.starts_with(&root_real) {
+                    return Err(not_allowed());
+                }
+            }
+            Component::Normal(segment) => {
+                cur.push(segment);
+                let meta = fs::symlink_metadata(&cur)?;
+                if is_link_or_reparse(&meta) {
+                    return Err(not_allowed());
+                }
+                if parts.peek().is_some() {
+                    if !meta.file_type().is_dir() {
+                        return Err(not_allowed());
+                    }
+                } else if !meta.file_type().is_file() {
+                    return Err(not_allowed());
+                }
+            }
+            _ => return Err(not_allowed()),
+        }
+    }
+    Ok(cur)
+}
+
 /// Only files directly inside the app-managed subfolder may be rewritten or deleted.
+/// The lexical check also has to hold on disk: do not follow a linked playlist or a
+/// redirected managed directory.
 fn validate_custom_playlist_path(playlists_dir: &Path, path: &str) -> DbResult<PathBuf> {
     let file = PathBuf::from(trim_trailing_path_separators(path));
     let dir = custom_playlists_dir(playlists_dir);
+    let not_managed = || DbError::Message(format!("Not a custom playlist: {path}"));
     let direct_child = file
         .parent()
         .map(|parent| safe_path(&parent.to_string_lossy()))
         == Some(safe_path(&dir.to_string_lossy()));
     if !direct_child || !is_playlist_file(&file) {
-        return Err(DbError::Message(format!("Not a custom playlist: {path}")));
+        return Err(not_managed());
     }
-    Ok(file)
-}
-
-/// The lexical managed-folder check also needs to hold on disk for edits.
-/// Do not follow a linked playlist or a redirected managed directory.
-pub(crate) fn existing_custom_playlist_for_removal(
-    playlists_dir: &Path,
-    path: &str,
-) -> DbResult<PathBuf> {
-    let file = validate_custom_playlist_path(playlists_dir, path)?;
-    let not_managed = || DbError::Message(format!("Not a custom playlist: {path}"));
-    let root = fs::canonicalize(playlists_dir)?;
-    let managed = fs::canonicalize(custom_playlists_dir(playlists_dir))?;
-    let parent = fs::canonicalize(file.parent().ok_or_else(not_managed)?)?;
-    if managed.parent() != Some(root.as_path())
+    let resolved = regular_file_under(playlists_dir, &file, not_managed)?;
+    let canonical = canonicalize_clean(&resolved)?;
+    let root = canonicalize_clean(playlists_dir)?;
+    let managed = canonicalize_clean(&dir)?;
+    if canonical.parent() != Some(managed.as_path())
+        || managed.parent() != Some(root.as_path())
         || !managed
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.eq_ignore_ascii_case(CUSTOM_PLAYLIST_DIR))
-        || parent != managed
     {
         return Err(not_managed());
     }
-    let file = managed.join(file.file_name().ok_or_else(not_managed)?);
-    if !fs::symlink_metadata(&file)?.file_type().is_file() {
-        return Err(not_managed());
-    }
+    // Keep the declared lexical path so relative entries resolve against the
+    // same parent the readers use, even when a parent folder is linked.
     Ok(file)
+}
+
+pub(crate) fn existing_custom_playlist_for_removal(
+    playlists_dir: &Path,
+    path: &str,
+) -> DbResult<PathBuf> {
+    validate_custom_playlist_path(playlists_dir, path)
+}
+
+/// Resolves an existing playlist file under `playlists_dir`, rejecting links/reparse
+/// points and lexical or on-disk escapes.
+pub(crate) fn existing_playlist_for_read(playlists_dir: &Path, path: &str) -> DbResult<PathBuf> {
+    let candidate = Path::new(trim_trailing_path_separators(path));
+    let not_allowed =
+        || DbError::Message(format!("Not a playlist in the playlists folder: {path}"));
+    if !is_path_under_folder(path, &playlists_dir.to_string_lossy()) || !is_playlist_file(candidate)
+    {
+        return Err(not_allowed());
+    }
+    let _ = regular_file_under(playlists_dir, candidate, not_allowed)?;
+    Ok(candidate.to_path_buf())
 }
 
 /// Keeps names usable as file names on Windows and Android, falling back to `None`

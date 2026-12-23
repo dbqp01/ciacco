@@ -60,7 +60,7 @@ pub fn advertise(port: u16, token: &str, device_name: &str) -> Result<MdnsRegist
     Ok(MdnsRegistration { daemon, fullname })
 }
 
-/// Browses for LAN sync servers for `timeout`, keeping only v4+ services.
+/// Browses for LAN sync servers for `timeout`, keeping only v5+ services.
 pub fn discover(timeout: Duration) -> Vec<DiscoveredSyncServer> {
     discover_with_guard(timeout, None)
 }

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use reqwest::header::{AUTHORIZATION, RANGE};
+use reqwest::header::{AUTHORIZATION, CONTENT_RANGE, RANGE};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
@@ -26,7 +26,7 @@ use crate::integrations::lyrics::MAX_LRC_BYTES;
 use crate::models::{SyncNowPlaying, SyncProfile, SyncProgress, SyncResult, SyncTrackStats};
 use crate::sync::manifest::{
     compute_full_sha256, compute_partial_sha256, SyncLyricsEntry, SyncManifest, SyncPlaylistEntry,
-    SyncTrackEntry,
+    SyncTrackEntry, SERVED_SHA256_PARTIAL_HEADER,
 };
 use crate::sync::server::DelegateResult;
 use crate::sync::{
@@ -38,6 +38,8 @@ const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(120);
 const MAX_MANIFEST_BYTES: usize = 64 * 1024 * 1024;
 /// Small status/ack JSON bodies from the PC (now playing, WAN advertisement).
 const MAX_SYNC_JSON_BYTES: usize = 1024 * 1024;
+/// Hard ceiling for one mirrored audio file, even when a manifest omits sizes.
+const MAX_SYNC_TRACK_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -169,7 +171,7 @@ pub async fn fetch_remote_now_playing(db: &Database) -> Option<SyncNowPlaying> {
     None
 }
 
-fn is_lan_endpoint(base: &str) -> bool {
+pub(crate) fn is_lan_endpoint(base: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(base) else {
         return false;
     };
@@ -179,13 +181,7 @@ fn is_lan_endpoint(base: &str) -> bool {
     {
         return false;
     }
-    url.host_str().is_some_and(|host| {
-        host.eq_ignore_ascii_case("localhost")
-            || host
-                .trim_matches(['[', ']'])
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(crate::sync::is_lan_ip)
-    })
+    url.host_str().is_some_and(crate::sync::is_lan_host)
 }
 
 /// Legacy stored endpoints do not enable WAN connections in the LAN client.
@@ -254,6 +250,81 @@ async fn post_paired_json(
     Err(last_error)
 }
 
+/// Verifies a pairing against the PC (`GET /server-info`) before saving it, so
+/// a mistyped token or an unreachable IP never replaces a working pairing.
+pub async fn pair_and_save(
+    db: &Database,
+    pairing_url: &str,
+    token: Option<&str>,
+) -> Result<crate::sync::pairing_store::SyncPairing, String> {
+    let candidate = crate::sync::pairing_store::resolve_pairing_candidate(db, pairing_url, token)?;
+    let bases = pairing_bases(&candidate);
+    if bases.is_empty() {
+        return Err(
+            "La dirección de emparejamiento debe estar en la red local (IP privada o .local)."
+                .into(),
+        );
+    }
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(8))
+        .build()
+        .map_err(|e| format!("Failed creating pairing HTTP client: {e}"))?;
+    let mut last_error = "Could not reach the PC to verify the pairing".to_string();
+    for base in bases {
+        let url = format!("{}/server-info", base.trim_end_matches('/'));
+        match client
+            .get(&url)
+            .header(AUTHORIZATION, format!("Bearer {}", candidate.token))
+            .header("x-ciacco-sync-version", SYNC_PROTOCOL_VERSION.to_string())
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                let Some(body) = body_limited(resp, MAX_SYNC_JSON_BYTES).await else {
+                    last_error = "The PC returned an invalid pairing response".into();
+                    continue;
+                };
+                let Ok(info) = serde_json::from_slice::<serde_json::Value>(&body) else {
+                    last_error = "The PC returned an invalid pairing response".into();
+                    continue;
+                };
+                let version = info.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
+                if version >= SYNC_PROTOCOL_VERSION as u64 {
+                    // Re-pairing with the same token turns a new LAN IP into a
+                    // secondary base; save whichever base actually answered as
+                    // primary so later syncs (which have no POST fallback) hit it.
+                    let verified = if base == candidate.url {
+                        candidate.clone()
+                    } else {
+                        crate::sync::pairing_store::SyncPairing {
+                            url: base.clone(),
+                            token: candidate.token.clone(),
+                            remote_url: Some(candidate.url.clone()),
+                            pending_sync: false,
+                        }
+                    };
+                    return crate::sync::pairing_store::save_resolved_pairing(db, &verified);
+                }
+                last_error = format!(
+                    "The PC uses an older Ciacco (LAN sync protocol v{version}); update it to v{SYNC_PROTOCOL_VERSION} or newer"
+                );
+            }
+            Ok(resp) if resp.status() == StatusCode::UNAUTHORIZED => {
+                last_error =
+                    "El token de emparejamiento no coincide con el del PC (HTTP 401)".into();
+            }
+            Ok(resp) => {
+                last_error = format!("The PC responded HTTP {} while pairing", resp.status());
+            }
+            Err(err) => last_error = format!("Could not reach the PC to verify the pairing: {err}"),
+        }
+    }
+    Err(last_error)
+}
+
 /// Sends an authenticated transport command to the paired PC on the local network.
 pub async fn send_remote_control(
     db: &Database,
@@ -309,7 +380,6 @@ pub async fn delegate_track_and_import(
     track_id: i64,
     cancel: &AtomicBool,
 ) -> Result<String, String> {
-    cancel.store(false, Ordering::SeqCst);
     let track = db
         .get_track_by_id(track_id)
         .map_err(|e| e.to_string())?
@@ -853,12 +923,16 @@ pub(crate) async fn sync_with_settings(
     let (base, _) = parse_pairing_input(&pairing_url, token.as_deref())?;
     if !is_lan_endpoint(&base) {
         return Err(
-            "La sincronización de esta versión requiere una dirección IP de la red local.".into(),
+            "La sincronización de esta versión requiere una dirección IP privada o .local de la red local.".into(),
         );
     }
-    if let Err(err) = crate::sync::pairing_store::begin_sync(&db, &pairing_url, token.as_deref()) {
-        log::warn!("[SyncClient] Could not persist pairing before sync: {err}");
-    }
+    let staged = match crate::sync::pairing_store::begin_sync(&db, &pairing_url, token.as_deref()) {
+        Ok(()) => true,
+        Err(err) => {
+            log::warn!("[SyncClient] Could not persist pairing before sync: {err}");
+            false
+        }
+    };
 
     let result = run_lan_sync_client_inner(
         &db,
@@ -872,9 +946,14 @@ pub(crate) async fn sync_with_settings(
     )
     .await;
 
-    if result.is_ok() || cancel_flag.load(Ordering::SeqCst) {
-        if let Err(err) = crate::sync::pairing_store::finish_sync(&db) {
-            log::warn!("[SyncClient] Could not clear pending sync: {err}");
+    if staged {
+        let success = result.is_ok();
+        if let Err(err) = crate::sync::pairing_store::finish_sync(
+            &db,
+            success,
+            cancel_flag.load(Ordering::SeqCst),
+        ) {
+            log::warn!("[SyncClient] Could not finalize saved pairing: {err}");
         }
     }
 
@@ -1117,8 +1196,9 @@ async fn run_lan_sync_client_inner(
     let transfer_start = Instant::now();
     let mut last_emit = Instant::now() - PROGRESS_EMIT_INTERVAL;
 
-    for (idx, (entry, dest)) in to_download.iter().enumerate() {
+    for (idx, (entry, dest)) in to_download.iter_mut().enumerate() {
         check_cancelled(cancel_flag)?;
+        let serve_rel_path = entry.serve_rel_path.clone();
 
         if last_emit.elapsed() >= PROGRESS_EMIT_INTERVAL {
             last_emit = Instant::now();
@@ -1131,7 +1211,7 @@ async fn run_lan_sync_client_inner(
                     total_files,
                     bytes_transferred,
                     bytes_per_sec: calc_rate(bytes_transferred, transfer_start),
-                    current_file: Some(entry.serve_rel_path.clone()),
+                    current_file: Some(serve_rel_path.clone()),
                     error: None,
                 },
             );
@@ -1158,7 +1238,7 @@ async fn run_lan_sync_client_inner(
                             total_files,
                             bytes_transferred: bytes_now,
                             bytes_per_sec: calc_rate(bytes_now, transfer_start),
-                            current_file: Some(entry.serve_rel_path.clone()),
+                            current_file: Some(serve_rel_path.clone()),
                             error: None,
                         },
                     );
@@ -1175,10 +1255,7 @@ async fn run_lan_sync_client_inner(
                 local_sha256_partial: if manifest.profile == SyncProfile::Original {
                     None
                 } else {
-                    entry
-                        .served_sha256_partial
-                        .clone()
-                        .or_else(|| compute_partial_sha256(dest).ok())
+                    entry.served_sha256_partial.clone()
                 },
                 local_size: downloaded_size,
             },
@@ -1521,12 +1598,126 @@ fn mirror_write_error(error: std::io::Error) -> String {
     }
 }
 
+/// Validates and removes a partial file when a response is incoherent.
+fn discard_partial(path: &Path) {
+    let _ = fs::remove_file(path);
+}
+
+fn is_valid_partial_hash(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn served_hash_header(resp: &reqwest::Response) -> Option<String> {
+    resp.headers()
+        .get(SERVED_SHA256_PARTIAL_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|hash| is_valid_partial_hash(hash))
+        .map(str::to_ascii_lowercase)
+}
+
+fn parse_content_range(header: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = header.trim();
+    if !trimmed
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bytes "))
+    {
+        return None;
+    }
+    let (span, total) = trimmed[6..].trim().split_once('/')?;
+    let total: u64 = total.trim().parse().ok()?;
+    let (start, end) = span.trim().split_once('-')?;
+    let start: u64 = start.trim().parse().ok()?;
+    let end: u64 = end.trim().parse().ok()?;
+    (total > 0 && start <= end && end < total).then_some((start, end, total))
+}
+
+fn expected_served_size(
+    entry: &mut SyncTrackEntry,
+    profile: SyncProfile,
+    response_total: Option<u64>,
+) -> Result<u64, String> {
+    let declared = if profile == SyncProfile::Original {
+        Some(entry.size)
+    } else {
+        entry.served_size
+    };
+    let expected = match (declared, response_total) {
+        (Some(declared), Some(total)) if declared != total => {
+            return Err(format!(
+                "Declared size for {} ({declared}) does not match served size ({total})",
+                entry.serve_rel_path
+            ));
+        }
+        (Some(declared), _) => declared,
+        (None, Some(total)) => {
+            if profile != SyncProfile::Original {
+                entry.served_size = Some(total);
+            }
+            total
+        }
+        (None, None) => {
+            return Err(format!(
+                "Missing served size for {}; refusing unverified download",
+                entry.serve_rel_path
+            ));
+        }
+    };
+    if expected > MAX_SYNC_TRACK_BYTES {
+        return Err(format!(
+            "Declared size for {} exceeds the sync limit",
+            entry.serve_rel_path
+        ));
+    }
+    Ok(expected)
+}
+
+fn expected_served_hash(
+    entry: &mut SyncTrackEntry,
+    profile: SyncProfile,
+    response_hash: Option<String>,
+) -> Result<String, String> {
+    let declared = if profile == SyncProfile::Original {
+        Some(entry.sha256_partial.clone())
+    } else {
+        entry.served_sha256_partial.clone()
+    };
+    let expected = match (declared, response_hash) {
+        (Some(declared), Some(response)) if !declared.eq_ignore_ascii_case(&response) => {
+            return Err(format!(
+                "Served checksum for {} does not match the manifest",
+                entry.serve_rel_path
+            ));
+        }
+        (Some(declared), _) => declared.to_ascii_lowercase(),
+        (None, Some(response)) => {
+            if profile != SyncProfile::Original {
+                entry.served_sha256_partial = Some(response.clone());
+            }
+            response
+        }
+        (None, None) => {
+            return Err(format!(
+                "Missing served checksum for {}; refusing unverified download",
+                entry.serve_rel_path
+            ));
+        }
+    };
+    if !is_valid_partial_hash(&expected) {
+        return Err(format!(
+            "Invalid expected checksum for {}",
+            entry.serve_rel_path
+        ));
+    }
+    Ok(expected)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn download_file_resumable<F: FnMut(u64)>(
     client: &reqwest::Client,
     base_url: &str,
     token: &str,
-    entry: &SyncTrackEntry,
+    entry: &mut SyncTrackEntry,
     dest: &Path,
     profile: SyncProfile,
     cancel_flag: &AtomicBool,
@@ -1550,6 +1741,24 @@ pub(super) async fn download_file_resumable<F: FnMut(u64)>(
         .filter(|m| m.is_file())
         .map(|m| m.len())
         .unwrap_or(0);
+    let declared_size = if profile == SyncProfile::Original {
+        Some(entry.size)
+    } else {
+        entry.served_size
+    };
+    if declared_size.is_some_and(|size| size > MAX_SYNC_TRACK_BYTES)
+        || attempt_resume > MAX_SYNC_TRACK_BYTES
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Declared size for {} exceeds the sync limit",
+            entry.serve_rel_path
+        ));
+    }
+    if declared_size.is_some_and(|size| attempt_resume > size) {
+        let _ = fs::remove_file(&tmp_path);
+        attempt_resume = 0;
+    }
 
     'download: for attempt in 0..3 {
         if attempt > 0 {
@@ -1571,24 +1780,23 @@ pub(super) async fn download_file_resumable<F: FnMut(u64)>(
             Err(e) => return Err(format!("Failed downloading {}: {e}", entry.serve_rel_path)),
         };
 
+        let response_hash = served_hash_header(&resp);
         if resp.status() == StatusCode::RANGE_NOT_SATISFIABLE && attempt_resume > 0 {
             let total_from_header = resp
                 .headers()
-                .get(reqwest::header::CONTENT_RANGE)
+                .get(CONTENT_RANGE)
                 .and_then(|v| v.to_str().ok())
                 .and_then(parse_unsatisfied_total);
-            if total_from_header == Some(attempt_resume) && attempt_resume > 0 {
-                let hash_matches = if profile == SyncProfile::Original {
-                    attempt_resume == entry.size
-                        && compute_partial_sha256(&tmp_path).ok().as_deref()
-                            == Some(entry.sha256_partial.as_str())
-                } else {
-                    entry.served_size == Some(attempt_resume)
-                        && entry.served_sha256_partial.as_deref().is_some_and(|hash| {
-                            compute_partial_sha256(&tmp_path).ok().as_deref() == Some(hash)
-                        })
-                };
-                if hash_matches {
+            let expected =
+                expected_served_size(entry, profile, total_from_header).and_then(|size| {
+                    expected_served_hash(entry, profile, response_hash.clone())
+                        .map(|hash| (size, hash))
+                });
+            if let Ok((expected_size, expected_hash)) = expected {
+                if attempt_resume == expected_size
+                    && compute_partial_sha256(&tmp_path).ok().as_deref()
+                        == Some(expected_hash.as_str())
+                {
                     fs::rename(&tmp_path, dest).map_err(|e| {
                         format!("Failed finalizing downloaded {}: {e}", dest.display())
                     })?;
@@ -1608,7 +1816,68 @@ pub(super) async fn download_file_resumable<F: FnMut(u64)>(
             ));
         }
 
-        let is_append = status == StatusCode::PARTIAL_CONTENT && attempt_resume > 0;
+        let content_range = if status == StatusCode::PARTIAL_CONTENT {
+            let Some(range) = resp
+                .headers()
+                .get(CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(parse_content_range)
+            else {
+                discard_partial(&tmp_path);
+                return Err(format!(
+                    "Invalid or missing Content-Range for {}",
+                    entry.serve_rel_path
+                ));
+            };
+            Some(range)
+        } else {
+            None
+        };
+        let response_total = match content_range {
+            Some((_, _, total)) => Some(total),
+            None => resp.content_length(),
+        };
+        let expected_size =
+            expected_served_size(entry, profile, response_total).inspect_err(|_| {
+                discard_partial(&tmp_path);
+            })?;
+        let expected_hash =
+            expected_served_hash(entry, profile, response_hash).inspect_err(|_| {
+                discard_partial(&tmp_path);
+            })?;
+
+        if let Some((start, end, total)) = content_range {
+            if total != expected_size || start != attempt_resume || end + 1 != total {
+                discard_partial(&tmp_path);
+                return Err(format!(
+                    "Invalid Content-Range for {}: expected bytes {}-{}/{}",
+                    entry.serve_rel_path,
+                    attempt_resume,
+                    expected_size.saturating_sub(1),
+                    expected_size
+                ));
+            }
+            if let Some(length) = resp.content_length() {
+                if length != end - start + 1 {
+                    discard_partial(&tmp_path);
+                    return Err(format!(
+                        "Content-Length mismatch for {}: expected {} bytes for range, got {length}",
+                        entry.serve_rel_path,
+                        end - start + 1
+                    ));
+                }
+            }
+        } else if let Some(length) = resp.content_length() {
+            if length != expected_size {
+                discard_partial(&tmp_path);
+                return Err(format!(
+                    "Content-Length mismatch for {}: expected {expected_size} bytes, got {length}",
+                    entry.serve_rel_path
+                ));
+            }
+        }
+
+        let is_append = content_range.is_some() && attempt_resume > 0;
         let file = if is_append {
             OpenOptions::new().create(true).append(true).open(&tmp_path)
         } else {
@@ -1652,14 +1921,10 @@ pub(super) async fn download_file_resumable<F: FnMut(u64)>(
                 let _ = writer.flush();
                 return Err("Sync cancelled".to_string());
             }
-            let limit = if profile == SyncProfile::Original {
-                Some(entry.size)
-            } else {
-                entry.served_size
-            };
-            if limit
-                .is_some_and(|size| written_this_attempt.saturating_add(chunk.len() as u64) > size)
-            {
+            if written_this_attempt.saturating_add(chunk.len() as u64) > expected_size {
+                let _ = writer.flush();
+                drop(writer);
+                discard_partial(&tmp_path);
                 return Err(format!(
                     "Download exceeded declared size for {}",
                     entry.serve_rel_path
@@ -1675,46 +1940,23 @@ pub(super) async fn download_file_resumable<F: FnMut(u64)>(
         writer.flush().map_err(mirror_write_error)?;
         drop(writer);
 
-        if profile == SyncProfile::Original {
-            if written_this_attempt != entry.size {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(format!(
-                    "Size mismatch for {}: expected {} bytes, got {}",
-                    entry.serve_rel_path, entry.size, written_this_attempt
-                ));
-            }
-            let actual_hash = compute_partial_sha256(&tmp_path).map_err(|e| {
-                let _ = fs::remove_file(&tmp_path);
-                format!("Failed verifying downloaded {}: {e}", entry.serve_rel_path)
-            })?;
-            if actual_hash != entry.sha256_partial {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(format!(
-                    "Checksum mismatch for {} after download",
-                    entry.serve_rel_path
-                ));
-            }
-        } else if let Some(expected_size) = entry.served_size {
-            if written_this_attempt != expected_size {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(format!(
-                    "Size mismatch for {}: expected {} bytes, got {}",
-                    entry.serve_rel_path, expected_size, written_this_attempt
-                ));
-            }
-            if let Some(expected_hash) = entry.served_sha256_partial.as_deref() {
-                let actual_hash = compute_partial_sha256(&tmp_path).map_err(|e| {
-                    let _ = fs::remove_file(&tmp_path);
-                    format!("Failed verifying downloaded {}: {e}", entry.serve_rel_path)
-                })?;
-                if actual_hash != expected_hash {
-                    let _ = fs::remove_file(&tmp_path);
-                    return Err(format!(
-                        "Checksum mismatch for {} after download",
-                        entry.serve_rel_path
-                    ));
-                }
-            }
+        if written_this_attempt != expected_size {
+            discard_partial(&tmp_path);
+            return Err(format!(
+                "Size mismatch for {}: expected {} bytes, got {}",
+                entry.serve_rel_path, expected_size, written_this_attempt
+            ));
+        }
+        let actual_hash = compute_partial_sha256(&tmp_path).map_err(|e| {
+            discard_partial(&tmp_path);
+            format!("Failed verifying downloaded {}: {e}", entry.serve_rel_path)
+        })?;
+        if actual_hash != expected_hash {
+            discard_partial(&tmp_path);
+            return Err(format!(
+                "Checksum mismatch for {} after download",
+                entry.serve_rel_path
+            ));
         }
 
         fs::rename(&tmp_path, dest)

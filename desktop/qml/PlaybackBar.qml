@@ -829,9 +829,9 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             tooltip: qsTr("Ecualizador (E)")
             panelOpen: root.store.eqOpen
-            active: root.store.eqOpen || root.store.settings.eqEnabled === true
+            active: root.store.eqOpen || root.store.settings.equalizer?.enabled === true
             activeColor: root.dockAccent
-            audioPulse: root.audioLive && (root.store.eqOpen || root.store.settings.eqEnabled === true) ? root.midEnergy : 0
+            audioPulse: root.audioLive && (root.store.eqOpen || root.store.settings.equalizer?.enabled === true) ? root.midEnergy : 0
             buttonSize: 36
             width: right.buttonWidth
             iconSize: 17

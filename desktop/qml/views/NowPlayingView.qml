@@ -1184,7 +1184,7 @@ Item {
                             buttonSize: 36
                             iconSize: 17
                             tooltip: qsTr("Ecualizador")
-                            active: root.store.settings.eqEnabled === true
+                            active: root.store.settings.equalizer?.enabled === true
                             onClicked: {
                                 root.store.queueOpen = false;
                                 root.store.eqOpen = true;

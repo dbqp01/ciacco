@@ -4210,6 +4210,34 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_eof_cannot_skip_track_after_a_seek() {
+        let env = setup_env("seek-stale-eof");
+        let tracks = insert_db_tracks(&env, 2);
+        env.player.play_queue(tracks.clone(), 0).unwrap();
+        let previous = env.audio.transport_epoch();
+        let seeked = env
+            .player
+            .dispatch(PlayerCommand::Seek { position_ms: 100 })
+            .unwrap();
+        assert_eq!(seeked.queue_index, 0);
+        assert_eq!(seeked.track_id, Some(tracks[0].id));
+        assert_eq!(seeked.position_ms, 100);
+        assert!(seeked.playing && !seeked.paused);
+        let count = env.sink.playback_events().len();
+        let result = env
+            .player
+            .handle_engine_eof(previous, TransportEnd::Eof)
+            .unwrap();
+        assert_eq!(result.queue_index, 0);
+        assert_eq!(result.track_id, Some(tracks[0].id));
+        assert_eq!(result.position_ms, 100);
+        assert!(result.playing && !result.paused);
+        assert_eq!(env.sink.playback_events().len(), count);
+        // A fresh EOF for the current transport still advances the queue.
+        assert_eq!(env.player.handle_eof().unwrap().queue_index, 1);
+    }
+
+    #[test]
     fn old_sleep_watcher_cannot_cancel_a_replacement_timer() {
         let env = setup_env("stale-sleep");
         env.player.play_queue(insert_db_tracks(&env, 1), 0).unwrap();

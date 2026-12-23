@@ -242,6 +242,10 @@ struct SharedAudio {
     awaiting_frontend: AtomicBool,
     /// Invalidates queued EOF notices when a command supersedes their playback.
     transport_epoch: AtomicU64,
+    /// Callbacks currently between entering a chunk pop and finishing `pop_slice`.
+    ring_reader_active: AtomicUsize,
+    /// Set while the worker rewrites unread ring samples for ReplayGain.
+    ring_rewrite_pending: AtomicBool,
     /// Audio already promoted; the Player has yet to include the new row.
     promotion_notices: AtomicUsize,
     played_frames: AtomicU64,
@@ -275,6 +279,9 @@ struct SharedAudio {
     /// Test-only: frames that ran the band/pan analysis, so the gate can be asserted.
     #[cfg(test)]
     meter_analyzed_frames: AtomicU64,
+    /// Test-only: runs before each callback chunk pops from the ring.
+    #[cfg(test)]
+    chunk_hook: Mutex<Option<Box<dyn FnMut(&SharedAudio) + Send>>>,
     /// Smoothed post-gain meter atomics (f32 bits): written by the callback, read lock-free.
     level_bits: AtomicU32,
     level_low_bits: AtomicU32,
@@ -315,6 +322,8 @@ impl SharedAudio {
             worker_busy: AtomicBool::new(false),
             awaiting_frontend: AtomicBool::new(false),
             transport_epoch: AtomicU64::new(0),
+            ring_reader_active: AtomicUsize::new(0),
+            ring_rewrite_pending: AtomicBool::new(false),
             promotion_notices: AtomicUsize::new(0),
             played_frames: AtomicU64::new(0),
             gapless_boundary_frames: AtomicU64::new(u64::MAX),
@@ -345,6 +354,8 @@ impl SharedAudio {
             meter_enabled: AtomicBool::new(true),
             #[cfg(test)]
             meter_analyzed_frames: AtomicU64::new(0),
+            #[cfg(test)]
+            chunk_hook: Mutex::new(None),
             level_bits: AtomicU32::new(0.0_f32.to_bits()),
             level_low_bits: AtomicU32::new(0.0_f32.to_bits()),
             level_mid_bits: AtomicU32::new(0.0_f32.to_bits()),
@@ -362,6 +373,17 @@ impl SharedAudio {
 
     fn load_unit(slot: &AtomicU32) -> f32 {
         let raw = f32::from_bits(slot.load(Ordering::Relaxed));
+        if raw.is_finite() {
+            raw.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// Acquire variant for values published with `Release` alongside audio slots
+    /// (the output fade target orders plain slot rewrites before the callback).
+    fn load_unit_acquire(slot: &AtomicU32) -> f32 {
+        let raw = f32::from_bits(slot.load(Ordering::Acquire));
         if raw.is_finite() {
             raw.clamp(0.0, 1.0)
         } else {
@@ -1394,7 +1416,7 @@ fn fill_audio_callback_with_meter<T>(
         return;
     }
 
-    let fade_target = SharedAudio::load_unit(&shared.output_fade_target_bits);
+    let fade_target = SharedAudio::load_unit_acquire(&shared.output_fade_target_bits);
 
     let latest_gen = shared.eq_generation.load(Ordering::Acquire);
     if latest_gen != dsp.eq_gen && latest_gen.is_multiple_of(2) {
@@ -1456,9 +1478,35 @@ fn fill_audio_callback_with_meter<T>(
     }
     dsp.meter_was_enabled = meter_enabled;
 
-    for out_chunk in data.chunks_mut(max_chunk) {
+    let mut offset = 0;
+    while offset < data.len() {
+        if !shared.is_playing.load(Ordering::Acquire) {
+            // Paused or ReplayGain rewrite gate engaged mid-buffer: silence this
+            // chunk and every remaining one instead of draining more ring slots.
+            dsp.fade.gain = 0.0;
+            dsp.master.initialized = false;
+            for sample in &mut data[offset..] {
+                *sample = T::EQUILIBRIUM;
+            }
+            break;
+        }
+        let end = (offset + max_chunk).min(data.len());
+        let out_chunk = &mut data[offset..end];
+        offset = end;
+        #[cfg(test)]
+        if let Ok(mut hook) = shared.chunk_hook.lock() {
+            if let Some(hook) = hook.as_mut() {
+                hook(shared);
+            }
+        }
         let len = out_chunk.len();
-        let popped = shared.pcm_ring.pop_slice(&mut scratch[..len], ch);
+        shared.ring_reader_active.fetch_add(1, Ordering::SeqCst);
+        let popped = if shared.ring_rewrite_pending.load(Ordering::SeqCst) {
+            0
+        } else {
+            shared.pcm_ring.pop_slice(&mut scratch[..len], ch)
+        };
+        shared.ring_reader_active.fetch_sub(1, Ordering::Release);
         let frames_popped = popped / ch;
         total_frames_popped += frames_popped as u64;
 
@@ -1839,6 +1887,8 @@ struct WorkerContext {
     current_track_duration_ms: u64,
     decoder_eof: bool,
     decoder_failed: bool,
+    /// The last transport ended at a terminal EOF/DecodeError notice.
+    terminal_transport: bool,
     replay_gain: ReplayGainValues,
     replay_gain_mode: ReplayGainMode,
     ring_may_hold_previous_track: bool,
@@ -2092,6 +2142,25 @@ impl WorkerContext {
         if track.sample_rate == 0 {
             track.sample_rate = dec.sample_rate();
         }
+        // A preload from a live or terminal previous transport can never
+        // succeed this track. A blank or stopped engine may stage the successor
+        // before Play starts, which existing callers rely on.
+        let previous_transport_live = self.terminal_transport
+            || self.decoder.is_some()
+            || self.pending_read.is_some()
+            || self.shared.is_playing.load(Ordering::Acquire)
+            || self.shared.awaiting_frontend.load(Ordering::Acquire)
+            || self.state.lock().map_or(true, |guard| {
+                guard.is_playing
+                    || guard.is_paused
+                    || (guard.current_track.is_some()
+                        && guard.duration_ms > 0
+                        && guard.position_ms >= guard.duration_ms)
+            });
+        if previous_transport_live {
+            self.preloaded = None;
+        }
+        self.terminal_transport = false;
 
         self.ensure_audio_opened();
 
@@ -2223,6 +2292,7 @@ impl WorkerContext {
         self.pending_read = None;
         self.decoder_eof = false;
         self.decoder_failed = false;
+        self.terminal_transport = false;
         self.replay_gain = ReplayGainValues::default();
 
         let state = {
@@ -2248,24 +2318,41 @@ impl WorkerContext {
     }
 
     fn handle_seek(&mut self, position_ms: u64) -> AudioResult<PlaybackState> {
+        // A seek that reaches the worker before the frontend handles a natural
+        // EOF supersedes that EOF; remember it to reopen the decoder below.
+        let was_awaiting_eof = self.shared.awaiting_frontend.load(Ordering::Acquire);
         if self.pending_read.is_some() && !self.receive_network_packet()? {
             return Err(AudioError::Message(
                 "La fuente aún está cargando audio. Vuelve a intentar el salto.".into(),
             ));
         }
-        let target_ms = {
+        let (target_ms, current_track, at_terminal_eof) = {
             let guard = self
                 .state
                 .lock()
                 .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
-            if guard.duration_ms > 0 {
+            let target = if guard.duration_ms > 0 {
                 position_ms.min(guard.duration_ms)
             } else {
                 position_ms
-            }
+            };
+            let at_terminal_eof = guard.current_track.is_some()
+                && !guard.is_paused
+                && guard.duration_ms > 0
+                && guard.position_ms >= guard.duration_ms;
+            (target, guard.current_track.clone(), at_terminal_eof)
         };
 
         let was_playing = self.shared.is_playing.load(Ordering::Acquire);
+        // The Player still considers a naturally finished track active until
+        // the EOF notice reaches it. Returning Ok with no decoder and
+        // is_playing=false would leave the engine silent while the Player
+        // shows playback, so reopen the current track at the target.
+        let resume_eof = !was_playing
+            && self.decoder.is_none()
+            && (was_awaiting_eof || at_terminal_eof)
+            && current_track.is_some();
+        let resume_playing = was_playing || resume_eof;
         if was_playing {
             self.fade_output_out();
         }
@@ -2273,13 +2360,18 @@ impl WorkerContext {
 
         // A is still audible, but B already owns the decoder. Stage the seek
         // on a fresh A decoder; a failed seek must leave B and its DSP intact.
-        let displayed = self.pending_gapless_track.as_ref().and_then(|_| {
-            self.state
-                .lock()
-                .ok()
-                .and_then(|guard| guard.current_track.clone())
+        let displayed = self
+            .pending_gapless_track
+            .as_ref()
+            .and_then(|_| current_track.clone());
+        let fresh_track = displayed.or_else(|| {
+            if resume_eof {
+                current_track.clone()
+            } else {
+                None
+            }
         });
-        let actual_ms = if let Some(track) = displayed {
+        let actual_ms = if let Some(track) = fresh_track {
             match SymphoniaDecoder::open(&track.path).and_then(|mut dec| {
                 let reached = dec.seek(target_ms)?;
                 Ok((dec, reached))
@@ -2320,6 +2412,20 @@ impl WorkerContext {
             target_ms
         };
 
+        // A seek that supersedes a terminal EOF invalidates the queued EOF
+        // notice; a live seek must keep promotion notices valid. Bumped before
+        // the prefill pump so a fresh EOF it triggers captures the new epoch.
+        let supersedes_terminal_eof = was_awaiting_eof || at_terminal_eof || resume_eof;
+        if supersedes_terminal_eof || (self.decoder.is_none() && self.pending_read.is_none()) {
+            self.shared
+                .awaiting_frontend
+                .store(false, Ordering::Release);
+            self.shared.transport_epoch.fetch_add(1, Ordering::AcqRel);
+            if supersedes_terminal_eof {
+                self.terminal_transport = false;
+            }
+        }
+
         // Only discard buffered audio after the seek succeeded; a failed seek
         // (e.g. a non-seekable sequential HTTP stream) keeps the old position.
         self.flush_buffers();
@@ -2329,7 +2435,12 @@ impl WorkerContext {
         self.written_frames_in_track = frames;
         self.decoded_frames_in_track = frames;
 
-        if was_playing {
+        if resume_playing {
+            if resume_eof {
+                // Restart the output before prefilling so a short tail is not
+                // finalized immediately against an inactive stream.
+                self.ensure_stream_running();
+            }
             // Prefill ~100 ms so the first callback after the seek never starts
             // on the dead pre-seek samples; a stalled network read returns false.
             let want = self.output_rate as u64 / 10;
@@ -2344,6 +2455,9 @@ impl WorkerContext {
                 }
             }
         }
+        let ended_during_prefill = resume_eof
+            && self.decoder.is_none()
+            && self.shared.awaiting_frontend.load(Ordering::Acquire);
 
         let state = {
             let mut guard = self
@@ -2355,10 +2469,14 @@ impl WorkerContext {
             } else {
                 actual_ms
             };
+            if resume_eof && !ended_during_prefill {
+                guard.is_playing = true;
+                guard.is_paused = false;
+            }
             guard.clone()
         };
 
-        if was_playing {
+        if resume_playing && !ended_during_prefill {
             self.fade_output_in();
             self.shared.is_playing.store(true, Ordering::Release);
         }
@@ -2668,10 +2786,28 @@ impl WorkerContext {
             if self.ring_gain_is_homogeneous() {
                 self.ring_may_hold_previous_track = false;
                 // Rescaling slots the callback is about to pop would step the
-                // gain mid-buffer; fade the live output around the rewrite.
-                self.fade_output_out();
+                // gain mid-buffer; fade out and silence callbacks around the
+                // rewrite like seek/play/stop do, so a slow callback cannot
+                // keep emitting old-gain samples while the ring is rewritten.
+                let was_playing = self.shared.is_playing.load(Ordering::Acquire);
+                if was_playing {
+                    self.fade_output_out();
+                }
+                self.shared.is_playing.store(false, Ordering::Release);
+                // SeqCst pair with the callback's reader count: either it sees
+                // the pending rewrite and skips its pop, or we see its reader.
+                self.shared
+                    .ring_rewrite_pending
+                    .store(true, Ordering::SeqCst);
+                while self.shared.ring_reader_active.load(Ordering::SeqCst) != 0 {
+                    thread::yield_now();
+                }
                 self.shared.pcm_ring.scale_unread(ratio);
+                self.shared
+                    .ring_rewrite_pending
+                    .store(false, Ordering::SeqCst);
                 self.fade_output_in();
+                self.shared.is_playing.store(was_playing, Ordering::Release);
             }
             if self.active_crossfade.is_none() && self.pending_offset <= self.pending_samples.len()
             {
@@ -2843,10 +2979,10 @@ impl WorkerContext {
                 {
                     return false;
                 }
-                let duration_ms = self.state.lock().map_or(0, |guard| guard.duration_ms);
-                if duration_ms > 0 {
-                    self.shared.awaiting_frontend.store(true, Ordering::Release);
-                }
+                // Even an unknown-duration stream is now terminal: a seek
+                // arriving before the queued notice must recover the track.
+                self.terminal_transport = true;
+                self.shared.awaiting_frontend.store(true, Ordering::Release);
                 self.shared.is_playing.store(false, Ordering::Release);
                 let snapshot = self.state.lock().ok().map(|mut guard| {
                     guard.is_playing = false;
@@ -3090,6 +3226,7 @@ fn run_audio_worker(
         current_track_duration_ms: 0,
         decoder_eof: false,
         decoder_failed: false,
+        terminal_transport: false,
         replay_gain: ReplayGainValues::default(),
         replay_gain_mode: ReplayGainMode::Off,
         ring_may_hold_previous_track: false,
@@ -3187,7 +3324,6 @@ fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
             | EngineCommand::Stop { .. }
             | EngineCommand::Pause { .. }
             | EngineCommand::Resume { .. }
-            | EngineCommand::Seek { .. }
     ) {
         ctx.shared.awaiting_frontend.store(false, Ordering::Release);
     }
@@ -3217,6 +3353,9 @@ fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
             let _ = reply.send(ctx.handle_stop());
         }
         EngineCommand::Seek { position_ms, reply } => {
+            // handle_seek clears awaiting_frontend and bumps the epoch once a
+            // seek supersedes a terminal EOF, so a failed seek keeps any queued
+            // EOF notice valid.
             let _ = reply.send(ctx.handle_seek(position_ms));
         }
         EngineCommand::SetVolume { volume, reply } => {
@@ -3329,10 +3468,29 @@ mod tests {
             current_track_duration_ms: 0,
             decoder_eof: false,
             decoder_failed: false,
+            terminal_transport: false,
             replay_gain: ReplayGainValues::default(),
             replay_gain_mode: ReplayGainMode::Off,
             ring_may_hold_previous_track: false,
             frames_since_track_boundary: 0,
+        }
+    }
+
+    fn drain_until_terminal_eof(
+        ctx: &mut WorkerContext,
+        eof_rx: &mpsc::Receiver<EofNotice>,
+    ) -> EofNotice {
+        let mut out = vec![0.0_f32; 4096];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            // The natural EOF finalizer waits until every buffered frame played.
+            while ctx.shared.pcm_ring.pop_slice(&mut out, ctx.output_channels) > 0 {}
+            ctx.pump_decoder_once();
+            if let Ok(notice) = eof_rx.try_recv() {
+                return notice;
+            }
+            assert!(Instant::now() < deadline, "track never reached natural EOF");
+            thread::yield_now();
         }
     }
 
@@ -3513,6 +3671,549 @@ mod tests {
             out[0]
         );
         assert!((out[1] + 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn replay_gain_rescale_silences_callbacks_before_rewriting_the_ring() {
+        let shared = Arc::new(SharedAudio::new());
+        shared.set_volume(1.0);
+        shared.is_playing.store(true, Ordering::Release);
+        let mut ctx = test_worker_context();
+        ctx.shared = Arc::clone(&shared);
+        ctx.replay_gain = ReplayGainValues {
+            track_gain: Some(-6.020_6),
+            track_peak: Some(1.0),
+            album_gain: Some(0.0),
+            album_peak: Some(1.0),
+        };
+        ctx.replay_gain_mode = ReplayGainMode::Track;
+        shared
+            .replay_gain_mode
+            .store(ReplayGainMode::Track as u32, Ordering::Release);
+        shared.pcm_ring.push_slice(&[0.25, -0.25, 0.25, -0.25], 2);
+
+        // Simulate a callback mid-pop: the worker must wait at the gate before
+        // rewriting the ring, and callbacks during the gate must output silence.
+        shared.ring_reader_active.fetch_add(1, Ordering::SeqCst);
+        let reader = {
+            let shared = Arc::clone(&shared);
+            thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !shared.ring_rewrite_pending.load(Ordering::SeqCst) {
+                    assert!(
+                        Instant::now() < deadline,
+                        "worker never entered rewrite gate"
+                    );
+                    thread::yield_now();
+                }
+                assert!(!shared.is_playing.load(Ordering::Acquire));
+                let mut dsp = CallbackState::at_full_gain(48_000);
+                let mut out = [0.5_f32; 8];
+                fill_audio_callback_with_meter(&mut out, &shared, 2, &mut dsp);
+                assert!(
+                    out.iter().all(|&sample| sample == 0.0),
+                    "a callback during the replay-gain gate must output silence"
+                );
+                let mut popped = [0.0_f32; 2];
+                assert_eq!(shared.pcm_ring.pop_slice(&mut popped, 2), 2);
+                assert!(
+                    (popped[0] - 0.25).abs() < 1e-6,
+                    "ring was rewritten while a reader was still active"
+                );
+                shared.ring_reader_active.fetch_sub(1, Ordering::Release);
+            })
+        };
+
+        shared
+            .replay_gain_mode
+            .store(ReplayGainMode::Album as u32, Ordering::Release);
+        ctx.sync_replay_gain_mode();
+        reader.join().expect("reader thread");
+
+        assert!(shared.is_playing.load(Ordering::Acquire));
+        assert!(!shared.ring_rewrite_pending.load(Ordering::SeqCst));
+        assert_eq!(shared.ring_reader_active.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            shared.output_fade_target_bits.load(Ordering::Acquire),
+            1.0_f32.to_bits()
+        );
+        let mut out = [0.0_f32; 2];
+        assert_eq!(shared.pcm_ring.pop_slice(&mut out, 2), 2);
+        assert!((out[0] - 0.5).abs() < 1e-4, "scaled left = {}", out[0]);
+        assert!((out[1] + 0.5).abs() < 1e-4, "scaled right = {}", out[1]);
+    }
+
+    #[test]
+    fn callback_skips_pop_while_ring_rewrite_is_pending() {
+        let shared = SharedAudio::new();
+        shared.set_volume(1.0);
+        shared.is_playing.store(true, Ordering::Release);
+        shared.pcm_ring.push_slice(&[0.25, -0.25], 2);
+        shared.ring_rewrite_pending.store(true, Ordering::SeqCst);
+        let mut dsp = CallbackState::at_full_gain(48_000);
+        let mut out = [0.5_f32; 4];
+        fill_audio_callback_with_meter(&mut out, &shared, 2, &mut dsp);
+        assert!(out.iter().all(|&sample| sample == 0.0));
+        assert_eq!(shared.ring_reader_active.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            shared.pcm_ring.available_read(),
+            2,
+            "callback popped ring slots while a rewrite was pending"
+        );
+    }
+
+    #[test]
+    fn callback_stops_and_silences_remaining_chunks_when_paused_mid_buffer() {
+        let shared = Arc::new(SharedAudio::new());
+        shared.set_volume(1.0);
+        shared.is_playing.store(true, Ordering::Release);
+        shared.pcm_ring.push_slice(&vec![0.5_f32; 4096], 2);
+        let calls = Arc::new(AtomicUsize::new(0));
+        {
+            let calls = Arc::clone(&calls);
+            *shared.chunk_hook.lock().unwrap() = Some(Box::new(move |shared: &SharedAudio| {
+                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    shared.is_playing.store(false, Ordering::Release);
+                }
+            }));
+        }
+        let mut dsp = CallbackState::at_full_gain(48_000);
+        // 1024 samples at 2 channels is two 512-sample chunks.
+        let mut out = [0.5_f32; 1024];
+        fill_audio_callback_with_meter(&mut out, &shared, 2, &mut dsp);
+        assert!(out[..512].iter().any(|&sample| sample != 0.0));
+        assert!(
+            out[512..].iter().all(|&sample| sample == 0.0),
+            "remaining chunks must be silenced after pause"
+        );
+        assert_eq!(
+            shared.pcm_ring.available_read(),
+            4096 - 512,
+            "only the first chunk may pop after the pause guard engages"
+        );
+        assert_eq!(dsp.fade.gain, 0.0);
+        assert!(!dsp.master.initialized);
+    }
+
+    #[test]
+    fn weak_memory_publication_guards_keep_their_acquire_and_fence_order() {
+        // x86 TSO hides ARM reorderings; assert the source-level ordering
+        // constructs that establish happens-before for the callback.
+        let audio = include_str!("mod.rs").replace("\r\n", "\n");
+        let audio_prod = audio
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production audio source");
+        assert!(audio_prod.contains(
+            "let fade_target = SharedAudio::load_unit_acquire(&shared.output_fade_target_bits);"
+        ));
+        let helper_start = audio_prod
+            .find("fn load_unit_acquire")
+            .expect("fade target acquire loader");
+        assert!(
+            audio_prod[helper_start..helper_start + 260].contains("slot.load(Ordering::Acquire)")
+        );
+
+        let ring = include_str!("ring_buffer.rs").replace("\r\n", "\n");
+        let ring_prod = ring
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production ring source");
+        fn method<'a>(source: &'a str, signature: &str) -> &'a str {
+            let start = source
+                .find(signature)
+                .unwrap_or_else(|| panic!("missing {signature}"));
+            let end = source[start..]
+                .find("\n    }")
+                .unwrap_or_else(|| panic!("unterminated {signature}"));
+            &source[start..start + end]
+        }
+        let pop = method(ring_prod, "pub fn pop_slice");
+        let copy = pop
+            .find("self.buf[idx].load(Ordering::Relaxed)")
+            .expect("slot copy");
+        let fence = pop.find("fence(Ordering::SeqCst)").expect("pop fence");
+        let recheck = pop
+            .find("self.flush_pending.load(Ordering::Acquire)")
+            .expect("post-copy flush recheck");
+        assert!(copy < fence && fence < recheck);
+
+        let flush = method(ring_prod, "pub fn request_flush");
+        let flag = flush
+            .find("self.flush_pending.store(true, Ordering::Release)")
+            .expect("flush flag store");
+        let fence = flush.find("fence(Ordering::SeqCst)").expect("flush fence");
+        assert!(flag < fence);
+    }
+
+    #[test]
+    fn play_with_another_path_drops_a_stale_preloaded_track() {
+        for (label, crossfade_seconds, pause_previous) in [
+            ("gapless", 0_u32, false),
+            ("crossfade", 2, false),
+            ("paused", 0, true),
+        ] {
+            let label = format!("stale_preload_{label}");
+            let previous_wav = write_test_wav(&format!("{label}_previous"), 48_000, 2, 0.5, 550.0);
+            let stale_wav = write_test_wav(&format!("{label}_stale"), 48_000, 2, 0.5, 660.0);
+            let played_wav = write_test_wav(&format!("{label}_played"), 48_000, 2, 0.2, 440.0);
+            let mut ctx = test_worker_context();
+            let (eof_tx, eof_rx) = mpsc::channel();
+            ctx.eof_tx = eof_tx;
+            *ctx.eof_callback.lock().unwrap() = Some(Arc::new(|_, _| {}));
+            ctx.audio_initialized = true;
+            ctx.shared.set_volume(1.0);
+            ctx.shared.meter_enabled.store(false, Ordering::Relaxed);
+            ctx.shared
+                .crossfade_seconds
+                .store(crossfade_seconds, Ordering::Release);
+            let previous = Track {
+                id: 1,
+                ..preload_track(&previous_wav)
+            };
+            let stale = Track {
+                id: 2,
+                ..preload_track(&stale_wav)
+            };
+            let played = Track {
+                id: 3,
+                ..preload_track(&played_wav)
+            };
+            assert!(
+                ctx.handle_play(previous, None)
+                    .expect("play previous")
+                    .is_playing
+            );
+            if pause_previous {
+                ctx.handle_pause().expect("pause previous");
+            }
+            ctx.handle_preload_next(Some(stale.clone()))
+                .expect("preload stale track");
+            assert!(ctx.preloaded.is_some());
+            let state = ctx.handle_play(played, None).expect("play another path");
+            assert_eq!(state.current_track.as_ref().map(|t| t.id), Some(3));
+            assert!(
+                ctx.preloaded.is_none(),
+                "handle_play must drop a preloaded track from another transport"
+            );
+
+            let mut out = vec![0.0_f32; 4096];
+            let mut notices = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(
+                    ctx.active_crossfade
+                        .as_ref()
+                        .is_none_or(|cf| cf.next_track.id != stale.id),
+                    "stale preload mixed into active crossfade"
+                );
+                assert!(
+                    ctx.pending_gapless_track
+                        .as_ref()
+                        .is_none_or(|track| track.id != stale.id),
+                    "stale preload promoted as gapless successor"
+                );
+                while ctx.shared.pcm_ring.pop_slice(&mut out, 2) > 0 {}
+                ctx.pump_decoder_once();
+                while let Ok(notice) = eof_rx.try_recv() {
+                    notices.push(notice);
+                }
+                if ctx.decoder.is_none()
+                    && notices
+                        .iter()
+                        .any(|notice| notice.3 == TransportEnd::Eof && !notice.2)
+                {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "played track never reached EOF");
+                thread::yield_now();
+            }
+            assert!(
+                notices.iter().all(|notice| !notice.2),
+                "stale preload produced a promotion notice"
+            );
+            assert_eq!(
+                notices.last().map(|notice| notice.3),
+                Some(TransportEnd::Eof)
+            );
+            assert_eq!(
+                ctx.snapshot_state()
+                    .expect("state")
+                    .current_track
+                    .map(|track| track.id),
+                Some(3)
+            );
+            drop(ctx);
+            let _ = fs::remove_file(previous_wav);
+            let _ = fs::remove_file(stale_wav);
+            let _ = fs::remove_file(played_wav);
+        }
+    }
+
+    #[test]
+    fn play_after_terminal_eof_drops_a_stale_preloaded_track() {
+        let previous_wav = write_test_wav("stale_after_eof_previous", 48_000, 2, 0.3, 550.0);
+        let stale_wav = write_test_wav("stale_after_eof_stale", 48_000, 2, 0.5, 660.0);
+        let played_wav = write_test_wav("stale_after_eof_played", 48_000, 2, 0.2, 440.0);
+        let mut ctx = test_worker_context();
+        let (eof_tx, eof_rx) = mpsc::channel();
+        ctx.eof_tx = eof_tx;
+        *ctx.eof_callback.lock().unwrap() = Some(Arc::new(|_, _| {}));
+        ctx.audio_initialized = true;
+        ctx.shared.set_volume(1.0);
+        ctx.shared.meter_enabled.store(false, Ordering::Relaxed);
+        ctx.shared.stream_active.store(true, Ordering::Release);
+        let previous = Track {
+            id: 1,
+            ..preload_track(&previous_wav)
+        };
+        assert!(
+            ctx.handle_play(previous, None)
+                .expect("play previous")
+                .is_playing
+        );
+        let notice = drain_until_terminal_eof(&mut ctx, &eof_rx);
+        assert_eq!(notice.3, TransportEnd::Eof);
+        assert!(ctx.decoder.is_none());
+        assert!(ctx.shared.awaiting_frontend.load(Ordering::Acquire));
+        assert!(ctx.terminal_transport);
+        ctx.handle_preload_next(Some(Track {
+            id: 2,
+            ..preload_track(&stale_wav)
+        }))
+        .expect("preload stale track");
+        assert!(ctx.preloaded.is_some());
+        // Play clears awaiting_frontend before the handler runs; the terminal
+        // state itself must still reject the stale preload.
+        ctx.shared.awaiting_frontend.store(false, Ordering::Release);
+        let state = ctx
+            .handle_play(
+                Track {
+                    id: 3,
+                    ..preload_track(&played_wav)
+                },
+                None,
+            )
+            .expect("play after terminal EOF");
+        assert_eq!(state.current_track.as_ref().map(|t| t.id), Some(3));
+        assert!(ctx.preloaded.is_none());
+        assert!(!ctx.terminal_transport);
+        drop(ctx);
+        let _ = fs::remove_file(previous_wav);
+        let _ = fs::remove_file(stale_wav);
+        let _ = fs::remove_file(played_wav);
+    }
+
+    #[test]
+    fn play_after_terminal_decode_error_or_unknown_duration_drops_a_stale_preloaded_track() {
+        for (label, decoder_failed) in [("decode_error", true), ("unknown_duration", false)] {
+            let stale_wav = write_test_wav(
+                &format!("stale_terminal_{label}_stale"),
+                48_000,
+                2,
+                0.5,
+                660.0,
+            );
+            let played_wav = write_test_wav(
+                &format!("stale_terminal_{label}_played"),
+                48_000,
+                2,
+                0.2,
+                440.0,
+            );
+            let mut ctx = test_worker_context();
+            let (eof_tx, eof_rx) = mpsc::channel();
+            ctx.eof_tx = eof_tx;
+            *ctx.eof_callback.lock().unwrap() = Some(Arc::new(|_, _| {}));
+            ctx.audio_initialized = true;
+            ctx.shared.set_volume(1.0);
+            ctx.shared.meter_enabled.store(false, Ordering::Relaxed);
+            ctx.shared.is_playing.store(true, Ordering::Release);
+            {
+                let mut guard = ctx.state.lock().unwrap();
+                guard.current_track = Some(Track {
+                    id: 1,
+                    ..preload_track(&stale_wav)
+                });
+                guard.duration_ms = if decoder_failed { 500 } else { 0 };
+                guard.is_playing = true;
+            }
+            ctx.decoder_eof = true;
+            ctx.decoder_failed = decoder_failed;
+            ctx.pump_decoder_once();
+            let notice = eof_rx.try_recv().expect("terminal notice");
+            let expected_end = if decoder_failed {
+                TransportEnd::DecodeError
+            } else {
+                TransportEnd::Eof
+            };
+            assert_eq!(notice.3, expected_end);
+            assert!(ctx.terminal_transport);
+            assert!(ctx.shared.awaiting_frontend.load(Ordering::Acquire));
+            assert!(ctx.decoder.is_none());
+            ctx.handle_preload_next(Some(Track {
+                id: 2,
+                ..preload_track(&stale_wav)
+            }))
+            .expect("preload stale track");
+            assert!(ctx.preloaded.is_some());
+            ctx.shared.awaiting_frontend.store(false, Ordering::Release);
+            let state = ctx
+                .handle_play(
+                    Track {
+                        id: 3,
+                        ..preload_track(&played_wav)
+                    },
+                    None,
+                )
+                .expect("play after terminal state");
+            assert_eq!(state.current_track.as_ref().map(|t| t.id), Some(3));
+            assert!(
+                ctx.preloaded.is_none(),
+                "stale preload survived terminal {label}"
+            );
+            assert!(!ctx.terminal_transport);
+            drop(ctx);
+            let _ = fs::remove_file(stale_wav);
+            let _ = fs::remove_file(played_wav);
+        }
+    }
+
+    #[test]
+    fn seek_after_natural_eof_reopens_the_track_and_supersedes_the_queued_notice() {
+        for (label, clear_awaiting) in [("awaiting", false), ("terminal", true)] {
+            let wav = write_test_wav(&format!("seek_after_eof_{label}"), 48_000, 2, 0.5, 440.0);
+            let mut ctx = test_worker_context();
+            let (eof_tx, eof_rx) = mpsc::channel();
+            ctx.eof_tx = eof_tx;
+            *ctx.eof_callback.lock().unwrap() = Some(Arc::new(|_, _| {}));
+            ctx.audio_initialized = true;
+            ctx.shared.set_volume(1.0);
+            ctx.shared.meter_enabled.store(false, Ordering::Relaxed);
+            ctx.shared.stream_active.store(true, Ordering::Release);
+            let track = Track {
+                id: 42,
+                ..preload_track(&wav)
+            };
+            assert!(ctx.handle_play(track, None).expect("play").is_playing);
+            let notice = drain_until_terminal_eof(&mut ctx, &eof_rx);
+            assert_eq!(notice.3, TransportEnd::Eof);
+            assert!(!notice.2);
+            let eof_epoch = notice.1;
+            assert_eq!(
+                ctx.shared.transport_epoch.load(Ordering::Acquire),
+                eof_epoch
+            );
+            assert!(ctx.shared.awaiting_frontend.load(Ordering::Acquire));
+            assert!(ctx.decoder.is_none());
+            assert!(!ctx.shared.is_playing.load(Ordering::Acquire));
+            if clear_awaiting {
+                // The player/worker ordering must recover even if another path
+                // cleared the flag while the state is still at terminal EOF.
+                ctx.shared.awaiting_frontend.store(false, Ordering::Release);
+            }
+
+            let target_ms = 200;
+            let state = ctx
+                .handle_seek(target_ms)
+                .expect("seek supersedes terminal EOF");
+            assert!(
+                state.is_playing,
+                "engine must decode again at the seek target"
+            );
+            assert!(!state.is_paused);
+            assert_eq!(state.current_track.as_ref().map(|t| t.id), Some(42));
+            assert!(
+                (state.position_ms as i64 - target_ms as i64).abs() <= 30,
+                "position {}",
+                state.position_ms
+            );
+            assert!(ctx.decoder.is_some());
+            assert!(ctx.shared.is_playing.load(Ordering::Acquire));
+            assert!(!ctx.shared.awaiting_frontend.load(Ordering::Acquire));
+            assert!(!ctx.terminal_transport);
+            assert_ne!(
+                ctx.shared.transport_epoch.load(Ordering::Acquire),
+                eof_epoch
+            );
+            assert!(
+                ctx.shared.pcm_ring.available_read() >= 48_000 / 10 * 2,
+                "seek must prefill audio after a terminal EOF"
+            );
+
+            let fresh = drain_until_terminal_eof(&mut ctx, &eof_rx);
+            assert_eq!(fresh.3, TransportEnd::Eof);
+            assert!(!fresh.2);
+            assert_ne!(fresh.1, eof_epoch, "fresh EOF must carry the new epoch");
+            assert_eq!(
+                fresh.1,
+                ctx.shared.transport_epoch.load(Ordering::Acquire),
+                "fresh EOF must keep the seek's epoch"
+            );
+            drop(ctx);
+            let _ = fs::remove_file(wav);
+        }
+
+        // Seeking after Stop must not resurrect the stopped track.
+        let wav = write_test_wav("seek_after_stop", 48_000, 2, 0.5, 440.0);
+        let mut ctx = test_worker_context();
+        ctx.audio_initialized = true;
+        ctx.shared.set_volume(1.0);
+        ctx.shared.meter_enabled.store(false, Ordering::Relaxed);
+        assert!(
+            ctx.handle_play(preload_track(&wav), None)
+                .unwrap()
+                .is_playing
+        );
+        ctx.handle_stop().expect("stop");
+        let state = ctx.handle_seek(200).expect("seek after stop");
+        assert!(!state.is_playing);
+        assert!(!state.is_paused);
+        assert!(ctx.decoder.is_none());
+        assert!(!ctx.shared.is_playing.load(Ordering::Acquire));
+        drop(ctx);
+        let _ = fs::remove_file(wav);
+    }
+
+    #[test]
+    fn seek_while_playing_keeps_a_queued_promotion_notice_valid() {
+        let wav = write_test_wav("seek_keeps_promotion", 48_000, 2, 0.5, 440.0);
+        let mut ctx = test_worker_context();
+        let (eof_tx, eof_rx) = mpsc::channel();
+        ctx.eof_tx = eof_tx;
+        let (callback_tx, callback_rx) = mpsc::channel();
+        *ctx.eof_callback.lock().unwrap() = Some(Arc::new(move |epoch, end| {
+            callback_tx.send((epoch, end)).unwrap();
+        }));
+        ctx.audio_initialized = true;
+        ctx.shared.set_volume(1.0);
+        ctx.shared.meter_enabled.store(false, Ordering::Relaxed);
+        let track = Track {
+            id: 7,
+            ..preload_track(&wav)
+        };
+        assert!(ctx.handle_play(track, None).expect("play").is_playing);
+        let epoch = ctx.shared.transport_epoch.load(Ordering::Acquire);
+        // The worker promoted the successor and queued its notice; the user
+        // seeks before the Player handles that notice.
+        ctx.notify_promotion();
+        let notice = eof_rx.try_recv().expect("promotion notice queued");
+        assert!(notice.2);
+        assert_eq!(notice.1, epoch);
+        let state = ctx.handle_seek(200).expect("seek while playing");
+        assert!(state.is_playing);
+        assert_eq!(
+            ctx.shared.transport_epoch.load(Ordering::Acquire),
+            epoch,
+            "a live seek must not invalidate a queued promotion notice"
+        );
+        dispatch_eof_notice(&ctx.shared, notice);
+        let (received_epoch, end) = callback_rx.try_recv().expect("promotion callback");
+        assert_eq!(received_epoch, epoch);
+        assert_eq!(end, TransportEnd::Eof);
+        assert_eq!(ctx.shared.promotion_notices.load(Ordering::Acquire), 0);
+        drop(ctx);
+        let _ = fs::remove_file(wav);
     }
 
     fn write_test_wav(

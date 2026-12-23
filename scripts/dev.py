@@ -19,6 +19,7 @@ PACKAGES = ("ciacco-core", "desktop-ffi", "android-ffi", "ciacco")
 AUDIO_TESTS = (
     "audio::tests::gapless_preload_advances_to_next_track_on_eof",
     "audio::tests::crossfade_transitions_smoothly_to_preloaded_track",
+    "audio::tests::seek_on_full_ring_resumes_with_audio",
 )
 
 
@@ -29,7 +30,7 @@ def arguments(argv=None):
     modes = parser.add_subparsers(dest="mode", required=True)
     modes.add_parser("list", help="list Qt test file names, without building")
     modes.add_parser("controls", help="isolated QML controls, no native compilation")
-    modes.add_parser("audio", help="exact crossfade and gapless tests, no audio hardware")
+    modes.add_parser("audio", help="exact crossfade, gapless and seek audio tests, no audio hardware")
     modes.add_parser("app", help="incremental Debug desktop build without QML AOT")
     for name, help_text in (("check", "Rust type checks without linking"),
                             ("rust", "Rust unit tests for one package")):
