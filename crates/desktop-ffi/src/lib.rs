@@ -788,30 +788,36 @@ struct DesktopLibrarySnapshot<'a> {
     saved_plugin_tracks: BTreeMap<String, i64>,
 }
 
+fn filter_desktop_remote_tracks(
+    core: &DesktopCore,
+    tracks: &mut Vec<ciacco_core::models::RemoteLibraryTrack>,
+) {
+    tracks.retain_mut(|track| {
+        let Ok(info) = core.inner.plugins.get_plugin(&track.plugin_id) else {
+            return false;
+        };
+        if !info.enabled
+            || !info
+                .manifest
+                .capabilities
+                .contains(&PluginCapability::Stream)
+        {
+            return false;
+        }
+        let configured_base_url = info.config.get("baseUrl").and_then(|value| value.as_str());
+        track.artwork_url = ciacco_core::plugins::public_catalog_artwork_for(
+            &info.manifest,
+            configured_base_url,
+            track.artwork_url.take(),
+        );
+        !track.title.trim().is_empty() || !track.remote_id.trim().is_empty()
+    });
+}
+
 pub fn library_snapshot_json(core: &DesktopCore) -> String {
     match core.inner.db.get_library_snapshot() {
         Ok(mut snapshot) => {
-            snapshot.remote_tracks.retain_mut(|track| {
-                let Ok(info) = core.inner.plugins.get_plugin(&track.plugin_id) else {
-                    return false;
-                };
-                if !info.enabled
-                    || !info
-                        .manifest
-                        .capabilities
-                        .contains(&PluginCapability::Stream)
-                {
-                    return false;
-                }
-                let configured_base_url =
-                    info.config.get("baseUrl").and_then(|value| value.as_str());
-                track.artwork_url = ciacco_core::plugins::public_catalog_artwork_for(
-                    &info.manifest,
-                    configured_base_url,
-                    track.artwork_url.take(),
-                );
-                !track.title.trim().is_empty() || !track.remote_id.trim().is_empty()
-            });
+            filter_desktop_remote_tracks(core, &mut snapshot.remote_tracks);
             serde_json::to_string(&DesktopLibrarySnapshot {
                 snapshot: &snapshot,
                 saved_plugin_tracks: core.inner.db.saved_plugin_track_ids().unwrap_or_default(),
@@ -998,10 +1004,10 @@ pub fn library_add_folder_json(core: &DesktopCore, path: &str) -> String {
             if core.library_watch_requested {
                 refresh_library_watch_roots(core);
             }
-            match core.inner.db.get_library_snapshot() {
-                Ok(snapshot) => ok_json(serde_json::json!({
+            match core.inner.db.get_folders() {
+                Ok(folders) => ok_json(serde_json::json!({
                     "folder": folder,
-                    "library": snapshot,
+                    "libraryPatch": {"folders": folders},
                 })),
                 Err(err) => err_json(err),
             }
@@ -1017,10 +1023,9 @@ pub fn library_remove_folder_json(core: &DesktopCore, folder_id: i64) -> String 
             if core.library_watch_requested {
                 refresh_library_watch_roots(core);
             }
-            match core.inner.db.get_library_snapshot() {
-                Ok(snapshot) => ok_json(snapshot),
-                Err(err) => err_json(err),
-            }
+            // Removing the last owning folder can delete tracks, mappings and aggregates.
+            // The bridge must refresh through the canonical, provider-filtered path.
+            ok_json(serde_json::json!({"reloadLibrary": true}))
         }
         Err(err) => err_json(err),
     }
@@ -3375,16 +3380,33 @@ pub fn save_remote_playlist_track_json(
         log::warn!("Could not cache saved playlist metadata: {error}");
     }
     match playlist {
-        Some(playlist) => playlist_created_response(core, playlist),
-        None => playlist_edit_result(core, "added", added),
+        Some(playlist) => playlist_response(core, serde_json::json!({"playlist": playlist}), true),
+        None => playlist_response(core, serde_json::json!({"added": added}), true),
     }
 }
 
-fn playlist_edit_result(core: &DesktopCore, field: &str, changed: bool) -> String {
-    match core.inner.db.get_library_snapshot() {
-        Ok(snapshot) => ok_json(serde_json::json!({ (field): changed, "library": snapshot })),
-        Err(err) => err_json(err),
+/// Mutating a managed M3U cannot change indexed tracks, albums, artists or exact
+/// download mappings. Include remote catalog rows only when display metadata was cached.
+fn playlist_response(
+    core: &DesktopCore,
+    mut result: serde_json::Value,
+    remote_metadata: bool,
+) -> String {
+    let custom = match core.inner.db.get_custom_playlists() {
+        Ok(custom) => custom,
+        Err(err) => return err_json(err),
+    };
+    let mut patch = serde_json::json!({"customPlaylists": custom});
+    if remote_metadata {
+        let mut remote = match core.inner.db.get_plugin_track_map_remote() {
+            Ok(remote) => remote,
+            Err(err) => return err_json(err),
+        };
+        filter_desktop_remote_tracks(core, &mut remote);
+        patch["remoteTracks"] = serde_json::json!(remote);
     }
+    result["libraryPatch"] = patch;
+    ok_json(result)
 }
 
 pub fn remove_remote_playlist_track_json(
@@ -3403,7 +3425,7 @@ pub fn remove_remote_playlist_track_json(
         .db
         .remove_custom_playlist_track(playlist_path, uri)
     {
-        Ok(removed) => playlist_edit_result(core, "removed", removed),
+        Ok(removed) => playlist_response(core, serde_json::json!({"removed": removed}), false),
         Err(err) => err_json(err),
     }
 }
@@ -3466,22 +3488,16 @@ pub fn save_queue_playlist_json(core: &DesktopCore, name: &str) -> String {
             }
         }
     }
-    playlist_created_response(core, playlist)
+    playlist_response(
+        core,
+        serde_json::json!({"playlist": playlist}),
+        !cached.is_empty(),
+    )
 }
 
 fn create_playlist_from_paths(core: &DesktopCore, name: &str, paths: &[String]) -> String {
     match core.inner.db.create_custom_playlist(name, paths, None) {
-        Ok(playlist) => playlist_created_response(core, playlist),
-        Err(err) => err_json(err),
-    }
-}
-
-fn playlist_created_response(
-    core: &DesktopCore,
-    playlist: ciacco_core::models::CustomPlaylist,
-) -> String {
-    match core.inner.db.get_library_snapshot() {
-        Ok(snapshot) => ok_json(serde_json::json!({ "playlist": playlist, "library": snapshot })),
+        Ok(playlist) => playlist_response(core, serde_json::json!({"playlist": playlist}), false),
         Err(err) => err_json(err),
     }
 }
@@ -3496,13 +3512,7 @@ pub fn add_playlist_track_json(core: &DesktopCore, playlist_path: &str, track_id
         .db
         .add_custom_playlist_track(playlist_path, &path)
     {
-        Ok(added) => match core.inner.db.get_library_snapshot() {
-            Ok(snapshot) => ok_json(serde_json::json!({
-                "added": added,
-                "library": snapshot,
-            })),
-            Err(err) => err_json(err),
-        },
+        Ok(added) => playlist_response(core, serde_json::json!({"added": added}), false),
         Err(err) => err_json(err),
     }
 }
@@ -3527,13 +3537,7 @@ pub fn remove_playlist_track_json(
         .db
         .remove_custom_playlist_track(playlist_path, &path)
     {
-        Ok(removed) => match core.inner.db.get_library_snapshot() {
-            Ok(snapshot) => ok_json(serde_json::json!({
-                "removed": removed,
-                "library": snapshot,
-            })),
-            Err(err) => err_json(err),
-        },
+        Ok(removed) => playlist_response(core, serde_json::json!({"removed": removed}), false),
         Err(err) => err_json(err),
     }
 }
@@ -3548,33 +3552,21 @@ pub fn set_playlist_tracks_json(core: &DesktopCore, playlist_path: &str, ids_jso
         .db
         .set_custom_playlist_tracks(playlist_path, &paths)
     {
-        Ok(()) => match core.inner.db.get_library_snapshot() {
-            Ok(snapshot) => ok_json(snapshot),
-            Err(err) => err_json(err),
-        },
+        Ok(()) => playlist_response(core, serde_json::json!({}), false),
         Err(err) => err_json(err),
     }
 }
 
 pub fn rename_playlist_json(core: &DesktopCore, playlist_path: &str, name: &str) -> String {
     match core.inner.db.rename_custom_playlist(playlist_path, name) {
-        Ok(playlist) => match core.inner.db.get_library_snapshot() {
-            Ok(snapshot) => ok_json(serde_json::json!({
-                "playlist": playlist,
-                "library": snapshot,
-            })),
-            Err(err) => err_json(err),
-        },
+        Ok(playlist) => playlist_response(core, serde_json::json!({"playlist": playlist}), false),
         Err(err) => err_json(err),
     }
 }
 
 pub fn delete_playlist_json(core: &DesktopCore, playlist_path: &str) -> String {
     match core.inner.db.delete_custom_playlist(playlist_path) {
-        Ok(()) => match core.inner.db.get_library_snapshot() {
-            Ok(snapshot) => ok_json(snapshot),
-            Err(err) => err_json(err),
-        },
+        Ok(()) => playlist_response(core, serde_json::json!({}), false),
         Err(err) => err_json(err),
     }
 }
@@ -6100,6 +6092,130 @@ mod tests {
     }
 
     #[test]
+    fn playlist_patches_preserve_the_canonical_desktop_catalog() {
+        let root = temp_root("section-patch");
+        let music = root.join("music");
+        fs::create_dir_all(&music).unwrap();
+        write_test_wav(&music, "Local.wav");
+        let mut core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        let folder = ok_envelope(&library_add_folder_json(&core, music.to_str().unwrap()));
+        assert!(folder["libraryPatch"]["folders"].is_array());
+        let folder_id = folder["folder"]["id"].as_i64().unwrap();
+        run_scan(&core, true);
+        let track_id = core.inner.db.get_tracks(None).unwrap()[0].id;
+        for (id, enabled) in [("active-source", true), ("disabled-source", false)] {
+            let source = root.join(id);
+            fs::create_dir_all(&source).unwrap();
+            fs::write(
+                source.join("manifest.json"),
+                serde_json::json!({
+                    "id": id, "name": id, "version": "1", "apiVersion": 1,
+                    "entry": "index.js", "capabilities": ["stream"],
+                })
+                .to_string(),
+            )
+            .unwrap();
+            fs::write(source.join("index.js"), "globalThis.plugin = {};").unwrap();
+            core.inner.plugins.install_from_dir(&source).unwrap();
+            core.inner.plugins.set_enabled(id, enabled).unwrap();
+        }
+        let saved_uri = "plugin://active-source/Exact";
+        for (uri, local) in [
+            (saved_uri, Some(track_id)),
+            ("plugin://disabled-source/Hidden", None),
+        ] {
+            core.inner
+                .db
+                .upsert_plugin_track_map(&ciacco_core::db::PluginTrackMapRow {
+                    plugin_uri: uri.into(),
+                    local_track_id: local,
+                    title: "Same title".into(),
+                    artist: "Same credit".into(),
+                    album: String::new(),
+                    duration_ms: 300,
+                    artwork_url: None,
+                    mime_type: String::new(),
+                    bitrate: 0,
+                    lossless: false,
+                    updated_at: 0,
+                })
+                .unwrap();
+        }
+        let canonical =
+            || serde_json::from_str::<serde_json::Value>(&library_snapshot_json(&core)).unwrap();
+        let mut displayed = canonical();
+        assert_eq!(displayed["savedPluginTracks"][saved_uri], track_id);
+        assert_eq!(displayed["remoteTracks"], serde_json::json!([]));
+        let mut apply = |wire: String, remote: bool| {
+            let data = ok_envelope(&wire);
+            assert!(data.get("library").is_none());
+            let patch = data["libraryPatch"].as_object().unwrap();
+            assert_eq!(patch.len(), if remote { 2 } else { 1 });
+            assert!(patch["customPlaylists"].is_array());
+            assert_eq!(patch.contains_key("remoteTracks"), remote);
+            for (key, rows) in patch {
+                displayed[key] = rows.clone();
+            }
+            assert_eq!(displayed, canonical());
+            assert_eq!(displayed["savedPluginTracks"][saved_uri], track_id);
+            data
+        };
+        let created = apply(create_playlist_json(&core, "Local list", "[]"), false);
+        let path = created["playlist"]["id"].as_str().unwrap();
+        assert_eq!(
+            apply(add_playlist_track_json(&core, path, track_id), false)["added"],
+            true
+        );
+        assert_eq!(
+            apply(add_playlist_track_json(&core, path, track_id), false)["added"],
+            false
+        );
+        let remote = r#"{"remoteId":"exact","title":"Same title","artists":["Same credit"]}"#;
+        let saved = apply(
+            save_remote_playlist_track_json(&core, path, "", "active-source", remote),
+            true,
+        );
+        let rows = saved["libraryPatch"]["remoteTracks"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["pluginUri"], "plugin://active-source/exact");
+        let local_path = core
+            .inner
+            .db
+            .get_track_by_id(track_id)
+            .unwrap()
+            .unwrap()
+            .path;
+        apply(
+            remove_playlist_track_json(&core, path, track_id, &local_path),
+            false,
+        );
+        apply(
+            remove_remote_playlist_track_json(&core, path, "plugin://active-source/exact"),
+            false,
+        );
+        apply(
+            set_playlist_tracks_json(&core, path, &format!("[{track_id}]")),
+            false,
+        );
+        let renamed = apply(rename_playlist_json(&core, path, "New name"), false);
+        apply(
+            delete_playlist_json(&core, renamed["playlist"]["id"].as_str().unwrap()),
+            false,
+        );
+        let removed = ok_envelope(&library_remove_folder_json(&core, folder_id));
+        assert_eq!(removed, serde_json::json!({"reloadLibrary": true}));
+        let after = canonical();
+        assert!(!after["savedPluginTracks"]
+            .as_object()
+            .unwrap()
+            .contains_key(saved_uri));
+        assert_eq!(after["tracks"], serde_json::json!([]));
+        shutdown_core(&mut core);
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn playlist_edits_keep_offline_entries_and_reject_stale_ids() {
         let root = temp_root("playlist-edits");
         let music = root.join("Música #50% con espacios");
@@ -6127,7 +6243,7 @@ mod tests {
 
         let added = ok_envelope(&add_playlist_track_json(&core, path, track.id));
         assert_eq!(added["added"], true);
-        assert!(added["library"].is_object());
+        assert!(added["libraryPatch"].is_object());
         let saved = fs::read_to_string(path).unwrap();
         assert_eq!(saved, format!("{original}\r\n{}\r\n", track.path));
         let again = ok_envelope(&add_playlist_track_json(&core, path, track.id));
@@ -6234,7 +6350,7 @@ mod tests {
             &target.path,
         ));
         assert_eq!(reply["removed"], true);
-        assert_eq!(reply["library"]["customPlaylists"][0]["id"], path);
+        assert_eq!(reply["libraryPatch"]["customPlaylists"][0]["id"], path);
         let entries = ok_envelope(&playlist_entries_json(&core, path));
         assert_eq!(entries["paths"].as_array().unwrap().len(), 3);
         assert_eq!(entries["tracks"].as_array().unwrap().len(), 2);
@@ -6484,7 +6600,7 @@ mod tests {
         let saved = ok_envelope(&save_queue_playlist_json(&core, "  Cola actual  "));
         let id = saved["playlist"]["id"].as_str().unwrap();
         assert_eq!(saved["playlist"]["name"], "Cola actual");
-        assert_eq!(saved["library"]["customPlaylists"][0]["id"], id);
+        assert_eq!(saved["libraryPatch"]["customPlaylists"][0]["id"], id);
         assert_eq!(core.inner.db.get_playlist_entries(id).unwrap(), expected);
         assert_eq!(core.inner.player.queue(), before);
         assert_eq!(

@@ -45,7 +45,19 @@ Item {
     readonly property bool infiniteQueue: settings.infiniteQueue !== false
     readonly property var progress: core.progress
     readonly property var settings: core.settings
-    readonly property var library: core.library
+    readonly property var catalogData: core.libraryCatalog ?? core.library
+    readonly property QtObject library: QtObject {
+        readonly property var tracks: store.tracks
+        readonly property var albums: store.albums
+        readonly property var artists: store.artists
+        readonly property var genres: store.genres
+        readonly property var folders: store.folders
+        readonly property var playlists: store.playlists
+        readonly property var customPlaylists: store.customPlaylists
+        readonly property var remoteTracks: store.remoteTracks
+        readonly property int moodTrackCount: store.moodTrackCount
+        readonly property var savedPluginTracks: store.catalogData.savedPluginTracks || ({})
+    }
     readonly property var jobs: core.jobs
     readonly property var syncInfo: core.syncInfo
     readonly property bool jamLabAvailable: core.jamLabAvailable === true
@@ -142,14 +154,14 @@ Item {
     readonly property string appVersion: core.appVersion
     readonly property string coreVersion: core.coreVersion
 
-    readonly property var tracks: library.tracks || []
-    readonly property var albums: library.albums || []
-    readonly property var artists: library.artists || []
-    readonly property var genres: library.genres || []
-    readonly property var folders: library.folders || []
-    readonly property var customPlaylists: library.customPlaylists || []
-    readonly property var playlists: library.playlists || []
-    readonly property var remoteTracks: library.remoteTracks || []
+    readonly property var tracks: catalogData.tracks || []
+    readonly property var albums: catalogData.albums || []
+    readonly property var artists: catalogData.artists || []
+    readonly property var genres: catalogData.genres || []
+    readonly property var folders: core.libraryFolders ?? catalogData.folders ?? []
+    readonly property var customPlaylists: core.libraryCustomPlaylists ?? catalogData.customPlaylists ?? []
+    readonly property var playlists: catalogData.playlists || []
+    readonly property var remoteTracks: core.libraryRemoteTracks ?? catalogData.remoteTracks ?? []
 
     // ----- Playback -----
     readonly property bool playing: player.playing === true && player.paused !== true
@@ -909,7 +921,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     readonly property int albumCount: trackCatalog.albumCount
     readonly property int artistCount: artists.length
     readonly property int genreCount: genres.length
-    readonly property int moodTrackCount: library.moodTrackCount || 0
+    readonly property int moodTrackCount: catalogData.moodTrackCount || 0
     readonly property real totalHours: trackCatalog.totalHours
     // The full sorted list is only needed when a play-all action asks for it;
     // each real collection view already sorts its own active subset.

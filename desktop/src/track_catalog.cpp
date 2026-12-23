@@ -69,7 +69,9 @@ void TrackCatalog::setLibrarySource(QObject *source)
     disconnect(m_destroyed);
     m_source = source;
     if (source) {
-        m_connection = connect(source, SIGNAL(libraryChanged()), this, SLOT(refresh()));
+        m_connection = source->metaObject()->indexOfSignal("libraryCatalogChanged()") >= 0
+            ? connect(source, SIGNAL(libraryCatalogChanged()), this, SLOT(refresh()))
+            : connect(source, SIGNAL(libraryChanged()), this, SLOT(refresh()));
         m_destroyed = connect(source, &QObject::destroyed, this, [this] {
             m_source.clear();
             refresh();

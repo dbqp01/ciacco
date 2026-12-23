@@ -292,6 +292,29 @@ FolderCase {
         return field
     }
 
+    SignalSpy { id: catalogUpdates; target: core; signalName: "libraryCatalogChanged" }
+    SignalSpy { id: listUpdates; target: core; signalName: "libraryCustomPlaylistsChanged" }
+
+    function test_playlist_patch_does_not_invalidate_local_catalog() {
+        const store = win.store
+        const before = store.tracks
+        const original = entries().join(",")
+        const oldCount = store.customPlaylists.length
+        catalogUpdates.clear()
+        listUpdates.clear()
+        const record = core.createPlaylistRecord("Independent list", [])
+        verify(!!record.id)
+        compare(listUpdates.count, 1)
+        compare(catalogUpdates.count, 0)
+        compare(store.customPlaylists.length, oldCount + 1)
+        verify(store.tracks === before)
+        compare(entries().join(","), original)
+        verify(core.deletePlaylist(record.id))
+        compare(listUpdates.count, 2)
+        compare(catalogUpdates.count, 0)
+        compare(store.customPlaylists.length, oldCount)
+    }
+
     function test_save_order_and_identity() {
         const store = win.store
         const prior = core.createPlaylistRecord("Anterior", [])

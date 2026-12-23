@@ -399,11 +399,20 @@ void CoreBridge::refreshSettings()
     emit settingsChanged();
 }
 
-void CoreBridge::refreshLibrary()
+QVariantMap CoreBridge::libraryCatalog() const
+{
+    auto catalog = m_library;
+    catalog.remove(QStringLiteral("folders"));
+    catalog.remove(QStringLiteral("customPlaylists"));
+    catalog.remove(QStringLiteral("remoteTracks"));
+    return catalog;
+}
+
+bool CoreBridge::refreshLibrary()
 {
     const rust::String raw = library_snapshot_json(**m_core->core);
     if (matchesRaw(raw, m_lastLibraryJson)) {
-        return;
+        return true;
     }
     const QByteArray bytes = copyRaw(raw);
     if (qEnvironmentVariableIntValue("CIACCO_QA_STARTUP_TIMING") == 1) {
@@ -413,14 +422,19 @@ void CoreBridge::refreshLibrary()
     }
     const QVariantMap next = parseMapBytes(bytes);
     if (next.isEmpty()) {
-        return;
+        return false;
     }
     m_lastLibraryJson = bytes;
     if (next == m_library) {
-        return;
+        return true;
     }
     m_library = next;
+    emit libraryCatalogChanged();
+    emit libraryFoldersChanged();
+    emit libraryCustomPlaylistsChanged();
+    emit libraryRemoteTracksChanged();
     emit libraryChanged();
+    return true;
 }
 
 void CoreBridge::refreshJobs()
@@ -978,24 +992,41 @@ void CoreBridge::applyQueuePayload(const QJsonValue &data)
     }
 }
 
-void CoreBridge::applyLibraryPayload(const QJsonValue &data)
+bool CoreBridge::applyLibraryPayload(const QJsonValue &data)
 {
-    if (!data.isObject()) {
-        refreshLibrary();
-        return;
+    const auto object = data.toObject();
+    if (object.value(QStringLiteral("reloadLibrary")).toBool()) return refreshLibrary();
+    const auto patch = object.value(QStringLiteral("libraryPatch")).toObject();
+    if (patch.isEmpty() || m_library.isEmpty()) {
+        return refreshLibrary(); // A removed directory may invalidate exact local mappings.
     }
-    const QJsonObject object = data.toObject();
-    const QJsonObject library = object.value(QStringLiteral("library")).toObject();
-    const QVariantMap next = (library.isEmpty() ? object : library).toVariantMap();
-    if (next.isEmpty()) {
-        return;
+    const auto folders = QStringLiteral("folders");
+    const auto playlists = QStringLiteral("customPlaylists");
+    const auto remote = QStringLiteral("remoteTracks");
+    // Validate every section before publishing anything; a malformed patch is
+    // never a replacement for the current library.
+    for (auto it = patch.begin(); it != patch.end(); ++it) {
+        if ((it.key() != folders && it.key() != playlists && it.key() != remote)
+            || !it.value().isArray()) {
+            return refreshLibrary();
+        }
     }
+    const auto merge = [this, &patch](const QString &key) {
+        if (!patch.contains(key)) return false;
+        const auto rows = patch.value(key).toArray().toVariantList();
+        if (m_library.value(key).toList() == rows) return false;
+        m_library.insert(key, rows);
+        return true;
+    };
+    const bool foldersChanged = merge(folders), listsChanged = merge(playlists),
+               remoteChanged = merge(remote);
+    if (!foldersChanged && !listsChanged && !remoteChanged) return true;
     m_lastLibraryJson.clear();
-    if (next == m_library) {
-        return;
-    }
-    m_library = next;
-    emit libraryChanged();
+    if (foldersChanged) emit libraryFoldersChanged();
+    if (listsChanged) emit libraryCustomPlaylistsChanged();
+    if (remoteChanged) emit libraryRemoteTracksChanged();
+    emit libraryChanged(); // Existing native consumers can still request the combined snapshot.
+    return true;
 }
 
 void CoreBridge::updateTrackInLibrary(const QVariantMap &track)
@@ -1025,6 +1056,7 @@ void CoreBridge::updateTrackInLibrary(const QVariantMap &track)
             m_lastLibraryJson.clear();
             tracks[i] = updated;
             m_library.insert(tracksKey, tracks);
+            emit libraryCatalogChanged();
             emit libraryChanged();
         }
         return;
@@ -1058,7 +1090,16 @@ bool CoreBridge::removeFolder(qint64 folderId)
     if (!applyEnvelope(raw, &data, &error, true)) {
         return false;
     }
-    applyLibraryPayload(data);
+    // The deletion has committed even if the subsequent read fails. Retry only
+    // the canonical read, not the deletion; notify the user if the view is stale.
+    if (!applyLibraryPayload(data) && !m_libraryRefreshRetryScheduled) {
+        m_libraryRefreshRetryScheduled = true;
+        QTimer::singleShot(500, this, [this] {
+            m_libraryRefreshRetryScheduled = false;
+            if (m_ready && !refreshLibrary())
+                emit errorOccurred(tr("Se quitó la carpeta, pero no se pudo actualizar la biblioteca. Vuelve a abrir Ciacco para actualizar la vista."));
+        });
+    }
     return true;
 }
 

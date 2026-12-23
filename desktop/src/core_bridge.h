@@ -25,6 +25,10 @@ class CoreBridge final : public QObject
     Q_PROPERTY(QVariantMap progress READ progress NOTIFY progressChanged)
     Q_PROPERTY(QVariantMap settings READ settings NOTIFY settingsChanged)
     Q_PROPERTY(QVariantMap library READ library NOTIFY libraryChanged)
+    Q_PROPERTY(QVariantMap libraryCatalog READ libraryCatalog NOTIFY libraryCatalogChanged)
+    Q_PROPERTY(QVariantList libraryFolders READ libraryFolders NOTIFY libraryFoldersChanged)
+    Q_PROPERTY(QVariantList libraryCustomPlaylists READ libraryCustomPlaylists NOTIFY libraryCustomPlaylistsChanged)
+    Q_PROPERTY(QVariantList libraryRemoteTracks READ libraryRemoteTracks NOTIFY libraryRemoteTracksChanged)
     Q_PROPERTY(QVariantMap libraryWatchStatus READ libraryWatchStatus NOTIFY libraryWatchStatusChanged)
     Q_PROPERTY(QVariantList jobs READ jobs NOTIFY jobsChanged)
     Q_PROPERTY(QVariantMap syncInfo READ syncInfo NOTIFY syncInfoChanged)
@@ -60,6 +64,10 @@ public:
     QVariantMap progress() const { return m_progress; }
     QVariantMap settings() const { return m_settings; }
     QVariantMap library() const { return m_library; }
+    QVariantMap libraryCatalog() const;
+    QVariantList libraryFolders() const { return m_library.value(QStringLiteral("folders")).toList(); }
+    QVariantList libraryCustomPlaylists() const { return m_library.value(QStringLiteral("customPlaylists")).toList(); }
+    QVariantList libraryRemoteTracks() const { return m_library.value(QStringLiteral("remoteTracks")).toList(); }
     QVariantMap libraryWatchStatus() const { return m_libraryWatchStatus; }
     QVariantList jobs() const { return m_jobs; }
     QVariantMap syncInfo() const { return m_syncInfo; }
@@ -251,6 +259,10 @@ signals:
     void pluginPlayPendingChanged();
     void settingsChanged();
     void libraryChanged();
+    void libraryCatalogChanged();
+    void libraryFoldersChanged();
+    void libraryCustomPlaylistsChanged();
+    void libraryRemoteTracksChanged();
     void libraryWatchStatusChanged();
     void jobsChanged();
     void syncInfoChanged();
@@ -345,7 +357,7 @@ private:
     void refreshProgress();
     void refreshQueue();
     void refreshSettings();
-    void refreshLibrary();
+    bool refreshLibrary();
     void refreshJobs();
     void refreshSync();
     void handleEvent(const QVariantMap &event);
@@ -355,7 +367,7 @@ private:
                              QueueRefresh queueRefresh = QueueRefresh::Immediate,
                              bool invalidateCache = true);
     void applyQueuePayload(const QJsonValue &data);
-    void applyLibraryPayload(const QJsonValue &data);
+    bool applyLibraryPayload(const QJsonValue &data);
     QVariantMap applyPlaylistRecord(const QString &raw);
     void applySettingsPayload(const QJsonValue &data);
     void updateTrackInLibrary(const QVariantMap &track);
@@ -386,6 +398,7 @@ private:
     QVariantMap m_library;
     QVariantMap m_libraryWatchStatus;
     bool m_libraryWatchPrepared = false;
+    bool m_libraryRefreshRetryScheduled = false;
     QVariantList m_jobs;
     QVariantMap m_syncInfo;
     QVariantList m_plugins;
