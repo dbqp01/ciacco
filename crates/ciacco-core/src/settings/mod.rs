@@ -450,6 +450,9 @@ fn apply_patch(settings: &mut AppSettings, patch: SettingsPatch, active_device: 
     if let Some(gapless) = patch.gapless_playback {
         settings.gapless_playback = gapless;
     }
+    if let Some(infinite) = patch.infinite_queue {
+        settings.infinite_queue = infinite;
+    }
     if let Some(auto_analyze) = patch.auto_analyze_library {
         settings.auto_analyze_library = auto_analyze;
     }

@@ -1175,6 +1175,9 @@ mod tests {
         let dir = TempDir::new("android-ffi-library");
         let events = Arc::new(Mutex::new(Vec::new()));
         let handle = boot_handle(&dir, Arc::clone(&events));
+        handle
+            .patch_settings_json(r#"{"infiniteQueue":false}"#.to_string())
+            .expect("disable infinite queue for exact queue roundtrip");
         let music = dir.path.join("music");
         fs::create_dir_all(&music).expect("create music dir");
         write_test_wav(&music, "one.wav");

@@ -355,4 +355,20 @@ FolderCase {
         compare(copy.trackPaths.join("|"), expected.join("|"))
         compare(store.trackCount, 2)
     }
+
+    function test_infinite_queue_toggle_persists() {
+        const store = win.store
+        verify(store.infiniteQueue === true)
+        const toggle = itemNamed("queueInfiniteToggle")
+        verify(toggle !== null)
+        compare(toggle.checked, true)
+        press("queueInfiniteToggle")
+        tryCompare(store, "infiniteQueue", false)
+        compare(toggle.checked, false)
+        compare(store.settings.infiniteQueue, false)
+        press("queueInfiniteToggle")
+        tryCompare(store, "infiniteQueue", true)
+        compare(toggle.checked, true)
+        compare(store.settings.infiniteQueue, true)
+    }
 }

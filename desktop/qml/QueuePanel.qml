@@ -16,6 +16,25 @@ FocusScope {
     }
 
     readonly property bool showsOrigins: (store.queue || []).some(entry => !!sourceId(entry))
+    readonly property string autoOriginLabel: {
+        const list = store.queue || [];
+        const origins = [];
+        let hasLocalAuto = false;
+        for (let i = 0; i < list.length; ++i) {
+            const entry = list[i];
+            if (!entry || entry.autoAdded !== true) continue;
+            const pid = sourceId(entry);
+            if (!pid) {
+                hasLocalAuto = true;
+                continue;
+            }
+            const plugin = typeof store.pluginById === "function" ? store.pluginById(pid) : null;
+            const label = plugin?.manifest?.name || pid;
+            if (origins.indexOf(label) < 0) origins.push(label);
+        }
+        if (hasLocalAuto) origins.push(qsTr("Biblioteca local"));
+        return origins.length ? origins.join(" · ") : "";
+    }
     readonly property Item entryFocus: saveForm.visible ? playlistName : closeAction
     readonly property color tint: Theme.vividAccent(Theme.accent, Theme.dark)
     readonly property color ink: Theme.accentInk
@@ -185,8 +204,79 @@ FocusScope {
     }
 
     Item {
-        id: saveForm
+        id: infiniteBar
+        objectName: "queueInfiniteBar"
         anchors.top: header.bottom
+        anchors.left: parent.left
+        anchors.leftMargin: 15
+        anchors.right: parent.right
+        anchors.rightMargin: 14
+        height: autoOriginText.visible ? 44 : 32
+
+        Column {
+            anchors.left: parent.left
+            anchors.right: infiniteToggle.left
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 0
+
+            Text {
+                objectName: "queueInfiniteLabel"
+                width: parent.width
+                text: qsTr("Cola infinita")
+                color: root.secondary
+                font.family: Theme.font
+                font.pixelSize: 12
+                font.weight: Font.Medium
+                elide: Text.ElideRight
+            }
+            Text {
+                id: autoOriginText
+                objectName: "queueAutoOrigin"
+                width: parent.width
+                visible: root.autoOriginLabel.length > 0
+                text: qsTr("Automático · %1").arg(root.autoOriginLabel)
+                color: root.subdued
+                font.family: Theme.font
+                font.pixelSize: 11
+                elide: Text.ElideRight
+                HoverHandler { id: autoOriginHover }
+                ToolTip.visible: autoOriginText.truncated && autoOriginHover.hovered
+                ToolTip.delay: 480
+                ToolTip.text: autoOriginText.text
+            }
+        }
+
+        ToggleSwitch {
+            id: infiniteToggle
+            objectName: "queueInfiniteToggle"
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            label: qsTr("Cola infinita")
+            checked: root.store.infiniteQueue
+            ToolTip.visible: hovered
+            ToolTip.delay: 480
+            ToolTip.text: qsTr("Añadir canciones automáticamente al llegar al final de la cola")
+            onToggled: value => {
+                root.store.setInfiniteQueue(value);
+                checked = Qt.binding(() => root.store.infiniteQueue);
+            }
+        }
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: 1
+            color: Theme.border
+            opacity: 0.45
+        }
+    }
+
+    Item {
+        id: saveForm
+        anchors.top: infiniteBar.bottom
+        anchors.topMargin: visible ? 6 : 0
         anchors.left: parent.left
         anchors.leftMargin: 13
         anchors.right: parent.right

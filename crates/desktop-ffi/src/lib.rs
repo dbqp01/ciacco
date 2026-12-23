@@ -634,23 +634,27 @@ pub fn player_queue_json(core: &DesktopCore) -> String {
 }
 
 /// Desktop's live projection only. The source QueueItem is never edited, so
-/// the marker cannot be written by the session or playlist serializers.
+/// the markers cannot be written by the session or playlist serializers.
 #[derive(Serialize)]
 struct DesktopQueueRow<'a> {
     #[serde(flatten)]
     item: &'a QueueItem,
     #[serde(rename = "sessionOnly", skip_serializing_if = "Option::is_none")]
     session_only: Option<bool>,
+    #[serde(rename = "autoAdded", skip_serializing_if = "Option::is_none")]
+    auto_added: Option<bool>,
 }
 
 fn desktop_queue_rows<'a>(core: &DesktopCore, queue: &'a [QueueItem]) -> Vec<DesktopQueueRow<'a>> {
     let sources = core.inner.plugins.session_only_sources();
+    let radio_entries = core.inner.player.queue_radio_entries();
     queue
         .iter()
         .map(|item| DesktopQueueRow {
             item,
             session_only: ciacco_core::plugins::is_session_only_uri(&item.path, &sources)
                 .then_some(true),
+            auto_added: radio_entries.contains(&item.entry_id).then_some(true),
         })
         .collect()
 }

@@ -42,6 +42,7 @@ Item {
     // ----- Core mirrors -----
     readonly property var player: core.player
     readonly property var queue: core.queue
+    readonly property bool infiniteQueue: settings.infiniteQueue !== false
     readonly property var progress: core.progress
     readonly property var settings: core.settings
     readonly property var library: core.library
@@ -2305,6 +2306,10 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         // Settings expose seconds; the narrow patch accepts milliseconds.
         const whole = Math.max(0, Math.min(10, Math.round(seconds)));
         return core.patchSettings({ crossfadeMs: whole * 1000 });
+    }
+
+    function setInfiniteQueue(enabled) {
+        return core.patchSettings({ infiniteQueue: enabled === true });
     }
 
     function toggleShuffle() {

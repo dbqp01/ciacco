@@ -2939,6 +2939,12 @@ fn transactional_plugin_play_prepares_media_once_and_preserves_the_local_session
         remote(provider, "invalid"),
         tracks[1].clone(),
     ];
+    env.settings
+        .patch(crate::contracts::SettingsPatch {
+            infinite_queue: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
     player.play_queue(list, 0).unwrap();
     let mixed = player.queue();
     assert!(player

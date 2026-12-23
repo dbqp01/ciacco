@@ -1208,6 +1208,43 @@ impl Database {
         Ok(scored)
     }
 
+    /// Ranks local library tracks as automatic radio candidates after `track_id`.
+    /// Uses audio analysis (when available), artist/genre/album/year similarity,
+    /// and prefers least recently played tracks within the same affinity tier.
+    pub fn local_station_candidates(&self, track_id: i64, limit: usize) -> DbResult<Vec<Track>> {
+        let Some(target) = self.get_track_by_id(track_id)? else {
+            return Ok(Vec::new());
+        };
+        let tracks = self.get_tracks(None)?;
+        let analyses = self.analyses_by_track_id()?;
+        let target_analysis = analyses.get(&track_id);
+        let mut scored: Vec<(Track, f32)> = tracks
+            .into_iter()
+            .filter(|track| {
+                track.id > 0
+                    && track.id != track_id
+                    && !track.path.is_empty()
+                    && !track.path.contains("://")
+            })
+            .map(|track| {
+                let score =
+                    similarity_score(&target, target_analysis, &track, analyses.get(&track.id));
+                (track, score)
+            })
+            .collect();
+        scored.sort_by(|(a_track, a_score), (b_track, b_score)| {
+            let a_bucket = (*a_score * 20.0).round() as i32;
+            let b_bucket = (*b_score * 20.0).round() as i32;
+            b_bucket
+                .cmp(&a_bucket)
+                .then_with(|| a_track.date_last_played.cmp(&b_track.date_last_played))
+                .then_with(|| b_score.total_cmp(a_score))
+                .then_with(|| a_track.id.cmp(&b_track.id))
+        });
+        scored.truncate(limit.clamp(1, 200));
+        Ok(scored.into_iter().map(|(track, _)| track).collect())
+    }
+
     // --- Per-Device EQ Profiles & Per-Track EQ Overrides ---
 
     pub fn get_device_eq_profile(&self, device_name: &str) -> DbResult<Option<EqSettings>> {
@@ -1628,6 +1665,22 @@ impl Database {
             }
         }
         Ok(reactions)
+    }
+
+    /// Returns provider URIs mapped to an indexed local track, newest first.
+    pub fn plugin_uris_for_local_track(&self, local_track_id: i64) -> DbResult<Vec<String>> {
+        if local_track_id <= 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT PluginUri FROM PluginTrackMap
+             WHERE LocalTrackID = ?1
+             ORDER BY UpdatedAt DESC, PluginUri ASC
+             LIMIT 16",
+        )?;
+        let rows = stmt.query_map(params![local_track_id], |row| col_string(row, 0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn get_plugin_track_map(&self, plugin_uri: &str) -> DbResult<Option<PluginTrackMapRow>> {

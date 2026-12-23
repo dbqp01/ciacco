@@ -402,8 +402,9 @@ impl PlayerState {
         self.queue.iter().position(|row| &row.entry_id == entry)
     }
 
-    fn allows_plugin_queue_extension(&self) -> bool {
-        self.playing
+    fn allows_plugin_queue_extension(&self, infinite_queue: bool) -> bool {
+        infinite_queue
+            && self.playing
             && !self.paused
             && self.sleep_timer_mode == SleepTimerMode::Off
             && (self.loop_mode == LoopMode::Off
@@ -606,27 +607,50 @@ fn before_radio_tail(queue: &[QueueItem], from: usize, radio: &QueueRadio) -> us
         .map_or(from, |last_manual| from + last_manual + 1)
 }
 
+#[derive(Debug, Clone)]
+struct LocalSeedQuery {
+    track_id: i64,
+    title: String,
+    artist: String,
+    duration_ms: u64,
+    preferred_plugins: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+enum ExtendSeed {
+    Remote(RadioCursor),
+    LocalTrack(LocalSeedQuery),
+}
+
 struct PluginExtendJob {
     sequence: u64,
     current_entry_id: String,
     current_index: usize,
     queue_len: usize,
-    cursor: RadioCursor,
+    seed: ExtendSeed,
 }
 
 impl PluginExtendJob {
-    fn matches(&self, state: &PlayerState) -> bool {
-        state.allows_plugin_queue_extension()
-            && state.queue_index == Some(self.current_index)
-            && state.queue.len() == self.queue_len
-            && state
+    fn matches(&self, state: &PlayerState, infinite_queue: bool) -> bool {
+        if !state.allows_plugin_queue_extension(infinite_queue)
+            || state.queue_index != Some(self.current_index)
+            || state.queue.len() != self.queue_len
+            || !state
                 .current_item()
                 .is_some_and(|row| row.entry_id == self.current_entry_id)
-            && state.queue.len() - self.current_index - 1 <= AUTO_RADIO_MIN_REMAINING
-            && remaining_queue_is_from_source(
-                &state.queue[self.current_index + 1..],
-                &self.cursor.plugin_id,
-            )
+            || state.queue.len() - self.current_index - 1 > AUTO_RADIO_MIN_REMAINING
+        {
+            return false;
+        }
+        let upcoming = &state.queue[self.current_index + 1..];
+        match &self.seed {
+            ExtendSeed::Remote(cursor) => {
+                remaining_queue_is_from_source(upcoming, &cursor.plugin_id)
+            }
+            ExtendSeed::LocalTrack { .. } => upcoming
+                .iter()
+                .all(|row| state.radio.entries.contains(&row.entry_id)),
+        }
     }
 }
 
@@ -1212,6 +1236,10 @@ impl Player {
 
     pub fn queue(&self) -> Vec<QueueItem> {
         self.lock_state().queue.clone()
+    }
+
+    pub fn queue_radio_entries(&self) -> HashSet<String> {
+        self.lock_state().radio.entries.clone()
     }
 
     pub fn dispatch(&self, cmd: PlayerCommand) -> CoreResult<PlayerSnapshot> {
@@ -1808,6 +1836,15 @@ impl Player {
     }
 
     fn replace_queue(&self, tracks: Vec<Track>, start_index: usize) -> CoreResult<PlayerSnapshot> {
+        self.replace_queue_inner(tracks, start_index, false)
+    }
+
+    fn replace_queue_inner(
+        &self,
+        tracks: Vec<Track>,
+        start_index: usize,
+        suppress_current: bool,
+    ) -> CoreResult<PlayerSnapshot> {
         if tracks.is_empty() {
             return self.clear_queue_locked();
         }
@@ -1819,6 +1856,10 @@ impl Player {
             let mut guard = self.lock_state();
             guard.radio = QueueRadio::default();
             guard.install_queue_rows(items, start);
+            if suppress_current {
+                guard.radio.suppressed_entry =
+                    guard.current_item().map(|item| item.entry_id.clone());
+            }
             guard.reset_selection(false);
         }
 
@@ -1870,7 +1911,8 @@ impl Player {
                     "Start the host queue before approving requests".into(),
                 ));
             }
-            return self.replace_queue(tracks, 0);
+            // "Reproducir solo esta pista" uses enqueue on an empty queue.
+            return self.replace_queue_inner(tracks, 0, true);
         }
 
         let new_items: Vec<QueueItem> = tracks.iter().map(queue_item).collect();
@@ -2978,9 +3020,63 @@ impl Player {
         Ok(snap)
     }
 
+    fn local_bridge_plugins(&self) -> Vec<String> {
+        if !self.inner.settings.internet().enabled() {
+            return Vec::new();
+        }
+        let Some(plugins) = self
+            .inner
+            .plugins
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+        else {
+            return Vec::new();
+        };
+        let Ok(list) = plugins.list_plugins() else {
+            return Vec::new();
+        };
+        list.into_iter()
+            .filter(|info| {
+                info.enabled
+                    && info
+                        .manifest
+                        .capabilities
+                        .contains(&PluginCapability::Search)
+                    && info
+                        .manifest
+                        .capabilities
+                        .contains(&PluginCapability::Stream)
+            })
+            .map(|info| info.manifest.id)
+            .collect()
+    }
+
     fn refresh_preload(&self) {
-        self.fill_local_station();
         let cfg = self.inner.settings.get();
+        let bridge_plugins = if cfg.infinite_queue {
+            self.local_bridge_plugins()
+        } else {
+            Vec::new()
+        };
+        let defer_local_fill = cfg.infinite_queue && !bridge_plugins.is_empty() && {
+            let state = self.lock_state();
+            state
+                .queue_index
+                .zip(state.current_item())
+                .is_some_and(|(index, current)| {
+                    current.track_id > 0
+                        && parse_plugin_uri(&current.path).is_none()
+                        && state.allows_plugin_queue_extension(cfg.infinite_queue)
+                        && state.queue.len() - index - 1 <= AUTO_RADIO_MIN_REMAINING
+                        && state.queue[index + 1..]
+                            .iter()
+                            .all(|row| state.radio.entries.contains(&row.entry_id))
+                })
+        };
+        if cfg.infinite_queue && !defer_local_fill {
+            self.fill_local_station();
+        }
         let (next_item, remote_next_item) = {
             let guard = self.lock_state();
             let next_item = guard
@@ -3026,77 +3122,339 @@ impl Player {
         self.schedule_queue_extension();
     }
 
-    // Runs on serialized player control, not the audio callback. The native
-    // host already supplied the small pool; no filesystem or network probing.
+    // Runs on serialized player control, not the audio callback. Prefers the
+    // host-supplied pool when available, and falls back to SQLite candidates
+    // when the pool is empty or exhausted.
     fn fill_local_station(&self) {
-        if self.lock_state().radio.local_pool.len() < 2 {
+        let infinite_queue = self.inner.settings.get().infinite_queue;
+        if !infinite_queue {
             return;
         }
-        // Don't hold the player state while looking up preferences in SQLite.
+        let Some((current_track_id, needs_db_pool)) = ({
+            let state = self.lock_state();
+            let Some((index, current)) = state.queue_index.zip(state.current_item()) else {
+                return;
+            };
+            if current.track_id <= 0
+                || parse_plugin_uri(&current.path).is_some()
+                || !state.allows_plugin_queue_extension(infinite_queue)
+            {
+                return;
+            }
+            let upcoming = &state.queue[index + 1..];
+            let has_manual_upcoming = upcoming
+                .iter()
+                .any(|row| !state.radio.entries.contains(&row.entry_id));
+            // Explicit non-contextual pools (`play_local_station`) may append
+            // behind a manual tail; contextual/SQLite fallback waits for it.
+            let pool_len = state.radio.local_pool.len();
+            if has_manual_upcoming && (pool_len < 2 || state.radio.local_contextual) {
+                return;
+            }
+            if LOCAL_STATION_TARGET
+                .saturating_sub(upcoming.len())
+                .min(state.radio_capacity(index))
+                == 0
+            {
+                return;
+            }
+            Some((current.track_id, pool_len < 2))
+        }) else {
+            return;
+        };
+        // Don't hold the player state while querying SQLite.
         let Ok((excluded_tracks, excluded_artists)) = self.inner.db.recommendation_exclusions("")
         else {
             return;
         };
-        let mut state = self.lock_state();
-        let Some((index, current)) = state.queue_index.zip(state.current_item()) else {
+        let db_candidates = if needs_db_pool {
+            self.inner
+                .db
+                .local_station_candidates(current_track_id, LOCAL_STATION_LIMIT * 2)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut items_to_append = Vec::new();
+        let need_more_from_db = {
+            let mut state = self.lock_state();
+            let Some((index, current)) = state.queue_index.zip(state.current_item()) else {
+                return;
+            };
+            if current.track_id != current_track_id
+                || parse_plugin_uri(&current.path).is_some()
+                || !state.allows_plugin_queue_extension(infinite_queue)
+            {
+                return;
+            }
+            let upcoming = &state.queue[index + 1..];
+            let has_manual_upcoming = upcoming
+                .iter()
+                .any(|row| !state.radio.entries.contains(&row.entry_id));
+            let pool_len = state.radio.local_pool.len();
+            if has_manual_upcoming && (pool_len < 2 || state.radio.local_contextual) {
+                return;
+            }
+            let budget = LOCAL_STATION_TARGET
+                .saturating_sub(upcoming.len())
+                .min(state.radio_capacity(index));
+            if budget == 0 {
+                return;
+            }
+            let excluded: HashSet<_> = state.queue[index..]
+                .iter()
+                .map(|item| queue_path_key(&item.path))
+                .collect();
+            let mut recency = HashMap::new();
+            for (offset, item) in state.queue[..index]
+                .iter()
+                .rev()
+                .take(AUTO_RADIO_RECENT_ROWS)
+                .enumerate()
+            {
+                recency.entry(item.track_id).or_insert(offset);
+            }
+            let pick_from = |source: &[Track],
+                             already: &mut HashSet<String>,
+                             out: &mut Vec<QueueItem>,
+                             remaining: usize| {
+                if remaining == 0 {
+                    return;
+                }
+                let mut eligible: Vec<_> = source
+                    .iter()
+                    .filter(|track| {
+                        track.id > 0
+                            && !track.path.is_empty()
+                            && !track.path.contains("://")
+                            && !excluded.contains(&queue_path_key(&track.path))
+                            && !already.contains(&queue_path_key(&track.path))
+                            && !excluded_tracks.contains(&track.path)
+                            && !artist_credit_excluded(
+                                track.artists.iter().map(String::as_str),
+                                &excluded_artists,
+                            )
+                    })
+                    .collect();
+                eligible.sort_by_key(|track| {
+                    std::cmp::Reverse(recency.get(&track.id).copied().unwrap_or(usize::MAX))
+                });
+                for track in eligible.into_iter().take(remaining) {
+                    already.insert(queue_path_key(&track.path));
+                    out.push(queue_item(track));
+                }
+            };
+            let mut already = HashSet::new();
+            if pool_len >= 2 {
+                pick_from(
+                    &state.radio.local_pool,
+                    &mut already,
+                    &mut items_to_append,
+                    budget,
+                );
+            }
+            if !db_candidates.is_empty() && items_to_append.len() < budget {
+                let remaining = budget - items_to_append.len();
+                pick_from(
+                    &db_candidates,
+                    &mut already,
+                    &mut items_to_append,
+                    remaining,
+                );
+                if !items_to_append.is_empty() {
+                    state.append_radio(std::mem::take(&mut items_to_append));
+                }
+                false
+            } else if items_to_append.is_empty() && db_candidates.is_empty() && pool_len >= 2 {
+                // Explicit pool was exhausted (e.g. excluded or already queued);
+                // top up from SQLite outside the lock.
+                true
+            } else {
+                if !items_to_append.is_empty() {
+                    state.append_radio(std::mem::take(&mut items_to_append));
+                }
+                false
+            }
+        };
+        if need_more_from_db {
+            if let Ok(extra) = self
+                .inner
+                .db
+                .local_station_candidates(current_track_id, LOCAL_STATION_LIMIT * 2)
+            {
+                if !extra.is_empty() {
+                    let mut state = self.lock_state();
+                    if let Some((index, current)) = state.queue_index.zip(state.current_item()) {
+                        let upcoming = &state.queue[index + 1..];
+                        let has_manual_upcoming = upcoming
+                            .iter()
+                            .any(|row| !state.radio.entries.contains(&row.entry_id));
+                        let budget = LOCAL_STATION_TARGET
+                            .saturating_sub(upcoming.len())
+                            .min(state.radio_capacity(index));
+                        if current.track_id == current_track_id
+                            && parse_plugin_uri(&current.path).is_none()
+                            && state.allows_plugin_queue_extension(infinite_queue)
+                            && !has_manual_upcoming
+                            && budget > 0
+                        {
+                            let excluded: HashSet<_> = state.queue[index..]
+                                .iter()
+                                .map(|item| queue_path_key(&item.path))
+                                .collect();
+                            let mut recency = HashMap::new();
+                            for (offset, item) in state.queue[..index]
+                                .iter()
+                                .rev()
+                                .take(AUTO_RADIO_RECENT_ROWS)
+                                .enumerate()
+                            {
+                                recency.entry(item.track_id).or_insert(offset);
+                            }
+                            let mut eligible: Vec<_> = extra
+                                .iter()
+                                .filter(|track| {
+                                    track.id > 0
+                                        && !track.path.is_empty()
+                                        && !track.path.contains("://")
+                                        && !excluded.contains(&queue_path_key(&track.path))
+                                        && !excluded_tracks.contains(&track.path)
+                                        && !artist_credit_excluded(
+                                            track.artists.iter().map(String::as_str),
+                                            &excluded_artists,
+                                        )
+                                })
+                                .collect();
+                            eligible.sort_by_key(|track| {
+                                std::cmp::Reverse(
+                                    recency.get(&track.id).copied().unwrap_or(usize::MAX),
+                                )
+                            });
+                            let items: Vec<_> =
+                                eligible.into_iter().take(budget).map(queue_item).collect();
+                            if !items.is_empty() {
+                                state.append_radio(items);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn fill_local_station_fallback(&self, job: &PluginExtendJob) {
+        let ExtendSeed::LocalTrack(seed) = &job.seed else {
             return;
         };
-        if state.radio.local_pool.len() < 2
-            || current.track_id <= 0
-            || parse_plugin_uri(&current.path).is_some()
-            || !state.allows_plugin_queue_extension()
-        {
+        let track_id = seed.track_id;
+        let cfg = self.inner.settings.get();
+        if !cfg.infinite_queue {
             return;
         }
-        let upcoming = &state.queue[index + 1..];
-        if state.radio.local_contextual
-            && upcoming
+        let Ok((excluded_tracks, excluded_artists)) = self.inner.db.recommendation_exclusions("")
+        else {
+            return;
+        };
+        let db_candidates = self
+            .inner
+            .db
+            .local_station_candidates(track_id, LOCAL_STATION_LIMIT * 2)
+            .unwrap_or_default();
+        let transport = self
+            .inner
+            .transport
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let extend = self
+            .inner
+            .queue_extend
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if extend.sequence != job.sequence {
+            return;
+        }
+        let (before, after, appended) = {
+            let mut state = self.lock_state();
+            if !job.matches(&state, cfg.infinite_queue) {
+                return;
+            }
+            let Some((index, current)) = state.queue_index.zip(state.current_item()) else {
+                return;
+            };
+            if current.track_id != track_id {
+                return;
+            }
+            let upcoming = &state.queue[index + 1..];
+            let budget = LOCAL_STATION_TARGET
+                .saturating_sub(upcoming.len())
+                .min(state.radio_capacity(index));
+            if budget == 0 {
+                return;
+            }
+            let excluded: HashSet<_> = state.queue[index..]
                 .iter()
-                .any(|row| !state.radio.entries.contains(&row.entry_id))
-        {
-            return;
-        }
-        let budget = LOCAL_STATION_TARGET
-            .saturating_sub(upcoming.len())
-            .min(state.radio_capacity(index));
-        if budget == 0 {
-            return;
-        }
-        let excluded: HashSet<_> = state.queue[index..]
-            .iter()
-            .map(|item| queue_path_key(&item.path))
-            .collect();
-        let mut recency = HashMap::new();
-        for (offset, item) in state.queue[..index]
-            .iter()
-            .rev()
-            .take(AUTO_RADIO_RECENT_ROWS)
-            .enumerate()
-        {
-            recency.entry(item.track_id).or_insert(offset);
-        }
-        let mut eligible: Vec<_> = state
-            .radio
-            .local_pool
-            .iter()
-            .filter(|track| {
-                !excluded.contains(&queue_path_key(&track.path))
-                    && !excluded_tracks.contains(&track.path)
-                    && !artist_credit_excluded(
-                        track.artists.iter().map(String::as_str),
-                        &excluded_artists,
-                    )
-            })
-            .collect();
-        // Stable sort: unseen first in the host's affinity order, then the
-        // least recently played. Never put the current row in its own tail.
-        eligible.sort_by_key(|track| {
-            std::cmp::Reverse(recency.get(&track.id).copied().unwrap_or(usize::MAX))
-        });
-        let items: Vec<_> = eligible.into_iter().take(budget).map(queue_item).collect();
-        if !items.is_empty() {
+                .map(|item| queue_path_key(&item.path))
+                .collect();
+            let mut recency = HashMap::new();
+            for (offset, item) in state.queue[..index]
+                .iter()
+                .rev()
+                .take(AUTO_RADIO_RECENT_ROWS)
+                .enumerate()
+            {
+                recency.entry(item.track_id).or_insert(offset);
+            }
+            let mut already = HashSet::new();
+            let mut items = Vec::new();
+            let mut append_from = |source: &[Track]| {
+                if items.len() >= budget {
+                    return;
+                }
+                let mut eligible: Vec<_> = source
+                    .iter()
+                    .filter(|track| {
+                        track.id > 0
+                            && !track.path.is_empty()
+                            && !track.path.contains("://")
+                            && !excluded.contains(&queue_path_key(&track.path))
+                            && !already.contains(&queue_path_key(&track.path))
+                            && !excluded_tracks.contains(&track.path)
+                            && !artist_credit_excluded(
+                                track.artists.iter().map(String::as_str),
+                                &excluded_artists,
+                            )
+                    })
+                    .collect();
+                eligible.sort_by_key(|track| {
+                    std::cmp::Reverse(recency.get(&track.id).copied().unwrap_or(usize::MAX))
+                });
+                for track in eligible.into_iter().take(budget - items.len()) {
+                    already.insert(queue_path_key(&track.path));
+                    items.push(queue_item(track));
+                }
+            };
+            if state.radio.local_pool.len() >= 2 {
+                append_from(&state.radio.local_pool.clone());
+            }
+            append_from(&db_candidates);
+            if items.is_empty() {
+                return;
+            }
+            let before = state
+                .preload_item(cfg.gapless_playback, cfg.crossfade_seconds)
+                .cloned();
+            let count = items.len();
             state.append_radio(items);
-        }
+            let after = state
+                .preload_item(cfg.gapless_playback, cfg.crossfade_seconds)
+                .cloned();
+            (before, after, count)
+        };
+        drop(extend);
+        drop(transport);
+        log::debug!("[Player] Local station fallback appended {appended} rows");
+        let _ = self.emit_snapshot();
+        self.update_radio_local_preload(&job.current_entry_id, before, after);
     }
 
     fn schedule_plugin_prefetch(&self, uri: Option<String>) {
@@ -3187,88 +3545,126 @@ impl Player {
         }
     }
 
-    /// Refill the same provider's radio incrementally. Only the tail is
-    /// extended; pending local or cross-source selections keep precedence.
+    /// Refill radio incrementally for both plugin and local tracks. Only the
+    /// tail is extended; pending manual or cross-source selections keep precedence.
     fn schedule_queue_extension(&self) {
+        let infinite_queue = self.inner.settings.get().infinite_queue;
+        if !infinite_queue {
+            self.invalidate_queue_extension();
+            return;
+        }
+        let bridge_plugins = self.local_bridge_plugins();
         let seed = {
             let state = self.lock_state();
             state
                 .queue_index
                 .zip(state.current_item())
                 .and_then(|(index, current)| {
-                    let (provider, remote_id) = parse_plugin_uri(&current.path)?;
-                    if !state.allows_plugin_queue_extension()
-                        || remote_id.trim().is_empty()
+                    if !state.allows_plugin_queue_extension(infinite_queue)
                         || state.queue.len() - index - 1 > AUTO_RADIO_MIN_REMAINING
-                        || !remaining_queue_is_from_source(&state.queue[index + 1..], provider)
                         || state.radio_capacity(index) == 0
                     {
                         return None;
                     }
-                    let prior = state.radio.cursor.as_ref();
-                    // An exhausted station with queued suggestions already
-                    // serves this album/list. Re-seed once radio is playing,
-                    // not at each transition between programmed tracks.
-                    if prior.is_some_and(|cursor| {
-                        cursor.plugin_id == provider
-                            && cursor.next_page.is_none()
-                            && cursor.pending.is_empty()
-                    }) && !state.radio.entries.contains(&current.entry_id)
-                        && state.queue[index + 1..]
-                            .iter()
-                            .any(|row| state.radio.entries.contains(&row.entry_id))
-                    {
-                        return None;
-                    }
-                    let cursor = prior
-                        .filter(|cursor| {
+                    let upcoming = &state.queue[index + 1..];
+                    if let Some((provider, remote_id)) = parse_plugin_uri(&current.path) {
+                        if remote_id.trim().is_empty()
+                            || !remaining_queue_is_from_source(upcoming, provider)
+                        {
+                            return None;
+                        }
+                        let prior = state.radio.cursor.as_ref();
+                        // An exhausted station with queued suggestions already
+                        // serves this album/list. Re-seed once radio is playing,
+                        // not at each transition between programmed tracks.
+                        if prior.is_some_and(|cursor| {
                             cursor.plugin_id == provider
-                                && (cursor.next_page.is_some()
-                                    || !cursor.pending.is_empty()
-                                    || cursor.remote_id == remote_id)
-                        })
-                        .cloned()
-                        .unwrap_or_else(|| RadioCursor {
-                            plugin_id: provider.to_string(),
-                            remote_id: remote_id.to_string(),
-                            next_page: Some(0),
-                            pending: VecDeque::new(),
-                        });
-                    if cursor.next_page.is_none() && cursor.pending.is_empty() {
-                        return None;
+                                && cursor.next_page.is_none()
+                                && cursor.pending.is_empty()
+                        }) && !state.radio.entries.contains(&current.entry_id)
+                            && upcoming
+                                .iter()
+                                .any(|row| state.radio.entries.contains(&row.entry_id))
+                        {
+                            return None;
+                        }
+                        let cursor = prior
+                            .filter(|cursor| {
+                                cursor.plugin_id == provider
+                                    && (cursor.next_page.is_some()
+                                        || !cursor.pending.is_empty()
+                                        || cursor.remote_id == remote_id)
+                            })
+                            .cloned()
+                            .unwrap_or_else(|| RadioCursor {
+                                plugin_id: provider.to_string(),
+                                remote_id: remote_id.to_string(),
+                                next_page: Some(0),
+                                pending: VecDeque::new(),
+                            });
+                        if cursor.next_page.is_none() && cursor.pending.is_empty() {
+                            return None;
+                        }
+                        let key = format!(
+                            "remote:{}:{index}:{}:{:?}:{}",
+                            current.entry_id,
+                            state.queue.len(),
+                            cursor.next_page,
+                            cursor.pending.len()
+                        );
+                        Some((
+                            key,
+                            current.entry_id.clone(),
+                            index,
+                            state.queue.len(),
+                            ExtendSeed::Remote(cursor),
+                        ))
+                    } else if current.track_id > 0 && !bridge_plugins.is_empty() {
+                        // Only bridge a local track once all manual upcoming tracks
+                        // have finished so albums, playlists, and mixed queues stay intact.
+                        if upcoming
+                            .iter()
+                            .any(|row| !state.radio.entries.contains(&row.entry_id))
+                        {
+                            return None;
+                        }
+                        let key = format!("local:{}:{}", current.entry_id, current.track_id);
+                        Some((
+                            key,
+                            current.entry_id.clone(),
+                            index,
+                            state.queue.len(),
+                            ExtendSeed::LocalTrack(LocalSeedQuery {
+                                track_id: current.track_id,
+                                title: current.title.clone(),
+                                artist: current.artist.clone(),
+                                duration_ms: current.duration_ms,
+                                preferred_plugins: bridge_plugins.clone(),
+                            }),
+                        ))
+                    } else {
+                        None
                     }
-                    let key = format!(
-                        "{}:{index}:{}:{:?}:{}",
-                        current.entry_id,
-                        state.queue.len(),
-                        cursor.next_page,
-                        cursor.pending.len()
-                    );
-                    Some((
-                        key,
-                        current.entry_id.clone(),
-                        index,
-                        state.queue.len(),
-                        cursor,
-                    ))
                 })
         };
-        let Some((key, current_entry_id, current_index, queue_len, cursor)) = seed else {
+        let Some((key, current_entry_id, current_index, queue_len, seed)) = seed else {
             self.invalidate_queue_extension();
             return;
         };
-        let Some(plugins) = self
-            .inner
-            .plugins
-            .lock()
-            .ok()
-            .and_then(|guard| guard.clone())
-        else {
-            return;
-        };
-        if !radio_allowed(&plugins, &cursor.plugin_id) {
-            self.invalidate_queue_extension();
-            return;
+        if let ExtendSeed::Remote(ref cursor) = seed {
+            let Some(plugins) = self
+                .inner
+                .plugins
+                .lock()
+                .ok()
+                .and_then(|guard| guard.clone())
+            else {
+                return;
+            };
+            if !radio_allowed(&plugins, &cursor.plugin_id) {
+                self.invalidate_queue_extension();
+                return;
+            }
         }
         let mut extend = self
             .inner
@@ -3292,7 +3688,7 @@ impl Player {
             current_entry_id,
             current_index,
             queue_len,
-            cursor,
+            seed,
         });
     }
 
@@ -3383,15 +3779,173 @@ impl Player {
     }
 
     fn plugin_extend_current(&self, job: &PluginExtendJob) -> bool {
-        self.inner
-            .queue_extend
-            .lock()
-            .is_ok_and(|state| state.sequence == job.sequence)
-            && job.matches(&self.lock_state())
+        let infinite_queue = self.inner.settings.get().infinite_queue;
+        infinite_queue
+            && self
+                .inner
+                .queue_extend
+                .lock()
+                .is_ok_and(|state| state.sequence == job.sequence)
+            && job.matches(&self.lock_state(), infinite_queue)
+    }
+
+    fn resolve_local_remote_seed(
+        &self,
+        plugins: &PluginManager,
+        internet: &crate::network::InternetLease,
+        job: &PluginExtendJob,
+        query: &LocalSeedQuery,
+    ) -> Option<RadioCursor> {
+        let LocalSeedQuery {
+            track_id,
+            title,
+            artist,
+            duration_ms,
+            preferred_plugins,
+        } = query;
+        let track_id = *track_id;
+        let duration_ms = *duration_ms;
+        let make_cursor = |plugin_id: &str, remote_id: &str| {
+            let remote_id = remote_id.trim();
+            if remote_id.is_empty()
+                || remote_id.len() > 512
+                || remote_id.chars().any(char::is_control)
+            {
+                return None;
+            }
+            Some(RadioCursor {
+                plugin_id: plugin_id.to_string(),
+                remote_id: remote_id.to_string(),
+                next_page: Some(0),
+                pending: VecDeque::new(),
+            })
+        };
+
+        // 1. Exact track mapping stored in SQLite (zero network calls).
+        if let Ok(uris) = self.inner.db.plugin_uris_for_local_track(track_id) {
+            for uri in uris {
+                if let Some((plugin_id, remote_id)) = parse_plugin_uri(&uri) {
+                    if preferred_plugins.iter().any(|id| id == plugin_id)
+                        && radio_allowed(plugins, plugin_id)
+                    {
+                        if let Some(cursor) = make_cursor(plugin_id, remote_id) {
+                            return Some(cursor);
+                        }
+                    }
+                }
+            }
+        }
+
+        let primary_artist = artist
+            .split(',')
+            .map(str::trim)
+            .find(|name| !name.is_empty())
+            .unwrap_or("");
+        let target_fp = recording_fingerprint(title, artist, duration_ms);
+
+        // 2. Cached artist enrichment identity if it targets an enabled plugin.
+        if !primary_artist.is_empty() {
+            if let Ok(Some(cached)) = self
+                .inner
+                .db
+                .get_cached_artist_enrichment(&primary_artist.to_lowercase())
+            {
+                let plugin_id = cached.plugin_id.trim();
+                let artist_remote_id = cached.remote_id.trim();
+                if !plugin_id.is_empty()
+                    && !artist_remote_id.is_empty()
+                    && preferred_plugins.iter().any(|id| id == plugin_id)
+                    && radio_allowed(plugins, plugin_id)
+                    && self.plugin_extend_current(job)
+                    && internet.check().is_ok()
+                {
+                    if let Ok(page) = plugins.get_artist_tracks(plugin_id, artist_remote_id, 0) {
+                        if let Some(first) = page.tracks.into_iter().next() {
+                            if let Some(cursor) = make_cursor(plugin_id, &first.remote_id) {
+                                return Some(cursor);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Quick plugin search by "{artist} {title}", then "{artist}".
+        let mut queries = Vec::with_capacity(2);
+        let combined = format!("{primary_artist} {}", title.trim())
+            .trim()
+            .to_string();
+        if !combined.is_empty() {
+            queries.push(combined);
+        }
+        if !primary_artist.is_empty()
+            && !queries
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(primary_artist))
+        {
+            queries.push(primary_artist.to_string());
+        }
+
+        for plugin_id in preferred_plugins {
+            if !self.plugin_extend_current(job) || internet.check().is_err() {
+                return None;
+            }
+            if !radio_allowed(plugins, plugin_id) {
+                continue;
+            }
+            for query in &queries {
+                if !self.plugin_extend_current(job) || internet.check().is_err() {
+                    return None;
+                }
+                let Ok(result) = plugins.search(plugin_id, query, "track", 0) else {
+                    continue;
+                };
+                let mut artist_match: Option<String> = None;
+                for item in result.items {
+                    let crate::plugins::PluginSearchItem::Track(track) = item else {
+                        continue;
+                    };
+                    let remote_id = track.remote_id.trim();
+                    if remote_id.is_empty() {
+                        continue;
+                    }
+                    let candidate_artist = track.artists.join(", ");
+                    let candidate_fp =
+                        recording_fingerprint(&track.title, &candidate_artist, track.duration_ms);
+                    if same_recording(&target_fp, &candidate_fp) {
+                        if let Some(cursor) = make_cursor(plugin_id, remote_id) {
+                            return Some(cursor);
+                        }
+                    }
+                    if artist_match.is_none()
+                        && !target_fp.artist_tokens.is_empty()
+                        && target_fp
+                            .artist_tokens
+                            .iter()
+                            .any(|token| candidate_fp.artist_tokens.contains(token))
+                    {
+                        artist_match = Some(remote_id.to_string());
+                    }
+                }
+                if let Some(remote_id) = artist_match {
+                    if let Some(cursor) = make_cursor(plugin_id, &remote_id) {
+                        return Some(cursor);
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn run_plugin_queue_extend(&self, job: PluginExtendJob) {
+        let is_local_bridge = matches!(job.seed, ExtendSeed::LocalTrack { .. });
+        let fallback_local = || {
+            if is_local_bridge {
+                self.fill_local_station_fallback(&job);
+            }
+        };
         let Ok(internet) = self.inner.settings.internet().lease() else {
+            fallback_local();
             return;
         };
         if !self.plugin_extend_current(&job) {
@@ -3404,13 +3958,26 @@ impl Player {
             .ok()
             .and_then(|guard| guard.clone())
         else {
+            fallback_local();
             return;
         };
         let started = Instant::now();
-        let mut cursor = job.cursor.clone();
+        let mut cursor = match &job.seed {
+            ExtendSeed::Remote(cursor) => cursor.clone(),
+            ExtendSeed::LocalTrack(seed) => {
+                match self.resolve_local_remote_seed(&plugins, &internet, &job, seed) {
+                    Some(cursor) => cursor,
+                    None => {
+                        fallback_local();
+                        return;
+                    }
+                }
+            }
+        };
         let (queue_keys, capacity) = {
+            let infinite_queue = self.inner.settings.get().infinite_queue;
             let state = self.lock_state();
-            if !job.matches(&state) {
+            if !job.matches(&state, infinite_queue) {
                 return;
             }
             (
@@ -3423,6 +3990,7 @@ impl Player {
         let mut batch = RadioBatch::new(queue_keys, capacity);
         let Ok((_, excluded_artists)) = self.inner.db.recommendation_exclusions(&cursor.plugin_id)
         else {
+            fallback_local();
             return;
         };
         // Track metadata from this provider carries credits, not channel IDs.
@@ -3432,6 +4000,7 @@ impl Player {
             cursor.pending.drain(..).collect(),
             queue_remote_id,
         ) else {
+            fallback_local();
             return;
         };
         let mut pending = pending.into_iter();
@@ -3452,6 +4021,9 @@ impl Player {
                 || internet.check().is_err()
                 || !radio_allowed(&plugins, &cursor.plugin_id)
             {
+                if internet.check().is_err() {
+                    fallback_local();
+                }
                 return;
             }
             match plugins.get_radio(&cursor.plugin_id, "track", &cursor.remote_id, page) {
@@ -3471,6 +4043,7 @@ impl Player {
                             .collect(),
                         |track| Some(track.remote_id.trim()),
                     ) else {
+                        fallback_local();
                         return;
                     };
                     let mut rows = rows
@@ -3491,6 +4064,9 @@ impl Player {
                 || internet.check().is_err()
                 || !radio_allowed(&plugins, &cursor.plugin_id)
             {
+                if internet.check().is_err() {
+                    fallback_local();
+                }
                 return;
             }
             if let Ok(related) = plugins.get_related(&cursor.plugin_id, &cursor.remote_id) {
@@ -3508,6 +4084,7 @@ impl Player {
                         .collect(),
                     |track| Some(track.remote_id.trim()),
                 ) else {
+                    fallback_local();
                     return;
                 };
                 batch.extend(
@@ -3517,9 +4094,17 @@ impl Player {
             }
         }
         if !radio_allowed(&plugins, &cursor.plugin_id) {
+            fallback_local();
+            return;
+        }
+        if batch.items.is_empty() && is_local_bridge {
+            fallback_local();
             return;
         }
         let cfg = self.inner.settings.get();
+        if !cfg.infinite_queue {
+            return;
+        }
         let count = batch.items.len();
         // The sequence, occurrence and queue length reject any work that
         // became stale while paging, without recomputing the recording index.
@@ -3540,7 +4125,7 @@ impl Player {
         }
         let (before, after, len) = {
             let mut state = self.lock_state();
-            if !job.matches(&state) {
+            if !job.matches(&state, cfg.infinite_queue) {
                 return;
             }
             state.radio.cursor = Some(cursor);
@@ -4052,7 +4637,8 @@ mod tests {
     fn local_station_respects_deliberate_single_track_and_repeat_one() {
         let env = setup_env("local-station-repeat");
         let tracks = insert_db_tracks(&env, 2);
-        env.player.play_queue(vec![tracks[0].clone()], 0).unwrap();
+        // Enqueue on an empty queue corresponds to "Reproducir solo esta pista".
+        env.player.enqueue(vec![tracks[0].clone()]).unwrap();
         assert_eq!(env.player.queue().len(), 1);
         env.player
             .dispatch(PlayerCommand::SetLoop {
@@ -4466,6 +5052,12 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
 
         let env = setup_env("queue-locked-session");
+        env.settings
+            .patch(SettingsPatch {
+                infinite_queue: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
         env.player.play_queue(insert_db_tracks(&env, 2), 1).unwrap();
         env.player.dispatch(PlayerCommand::Pause).unwrap();
         let before = env.player.queue();
@@ -4534,6 +5126,12 @@ mod tests {
     #[test]
     fn removing_the_selection_preserves_pause_and_updates_duration() {
         let env = setup_env("remove-selection");
+        env.settings
+            .patch(SettingsPatch {
+                infinite_queue: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
         let mut tracks = insert_db_tracks(&env, 2);
         tracks[0].duration_ms = 5_000;
         tracks[1].duration_ms = 7_000;
@@ -4562,6 +5160,7 @@ mod tests {
         env.settings
             .patch(SettingsPatch {
                 gapless_playback: Some(false),
+                infinite_queue: Some(false),
                 ..Default::default()
             })
             .unwrap();
@@ -4727,6 +5326,206 @@ mod tests {
         assert_eq!(queue[1].title, "Next one");
         assert_eq!(queue[2].path, "plugin://radio-fixture/next-2");
         assert!(queue.iter().all(|item| !item.entry_id.is_empty()));
+    }
+
+    #[test]
+    fn local_track_bridges_to_plugin_radio_when_online() {
+        let env = setup_env("local-to-plugin-radio");
+        let tracks = insert_db_tracks(&env, 2);
+        let package = env.root.join("bridge-package");
+        fs::create_dir_all(&package).unwrap();
+        let manifest = serde_json::json!({
+            "id": "bridge-fixture",
+            "name": "Bridge fixture",
+            "version": "1.0.0",
+            "apiVersion": 1,
+            "runtime": "js",
+            "entry": "index.js",
+            "capabilities": ["search", "stream"]
+        });
+        fs::write(
+            package.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        let mut local_seed = tracks[0].clone();
+        local_seed.artists = vec!["Seed Artist".into()];
+        local_seed.duration_ms = 180_000;
+        let seed_title = local_seed.title.clone();
+        let seed_artist = local_seed.artists.join(", ");
+        fs::write(
+            package.join("index.js"),
+            format!(
+                r#"
+                globalThis.plugin = {{
+                    search(query, kind, page) {{
+                        return {{ items: [{{
+                            kind: "track",
+                            remoteId: "matched-local",
+                            title: {seed_title:?},
+                            artists: [{seed_artist:?}],
+                            durationMs: 180000
+                        }}] }};
+                    }},
+                    getRadio(kind, id, page) {{
+                        if (id !== "matched-local") return {{ tracks: [] }};
+                        return {{ tracks: [
+                            {{ remoteId: "matched-local", title: {seed_title:?}, artists: [{seed_artist:?}], durationMs: 180000 }},
+                            {{ remoteId: "bridge-next-1", title: "Bridge One", artists: ["Radio Artist"], durationMs: 200000 }},
+                            {{ remoteId: "bridge-next-2", title: "Bridge Two", artists: ["Other Artist"], durationMs: 210000 }}
+                        ] }};
+                    }}
+                }};
+                "#
+            ),
+        )
+        .unwrap();
+        let manager = Arc::new(PluginManager::new(
+            env.paths.plugins_dir(),
+            env.paths.plugin_registry_cache_dir(),
+            Arc::clone(&env.db),
+            Arc::clone(&env.settings),
+        ));
+        manager.install_from_dir(&package).unwrap();
+        manager.set_enabled("bridge-fixture", true).unwrap();
+        env.player.set_plugins(manager);
+
+        env.player.play_queue(vec![local_seed], 0).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while env.player.queue().len() < 3 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let queue = env.player.queue();
+        assert_eq!(queue.len(), 3, "local track should bridge to plugin radio");
+        assert_eq!(queue[0].track_id, tracks[0].id);
+        assert_eq!(queue[1].path, "plugin://bridge-fixture/bridge-next-1");
+        assert_eq!(queue[2].path, "plugin://bridge-fixture/bridge-next-2");
+        let auto_entries = env.player.queue_radio_entries();
+        assert!(!auto_entries.contains(&queue[0].entry_id));
+        assert!(auto_entries.contains(&queue[1].entry_id));
+        assert!(auto_entries.contains(&queue[2].entry_id));
+    }
+
+    #[test]
+    fn local_album_play_falls_back_to_sqlite_when_offline_or_no_plugin() {
+        let env = setup_env("local-album-fallback");
+        let tracks = insert_db_tracks(&env, 5);
+        env.settings
+            .patch(SettingsPatch {
+                internet_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        env.player
+            .set_recommendation_exclusion("track", "", &tracks[3].path, "", true)
+            .unwrap();
+
+        // Playing a 2-track album leaves the programmed tail untouched while track 0 plays.
+        env.player
+            .play_queue(vec![tracks[0].clone(), tracks[1].clone()], 0)
+            .unwrap();
+        assert_eq!(env.player.queue().len(), 2);
+
+        // Moving to the last track of the album triggers automatic SQLite fallback.
+        env.player.dispatch(PlayerCommand::Next).unwrap();
+        let queue = env.player.queue();
+        assert!(
+            queue.len() > 2,
+            "reaching the end of a local album should auto-append SQLite candidates"
+        );
+        let auto_entries = env.player.queue_radio_entries();
+        let appended: Vec<_> = queue[2..].iter().collect();
+        assert!(appended
+            .iter()
+            .all(|item| auto_entries.contains(&item.entry_id)));
+        assert!(appended.iter().all(|item| item.track_id != tracks[1].id));
+        assert!(
+            appended.iter().all(|item| item.track_id != tracks[3].id),
+            "disliked local track must be excluded from automatic fallback"
+        );
+        assert!(appended
+            .iter()
+            .any(|item| item.track_id == tracks[2].id || item.track_id == tracks[4].id));
+    }
+
+    #[test]
+    fn infinite_queue_disabled_blocks_both_local_and_plugin_extension() {
+        let env = setup_env("infinite-queue-disabled");
+        let tracks = insert_db_tracks(&env, 3);
+        env.settings
+            .patch(SettingsPatch {
+                infinite_queue: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!env.settings.get().infinite_queue);
+
+        let package = env.root.join("disabled-iq-package");
+        fs::create_dir_all(&package).unwrap();
+        let manifest = serde_json::json!({
+            "id": "disabled-iq-fixture",
+            "name": "Disabled IQ fixture",
+            "version": "1.0.0",
+            "apiVersion": 1,
+            "runtime": "js",
+            "entry": "index.js",
+            "capabilities": ["search", "stream"]
+        });
+        fs::write(
+            package.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            package.join("index.js"),
+            r#"
+            globalThis.plugin = {
+                search() { return { items: [{ kind: "track", remoteId: "r1", title: "R1", artists: ["A"], durationMs: 180000 }] }; },
+                getRadio() { return { tracks: [{ remoteId: "r2", title: "R2", artists: ["B"], durationMs: 180000 }] }; }
+            };
+            "#,
+        )
+        .unwrap();
+        let manager = Arc::new(PluginManager::new(
+            env.paths.plugins_dir(),
+            env.paths.plugin_registry_cache_dir(),
+            Arc::clone(&env.db),
+            Arc::clone(&env.settings),
+        ));
+        manager.install_from_dir(&package).unwrap();
+        manager.set_enabled("disabled-iq-fixture", true).unwrap();
+        env.player.set_plugins(manager);
+
+        // Local single track must NOT extend via SQLite or plugin.
+        env.player.play_queue(vec![tracks[0].clone()], 0).unwrap();
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(env.player.queue().len(), 1);
+
+        // Explicit local station must NOT extend either.
+        env.player
+            .play_local_station(
+                tracks[0].clone(),
+                vec![tracks[1].clone(), tracks[2].clone()],
+            )
+            .unwrap();
+        assert_eq!(env.player.queue().len(), 1);
+
+        // Plugin track must NOT extend either.
+        {
+            let mut state = env.player.lock_state();
+            state.queue = vec![queue_item(&Track {
+                path: "plugin://disabled-iq-fixture/seed".into(),
+                title: "Seed".into(),
+                duration_ms: 180_000,
+                ..Track::default()
+            })];
+            state.queue_index = Some(0);
+            state.playing = true;
+            state.paused = false;
+        }
+        env.player.refresh_preload();
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(env.player.queue().len(), 1);
     }
 
     #[test]
@@ -5086,6 +5885,7 @@ mod tests {
         env.settings
             .patch(SettingsPatch {
                 gapless_playback: Some(false),
+                infinite_queue: Some(false),
                 ..Default::default()
             })
             .unwrap();
@@ -5173,6 +5973,7 @@ mod tests {
         env.settings
             .patch(SettingsPatch {
                 gapless_playback: Some(false),
+                infinite_queue: Some(false),
                 ..Default::default()
             })
             .unwrap();
@@ -5333,6 +6134,12 @@ mod tests {
     #[test]
     fn playing_existing_queue_rows_preserves_order_index_and_shuffle() {
         let env = setup_env("play-queue-index");
+        env.settings
+            .patch(SettingsPatch {
+                infinite_queue: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
         let tracks = insert_db_tracks(&env, 3);
         let duplicate = tracks[0].clone();
         env.player

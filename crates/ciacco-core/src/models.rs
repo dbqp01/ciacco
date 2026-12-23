@@ -691,6 +691,8 @@ pub struct AppSettings {
     #[serde(default = "default_artist_info_refresh")]
     pub artist_info_refresh: String,
     pub gapless_playback: bool,
+    #[serde(default = "default_true")]
+    pub infinite_queue: bool,
     #[serde(default)]
     pub equalizer: EqSettings,
     #[serde(default)]
@@ -804,6 +806,7 @@ impl Default for AppSettings {
             download_artist_information: true,
             artist_info_refresh: default_artist_info_refresh(),
             gapless_playback: true,
+            infinite_queue: true,
             equalizer: EqSettings::default(),
             eq_profiles_by_device: HashMap::new(),
             crossfade_seconds: 0,
