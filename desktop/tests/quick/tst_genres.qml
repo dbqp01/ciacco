@@ -289,6 +289,7 @@ FolderCase {
         mouseClick(tile, 20, 20)
         compare(page.albumKey, album.albumKey)
         compare(page.songs[0].id, second.id)
+        store.setInfiniteQueue(false)
         mouseClick(itemNamed("genrePlay"))
         tryCompare(store, "currentId", second.id)
         compare(queue(), String(second.id))

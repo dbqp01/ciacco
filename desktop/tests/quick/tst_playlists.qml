@@ -396,6 +396,7 @@ FolderCase {
         mouseMove(win.contentItem, 3, 3)
         capture("playlists-picker")
         mouseClick(itemNamed("playlistPickerToggle"))
+        store.setInfiniteQueue(false)
         mouseClick(itemNamed("playlistPlay"))
         tryCompare(store, "currentId", expected[0])
         compare(store.queue.map(t => t.trackId).join(","), expected.join(","))

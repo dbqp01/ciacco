@@ -94,6 +94,7 @@ FolderCase {
         const folder = fixture.createLongTitleFixture()
         verify(folder && app.addFolder(folder))
         tryCompare(app, "trackCount", 2, 10000)
+        app.setInfiniteQueue(false)
         const album = app.albumTracks(app.albums[0].albumKey)
         app.playTracksList(album, 0)
         tryCompare(app, "currentQueueIndex", 0)

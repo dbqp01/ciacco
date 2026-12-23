@@ -331,29 +331,34 @@ FolderCase {
 
     function test_save_unindexed_and_mixed() {
         const store = win.store
-        const outside = shell.localFolderPath(musicFolder).replace(/\\/g, "/") + "/Primer acorde.wav"
-        verify(core.openPaths([tracks[1].path, outside, tracks[0].path, outside]))
-        store.pause()
-        tryCompare(store, "paused", true)
-        compare(store.queue.length, 4)
-        compare(store.queue[1].trackId, 0)
-        compare(store.trackCount, 2)
-        store.toggleShuffle()
-        tryCompare(store, "shuffle", true)
-        const original = entries().join(",")
-        const expected = [...new Set(store.queue.map(t => t.path))]
-        compare(expected.length, 3)
-        const savedId = store.saveQueueAsPlaylist("  ")
-        verify(!!savedId)
-        const saved = store.customPlaylists.find(p => p.id === savedId)
-        verify(!!saved && saved.name.startsWith("Queue ") && saved.name.length > 6)
-        compare(saved.trackPaths.join("|"), expected.join("|"))
-        compare(entries().join(","), original)
-        verify(store.shuffle && store.paused)
-        core.refreshAll()
-        const copy = store.customPlaylists.find(p => p.id === savedId)
-        compare(copy.trackPaths.join("|"), expected.join("|"))
-        compare(store.trackCount, 2)
+        store.setInfiniteQueue(false)
+        try {
+            const outside = shell.localFolderPath(musicFolder).replace(/\\/g, "/") + "/Primer acorde.wav"
+            verify(core.openPaths([tracks[1].path, outside, tracks[0].path, outside]))
+            store.pause()
+            tryCompare(store, "paused", true)
+            compare(store.queue.length, 4)
+            compare(store.queue[1].trackId, 0)
+            compare(store.trackCount, 2)
+            store.toggleShuffle()
+            tryCompare(store, "shuffle", true)
+            const original = entries().join(",")
+            const expected = [...new Set(store.queue.map(t => t.path))]
+            compare(expected.length, 3)
+            const savedId = store.saveQueueAsPlaylist("  ")
+            verify(!!savedId)
+            const saved = store.customPlaylists.find(p => p.id === savedId)
+            verify(!!saved && saved.name.startsWith("Queue ") && saved.name.length > 6)
+            compare(saved.trackPaths.join("|"), expected.join("|"))
+            compare(entries().join(","), original)
+            verify(store.shuffle && store.paused)
+            core.refreshAll()
+            const copy = store.customPlaylists.find(p => p.id === savedId)
+            compare(copy.trackPaths.join("|"), expected.join("|"))
+            compare(store.trackCount, 2)
+        } finally {
+            store.setInfiniteQueue(true)
+        }
     }
 
     function test_infinite_queue_toggle_persists() {

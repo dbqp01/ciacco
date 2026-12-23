@@ -422,6 +422,7 @@ FolderCase {
         mouseClick(head)
         compare(page.ascending, false)
         compare(page.songs[0].id, second.id)
+        store.setInfiniteQueue(false)
         mouseClick(itemNamed("songPlay"))
         const reversed = [second.id, first.id].join(",")
         compare(store.queue.map(t => t.trackId).join(","), reversed)
@@ -515,6 +516,7 @@ FolderCase {
 
         // Clicking the only filtered row is not the same as playing the
         // one-song collection above. It continues from the local library.
+        store.setInfiniteQueue(true)
         store.queueClear()
         mouseClick(itemNamed("songFilterButton"))
         const soloFilter = itemNamed("songFilter")

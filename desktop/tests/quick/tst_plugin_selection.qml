@@ -13,6 +13,7 @@ FolderCase {
         verify(store.setSetting("downloadArtistInformation", false))
         verify(store.setSetting("downloadLyricsOnline", false))
         verify(store.setSetting("reducedMotion", true))
+        verify(store.setSetting("infiniteQueue", false))
         const folder = fixture.createHighlightsFixture()
         verify(store.addFolder(folder))
         tryCompare(store, "trackCount", 2, 10000)

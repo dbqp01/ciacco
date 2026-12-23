@@ -392,6 +392,7 @@ FolderCase {
             verify(shuffle.mapToItem(win.contentItem, 0, 0).y >= Theme.titlebarHeight,
                    "The native window controls must not cover Shuffle")
         }
+        store.setInfiniteQueue(false)
         checkTargets()
         capture("folders-tree")
         mouseClick(nested)

@@ -472,6 +472,7 @@ FolderCase {
         const play = findChild(card, "albumPlay")
         verify(play && play.enabled)
         mouseMove(play)
+        store.setInfiniteQueue(false)
         tryCompare(play, "opacity", 1)
         mouseClick(play)
         compare(store.selectedAlbumKey, "")
