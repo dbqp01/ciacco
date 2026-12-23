@@ -338,8 +338,8 @@ fn build_plugin_zip(manifest: &PluginManifest, script: &str) -> Vec<u8> {
     buf.into_inner()
 }
 
-struct MockServer {
-    base_url: String,
+pub(crate) struct MockServer {
+    pub(crate) base_url: String,
     handle: tokio::task::JoinHandle<()>,
 }
 
@@ -349,7 +349,7 @@ impl Drop for MockServer {
     }
 }
 
-fn spawn_test_server<F>(handler: F) -> MockServer
+pub(crate) fn spawn_test_server<F>(handler: F) -> MockServer
 where
     F: Fn(
             String,

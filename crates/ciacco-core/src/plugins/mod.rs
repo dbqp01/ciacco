@@ -511,6 +511,15 @@ pub trait PluginProvider: Send + Sync {
     fn get_health(&self) -> CoreResult<PluginHealth>;
     fn search(&self, query: &str, kind: &str, page: u32) -> CoreResult<PluginSearchResult>;
     fn resolve_stream(&self, remote_id: &str, quality: Option<&str>) -> CoreResult<ResolvedStream>;
+    /// Resolve again and ask the provider to evict only this recording/quality.
+    /// Older providers still perform a new ordinary resolve.
+    fn resolve_stream_fresh(
+        &self,
+        remote_id: &str,
+        quality: Option<&str>,
+    ) -> CoreResult<ResolvedStream> {
+        self.resolve_stream(remote_id, quality)
+    }
     fn get_album(&self, remote_id: &str) -> CoreResult<PluginAlbumDetail>;
     fn get_playlist(&self, remote_id: &str) -> CoreResult<PluginPlaylistDetail>;
     fn get_artist(&self, remote_id: &str) -> CoreResult<PluginArtistDetail>;
@@ -1468,10 +1477,24 @@ impl PluginManager {
         remote_id: &str,
         quality: Option<&str>,
     ) -> CoreResult<ResolvedStream> {
-        let mut resolved = self
+        self.resolve_stream_inner(plugin_id, remote_id, quality, false)
+    }
+
+    fn resolve_stream_inner(
+        &self,
+        plugin_id: &str,
+        remote_id: &str,
+        quality: Option<&str>,
+        fresh: bool,
+    ) -> CoreResult<ResolvedStream> {
+        let provider = self
             .prepare_operation(plugin_id, PluginCapability::Stream)?
-            .into_provider()?
-            .resolve_stream(remote_id, quality)?;
+            .into_provider()?;
+        let mut resolved = if fresh {
+            provider.resolve_stream_fresh(remote_id, quality)?
+        } else {
+            provider.resolve_stream(remote_id, quality)?
+        };
         resolved.loudness_db = resolved
             .loudness_db
             .filter(|value| value.is_finite())
@@ -1495,10 +1518,19 @@ impl PluginManager {
         plugin_uri: &str,
         quality: Option<&str>,
     ) -> CoreResult<ResolvedStream> {
+        self.resolve_playback_uri(plugin_uri, quality, false)
+    }
+
+    pub(crate) fn resolve_playback_uri(
+        &self,
+        plugin_uri: &str,
+        quality: Option<&str>,
+        fresh: bool,
+    ) -> CoreResult<ResolvedStream> {
         let (plugin_id, remote_id) = parse_plugin_uri(plugin_uri).ok_or_else(|| {
             CoreError::InvalidArgument(format!("Invalid plugin URI '{plugin_uri}'"))
         })?;
-        self.resolve_stream(plugin_id, remote_id, quality)
+        self.resolve_stream_inner(plugin_id, remote_id, quality, fresh)
     }
 
     pub fn get_auth_status(&self, plugin_id: &str) -> CoreResult<PluginAuthStatus> {
@@ -1948,3 +1980,5 @@ where
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{spawn_test_server, MockServer};

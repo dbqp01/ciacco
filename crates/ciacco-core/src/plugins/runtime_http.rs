@@ -219,6 +219,29 @@ fn discover_token(
     })
 }
 
+impl HttpPluginAdapter {
+    fn resolve_media(
+        &self,
+        remote_id: &str,
+        quality: Option<&str>,
+        fresh: bool,
+    ) -> CoreResult<ResolvedStream> {
+        let url = self.endpoint(&["v1", "streams", "resolve"], &[])?;
+        let mut args = json!({ "remoteId": remote_id, "quality": quality });
+        if fresh {
+            args["forceRefresh"] = true.into();
+        }
+        let resolved: ResolvedStream = self.send_json(reqwest::Method::POST, url, Some(args))?;
+        if !is_safe_stream_url(&resolved.url, self.manifest.allow_localhost) {
+            return Err(CoreError::InvalidArgument(format!(
+                "HTTP plugin '{}' resolved disallowed stream URL",
+                self.manifest.id
+            )));
+        }
+        Ok(resolved)
+    }
+}
+
 impl PluginProvider for HttpPluginAdapter {
     fn manifest(&self) -> &PluginManifest {
         &self.manifest
@@ -248,19 +271,15 @@ impl PluginProvider for HttpPluginAdapter {
     }
 
     fn resolve_stream(&self, remote_id: &str, quality: Option<&str>) -> CoreResult<ResolvedStream> {
-        let url = self.endpoint(&["v1", "streams", "resolve"], &[])?;
-        let resolved: ResolvedStream = self.send_json(
-            reqwest::Method::POST,
-            url,
-            Some(json!({ "remoteId": remote_id, "quality": quality })),
-        )?;
-        if !is_safe_stream_url(&resolved.url, self.manifest.allow_localhost) {
-            return Err(CoreError::InvalidArgument(format!(
-                "HTTP plugin '{}' resolved disallowed stream URL",
-                self.manifest.id
-            )));
-        }
-        Ok(resolved)
+        self.resolve_media(remote_id, quality, false)
+    }
+
+    fn resolve_stream_fresh(
+        &self,
+        remote_id: &str,
+        quality: Option<&str>,
+    ) -> CoreResult<ResolvedStream> {
+        self.resolve_media(remote_id, quality, true)
     }
 
     fn get_album(&self, remote_id: &str) -> CoreResult<PluginAlbumDetail> {

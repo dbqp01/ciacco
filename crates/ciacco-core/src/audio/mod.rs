@@ -609,6 +609,10 @@ enum EngineCommand {
         http_options: Option<HttpStreamOptions>,
         reply: Sender<AudioResult<PlaybackState>>,
     },
+    AcknowledgeTerminal {
+        epoch: u64,
+        reply: Sender<AudioResult<bool>>,
+    },
     PlayPrepared {
         track: Track,
         media: PreparedPlayback,
@@ -667,16 +671,46 @@ enum EngineCommand {
 /// transport. Its first samples are reused when it is installed.
 pub(crate) struct PreparedPlayback {
     decoder: SymphoniaDecoder,
+    pub(crate) position_ms: u64,
+    /// Only an epoch-checked transition handling this terminal notice can consume it.
+    pub(crate) terminal_handoff: bool,
 }
 
 impl PreparedPlayback {
     pub(crate) fn open(path: &str, http_options: Option<HttpStreamOptions>) -> AudioResult<Self> {
+        Self::open_at(path, http_options, 0)
+    }
+
+    /// Seek before validating/queuing the first packet: never replay the intro
+    /// or declare a failed seek a successful recovery.
+    pub(crate) fn open_at(
+        path: &str,
+        http_options: Option<HttpStreamOptions>,
+        position_ms: u64,
+    ) -> AudioResult<Self> {
         let mut decoder = match http_options {
             Some(options) => SymphoniaDecoder::open_url(path, options)?,
             None => SymphoniaDecoder::open(path)?,
         };
+        let position_ms = if position_ms > 0 {
+            let actual = decoder.seek(position_ms)?;
+            // A provider may accept a coarse seek but land back at the first
+            // cluster. A small packet rounding is fine; replaying seconds isn't.
+            if actual.abs_diff(position_ms) > 250 || actual == 0 {
+                return Err(AudioError::Message(
+                    "Remote stream cannot resume at that position".into(),
+                ));
+            }
+            actual
+        } else {
+            0
+        };
         decoder.prefetch_audio_packet()?;
-        Ok(Self { decoder })
+        Ok(Self {
+            decoder,
+            position_ms,
+            terminal_handoff: false,
+        })
     }
 
     pub(crate) fn duration_ms(&self) -> u64 {
@@ -776,6 +810,15 @@ impl AudioEngine {
                 cb();
             }
         }));
+    }
+
+    pub(crate) fn acknowledge_terminal(&self, epoch: u64) -> bool {
+        self.request(|reply| EngineCommand::AcknowledgeTerminal { epoch, reply })
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn is_terminal_epoch(&self, epoch: u64) -> bool {
+        self.shared.awaiting_frontend.load(Ordering::Acquire) && self.transport_epoch() == epoch
     }
 
     pub(crate) fn transport_epoch(&self) -> u64 {
@@ -2103,7 +2146,7 @@ impl WorkerContext {
                 return Err(err);
             }
         };
-        self.install_decoder(track, dec, false)
+        self.install_decoder(track, dec, false, 0)
     }
 
     fn handle_play_prepared(
@@ -2115,7 +2158,7 @@ impl WorkerContext {
         // Check in the worker as well: a gapless promotion may have happened
         // while the Player was waiting for its turn on this worker.
         if self.shared.transport_epoch.load(Ordering::Acquire) != epoch
-            || self.shared.awaiting_frontend.load(Ordering::Acquire)
+            || (self.shared.awaiting_frontend.load(Ordering::Acquire) && !media.terminal_handoff)
             || self.shared.promotion_notices.load(Ordering::Acquire) != 0
             || self.active_crossfade.is_some()
             || self.pending_gapless_track.is_some()
@@ -2126,8 +2169,14 @@ impl WorkerContext {
         if !self.enable_audio {
             return Err(AudioError::Message("Audio output is disabled".into()));
         }
+        if media.terminal_handoff {
+            self.shared
+                .awaiting_frontend
+                .store(false, Ordering::Release);
+        }
         self.preloaded = None;
-        self.install_decoder(track, media.decoder, true).map(Some)
+        self.install_decoder(track, media.decoder, true, media.position_ms)
+            .map(Some)
     }
 
     fn install_decoder(
@@ -2135,6 +2184,7 @@ impl WorkerContext {
         mut track: Track,
         dec: SymphoniaDecoder,
         prevalidated: bool,
+        position_ms: u64,
     ) -> AudioResult<PlaybackState> {
         if track.duration_ms == 0 {
             track.duration_ms = dec.duration_ms();
@@ -2167,9 +2217,10 @@ impl WorkerContext {
         self.fade_output_out();
         self.shared.is_playing.store(false, Ordering::Release);
         self.flush_buffers();
-        self.shared.played_frames.store(0, Ordering::Release);
-        self.written_frames_in_track = 0;
-        self.decoded_frames_in_track = 0;
+        let frames = position_ms.saturating_mul(self.output_rate as u64) / 1000;
+        self.shared.played_frames.store(frames, Ordering::Release);
+        self.written_frames_in_track = frames;
+        self.decoded_frames_in_track = frames;
         self.current_track_duration_ms = track.duration_ms;
         self.decoder_eof = false;
         self.decoder_failed = false;
@@ -2191,7 +2242,7 @@ impl WorkerContext {
                 .lock()
                 .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
             guard.duration_ms = track.duration_ms;
-            guard.position_ms = 0;
+            guard.position_ms = position_ms;
             guard.current_track = Some(track);
             guard.is_playing = true;
             guard.is_paused = false;
@@ -2987,9 +3038,18 @@ impl WorkerContext {
                 let snapshot = self.state.lock().ok().map(|mut guard| {
                     guard.is_playing = false;
                     guard.is_paused = false;
-                    if !self.decoder_failed {
-                        guard.position_ms = guard.duration_ms;
-                    }
+                    guard.position_ms = if self.decoder_failed {
+                        // The worker snapshot otherwise retains zero (or the previous
+                        // seek); recover from PCM actually consumed by the output.
+                        let played = self.shared.position_ms();
+                        if guard.duration_ms > 0 {
+                            played.min(guard.duration_ms)
+                        } else {
+                            played
+                        }
+                    } else {
+                        guard.duration_ms
+                    };
                     guard.clone()
                 });
                 self.pause_output_stream();
@@ -3334,6 +3394,14 @@ fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
             reply,
         } => {
             let _ = reply.send(ctx.handle_play(track, http_options));
+        }
+        EngineCommand::AcknowledgeTerminal { epoch, reply } => {
+            // Only consume the frontend notice, never stop or bump the epoch:
+            // a newer prepared selection may still be arriving for this epoch.
+            let owned = ctx.terminal_transport
+                && ctx.shared.transport_epoch.load(Ordering::Acquire) == epoch
+                && ctx.shared.awaiting_frontend.swap(false, Ordering::AcqRel);
+            let _ = reply.send(Ok(owned));
         }
         EngineCommand::PlayPrepared {
             track,
@@ -4005,6 +4073,43 @@ mod tests {
     }
 
     #[test]
+    fn acknowledged_terminal_can_handoff_to_prepared_decoder_at_its_resume_offset() {
+        let wav = write_test_wav("resumed_prepared", 48_000, 2, 0.7, 440.0);
+        let mut ctx = test_worker_context();
+        ctx.audio_initialized = true;
+        ctx.terminal_transport = true;
+        ctx.shared.awaiting_frontend.store(true, Ordering::Release);
+        ctx.shared.transport_epoch.store(12, Ordering::Release);
+        let ack = |ctx: &mut WorkerContext, epoch| {
+            let (tx, rx) = mpsc::channel();
+            assert!(dispatch_command(
+                ctx,
+                EngineCommand::AcknowledgeTerminal { epoch, reply: tx }
+            ));
+            rx.recv().unwrap().unwrap()
+        };
+        assert!(!ack(&mut ctx, 11));
+        assert!(ctx.shared.awaiting_frontend.load(Ordering::Acquire));
+        assert!(ack(&mut ctx, 12));
+        assert!(!ctx.shared.awaiting_frontend.load(Ordering::Acquire));
+        let mut media = PreparedPlayback::open_at(wav.to_str().unwrap(), None, 350).unwrap();
+        let expected = media.position_ms;
+        assert!(expected.abs_diff(350) < 30);
+        media.terminal_handoff = true;
+        let st = ctx
+            .handle_play_prepared(preload_track(&wav), media, 12)
+            .unwrap()
+            .unwrap();
+        assert!(st.is_playing);
+        assert_eq!(st.position_ms, expected);
+        assert_eq!(ctx.shared.position_ms(), expected);
+        assert!(!ack(&mut ctx, 12));
+        assert!(ctx.shared.is_playing.load(Ordering::Acquire));
+        drop(ctx);
+        fs::remove_file(wav).unwrap();
+    }
+
+    #[test]
     fn play_after_terminal_decode_error_or_unknown_duration_drops_a_stale_preloaded_track() {
         for (label, decoder_failed) in [("decode_error", true), ("unknown_duration", false)] {
             let stale_wav = write_test_wav(
@@ -4038,6 +4143,10 @@ mod tests {
                 guard.duration_ms = if decoder_failed { 500 } else { 0 };
                 guard.is_playing = true;
             }
+            ctx.shared
+                .output_sample_rate
+                .store(48_000, Ordering::Release);
+            ctx.shared.played_frames.store(9_600, Ordering::Release);
             ctx.decoder_eof = true;
             ctx.decoder_failed = decoder_failed;
             ctx.pump_decoder_once();
@@ -4047,6 +4156,13 @@ mod tests {
             } else {
                 TransportEnd::Eof
             };
+            if decoder_failed {
+                assert_eq!(
+                    ctx.state.lock().unwrap().position_ms,
+                    200,
+                    "capture consumed PCM, not last seek"
+                );
+            }
             assert_eq!(notice.3, expected_end);
             assert!(ctx.terminal_transport);
             assert!(ctx.shared.awaiting_frontend.load(Ordering::Acquire));

@@ -294,6 +294,33 @@ impl JsPluginProvider {
     }
 }
 
+impl JsPluginProvider {
+    fn resolve_media(
+        &self,
+        remote_id: &str,
+        quality: Option<&str>,
+        fresh: bool,
+    ) -> CoreResult<ResolvedStream> {
+        let mut args = vec![
+            Value::String(remote_id.to_owned()),
+            quality.map_or(Value::Null, |v| Value::String(v.to_owned())),
+        ];
+        if fresh {
+            args.push(serde_json::json!({"forceRefresh": true}));
+        }
+        let resolved: ResolvedStream = self.call_method("resolveStream", &args)?;
+        if !is_safe_stream_url(&resolved.url, self.manifest.allow_localhost) {
+            return Err(self.non_method_error(|| {
+                CoreError::InvalidArgument(format!(
+                    "Plugin '{}' resolved disallowed stream URL",
+                    self.manifest.id
+                ))
+            }));
+        }
+        Ok(resolved)
+    }
+}
+
 impl PluginProvider for JsPluginProvider {
     fn manifest(&self) -> &PluginManifest {
         &self.manifest
@@ -319,24 +346,15 @@ impl PluginProvider for JsPluginProvider {
     }
 
     fn resolve_stream(&self, remote_id: &str, quality: Option<&str>) -> CoreResult<ResolvedStream> {
-        let resolved: ResolvedStream = self.call_method(
-            "resolveStream",
-            &[
-                Value::String(remote_id.to_string()),
-                quality
-                    .map(|q| Value::String(q.to_string()))
-                    .unwrap_or(Value::Null),
-            ],
-        )?;
-        if !is_safe_stream_url(&resolved.url, self.manifest.allow_localhost) {
-            return Err(self.non_method_error(|| {
-                CoreError::InvalidArgument(format!(
-                    "Plugin '{}' resolved disallowed stream URL",
-                    self.manifest.id
-                ))
-            }));
-        }
-        Ok(resolved)
+        self.resolve_media(remote_id, quality, false)
+    }
+
+    fn resolve_stream_fresh(
+        &self,
+        remote_id: &str,
+        quality: Option<&str>,
+    ) -> CoreResult<ResolvedStream> {
+        self.resolve_media(remote_id, quality, true)
     }
 
     fn get_album(&self, remote_id: &str) -> CoreResult<PluginAlbumDetail> {

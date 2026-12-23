@@ -2,6 +2,8 @@
 //! automatic EOF queue advancement, session persistence, and `PlaybackChanged` events.
 
 pub mod queue;
+mod recovery;
+use recovery::{RecoveryState, RemoteTransition, TransitionStart};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -358,6 +360,10 @@ struct PlayerState {
     applied_output_device: Option<Option<String>>,
     sleep_generation: u64,
     restored_pending_seek_ms: Option<(String, u64)>,
+    recovery: RecoveryState,
+    // A queue/loop edit re-plans an in-flight terminal handoff; an explicit
+    // playback command supersedes it instead.
+    terminal_owner: Option<u64>,
     sleep_cancel_tx: Option<mpsc::Sender<()>>,
 }
 
@@ -472,6 +478,7 @@ impl PlayerState {
     }
 
     fn reset_selection(&mut self, keep_paused: bool) {
+        self.recovery = RecoveryState::default();
         self.playing = false;
         self.paused = keep_paused && self.current_item().is_some();
         self.position_ms = 0;
@@ -772,6 +779,7 @@ pub struct PluginPlayRequest {
     plan: PluginPlayPlan,
     generation: u64,
     epoch: u64,
+    terminal_at_begin: bool,
     cancellation: PluginPlayCancellation,
 }
 
@@ -888,10 +896,30 @@ impl PluginPlayRequest {
             plan,
             generation,
             epoch,
+            terminal_at_begin,
             cancellation,
         } = self;
         cancellation.check()?;
         player.check_plugin_play(generation)?;
+        if let PluginPlayPlan::Existing {
+            index,
+            entry_id,
+            advance: Some(advance),
+        } = plan
+        {
+            return player.run_remote_transition(
+                RemoteTransition {
+                    generation,
+                    epoch,
+                    cancellation,
+                    advance: Some(advance),
+                    terminal: terminal_at_begin,
+                },
+                index,
+                entry_id,
+                TransitionStart::Open,
+            );
+        }
         // Cancellation suppresses the commit immediately, even if a socket
         // is still within its timeout. Never stack more than two opens.
         let _attempt = PluginPreparation::try_reserve(&player.inner.plugin_preparations)
@@ -918,7 +946,7 @@ impl PluginPlayRequest {
                 player.check_remote_playback(&source_uri)?;
             }
             mark("authorized");
-            let resolved = player.resolve_playback_input(track);
+            let resolved = player.resolve_playback_input(track, false);
             mark("source_resolved");
             cancellation.check()?;
             player.check_plugin_play(generation)?;
@@ -936,7 +964,8 @@ impl PluginPlayRequest {
             Ok((track, prepared, quality))
         })();
         match resolve {
-            Ok((track, prepared, quality)) => {
+            Ok((track, mut prepared, quality)) => {
+                prepared.terminal_handoff = terminal_at_begin;
                 let result = player.commit_plugin_play(
                     generation,
                     epoch,
@@ -945,29 +974,14 @@ impl PluginPlayRequest {
                     prepared,
                     quality,
                     cancellation,
+                    RecoveryState::default(),
                 );
                 if result.is_ok() {
                     mark("transport_committed");
                 }
                 result
             }
-            Err(err) => match plan {
-                // An ordinary click preserves old playback. Manual Next, an
-                // explicit queue transition, reports a failed occurrence.
-                PluginPlayPlan::Existing {
-                    index,
-                    entry_id,
-                    advance: Some(advance),
-                } => player.commit_failed_plugin_next(
-                    generation,
-                    epoch,
-                    index,
-                    &entry_id,
-                    *advance,
-                    cancellation,
-                ),
-                _ => Err(err),
-            },
+            Err(err) => Err(err),
         }
     }
 }
@@ -1107,7 +1121,7 @@ impl Player {
     /// Re-applies current `SettingsStore` audio preferences (volume, crossfade,
     /// ReplayGain, device EQ) to `AudioEngine` and updates `PlayerState.volume`.
     pub fn sync_settings(&self) {
-        let _transport = self.lock_transport();
+        let _transport = self.transport_guard();
         let cfg = self.inner.settings.get();
         let vol = sanitize_volume(cfg.playback_volume());
 
@@ -1243,7 +1257,18 @@ impl Player {
     }
 
     pub fn dispatch(&self, cmd: PlayerCommand) -> CoreResult<PlayerSnapshot> {
-        let _transport = self.lock_transport();
+        let _transport = if matches!(cmd, PlayerCommand::SetVolume { .. }) {
+            self.transport_guard()
+        } else if matches!(
+            cmd,
+            PlayerCommand::SetShuffle { .. }
+                | PlayerCommand::SetLoop { .. }
+                | PlayerCommand::SetSleepTimer { .. }
+        ) {
+            self.lock_queue_edit()
+        } else {
+            self.lock_transport()
+        };
         match cmd {
             PlayerCommand::PlayTrack { track_id } => {
                 let track = self
@@ -1268,7 +1293,7 @@ impl Player {
                 }
             }
             PlayerCommand::Stop => self.stop(),
-            PlayerCommand::Next => self.advance_next(true),
+            PlayerCommand::Next => self.advance_next(true, _transport),
             PlayerCommand::Previous => self.previous(),
             PlayerCommand::Seek { position_ms } => self.seek(position_ms),
             PlayerCommand::SetVolume { volume } => self.set_volume(volume),
@@ -1433,6 +1458,10 @@ impl Player {
             },
             generation: *transport,
             epoch: self.inner.audio.transport_epoch(),
+            terminal_at_begin: self
+                .inner
+                .audio
+                .is_terminal_epoch(self.inner.audio.transport_epoch()),
             cancellation: PluginPlayCancellation::default(),
         })
     }
@@ -1471,6 +1500,10 @@ impl Player {
             plan,
             generation: *transport,
             epoch: self.inner.audio.transport_epoch(),
+            terminal_at_begin: self
+                .inner
+                .audio
+                .is_terminal_epoch(self.inner.audio.transport_epoch()),
             cancellation: PluginPlayCancellation::default(),
         })
     }
@@ -1503,6 +1536,10 @@ impl Player {
             },
             generation: *transport,
             epoch: self.inner.audio.transport_epoch(),
+            terminal_at_begin: self
+                .inner
+                .audio
+                .is_terminal_epoch(self.inner.audio.transport_epoch()),
             cancellation: PluginPlayCancellation::default(),
         })
     }
@@ -1558,6 +1595,10 @@ impl Player {
             },
             generation: *transport,
             epoch: self.inner.audio.transport_epoch(),
+            terminal_at_begin: self
+                .inner
+                .audio
+                .is_terminal_epoch(self.inner.audio.transport_epoch()),
             cancellation: PluginPlayCancellation::default(),
         }))
     }
@@ -1598,6 +1639,10 @@ impl Player {
             },
             generation: *transport,
             epoch: self.inner.audio.transport_epoch(),
+            terminal_at_begin: self
+                .inner
+                .audio
+                .is_terminal_epoch(self.inner.audio.transport_epoch()),
             cancellation: PluginPlayCancellation::default(),
         }))
     }
@@ -1667,6 +1712,7 @@ impl Player {
         prepared: PreparedPlayback,
         quality: Option<StreamQuality>,
         cancellation: PluginPlayCancellation,
+        recovery: RecoveryState,
     ) -> CoreResult<PlayerSnapshot> {
         // A stale completion must not bump the counter and invalidate a newer
         // request that has not completed yet.
@@ -1705,6 +1751,7 @@ impl Player {
             prepared.duration_ms()
         };
         let track_id = track.id;
+        let position_ms = prepared.position_ms;
         let (playing, paused, duration_ms) =
             match self.inner.audio.play_prepared(track, prepared, epoch) {
                 Ok(Some(state)) => (state.is_playing, state.is_paused, state.duration_ms),
@@ -1785,7 +1832,8 @@ impl Player {
             state.queue_index = selected;
             state.playing = playing;
             state.paused = paused;
-            state.position_ms = 0;
+            state.position_ms = position_ms;
+            state.recovery = recovery;
             state.duration_ms = duration_ms;
             state.stream_bitrate = quality.as_ref().and_then(|q| q.bitrate);
             state.stream_mime = quality.as_ref().and_then(|q| q.mime.clone());
@@ -1797,42 +1845,6 @@ impl Player {
         self.refresh_preload();
         self.persist_session();
         Ok(self.emit_snapshot())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn commit_failed_plugin_next(
-        &self,
-        generation: u64,
-        epoch: u64,
-        index: usize,
-        entry_id: &str,
-        advance: PluginAdvance,
-        cancellation: PluginPlayCancellation,
-    ) -> CoreResult<PlayerSnapshot> {
-        let mut transport = self.try_plugin_transport()?;
-        if *transport != generation || self.inner.audio.transport_epoch() != epoch {
-            return Err(plugin_play_conflict());
-        }
-        let item = {
-            let mut state = self.lock_state();
-            let item = state
-                .queue
-                .get(index)
-                .filter(|i| i.entry_id == entry_id)
-                .cloned()
-                .ok_or_else(plugin_play_conflict)?;
-            cancellation.claim_commit()?;
-            state.queue_index = Some(index);
-            state.reset_selection(false);
-            item
-        };
-        *transport = transport.wrapping_add(1);
-        self.record_transition(
-            &advance.previous.path,
-            advance.previous.track_id,
-            advance.count_as_play,
-        );
-        self.failed_transition(index, item, true)
     }
 
     fn replace_queue(&self, tracks: Vec<Track>, start_index: usize) -> CoreResult<PlayerSnapshot> {
@@ -1900,7 +1912,7 @@ impl Player {
         tracks: Vec<Track>,
         allow_autoplay: bool,
     ) -> CoreResult<PlayerSnapshot> {
-        let _transport = self.lock_transport();
+        let _transport = self.lock_queue_edit();
         if tracks.is_empty() {
             return Ok(self.snapshot());
         }
@@ -1941,7 +1953,7 @@ impl Player {
     }
 
     pub fn remove_from_queue(&self, index: usize) -> CoreResult<PlayerSnapshot> {
-        let _transport = self.lock_transport();
+        let _transport = self.lock_queue_edit();
         enum Action {
             Unchanged,
             Clear,
@@ -2009,7 +2021,7 @@ impl Player {
     }
 
     pub fn move_in_queue(&self, from: usize, to: usize) -> CoreResult<PlayerSnapshot> {
-        let _transport = self.lock_transport();
+        let _transport = self.lock_queue_edit();
         let changed = {
             let mut guard = self.lock_state();
             let res = move_queue_index(
@@ -2069,7 +2081,7 @@ impl Player {
     /// Keeps the selected occurrence without seeking, stopping, or restarting
     /// its audio. The queue and snapshot in the reply describe the same edit.
     pub fn clear_queue_except_current(&self) -> CoreResult<(PlayerSnapshot, Vec<QueueItem>)> {
-        let _transport = self.lock_transport();
+        let _transport = self.lock_queue_edit();
         let (current, unchanged) = {
             let state = self.lock_state();
             let current = state.current_item().cloned();
@@ -2362,12 +2374,50 @@ impl Player {
     }
 
     fn handle_engine_eof(&self, epoch: u64, end: TransportEnd) -> CoreResult<PlayerSnapshot> {
-        let _transport = self.lock_transport();
-        // The engine dispatches EOF on another thread. A replacement or a stop
-        // may have completed between enqueueing the notice and acquiring us.
-        if epoch != self.inner.audio.transport_epoch() {
-            return Ok(self.snapshot());
+        let mut transport = self.transport_guard();
+        loop {
+            // An old notice must not cancel a newer open before being discarded.
+            if epoch != self.inner.audio.transport_epoch() {
+                return Ok(self.snapshot());
+            }
+            *transport = transport.wrapping_add(1);
+            let generation = *transport;
+            self.lock_state().terminal_owner = Some(generation);
+            let result = self.handle_current_eof(epoch, end, transport);
+            transport = self.transport_guard();
+            let mut state = self.lock_state();
+            if result.is_err()
+                && self.inner.audio.transport_epoch() == epoch
+                && state.terminal_owner == Some(*transport)
+                && generation != *transport
+                && state.playing
+                && !state.paused
+            {
+                // Policy changed during provider I/O. Plan from the edited queue.
+                drop(state);
+                continue;
+            }
+            if state.terminal_owner == Some(generation) {
+                state.terminal_owner = None;
+                // A superseding click may still be preparing audio. If it
+                // fails, do not leave an exhausted decoder painted as playing.
+                let interrupted = result.is_err() && state.playing && !state.paused;
+                drop(state);
+                if interrupted && self.inner.audio.acknowledge_terminal(epoch) {
+                    self.lock_state().playing = false;
+                    self.emit_snapshot();
+                }
+            }
+            return result;
         }
+    }
+
+    fn handle_current_eof(
+        &self,
+        epoch: u64,
+        end: TransportEnd,
+        transport: MutexGuard<'_, u64>,
+    ) -> CoreResult<PlayerSnapshot> {
         if end == TransportEnd::DecodeError {
             let mut state = self.lock_state();
             let Some((index, item)) = state.queue_index.zip(state.current_item().cloned()) else {
@@ -2382,11 +2432,47 @@ impl Player {
                 drop(state);
                 return self.stop();
             }
+            let recovery = state.recovery;
+            let fallback_pos = state.position_ms;
             drop(state);
-            // Do not credit an interrupted listen or loop over a broken list.
-            return self.failed_transition(index, item, false);
+            let remote = parse_plugin_uri(&self.resolve_track(&item).path).is_some();
+            if !remote {
+                // A decode failure on a local file keeps the previous local-only policy.
+                let next = {
+                    let state = self.lock_state();
+                    (state.loop_mode != LoopMode::One)
+                        .then(|| state.queue.get(index + 1))
+                        .flatten()
+                        .filter(|row| parse_plugin_uri(&row.path).is_none())
+                        .map(|_| index + 1)
+                };
+                self.warn_failed_row(&item, next.is_some());
+                return if let Some(next) = next {
+                    self.play_index(next)
+                } else {
+                    self.stop()
+                };
+            }
+            let position_ms = self
+                .inner
+                .audio
+                .get_state()
+                .ok()
+                .filter(|s| s.current_track.is_some())
+                .map_or(fallback_pos, |s| s.position_ms);
+            let transition = RemoteTransition::new(*transport, epoch, true);
+            drop(transport);
+            return self.run_remote_transition(
+                transition,
+                index,
+                item.entry_id,
+                TransitionStart::Decode {
+                    position_ms,
+                    recovery,
+                },
+            );
         }
-        self.advance_next(false)
+        self.advance_next(false, transport)
     }
 
     fn pause(&self) -> CoreResult<PlayerSnapshot> {
@@ -2513,13 +2599,17 @@ impl Player {
     /// Manual skips and natural ends share the same serialized transition. A
     /// gapless promotion has already happened on the audio worker, so adopt it
     /// without restarting the decoder when the row still exists.
-    fn advance_next(&self, manual: bool) -> CoreResult<PlayerSnapshot> {
+    fn advance_next(
+        &self,
+        manual: bool,
+        transport: MutexGuard<'_, u64>,
+    ) -> CoreResult<PlayerSnapshot> {
         let audio = self.inner.audio.get_state().ok();
         let promoted = audio.as_ref().filter(|st| !manual && st.is_playing);
         if promoted.is_some_and(|st| st.current_track.is_none()) {
             return Ok(self.snapshot());
         }
-        let (track_id, track_path, plan, count_as_play) = {
+        let (previous, plan, count_as_play) = {
             let state = self.lock_state();
             let Some((idx, current)) = state.queue_index.zip(state.current_item()) else {
                 return Ok(state.snapshot_with_position(None));
@@ -2544,15 +2634,10 @@ impl Player {
             } else {
                 (duration as f64 * 0.3) as u64
             };
-            (
-                current.track_id,
-                current.path.clone(),
-                plan,
-                !manual || position >= threshold,
-            )
+            (current.clone(), plan, !manual || position >= threshold)
         };
 
-        self.record_transition(&track_path, track_id, count_as_play);
+        let record = || self.record_transition(&previous.path, previous.track_id, count_as_play);
 
         if plan == NextPlan::SleepStop {
             let mut state = self.lock_state();
@@ -2561,6 +2646,7 @@ impl Player {
         } else if let Some(st) = promoted {
             if let Some(track) = &st.current_track {
                 if self.adopt_promotion(track, st.position_ms) {
+                    record();
                     self.inner
                         .audio
                         .set_equalizer(self.equalizer_for_current_track());
@@ -2572,8 +2658,19 @@ impl Player {
         }
 
         match plan {
-            NextPlan::SleepStop | NextPlan::Stop => self.stop(),
-            NextPlan::Play { index } => self.play_next_index(index),
+            NextPlan::SleepStop | NextPlan::Stop => {
+                record();
+                self.stop()
+            }
+            NextPlan::Play { index } => self.play_next_index(
+                index,
+                transport,
+                !manual,
+                Some(Box::new(PluginAdvance {
+                    previous,
+                    count_as_play,
+                })),
+            ),
         }
     }
 
@@ -2596,70 +2693,29 @@ impl Player {
         }
     }
 
-    fn play_next_index(&self, index: usize) -> CoreResult<PlayerSnapshot> {
+    fn play_next_index(
+        &self,
+        index: usize,
+        transport: MutexGuard<'_, u64>,
+        terminal: bool,
+        advance: Option<Box<PluginAdvance>>,
+    ) -> CoreResult<PlayerSnapshot> {
         let item =
             self.lock_state().queue.get(index).cloned().ok_or_else(|| {
                 CoreError::InvalidArgument("La fila ya no existe en la cola".into())
             })?;
-        if crate::plugins::parse_plugin_uri(&item.path).is_none() {
-            // Do not change the error behavior or loop policy of local files.
+        if parse_plugin_uri(&self.resolve_track(&item).path).is_none() {
+            if let Some(a) = advance {
+                self.record_transition(&a.previous.path, a.previous.track_id, a.count_as_play);
+            }
             return self.play_index(index);
         }
-        if let Ok(snapshot) = self.try_play_index(index) {
-            return Ok(snapshot);
-        }
-        self.failed_transition(index, item, true)
-    }
-
-    fn failed_transition(
-        &self,
-        index: usize,
-        item: QueueItem,
-        allow_wrap: bool,
-    ) -> CoreResult<PlayerSnapshot> {
-        let plugin_id = crate::plugins::parse_plugin_uri(&item.path).map_or("", |(id, _)| id);
-        // One network attempt per transition. Do not stall the player while
-        // probing a long provider list during an outage. If the immediate
-        // next row is local, it can still play; otherwise expose the failed
-        // occurrence for an explicit retry or skip.
-        let successor = {
-            let state = self.lock_state();
-            let next = if index + 1 < state.queue.len() {
-                Some(index + 1)
-            } else if allow_wrap && state.loop_mode == LoopMode::All && state.queue.len() > 1 {
-                Some(0)
-            } else {
-                None
-            };
-            next.filter(|&i| {
-                state.loop_mode != LoopMode::One && !state.queue[i].path.starts_with("plugin://")
-            })
-        };
-        self.inner.sink.emit(CoreEvent::PlaybackWarning {
-            track_id: item.track_id,
-            entry_id: item.entry_id,
-            plugin_id: plugin_id.into(),
-            title: item.title,
-            skipped: successor.is_some(),
-        });
-        if let Some(next) = successor {
-            self.play_index(next)
-        } else {
-            self.stop()
-        }
-    }
-
-    fn try_play_index(&self, index: usize) -> CoreResult<PlayerSnapshot> {
-        let item = {
-            let mut state = self.lock_state();
-            let item = state.queue.get(index).cloned().ok_or_else(|| {
-                CoreError::InvalidArgument("La fila ya no existe en la cola".into())
-            })?;
-            state.queue_index = Some(index);
-            state.reset_selection(false);
-            item
-        };
-        self.try_start_track(self.resolve_track(&item), 0)
+        let mut transition =
+            RemoteTransition::new(*transport, self.inner.audio.transport_epoch(), terminal);
+        transition.terminal |= self.inner.audio.is_terminal_epoch(transition.epoch);
+        transition.advance = advance;
+        drop(transport);
+        self.run_remote_transition(transition, index, item.entry_id, TransitionStart::Open)
     }
 
     fn adopt_promotion(&self, incoming: &Track, position_ms: u64) -> bool {
@@ -2673,6 +2729,7 @@ impl Player {
             return false;
         };
         state.queue_index = Some(idx);
+        state.recovery = RecoveryState::default();
         state.playing = true;
         state.paused = false;
         state.position_ms = position_ms;
@@ -2888,6 +2945,7 @@ impl Player {
     fn resolve_playback_input(
         &self,
         mut track: Track,
+        fresh: bool,
     ) -> CoreResult<(Track, Option<HttpStreamOptions>, Option<StreamQuality>)> {
         let mut http_options = None;
         let mut quality = None;
@@ -2909,8 +2967,9 @@ impl Player {
                         )
                     })?;
                 let preferred = preferred_plugin_stream_quality(plugins.as_ref(), &track.path);
-                let resolved = plugins.resolve_uri(&track.path, preferred)?;
+                let resolved = plugins.resolve_playback_uri(&track.path, preferred, fresh)?;
                 internet.check()?;
+                self.check_remote_playback(&track.path)?;
                 let normalization_gain = playback_normalization_gain(resolved.loudness_db);
                 if track.duration_ms == 0 {
                     if let Some(duration_ms) = resolved.duration_ms {
@@ -2949,7 +3008,7 @@ impl Player {
         let timing = *TIMING_ENABLED
             .get_or_init(|| std::env::var_os("CIACCO_QA_LOCAL_TIMING").is_some_and(|v| v == "1"));
         let t_total = timing.then(Instant::now);
-        let (track, http_options, quality) = self.resolve_playback_input(track)?;
+        let (track, http_options, quality) = self.resolve_playback_input(track, false)?;
         self.apply_track_audio_settings(track.id);
         let t_play = timing.then(Instant::now);
         let (playing, paused, position_ms, duration_ms) = match self
@@ -2989,6 +3048,7 @@ impl Player {
             let mut guard = self.lock_state();
             guard.playing = playing;
             guard.paused = paused;
+            guard.recovery = RecoveryState::default();
             guard.position_ms = position_ms;
             guard.duration_ms = duration_ms;
             guard.stream_bitrate = quality.as_ref().and_then(|q| q.bitrate);
@@ -4285,7 +4345,7 @@ impl Player {
     /// Persists the queue and current position. Called on exit so a session is
     /// never lost between queue edits.
     pub fn save_session(&self) {
-        let _transport = self.lock_transport();
+        let _transport = self.transport_guard();
         self.persist_session();
     }
 
@@ -4394,12 +4454,26 @@ impl Player {
         Ok(())
     }
 
-    fn lock_transport(&self) -> MutexGuard<'_, u64> {
-        let mut guard = self
-            .inner
+    fn transport_guard(&self) -> MutexGuard<'_, u64> {
+        self.inner
             .transport
             .lock()
-            .unwrap_or_else(|p| p.into_inner());
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn lock_queue_edit(&self) -> MutexGuard<'_, u64> {
+        let mut guard = self.transport_guard();
+        let previous = *guard;
+        *guard = guard.wrapping_add(1);
+        let mut state = self.lock_state();
+        if state.terminal_owner == Some(previous) {
+            state.terminal_owner = Some(*guard);
+        }
+        guard
+    }
+
+    fn lock_transport(&self) -> MutexGuard<'_, u64> {
+        let mut guard = self.transport_guard();
         *guard = guard.wrapping_add(1);
         guard
     }
@@ -4429,6 +4503,7 @@ fn clamp_restored_position(position_ms: u64, duration_ms: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    mod streaming;
     use super::*;
     use crate::contracts::NullEventSink;
     use std::f32::consts::PI;

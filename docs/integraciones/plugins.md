@@ -113,6 +113,8 @@ Operaciones del proveedor (todas opcionales según permisos):
 | `getLikes(page)` | `GET /v1/user/likes?page=` |
 | `getSubscriptions(page)` | `GET /v1/user/subscriptions?page=` → `{ artists, tracks, nextPage? }` |
 
+En una transición fallida el host puede repetir una vez el resolve de la misma pista y calidad. En ese reintento, HTTP recibe `forceRefresh: true` y JS un tercer argumento `{forceRefresh: true}`. Si el proveedor cachea URLs temporales, debe descartar solo esa entrada y obtener una URL nueva con los mismos permisos. En llamadas normales no se envía el campo ni el argumento adicional. Un proveedor antiguo puede ignorar la sugerencia; el host no puede vaciar una caché externa por su cuenta.
+
 Un ítem de búsqueda `kind: "artist"` es `{ remoteId, name, artworkUrl?, subscriberCount? }`.
 En `getArtistTracks`, `coverage` es `published` o `popular` e `incomplete` indica
 que la cobertura no está completa. Las páginas admitidas van de 0 a 50;
@@ -162,9 +164,13 @@ compara los identificadores de las ocurrencias, incluso si se repite una canció
 **Anterior** y **Siguiente** preparan las pistas remotas de forma asíncrona.
 Si falla Anterior se mantiene la pista actual. Una pausa posterior invalida
 el salto pendiente. Si falla una fila al avanzar, se conservan las filas y el
-orden. Se puede reintentar, elegir otra o continuar con la siguiente fila
-inmediata si es local. Volver a pulsar Siguiente, parar o cambiar de pista
-descarta la transición pendiente.
+orden. Antes de saltar una fila remota se vuelve a resolver su URL una vez.
+Si sigue fallando, se avisa y se intenta la siguiente fila (local o remota);
+con tres fallos consecutivos, o en **Repetir una**, la cola se detiene.
+Si el audio remoto se corta a mitad, se intenta reanudar una vez desde la
+posición ya escuchada, solo si la nueva URL permite ese salto. No se registra
+el corte como una escucha completa. Parar o elegir otra pista invalida una
+preparación anterior.
 
 El seek sólo funciona
 cuando el medio y el servidor autorizan acceso por rangos. El `bitrate` y `mime` reales de la fuente
