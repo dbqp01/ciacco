@@ -13,9 +13,11 @@ class QAction;
 class QLocalServer;
 class QLockFile;
 class QMenu;
+class QQmlEngine;
 class QQuickWindow;
 class QSettings;
 class QSystemTrayIcon;
+class QTimer;
 class CoreBridge;
 
 /// Native Windows shell concerns that QML cannot own: tray icon, single-instance
@@ -43,6 +45,7 @@ public:
     InstanceResult claimSingleInstance(const QStringList &forwardArguments,
                                        const QString &legacyAppDataSpelling = {});
     void setCoreBridge(CoreBridge *bridge);
+    void setQmlEngine(QQmlEngine *engine);
 
     Q_INVOKABLE void attachWindow(QObject *window);
     // The native desktop keyboard policy is installed on the real window.
@@ -83,14 +86,20 @@ private:
     void handleServerConnection();
     void processForwardedPayload(const QByteArray &payload);
     void updateVisibleState(bool visible);
+    void scheduleResourceRelease();
+    void releaseHiddenResources();
+    bool isWindowHiddenOrMinimized() const;
 
     QString m_appDataDir;
     bool m_startInTray = false;
     bool m_windowVisible = true;
     bool m_quitting = false;
+    bool m_resourcesReleased = false;
     QPointer<QQuickWindow> m_window;
     QPointer<QQuickWindow> m_keyboardWindow;
+    QPointer<QQmlEngine> m_qmlEngine;
     QPointer<CoreBridge> m_bridge;
+    QTimer *m_releaseTimer = nullptr;
     QSystemTrayIcon *m_tray = nullptr;
     QMenu *m_trayMenu = nullptr;
     QAction *m_playAction = nullptr;

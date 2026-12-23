@@ -953,6 +953,7 @@ Item {
                     sourceSize: Qt.size(144, 144)
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
+                    cache: false
                     smooth: true
                     visible: !!backdropSource
                     opacity: Theme.dark ? 0.34 : 0.22

@@ -28,7 +28,9 @@ Item {
     readonly property color midColor: Theme.bloomMidColor
     readonly property color highColor: Theme.bloomHighColor
     readonly property string modeKey: [presenting, focused, playing, immersive, subtle, lite, reduced, lava, rorschach, light, useGpu].join("/")
-    readonly property bool sceneEnabled: presenting && visible
+    readonly property bool windowVisible: !Window.window
+                                          || (Window.window.visible && Window.window.visibility !== Window.Minimized)
+    readonly property bool sceneEnabled: presenting && visible && windowVisible
     readonly property bool animating: clock.running
     readonly property bool wantClock: field.moving && field.playing && field.sceneEnabled
                                     && field.focused && !field.reduced && !field.lite
@@ -54,8 +56,8 @@ Item {
     readonly property bool lavaVisible: useGpu && sceneEnabled && lava && !rorschach
     readonly property bool bokehVisible: useGpu && sceneEnabled && !lava && !rorschach
     property bool inkFrameReady: false
-    onBokehVisibleChanged: if (bokehVisible) { fboA.scheduleUpdate(); fboB.scheduleUpdate(); }
-    onLavaVisibleChanged: if (lavaVisible) fluidSource.scheduleUpdate()
+    onBokehVisibleChanged: if (bokehVisible && scene) recompose.start()
+    onLavaVisibleChanged: if (lavaVisible && scene) recompose.start()
     property real blurPxX: 0
     property real blurPxY: 0
     property real shaderTime: 0
@@ -134,14 +136,19 @@ Item {
         if (!useGpu || !scene || scene.frame.light === undefined) return;
         const f = scene.frame;
         if (f.rorschach) {
-            gpuPass1.syncFrame(f, aspect, inkReadingOrigin);
-            fboA.scheduleUpdate();
+            const p1 = pass1Loader.item;
+            if (!p1) return;
+            p1.pass.syncFrame(f, aspect, inkReadingOrigin);
+            p1.fbo.scheduleUpdate();
             inkFrameReady = true;
             return;
         }
         if (f.lava) {
+            const lv = lavaLoader.item;
+            if (!lv) return;
             const s = f.lavaMotion;
             const colors = f.auroraCur;
+            const fluid = lv.fluid;
             fluid.uPhase = s.phase;
             fluid.uGain = f.auroraOpacity;
             fluid.uBody = Qt.vector4d(s.pulse, s.lift, s.phrase, s.air);
@@ -156,9 +163,12 @@ Item {
             fluid.uLens3 = vector(f.lenses[3]);
             fluid.uLens4 = vector(f.lenses[4]);
             fluid.uLens5 = vector(f.lenses[5]);
-            fluidSource.scheduleUpdate();
+            lv.source.scheduleUpdate();
             return;
         }
+        const p1 = pass1Loader.item;
+        const bk = bokehLoader.item;
+        if (!p1 || !bk) return;
         const dynBokeh = (f.optBlur || 1.9) * (1.0 + (f.bassDuck || 0) * 0.14);
         blurPxX = (dynBokeh * 1.65) / Math.max(1, bufferWidth);
         blurPxY = (dynBokeh * 1.65) / Math.max(1, bufferHeight);
@@ -166,9 +176,9 @@ Item {
         shaderCeiling = f.ceiling || 0.92;
         shaderVibrance = f.vibrance || 1.0;
         shaderOpacityScale = f.opacityScale || 1.0;
-        gpuPass1.syncFrame(f, aspect, inkReadingOrigin);
-        fboA.scheduleUpdate();
-        fboB.scheduleUpdate();
+        p1.pass.syncFrame(f, aspect, inkReadingOrigin);
+        p1.fbo.scheduleUpdate();
+        bk.fbo.scheduleUpdate();
     }
 
     function pigment(c) { return Qt.rgba(c[0], c[1], c[2], 1); }
@@ -215,14 +225,14 @@ Item {
     }
 
     onInkReadingOriginChanged: {
-        if (lavaVisible && !animating) fluidSource.scheduleUpdate();
+        if (lavaVisible && !animating && lavaLoader.item) lavaLoader.item.source.scheduleUpdate();
         if (!rorschach) return;
         if (!useGpu) surface.requestPaint();
         else if (inkVisible && !animating) pushGpuFrame();
     }
     onLavaSleeveChanged: {
         if (!lava || animating || !sceneEnabled) return;
-        if (lavaVisible) fluidSource.scheduleUpdate();
+        if (lavaVisible && lavaLoader.item) lavaLoader.item.source.scheduleUpdate();
         else if (!useGpu) surface.requestPaint();
     }
     onAspectChanged: if (inkVisible && !animating) pushGpuFrame()
@@ -327,101 +337,142 @@ Item {
     }
 
     // Ink uses the same events but displays the first pass without bokeh blur.
-    SynesthesiaPass {
-        id: gpuPass1
-        width: field.bufferWidth
-        height: field.bufferHeight
-        visible: false
-    }
-
-    ShaderEffectSource {
-        id: fboA
+    // Mount GPU FBO pipelines only while active so ShaderEffectSource textures
+    // are truly released when hidden, minimized, or disabled.
+    Loader {
+        id: pass1Loader
+        objectName: "synesthesiaPass1Loader"
         anchors.fill: parent
-        sourceItem: field.bokehVisible || field.inkVisible ? gpuPass1 : null
-        textureSize: field.inkVisible
-            ? (field.immersive
-                ? Qt.size(Math.min(1280, Math.max(768, Math.round(field.width * 0.75))),
-                          Math.min(720, Math.max(432, Math.round(field.height * 0.75))))
-                : Qt.size(Math.min(960, Math.max(512, Math.round(field.width * 0.5))),
-                          Math.min(540, Math.max(288, Math.round(field.height * 0.5)))))
-            : Qt.size(field.bufferWidth, field.bufferHeight)
-        hideSource: true
-        live: false
-        smooth: true
-        visible: field.inkVisible
-        opacity: field.inkVisible ? (field.inkFrameReady ? 1 : 0) : 1
-        Behavior on opacity {
-            enabled: Theme.motion
-            NumberAnimation { duration: 280; easing.type: Easing.OutCubic }
+        active: field.bokehVisible || field.inkVisible
+        onLoaded: if (field.scene && field.scene.frame.light !== undefined) recompose.start()
+        sourceComponent: Item {
+            anchors.fill: parent
+            property alias pass: gpuPass1
+            property alias fbo: fboA
+
+            SynesthesiaPass {
+                id: gpuPass1
+                width: field.bufferWidth
+                height: field.bufferHeight
+                visible: false
+            }
+
+            ShaderEffectSource {
+                id: fboA
+                objectName: "synesthesiaFboA"
+                anchors.fill: parent
+                sourceItem: gpuPass1
+                textureSize: field.inkVisible
+                    ? (field.immersive
+                        ? Qt.size(Math.min(1280, Math.max(768, Math.round(field.width * 0.75))),
+                                  Math.min(720, Math.max(432, Math.round(field.height * 0.75))))
+                        : Qt.size(Math.min(960, Math.max(512, Math.round(field.width * 0.5))),
+                                  Math.min(540, Math.max(288, Math.round(field.height * 0.5)))))
+                    : Qt.size(field.bufferWidth, field.bufferHeight)
+                hideSource: true
+                live: false
+                smooth: true
+                visible: field.inkVisible
+                opacity: field.inkVisible ? (field.inkFrameReady ? 1 : 0) : 1
+                Behavior on opacity {
+                    enabled: Theme.motion
+                    NumberAnimation { duration: 280; easing.type: Easing.OutCubic }
+                }
+            }
         }
     }
 
-    ShaderEffect {
-        id: gpuPass2
-        width: field.bufferWidth
-        height: field.bufferHeight
-        visible: false
-        property variant source: fboA
-        property vector2d uDir: Qt.vector2d(field.blurPxX, 0)
-        fragmentShader: "shaders/syn_blur.frag.qsb"
-    }
-
-    ShaderEffectSource {
-        id: fboB
-        sourceItem: field.bokehVisible ? gpuPass2 : null
-        textureSize: Qt.size(field.bufferWidth, field.bufferHeight)
-        hideSource: true
-        live: false
-        smooth: true
-        visible: false
-    }
-
-    ShaderEffect {
-        id: gpuPass3
+    Loader {
+        id: bokehLoader
+        objectName: "synesthesiaBokehLoader"
         anchors.fill: parent
-        visible: field.bokehVisible
-        property variant source: fboB
-        property vector2d uDir: Qt.vector2d(0, field.blurPxY)
-        property real uTime: field.shaderTime
-        property real uCeiling: field.shaderCeiling
-        property real uVibrance: field.shaderVibrance
-        property real uOpacityScale: field.shaderOpacityScale
-        fragmentShader: "shaders/syn_comp.frag.qsb"
+        active: field.bokehVisible
+        onLoaded: if (field.scene && field.scene.frame.light !== undefined) recompose.start()
+        sourceComponent: Item {
+            anchors.fill: parent
+            property alias fbo: fboB
+
+            ShaderEffect {
+                id: gpuPass2
+                width: field.bufferWidth
+                height: field.bufferHeight
+                visible: false
+                property variant source: pass1Loader.item ? pass1Loader.item.fbo : null
+                property vector2d uDir: Qt.vector2d(field.blurPxX, 0)
+                fragmentShader: "shaders/syn_blur.frag.qsb"
+            }
+
+            ShaderEffectSource {
+                id: fboB
+                objectName: "synesthesiaFboB"
+                sourceItem: gpuPass2
+                textureSize: Qt.size(field.bufferWidth, field.bufferHeight)
+                hideSource: true
+                live: false
+                smooth: true
+                visible: false
+            }
+
+            ShaderEffect {
+                id: gpuPass3
+                anchors.fill: parent
+                property variant source: fboB
+                property vector2d uDir: Qt.vector2d(0, field.blurPxY)
+                property real uTime: field.shaderTime
+                property real uCeiling: field.shaderCeiling
+                property real uVibrance: field.shaderVibrance
+                property real uOpacityScale: field.shaderOpacityScale
+                fragmentShader: "shaders/syn_comp.frag.qsb"
+            }
+        }
     }
 
     // Lava keeps its low-resolution lens field.
-    ShaderEffect {
-        id: fluid
-        visible: false
-        width: field.bufferWidth
-        height: field.bufferHeight
-        property real uPhase: 0
-        property real uGain: 0
-        property vector4d uBody
-        property vector4d uSpace
-        property color uLow
-        property color uMid
-        property color uHigh
-        property color uPearl
-        property vector4d uLens0
-        property vector4d uLens1
-        property vector4d uLens2
-        property vector4d uLens3
-        property vector4d uLens4
-        property vector4d uLens5
-        property vector2d uReading: field.inkReadingOrigin
-        property vector4d uSleeve: field.lavaSleeve
-        fragmentShader: "shaders/syn_ink.frag.qsb"
-    }
-    ShaderEffectSource {
-        id: fluidSource
+    Loader {
+        id: lavaLoader
+        objectName: "synesthesiaLavaLoader"
         anchors.fill: parent
-        visible: field.lavaVisible
-        sourceItem: field.lavaVisible ? fluid : null
-        textureSize: Qt.size(field.bufferWidth, field.bufferHeight)
-        hideSource: true
-        live: false
-        smooth: true
+        active: field.lavaVisible
+        onLoaded: if (field.scene && field.scene.frame.light !== undefined) recompose.start()
+        sourceComponent: Item {
+            anchors.fill: parent
+            property alias fluid: fluid
+            property alias source: fluidSource
+
+            ShaderEffect {
+                id: fluid
+                visible: false
+                width: field.bufferWidth
+                height: field.bufferHeight
+                property real uPhase: 0
+                property real uGain: 0
+                property vector4d uBody
+                property vector4d uSpace
+                property color uLow
+                property color uMid
+                property color uHigh
+                property color uPearl
+                property vector4d uLens0
+                property vector4d uLens1
+                property vector4d uLens2
+                property vector4d uLens3
+                property vector4d uLens4
+                property vector4d uLens5
+                property vector2d uReading: field.inkReadingOrigin
+                property vector4d uSleeve: field.lavaSleeve
+                fragmentShader: "shaders/syn_ink.frag.qsb"
+            }
+            ShaderEffectSource {
+                id: fluidSource
+                objectName: "synesthesiaFluidSource"
+                anchors.fill: parent
+                sourceItem: fluid
+                textureSize: Qt.size(field.bufferWidth, field.bufferHeight)
+                hideSource: true
+                live: false
+                smooth: true
+            }
+        }
     }
 
     Canvas {

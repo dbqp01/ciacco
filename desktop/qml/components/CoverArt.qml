@@ -20,8 +20,10 @@ Item {
     // Allow the cover's existing hover/pulse expansion without undersampling.
     readonly property size decodeTarget: Qt.size(Theme.rasterPixels(width, coverDpr, 1.06),
                                                  Theme.rasterPixels(height, coverDpr, 1.06))
-    // QA-only probe: skip Qt's decoded-image cache to measure what it pins.
+    // Skip Qt's decoded-image cache for large one-off covers/heroes (> 192 px)
+    // while keeping thumbnails cached for smooth scrolling.
     readonly property bool cacheDecoded: !Qt.application.arguments.includes("--qa-no-image-cache")
+                                         && Math.max(decodeTarget.width, decodeTarget.height) <= 192
 
     implicitWidth: 60
     implicitHeight: 60

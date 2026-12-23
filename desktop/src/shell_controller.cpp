@@ -16,7 +16,9 @@
 #include <QLocalSocket>
 #include <QLockFile>
 #include <QMenu>
+#include <QPixmapCache>
 #include <QProcess>
+#include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QKeyEvent>
@@ -102,11 +104,17 @@ ShellController::ShellController(const QString &appDataDir, bool startInTray, QO
     , m_settings(new QSettings(QDir(appDataDir).filePath(QStringLiteral("shell.ini")),
                                QSettings::IniFormat,
                                this))
+    , m_releaseTimer(new QTimer(this))
 {
+    m_releaseTimer->setSingleShot(true);
+    m_releaseTimer->setInterval(4000);
+    connect(m_releaseTimer, &QTimer::timeout, this, &ShellController::releaseHiddenResources);
 }
 
 ShellController::~ShellController()
 {
+    if (m_releaseTimer)
+        m_releaseTimer->stop();
     setDesktopKeyboardWindow(nullptr);
     saveWindowBounds();
     if (m_instanceLock)
@@ -215,6 +223,11 @@ void ShellController::setCoreBridge(CoreBridge *bridge)
     connect(m_bridge, &CoreBridge::playerChanged, this, &ShellController::updateTrayState);
     createTray();
     updateTrayState();
+}
+
+void ShellController::setQmlEngine(QQmlEngine *engine)
+{
+    m_qmlEngine = engine;
 }
 
 void ShellController::handleServerConnection()
@@ -382,8 +395,15 @@ void ShellController::attachWindow(QObject *object)
     restoreWindowBounds();
     connect(window, &QWindow::visibleChanged, this, [this, window]() {
         updateVisibleState(window->isVisible());
+        scheduleResourceRelease();
+    });
+    connect(window, &QWindow::windowStateChanged, this, [this]() {
+        scheduleResourceRelease();
     });
     connect(window, &QObject::destroyed, this, [this]() {
+        if (m_releaseTimer)
+            m_releaseTimer->stop();
+        m_resourcesReleased = false;
         m_window = nullptr;
         updateVisibleState(false);
     });
@@ -548,6 +568,8 @@ void ShellController::quit()
         return;
     }
     m_quitting = true;
+    if (m_releaseTimer)
+        m_releaseTimer->stop();
     emit quittingChanged();
     saveWindowBounds();
     if (m_tray) {
@@ -563,6 +585,47 @@ void ShellController::updateVisibleState(bool visible)
     }
     m_windowVisible = visible;
     emit windowVisibleChanged();
+}
+
+bool ShellController::isWindowHiddenOrMinimized() const
+{
+    return !m_window || !m_window->isVisible() || (m_window->windowStates() & Qt::WindowMinimized);
+}
+
+void ShellController::scheduleResourceRelease()
+{
+    if (!m_releaseTimer) {
+        return;
+    }
+    if (m_quitting || !m_window) {
+        m_releaseTimer->stop();
+        return;
+    }
+    if (isWindowHiddenOrMinimized()) {
+        // Debounce so brief minimizes or Alt-Tab never flush warm caches.
+        if (!m_releaseTimer->isActive()) {
+            m_releaseTimer->start();
+        }
+        return;
+    }
+    m_releaseTimer->stop();
+    if (m_resourcesReleased) {
+        m_resourcesReleased = false;
+        m_window->update();
+    }
+}
+
+void ShellController::releaseHiddenResources()
+{
+    if (m_quitting || !m_window || !isWindowHiddenOrMinimized()) {
+        return;
+    }
+    m_resourcesReleased = true;
+    QPixmapCache::clear();
+    m_window->releaseResources();
+    if (QQmlEngine *engine = m_qmlEngine ? m_qmlEngine.data() : qmlEngine(m_window)) {
+        engine->collectGarbage();
+    }
 }
 
 bool ShellController::captureWindow(QObject *object, const QString &path)

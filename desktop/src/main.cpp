@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPixmapCache>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -204,6 +205,8 @@ int main(int argc, char *argv[])
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
 
     QApplication app(argc, argv);
+    // Bound Qt's global decoded pixmap cache to 24 MiB so large covers never grow RAM unboundedly.
+    QPixmapCache::setCacheLimit(24 * 1024);
     QApplication::setQuitOnLastWindowClosed(false);
     QGuiApplication::setDesktopFileName(QStringLiteral("Ciacco"));
     QCoreApplication::setOrganizationName(QStringLiteral("Ciacco"));
@@ -292,6 +295,7 @@ int main(int argc, char *argv[])
     });
     ProfileNetworkFactory networkFactory(profileNetwork);
     QQmlApplicationEngine engine;
+    shell.setQmlEngine(&engine);
     // The shell restores the user's actual bounds before the first show.
     // Presenting eagerly creates a swap chain at Main.qml's fallback size
     // and then resizes it, alongside the full-window effect textures.

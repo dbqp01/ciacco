@@ -553,6 +553,67 @@ TestCase {
         compare(f.inkAccent.kind, first)
     }
 
+    function test_fbo_loaders_release_when_hidden_or_disabled() {
+        const pass1Loader = findChild(field, "synesthesiaPass1Loader")
+        const bokehLoader = findChild(field, "synesthesiaBokehLoader")
+        const lavaLoader = findChild(field, "synesthesiaLavaLoader")
+        verify(!!pass1Loader && !!bokehLoader && !!lavaLoader)
+        try {
+            const verifyInactive = () => {
+                compare(field.sceneEnabled, false)
+                compare(pass1Loader.active, false)
+                compare(bokehLoader.active, false)
+                compare(lavaLoader.active, false)
+                compare(pass1Loader.item, null)
+                compare(bokehLoader.item, null)
+                compare(lavaLoader.item, null)
+                compare(findChild(field, "synesthesiaFboA"), null)
+                compare(findChild(field, "synesthesiaFboB"), null)
+                compare(findChild(field, "synesthesiaFluidSource"), null)
+            }
+            if (field.useGpu) {
+                field.rorschach = false
+                field.lava = false
+                tryVerify(() => pass1Loader.active && bokehLoader.active && !lavaLoader.active)
+                verify(!!findChild(field, "synesthesiaFboA"))
+                verify(!!findChild(field, "synesthesiaFboB"))
+                compare(findChild(field, "synesthesiaFluidSource"), null)
+                field.rorschach = true
+                tryVerify(() => pass1Loader.active && !bokehLoader.active && !lavaLoader.active)
+                verify(!!findChild(field, "synesthesiaFboA"))
+                compare(findChild(field, "synesthesiaFboB"), null)
+                field.rorschach = false
+                field.lava = true
+                tryVerify(() => !pass1Loader.active && !bokehLoader.active && lavaLoader.active)
+                verify(!!findChild(field, "synesthesiaFluidSource"))
+                compare(findChild(field, "synesthesiaFboA"), null)
+                field.lava = false
+            } else {
+                verify(!pass1Loader.active && !bokehLoader.active && !lavaLoader.active)
+            }
+            field.presenting = false
+            verifyInactive()
+            field.presenting = true
+            tryCompare(field, "sceneEnabled", true)
+            field.visible = false
+            verifyInactive()
+            field.visible = true
+            tryCompare(field, "sceneEnabled", true)
+            view.hide()
+            tryCompare(field, "windowVisible", false)
+            verifyInactive()
+            view.show()
+            tryCompare(field, "windowVisible", true)
+            tryCompare(field, "sceneEnabled", true)
+        } finally {
+            field.presenting = true
+            field.visible = true
+            field.rorschach = false
+            field.lava = false
+            view.show()
+        }
+    }
+
     function test_folds_pressure_and_sleep() {
         field.playing = true
         field.coverPath = artwork

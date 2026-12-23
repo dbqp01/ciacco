@@ -234,6 +234,12 @@ set_target_properties(ciacco_desktop PROPERTIES
     WIN32_EXECUTABLE TRUE
 )
 
+# Strip MinGW COFF/DWARF symbol tables (~100 MB from Rust + C++ static archives)
+# on Release/MinSizeRel builds while keeping Debug/RelWithDebInfo symbols intact.
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_link_options(ciacco_desktop PRIVATE "$<$<CONFIG:Release,MinSizeRel>:-s>")
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
     configure_file("tests/fixtures/offscreen-screen.json" "ciacco-test-screen.json" COPYONLY)
