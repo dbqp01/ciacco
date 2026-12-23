@@ -5,6 +5,8 @@
 #include <QPointer>
 #include <QVariantList>
 
+QString ciaccoCollectionSortText(QString text, bool spanish);
+
 // Local library order and metadata stay authoritative in CoreBridge. This index
 // shares its QVariantList and stores row numbers, not a second catalog of maps.
 class TrackCatalog : public QObject
@@ -12,6 +14,8 @@ class TrackCatalog : public QObject
     Q_OBJECT
     Q_PROPERTY(QObject *librarySource READ librarySource WRITE setLibrarySource NOTIFY librarySourceChanged)
     Q_PROPERTY(int count READ count NOTIFY changed)
+    Q_PROPERTY(int albumCount READ albumCount NOTIFY albumCatalogChanged)
+    Q_PROPERTY(QVariantList homeArtists READ homeArtists NOTIFY homeArtistsChanged)
     Q_PROPERTY(double totalHours READ totalHours NOTIFY changed)
     Q_PROPERTY(QVariantList recent READ recent NOTIFY changed)
     Q_PROPERTY(QVariantList mostPlayed READ mostPlayed NOTIFY changed)
@@ -24,8 +28,14 @@ public:
     void setLibrarySource(QObject *source);
     const QVariantList &rows() const { return m_rows; }
     int count() const { return int(m_rows.size()); }
+    int albumCount() const { return int(m_albums.size()); }
+    const QVariantList &albums() const { return m_albums; }
+    Q_INVOKABLE QVariant albumFor(const QString &key) const;
+    Q_INVOKABLE QVariantList albumTracks(const QString &key) const;
+    Q_INVOKABLE QVariantList topAlbums(const QString &mode, int limit) const;
     double totalHours() const { return m_duration / 3600000.0; }
     QVariantList recent() const { return pick(m_recent); }
+    QVariantList homeArtists() const { return m_homeArtists; }
     QVariantList mostPlayed() const { return pick(m_played); }
     QVariantList added() const { return pick(m_added); }
     QVariantList favorites() const { return pick(m_favorites); }
@@ -34,6 +44,8 @@ public:
 
 signals:
     void librarySourceChanged();
+    void albumCatalogChanged();
+    void homeArtistsChanged();
     void changed();
 
 private slots:
@@ -43,7 +55,10 @@ private:
     QVariantList pick(const QList<int> &indices) const;
     QPointer<QObject> m_source;
     QMetaObject::Connection m_connection, m_destroyed;
-    QVariantList m_rows;
+    QVariantList m_rows, m_albums, m_artists, m_homeArtists;
+    QHash<QString, int> m_albumRows;
+    mutable QHash<QString, QList<int>> m_tracksByAlbum;
+    mutable bool m_albumTracksIndexed = false;
     QHash<qint64, int> m_ids;
     QList<int> m_recent, m_played, m_added, m_favorites;
     qint64 m_duration = 0;

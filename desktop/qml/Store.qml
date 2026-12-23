@@ -906,7 +906,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
 
     // ----- Library summaries -----
     readonly property int trackCount: trackCatalog.count
-    readonly property int albumCount: albums.length
+    readonly property int albumCount: trackCatalog.albumCount
     readonly property int artistCount: artists.length
     readonly property int genreCount: genres.length
     readonly property int moodTrackCount: library.moodTrackCount || 0
@@ -914,19 +914,12 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     // The full sorted list is only needed when a play-all action asks for it;
     // each real collection view already sorts its own active subset.
     function sortedTracksForPlayback() { return sortTrackList(tracks); }
-    readonly property var sortedAlbums: sortAlbumList(albums)
     readonly property var recentTracks: trackCatalog.recent
     readonly property var mostPlayedTracks: trackCatalog.mostPlayed
     readonly property var recentlyAdded: trackCatalog.added
     readonly property var favoriteTracks: trackCatalog.favorites
-    readonly property var recentAlbums: albumsFromTracks(recentTracks)
-    readonly property var recentAddedAlbums: albumsFromTracks(recentlyAdded)
-    readonly property var homeAlbums: sortedAlbums.slice(0, 10)
-    readonly property var homeArtists: {
-        const list = artists.slice();
-        list.sort(function (a, b) { return (b.trackCount || 0) - (a.trackCount || 0); });
-        return list.slice(0, 5);
-    }
+    readonly property var homeAlbums: trackCatalog.albumCount ? trackCatalog.topAlbums(albumSort, 10) : []
+    readonly property var homeArtists: trackCatalog.homeArtists
     readonly property var selectedAlbum: albumFor(selectedAlbumKey)
     readonly property var selectedAlbumTracks: selectedAlbumKey.length > 0 ? albumTracks(selectedAlbumKey) : []
     readonly property var selectedArtistTracks: selectedArtist.length > 0 ? artistTracks(selectedArtist) : []
@@ -2783,21 +2776,6 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     function toggleSavedArtist(name, providerId, remoteId) {
         return typeof core.toggleSavedArtist === "function"
             && core.toggleSavedArtist(String(name || ""), String(providerId || ""), String(remoteId || ""));
-    }
-
-    function savedArtistEntries() {
-        return savedArtists.map(ref => {
-            const provider = String(ref.providerId || "");
-            if (!provider) {
-                const local = artists.find(a => a.name.toLowerCase() === ref.name.toLowerCase());
-                return Object.assign({}, local || {name: ref.name, trackCount: 0},
-                                     {local: true, savedReference: ref});
-            }
-            const source = searchSources.find(item => item.id === provider);
-            return {kind: "artist", local: false, name: ref.name, remoteId: ref.remoteId,
-                    source: source || {id: provider}, savedReference: ref,
-                    _metaLabel: source?.name || qsTr("Fuente no disponible")};
-        });
     }
 
     function openSavedArtist(ref) {
@@ -6140,7 +6118,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         };
     }
 
-    function unifiedLibraryCollections(kind, providerFilter, releasesByYear = false) {
+    function unifiedLibraryCollections(kind, providerFilter, releasesByYear = false, remoteOnly = false) {
         if (["album", "artist", "playlist"].indexOf(kind) < 0) return [];
         const filter = String(providerFilter || "");
         const best = {}, order = [];
@@ -6152,7 +6130,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             best[key] = candidate;
             order.push(key);
         };
-        const list = kind === "album" ? (albums || [])
+        const list = remoteOnly ? [] : kind === "album" ? (albums || [])
             : kind === "artist" ? (artists || []) : (customPlaylists || []);
         for (let i = 0; i < list.length; ++i) {
             const item = list[i];
@@ -6234,40 +6212,11 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
 
     // ----- Library lookups -----
     function albumFor(key) {
-        for (let i = 0; i < albums.length; ++i) {
-            if (albums[i].albumKey === key) {
-                return albums[i];
-            }
-        }
-        return null;
-    }
-
-    function albumsFromTracks(list) {
-        const seen = [];
-        const result = [];
-        for (let i = 0; i < list.length; ++i) {
-            const key = list[i].albumKey;
-            if (!key || seen.indexOf(key) >= 0) {
-                continue;
-            }
-            seen.push(key);
-            const album = albumFor(key);
-            if (album) {
-                result.push(album);
-            }
-        }
-        return result;
+        return trackCatalog.albumCount ? trackCatalog.albumFor(key) || null : null;
     }
 
     function albumTracks(key) {
-        const list = tracks.filter(function (track) { return track.albumKey === key; });
-        list.sort(function (a, b) {
-            if ((a.discNumber || 0) !== (b.discNumber || 0)) {
-                return (a.discNumber || 0) - (b.discNumber || 0);
-            }
-            return (a.trackNumber || 0) - (b.trackNumber || 0);
-        });
-        return list;
+        return trackCatalog.count ? trackCatalog.albumTracks(key) : [];
     }
 
     function artistTracks(name) {
@@ -6359,20 +6308,6 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 break;
             }
             return direction * left.localeCompare(right, "es", { sensitivity: "base" });
-        });
-        return copy;
-    }
-
-    function sortAlbumList(list) {
-        const copy = list.slice();
-        copy.sort(function (a, b) {
-            if (albumSort === "year") {
-                return (b.year || 0) - (a.year || 0);
-            }
-            if (albumSort === "added") {
-                return (b.dateAdded || 0) - (a.dateAdded || 0);
-            }
-            return (a.title || "").localeCompare(b.title || "", "es", { sensitivity: "base" });
         });
         return copy;
     }

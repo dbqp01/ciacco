@@ -1,4 +1,5 @@
 #include "track_catalog.h"
+#include "qml_text.h"
 
 #include <QCollator>
 #include <QJSValue>
@@ -38,7 +39,9 @@ QString stripMarks(QString text, bool spanishSort = false)
     return text.remove(marks);
 }
 
-QString sortText(QString text, bool spanish)
+} // namespace
+
+QString ciaccoCollectionSortText(QString text, bool spanish)
 {
     text = stripMarks(QLocale().toLower(text), spanish);
     static const QRegularExpression runs(QStringLiteral("[0-9]+"));
@@ -58,7 +61,6 @@ QString sortText(QString text, bool spanish)
     result += QStringView{text}.sliced(offset);
     return result;
 }
-} // namespace
 
 void TrackCatalog::setLibrarySource(QObject *source)
 {
@@ -86,7 +88,36 @@ void TrackCatalog::refresh()
     const QVariantMap library = value.metaType() == QMetaType::fromType<QJSValue>()
         ? value.value<QJSValue>().toVariant().toMap() : value.toMap();
     const auto rows = library.value(QStringLiteral("tracks")).toList();
-    if (m_rows == rows) return;
+    const auto albums = library.value(QStringLiteral("albums")).toList();
+    const auto artists = library.value(QStringLiteral("artists")).toList();
+    if (artists != m_artists) {
+        m_artists = artists;
+        Ranked top;
+        for (int i = 0; i < artists.size(); ++i)
+            keep(top, 5, artists.at(i).toMap().value(QStringLiteral("trackCount")).toLongLong(), i);
+        QVariantList home;
+        for (const auto &entry : std::as_const(top)) home.append(artists.at(entry.second));
+        if (m_homeArtists != home) {
+            m_homeArtists = home;
+            emit homeArtistsChanged();
+        }
+    }
+    const bool albumsChanged = albums != m_albums;
+    if (albumsChanged) {
+        m_albums = albums;
+        m_albumRows.clear();
+        m_albumRows.reserve(albums.size());
+        for (int i = 0; i < albums.size(); ++i) {
+            const auto key = albums.at(i).toMap().value(QStringLiteral("albumKey")).toString();
+            if (!m_albumRows.contains(key)) m_albumRows.insert(key, i);
+        }
+    }
+    if (m_rows == rows) {
+        if (albumsChanged) emit albumCatalogChanged();
+        return;
+    }
+    m_albumTracksIndexed = false;
+    m_tracksByAlbum.clear();
     m_rows = rows;
     m_duration = 0;
     m_ids.clear();
@@ -108,8 +139,60 @@ void TrackCatalog::refresh()
     m_recent = indices(recent);
     m_played = indices(played);
     m_added = indices(added);
+    if (albumsChanged) emit albumCatalogChanged();
     emit changed();
 }
+
+QVariant TrackCatalog::albumFor(const QString &key) const
+{
+    const auto it = m_albumRows.constFind(key);
+    return it == m_albumRows.cend() ? QVariant{} : m_albums.at(it.value());
+}
+
+QVariantList TrackCatalog::albumTracks(const QString &key) const
+{
+    // Build on first album use, never on a playback tick or a track-only startup.
+    if (!m_albumTracksIndexed) {
+        for (int i = 0; i < m_rows.size(); ++i) {
+            const auto album = m_rows.at(i).toMap().value(QStringLiteral("albumKey")).toString();
+            m_tracksByAlbum[album].append(i);
+        }
+        m_albumTracksIndexed = true;
+    }
+    auto rows = m_tracksByAlbum.value(key);
+    std::stable_sort(rows.begin(), rows.end(), [this](int lhs, int rhs) {
+        const auto a = m_rows.at(lhs).toMap(), b = m_rows.at(rhs).toMap();
+        const auto ad = a.value(QStringLiteral("discNumber")).toInt();
+        const auto bd = b.value(QStringLiteral("discNumber")).toInt();
+        return ad != bd ? ad < bd : a.value(QStringLiteral("trackNumber")).toInt() < b.value(QStringLiteral("trackNumber")).toInt();
+    });
+    return pick(rows);
+}
+
+QVariantList TrackCatalog::topAlbums(const QString &mode, int limit) const
+{
+    QList<int> rows;
+    rows.reserve(m_albums.size());
+    for (int i = 0; i < m_albums.size(); ++i) rows.append(i);
+    const auto wanted = std::clamp(limit, 0, int(rows.size()));
+    const auto field = mode == QStringLiteral("year") ? QStringLiteral("year")
+                     : mode == QStringLiteral("added") ? QStringLiteral("dateAdded") : QString();
+    const QCollator collator;
+    std::partial_sort(rows.begin(), rows.begin() + wanted, rows.end(), [&](int lhs, int rhs) {
+        const auto a = m_albums.at(lhs).toMap(), b = m_albums.at(rhs).toMap();
+        if (!field.isEmpty()) {
+            const auto x = a.value(field).toLongLong(), y = b.value(field).toLongLong();
+            return x == y ? lhs < rhs : x > y;
+        }
+        const auto cmp = collator.compare(a.value(QStringLiteral("title")).toString(), b.value(QStringLiteral("title")).toString());
+        return cmp == 0 ? lhs < rhs : cmp < 0;
+    });
+    QVariantList result;
+    result.reserve(wanted);
+    for (int i = 0; i < wanted; ++i) result.append(m_albums.at(rows.at(i)));
+    return result;
+}
+
 
 QVariantList TrackCatalog::pick(const QList<int> &indices) const
 {
@@ -133,7 +216,7 @@ QVariantList TrackCatalog::stationCandidates(const QVariantMap &seed, const QVar
     const QSet<QString> excludedPaths(paths.begin(), paths.end()), excludedArtists(artists.begin(), artists.end());
     QSet<QString> seedCredits;
     for (const auto &name : seed.value(QStringLiteral("artists")).toStringList()) {
-        const auto credit = name.trimmed().toLower();
+        const auto credit = ciaccoJsTrimmed(name).toLower();
         if (!credit.isEmpty()) seedCredits.insert(credit);
     }
     const auto seedId = seed.value(QStringLiteral("id")).toLongLong();
@@ -146,7 +229,7 @@ QVariantList TrackCatalog::stationCandidates(const QVariantMap &seed, const QVar
             || excludedPaths.contains(path)) continue;
         bool match = false, excluded = false;
         for (const auto &name : row.value(QStringLiteral("artists")).toStringList()) {
-            const auto credit = name.trimmed().toLower();
+            const auto credit = ciaccoJsTrimmed(name).toLower();
             if (excludedArtists.contains(credit)) { excluded = true; break; }
             match |= seedCredits.contains(credit);
         }
@@ -305,7 +388,7 @@ void TrackListingModel::rebuild()
                 name = row.value(QStringLiteral("title")).toString();
                 if (name.isEmpty()) name = row.value(QStringLiteral("fileName")).toString();
             }
-            keys.append({i, 0, sortText(name, spanish)});
+            keys.append({i, 0, ciaccoCollectionSortText(name, spanish)});
         }
     }
     std::sort(keys.begin(), keys.end(), [&](const Key &a, const Key &b) {

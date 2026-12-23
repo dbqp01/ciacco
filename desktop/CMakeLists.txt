@@ -26,6 +26,10 @@ set(CIACCO_CORE_SOURCES
     src/startup_problem.cpp
     src/core_bridge.h
     src/core_bridge.cpp
+    src/album_listing_model.cpp
+    src/album_listing_model.h
+    src/artist_listing_model.cpp
+    src/artist_listing_model.h
     src/track_catalog.cpp
     src/track_catalog.h
     src/profile_network.h

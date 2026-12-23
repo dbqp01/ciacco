@@ -180,26 +180,29 @@ Item {
     }
     readonly property string savedFilter: ":saved-artists"
     readonly property string hiddenFilter: ":hidden-artists"
-    readonly property var savedEntries: typeof store.savedArtistEntries === "function"
-        ? store.savedArtistEntries() : []
-    readonly property var hiddenEntries: {
-        if (typeof store.isArtistHidden !== "function") return [];
-        return Array.from(store.artists || [])
-            .filter(a => store.isArtistHidden(a.name))
-            .map(a => Object.assign({}, a, { local: true, hidden: true }));
-    }
     readonly property bool savedOnly: providerFilter === savedFilter
     readonly property bool hiddenOnly: providerFilter === hiddenFilter
-    readonly property bool showSavedToggle: savedEntries.length > 0 || savedOnly
-    readonly property bool showHiddenToggle: hiddenEntries.length > 0 || hiddenOnly
-    readonly property var artistEntries: {
-        if (savedOnly) return savedEntries;
-        if (hiddenOnly) return hiddenEntries;
-        const local = (store.artists || []).filter(a =>
-            typeof store.isArtistHidden !== "function" || !store.isArtistHidden(a.name));
-        // A bookmark is an exact (source, ID) reference, not a second spelling
-        // of a local credit. Open it through the verified identity route.
-        return local.map(a => Object.assign({}, a, {local:true})).concat(savedEntries.filter(row => row.local === false));
+    readonly property int savedCount: store.savedArtists?.length || 0
+    readonly property int artistCount: artistListing.count
+    readonly property bool showSavedToggle: savedCount > 0 || savedOnly
+    readonly property bool showHiddenToggle: artistListing.hiddenCount > 0 || hiddenOnly
+    ArtistListingModel {
+        id: artistListing
+        librarySource: root.store.trackCatalog.librarySource
+        bookmarks: root.store.savedArtists || []
+        hiddenNames: root.store.hiddenArtists || []
+        sources: root.store.searchSources || []
+        unavailableLabel: qsTr("Fuente no disponible")
+        mode: root.savedOnly ? "saved" : root.hiddenOnly ? "hidden" : ""
+        onProjectionChanged: root.schedulePortraitWindow()
+    }
+    // The ListView virtualizes grid rows. Only instantiated tiles cross into JS;
+    // equal-count replacements must refresh them too.
+    function entryAt(index) {
+        return artistListing.revision ? artistListing.at(index) : null;
+    }
+    function localCover(name) {
+        return artistListing.coverRevision ? artistListing.libraryArtwork(name) : "";
     }
     onShowSavedToggleChanged: if (!showSavedToggle && savedOnly) providerFilter = ""
     onShowHiddenToggleChanged: if (!showHiddenToggle && hiddenOnly) providerFilter = ""
@@ -210,14 +213,8 @@ Item {
         return count === 1 ? qsTr("1 canción") : qsTr("%1 canciones").arg(count);
     }
 
-    readonly property string artist: {
-        const selected = String(store.selectedArtist || "").trim();
-        if (!selected) return "";
-        const exact = selected.toLowerCase();
-        const hitExact = store.artists.find(a => a.name.toLowerCase() === exact);
-        if (hitExact) return hitExact.name;
-        return "";
-    }
+    readonly property string artist: artistListing.revision
+        ? artistListing.localName(store.selectedArtist || "") : ""
     readonly property var info: artist ? store.artistInfoFor(artist) : null
     property bool bioExpanded: false
     readonly property var reading: {
@@ -235,34 +232,6 @@ Item {
     }
     readonly property string heroBioSummary: (reading?.body || "").replace(/\r\n?/g, "\n")
     onHeroBioSummaryChanged: bioExpanded = false
-    // Use indexed credits, not Artist.artworkId (which is not a portrait).
-    // Build once per library snapshot; delegates only look up their name.
-    readonly property var libraryCovers: {
-        const covers = new Map();
-        const albumArt = new Map();
-        const guestCovers = new Map();
-        function add(target, names, path) {
-            for (const name of names || []) {
-                const key = name.toLowerCase();
-                if (!target.has(key)) target.set(key, path);
-            }
-        }
-        for (const album of store.albums) {
-            if (!album.artworkId) continue;
-            if (album.albumKey) albumArt.set(album.albumKey, album.artworkId);
-            add(covers, primaryAlbumCredits(album), album.artworkId);
-        }
-        for (const track of store.tracks) {
-            const path = track.artworkId || albumArt.get(track.albumKey);
-            if (!path) continue;
-            add(covers, track.albumArtists, path);
-            add(covers, track.artists?.slice(0, 1), path);
-            add(guestCovers, track.artists?.slice(1), path);
-        }
-        for (const [key, path] of guestCovers)
-            if (!covers.has(key)) covers.set(key, path);
-        return covers;
-    }
     readonly property var providerPortraits: {
         const portraits = new Map();
         if (!visible || typeof store.pluginHomeFor !== "function") return portraits;
@@ -362,7 +331,7 @@ Item {
     readonly property int libraryTrackCount: store.tracks ? store.tracks.length : 0
     readonly property string librarySummary: albumCount(libraryAlbumCount) + "  ·  " + songCount(libraryTrackCount)
     readonly property string collectionCountLabel: {
-        const n = artistEntries.length;
+        const n = artistCount;
         return n === 1 ? qsTr("1 artista") : qsTr("%1 artistas").arg(n);
     }
     readonly property int albums: artist ? albumGroups.main.length : libraryAlbumCount
@@ -445,7 +414,6 @@ Item {
         }
     }
     onMayPrefetchPortraitsChanged: schedulePortraitWindow()
-    onArtistEntriesChanged: schedulePortraitWindow()
     Timer {
         id: portraitTimer
         interval: 180
@@ -635,7 +603,7 @@ Item {
         readonly property real tileGap: browsing ? (width <= 560 ? 16 : 22) : 14
         readonly property int columns: Math.max(browsing ? 2 : 1, Math.floor((width - sideInset * 2 + tileGap) / ((browsing ? 136 : 124) + tileGap)))
         readonly property real cardWidth: Math.max(1, (width - sideInset * 2 - tileGap * (columns - 1)) / columns)
-        readonly property int gridRows: Math.ceil(root.artistEntries.length / columns)
+        readonly property int gridRows: Math.ceil(root.artistCount / columns)
         model: browsing ? gridRows : root.songs.rows.length
         keyNavigationEnabled: false
         // A list normally pins the first song when its header grows. An artist
@@ -658,7 +626,7 @@ Item {
             const names = [], seen = new Set();
             for (const row of rows.sort((a, b) => a.index - b.index)) {
                 for (let col = 0; col < columns && names.length < 20; ++col) {
-                    const entry = root.artistEntries[row.offset + col];
+                    const entry = root.entryAt(row.offset + col);
                     const key = entry?.name?.trim().toLowerCase();
                     if (!key || entry.local === false || seen.has(key)) continue;
                     names.push(entry.name);
@@ -787,7 +755,7 @@ Item {
                                     if (root.showSavedToggle)
                                         tabs.push({ id: root.savedFilter, name: qsTr("Guardados"), obj: "artistProvider-saved" });
                                     if (root.showHiddenToggle)
-                                        tabs.push({ id: root.hiddenFilter, name: qsTr("Ocultos (%1)").arg(root.hiddenEntries.length), obj: "artistProvider-hidden" });
+                                        tabs.push({ id: root.hiddenFilter, name: qsTr("Ocultos (%1)").arg(artistListing.hiddenCount), obj: "artistProvider-hidden" });
                                     return tabs;
                                 }
                                 ArtistButton {
@@ -878,7 +846,7 @@ Item {
 
             LabelText {
                 objectName: "artistSavedEmpty"
-                visible: details.browsing && root.savedOnly && !root.savedEntries.length
+                visible: details.browsing && root.savedOnly && !root.savedCount
                 x: details.sideInset
                 width: parent.width - x * 2
                 topPadding: 14
@@ -891,7 +859,7 @@ Item {
             EmptyState {
                 id: emptyArtistsBlock
                 objectName: "artistCollectionEmpty"
-                visible: details.browsing && !root.savedOnly && !root.hiddenOnly && !root.artistEntries.length
+                visible: details.browsing && !root.savedOnly && !root.hiddenOnly && !root.artistCount
                 width: parent.width
                 height: 300
                 icon: "artists"
@@ -1085,7 +1053,7 @@ Item {
                     hero: true
                     allowNameKeyedPluginPhoto: false
                     verifiedProviderPhoto: root.verifiedArtistArtwork
-                    libraryArtwork: root.libraryCovers.get(details.displayArtist.toLowerCase()) || ""
+                    libraryArtwork: root.localCover(details.displayArtist)
                     lift: portraitArrival.crest
                     store: root.store; artist: details.displayArtist; accent: root.accent
                     x: hero.inset
@@ -1611,11 +1579,11 @@ Item {
                 x: details.sideInset; spacing: details.tileGap
                 y: details.browsing ? 12 : 0
                 Repeater {
-                    model: details.browsing && line ? Math.max(0, Math.min(details.columns, root.artistEntries.length - line.offset)) : 0
+                    model: details.browsing && line ? Math.max(0, Math.min(details.columns, root.artistCount - line.offset)) : 0
                     ArtistButton {
                         id: tile
                         required property int index
-                        readonly property var entry: line ? root.artistEntries[line.offset + index] : null
+                        readonly property var entry: line ? root.entryAt(line.offset + index) : null
                         readonly property string providerPhoto: root.providerPortrait(entry)
                         objectName: "artistTile-" + ((line ? line.offset : 0) + index)
                         width: details.cardWidth; height: line.height - 18
@@ -1673,7 +1641,7 @@ Item {
                                 width: parent.avatarEdge; height: width
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 store: root.store; artist: tile.text; accent: root.accent
-                                libraryArtwork: root.libraryCovers.get(tile.text.toLowerCase()) || ""
+                                libraryArtwork: tile.entry?.local !== false ? root.localCover(tile.text) : ""
                                 lift: tile.gesture.approach - .6 * tile.gesture.press
                                 scale: 1 + .025 * lift
                                 visible: !tile.providerPhoto

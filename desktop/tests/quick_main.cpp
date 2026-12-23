@@ -1,5 +1,7 @@
 #include "core_bridge.h"
 #include "track_catalog.h"
+#include "album_listing_model.h"
+#include "artist_listing_model.h"
 #include "shell_controller.h"
 #include "synesthesia_pass.h"
 
@@ -708,6 +710,8 @@ public slots:
         auto *shell = new ShellController(root.path(), false, engine);
         shell->setCoreBridge(bridge);
         qmlRegisterType<TrackCatalog>("Ciacco.Desktop", 5, 0, "TrackCatalog");
+        qmlRegisterType<AlbumListingModel>("Ciacco.Desktop", 5, 0, "AlbumListingModel");
+        qmlRegisterType<ArtistListingModel>("Ciacco.Desktop", 5, 0, "ArtistListingModel");
         qmlRegisterType<TrackListingModel>("Ciacco.Desktop", 5, 0, "TrackListingModel");
         qmlRegisterType<SynesthesiaPass>("Ciacco.Desktop", 5, 0, "SynesthesiaPass");
         auto *context = engine->rootContext();

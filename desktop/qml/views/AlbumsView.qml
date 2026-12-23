@@ -23,37 +23,21 @@ Item {
         || providers.length > 1
     readonly property var providerChoices: unified
         ? [{ id: "", name: qsTr("Todo"), lossless: false }].concat(providers) : []
-    readonly property var unifiedAlbums: typeof store.unifiedLibraryCollections === "function"
-        ? store.unifiedLibraryCollections("album", providerFilter, sortBy === "releaseYear") : store.albums
-    readonly property bool spanishCollation: Qt.locale().name.startsWith("es")
-    readonly property var orderedAlbums: {
-        const mode = sortBy;
-        const rows = unifiedAlbums.map((item, index) => ({
-            item, index,
-            key: mode === "dateAdded" ? "" : sortKey(mode === "artist" ? artist(item) : item.title)
-        }));
-        rows.sort((a, b) => {
-            if (mode === "dateAdded")
-                return (b.item.dateAdded || 0) - (a.item.dateAdded || 0) || a.index - b.index;
-            const year = (mode === "year" || mode === "releaseYear") ? (b.item.year || 0) - (a.item.year || 0) : 0;
-            return year || a.key.localeCompare(b.key) || a.index - b.index;
-        });
-        return rows.map(row => row.item);
-    }
-
-    // QV4 ignores the numeric and sensitivity options of localeCompare. Build
-    // the base key once per album, retaining Spanish ñ and significant digits.
-    function sortKey(text) {
-        let key = String(text || "").toLocaleLowerCase().normalize("NFD");
-        if (spanishCollation) key = key.replace(/n\u0303/g, "ñ");
-        return key.replace(/[\u0300-\u036f]/g, "").replace(/\d+/g, run => {
-            const digits = run.replace(/^0+(?=\d)/, "");
-            return String(digits.length).padStart(10, "0") + digits;
-        });
+    readonly property bool datedOnly: sortBy === "releaseYear"
+    readonly property AlbumListingModel albumModel: AlbumListingModel {
+        catalog: root.store.trackCatalog || null
+        includeLocal: !root.remoteFilter
+        // Loaded, already-authorized feed rows; title/artist sorting and
+        // delegate recycling never walk through a provider's shelves again.
+        suppliedRows: typeof root.store.unifiedLibraryCollections === "function"
+            ? root.store.unifiedLibraryCollections("album", root.providerFilter, root.datedOnly, !!root.store.trackCatalog)
+            : root.store.albums || []
+        sortMode: root.sortBy
+        unknownArtist: qsTr("Artista desconocido")
     }
 
     // Show the first ordered sleeve without manufacturing a user selection.
-    readonly property var album: store.selectedAlbum || orderedAlbums[0] || null
+    readonly property var album: store.selectedAlbum || albumModel.first || null
     readonly property var tracks: {
         if (!album || remoteAlbum) return [];
         return album === store.selectedAlbum ? store.selectedAlbumTracks
@@ -413,7 +397,7 @@ Item {
             cellWidth: width / columns
             cellHeight: cellWidth - gap + 58 + 24
             // A stats update replaces the arrays, not the controls being used.
-            model: root.orderedAlbums.length
+            model: root.albumModel
             WheelFlow { view: grid }
             boundsBehavior: Flickable.StopAtBounds
             clip: true
@@ -428,7 +412,8 @@ Item {
             delegate: Item {
                 id: cell
                 required property int index
-                readonly property var sleeve: root.orderedAlbums[index]
+                required property var albumData
+                readonly property var sleeve: albumData
                 width: grid.cellWidth
                 height: grid.cellHeight
                 readonly property string identity: root.albumIdentity(cell.sleeve)

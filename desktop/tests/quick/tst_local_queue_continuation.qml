@@ -159,6 +159,8 @@ FolderCase {
             make(4, ["árbol"], 0), make(5, ["Árbol", "blocked"], 1),
             make(6, ["Árbol"], 1, "plugin://synthetic/6"), make(7, ["Árbol"], 1),
             make(8, ["Árbol"], 1)]
+        // V4 trim removes the BOM: this hidden collaborator must not enter any radio pool.
+        rows.push(make(100, ["other", "\uFEFFBlocked\uFEFF"], 1))
         const exclusions = {artists: ["blocked"], tracks: [rows[6].path]}
         source.library = {tracks: rows}
         compare(source.catalog.stationCandidates(seed, exclusions), [8, 4, 3, 2])

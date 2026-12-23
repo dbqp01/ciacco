@@ -33,6 +33,8 @@
 
 #include "core_bridge.h"
 #include "track_catalog.h"
+#include "album_listing_model.h"
+#include "artist_listing_model.h"
 #include "desktop-ffi/src/lib.rs.h"
 #include "profile_network.h"
 #include "shell_controller.h"
@@ -286,6 +288,8 @@ int main(int argc, char *argv[])
     });
 
     qmlRegisterType<TrackCatalog>("Ciacco.Desktop", 5, 0, "TrackCatalog");
+    qmlRegisterType<AlbumListingModel>("Ciacco.Desktop", 5, 0, "AlbumListingModel");
+    qmlRegisterType<ArtistListingModel>("Ciacco.Desktop", 5, 0, "ArtistListingModel");
     qmlRegisterType<TrackListingModel>("Ciacco.Desktop", 5, 0, "TrackListingModel");
     qmlRegisterType<SynesthesiaPass>("Ciacco.Desktop", 5, 0, "SynesthesiaPass");
 

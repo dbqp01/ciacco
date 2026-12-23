@@ -543,16 +543,79 @@ FolderCase {
         app.core.settings = Object.assign({}, app.core.settings, {
             savedArtists: [{ name: "Mérida", providerId: "ytm-bridge", remoteId: "UC-merida" }]
         })
-        const local = page.artistEntries.filter(row => row.local === true)
+        const entries = Array.from({length:page.artistCount}, (_, index) => page.entryAt(index))
+        const local = entries.filter(row => row.local === true)
         for (const name of ["Sol", "Sól", "Absa G.", "Absa G", "Merida"])
             verify(local.some(row => row.name === name), "A search alias must not remove the local credit: " + name)
         verify(local.some(row => row.name.toLowerCase() === "el cuarteto de nos"))
-        const remote = page.artistEntries.filter(row => row.local === false)
+        const remote = entries.filter(row => row.local === false)
         compare(remote.length, 1)
         compare(remote[0].name, "Mérida")
         compare(remote[0].source.id, "ytm-bridge")
         compare(remote[0].remoteId, "UC-merida")
-        compare(page.savedEntries.length, 1)
+        compare(page.savedCount, 1)
+    }
+
+    function test_native_artist_projection_updates_same_count_and_keeps_source_ids_exact() {
+        const page = pageWith(["Sol", "Mar"])
+        const api = page.store.core
+        api.settings = Object.assign({}, api.settings, {
+            internetEnabled:false, hiddenArtists:["  mAR  "],
+            savedArtists:[{name:"Sol",providerId:"one",remoteId:"Ab"},
+                          {name:"Sol",providerId:"one",remoteId:"ab"},
+                          {name:"Sol",providerId:"Two",remoteId:"Ab"},
+                          {name:"Missing",providerId:"",remoteId:""}]
+        })
+        compare(page.artistCount, 4)
+        compare(page.entryAt(0).name, "Sol")
+        compare(page.entryAt(1).remoteId, "Ab")
+        compare(page.entryAt(2).remoteId, "ab")
+        compare(page.entryAt(3).source.id, "Two")
+        page.providerFilter = page.savedFilter
+        compare(page.artistCount, 4)
+        compare(page.entryAt(3).local, true)
+        compare(page.entryAt(3).trackCount, 0)
+        page.providerFilter = page.hiddenFilter
+        compare(page.artistCount, 1)
+        compare(page.entryAt(0).hidden, true)
+        compare(page.entryAt(0).name, "Mar")
+        page.providerFilter = ""
+        api.library = Object.assign({}, api.library, {artists:[{name:"Luz"},{name:"Mar"}]})
+        compare(page.artistCount, 4)
+        tryCompare(part(page, "artistTile-0"), "text", "Luz")
+        compare(api.sourceRequests.length, 0)
+    }
+
+    function test_artist_track_cover_fallback_priority_and_cache_invalidation() {
+        const page = pageWith(["Owner", "Lead", "Guest"])
+        const api = page.store.core
+        const album = {albumKey:"a", title:"A", albumArtists:["Owner"], artworkId:"qrc:/album.png"}
+        const guest = {id:1, albumKey:"a", artists:["Owner","Lead","Guest"], artworkId:"qrc:/guest.png"}
+        const lead = {id:2, albumKey:"a", artists:["Lead"], artworkId:"qrc:/lead.png"}
+        api.library = Object.assign({}, api.library, {albums:[album], tracks:[guest, lead]})
+        compare(page.localCover("Owner"), "qrc:/album.png", "Album owner wins over all track covers")
+        compare(page.localCover("Lead"), "qrc:/lead.png", "A later lead beats the earlier guest credit")
+        compare(page.localCover("Guest"), "qrc:/guest.png")
+        api.library = Object.assign({}, api.library, {tracks:[Object.assign({}, guest, {artworkId:""})]})
+        compare(page.localCover("Lead"), "qrc:/album.png", "A new generation cannot reuse stale track art")
+        compare(page.localCover("Guest"), "qrc:/album.png", "Track without art may borrow its exact album sleeve")
+    }
+
+    function test_native_artist_whitespace_matches_store_without_normalizing_credits() {
+        const names = ["\ufeffSol", "\u0085Mar", "Lu\ufeffz", "Ola"]
+        const page = pageWith(names)
+        const app = page.store
+        app.core.settings = Object.assign({}, app.core.settings, {hiddenArtists:["Sol", "Mar", "\ufeffOla"]})
+        page.providerFilter = page.hiddenFilter
+        const expected = names.filter(name => app.isArtistHidden(name))
+        verify(expected.includes("\ufeffSol") && expected.includes("Ola"))
+        compare(Array.from({length:page.artistCount}, (_, i) => page.entryAt(i).name), expected)
+        app.selectedArtist = "\ufeffOla\ufeff"
+        compare(page.artist, "Ola")
+        app.selectedArtist = "Luz"
+        compare(page.artist, "", "An embedded BOM is part of the indexed credit")
+        app.selectedArtist = "Sol"
+        compare(page.artist, "", "Do not trim the indexed side of an exact local lookup")
     }
 
     function test_artist_library_uses_indexed_identity_not_the_search_key() {
@@ -566,7 +629,7 @@ FolderCase {
             compare(rows.map(row => row.name).join("|"), "Sol|Sól|山海")
             verify(rows.every(row => row.local))
         }
-        compare(page.artistEntries.length, app.artistCount)
+        compare(page.artistCount, app.artistCount)
         app.openArtist("Sol")
         tryCompare(page, "artist", "Sol")
         verify(!visibleItem(i => i.objectName === "artistIndex", page))

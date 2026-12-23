@@ -255,6 +255,58 @@ FolderCase {
         }
     }
 
+    Component {
+        id: modelFixture
+        QtObject {
+            id: fixture
+            property var library: ({albums: [], tracks: []})
+            readonly property TrackCatalog catalog: TrackCatalog { librarySource: fixture }
+            readonly property AlbumListingModel model: AlbumListingModel { catalog: fixture.catalog }
+            readonly property var boundAlbum: catalog.albumCount ? catalog.albumFor("A") : null
+            readonly property var boundTracks: catalog.count ? catalog.albumTracks("A") : []
+        }
+    }
+
+    function test_native_album_identity_and_independent_refresh() {
+        const f = createTemporaryObject(modelFixture, win.contentItem)
+        verify(f)
+        const albums = [{albumKey:"A", title:"Shared", year:2022},
+                        {albumKey:"a", title:"Shared", year:2023}]
+        const tracks = [{id:1, albumKey:"A", discNumber:2, trackNumber:1},
+                        {id:2, albumKey:"a", discNumber:1, trackNumber:1},
+                        {id:3, albumKey:"A", discNumber:1, trackNumber:2},
+                        {id:4, albumKey:"A", discNumber:1, trackNumber:2}]
+        const artists = ["z","a","q","p","n","m"].map((name, i) => ({name,trackCount:i < 2 ? 9 : 2}))
+        f.library = {albums, tracks, artists}
+        compare(f.catalog.homeArtists.map(a => a.name), ["z","a","q","p","n"])
+        const remote = ["Cut","cut"].map(remoteId => ({title:"Shared", remoteId, local:false,
+                                                       source:{id:"one"}, year:2024}))
+        f.model.suppliedRows = remote.concat([Object.assign({}, remote[0], {source:{id:"two"}})])
+        compare(f.model.count, 5)
+        compare([0,1,2,3,4].map(i => f.model.at(i).albumKey || (f.model.at(i).source.id + "/" + f.model.at(i).remoteId)),
+                ["A","a","one/Cut","one/cut","two/Cut"])
+        compare(f.catalog.albumTracks("A").map(t => t.id), [3,4,1])
+        compare(f.catalog.albumTracks("a").map(t => t.id), [2])
+        f.model.includeLocal = false
+        compare(f.model.count, 3)
+        f.model.suppliedRows = []
+        f.model.includeLocal = true
+        compare(f.model.count, 2)
+        // An album-only change of equal cardinality must not be swallowed
+        // when tracks are unchanged; the reverse also invalidates membership.
+        f.library = {albums:[{albumKey:"A",title:"Zeta"}, albums[1]], tracks}
+        compare(f.catalog.homeArtists.length, 0)
+        compare(f.model.first.albumKey, "a")
+        compare(f.catalog.albumFor("A").title, "Zeta")
+        compare(f.boundAlbum.title, "Zeta")
+        compare(f.catalog.topAlbums("year",1)[0].albumKey, "a")
+        f.library = {albums:f.library.albums, tracks:tracks.map(t => Object.assign({}, t, {albumKey:"a"}))}
+        compare(f.boundTracks.length, 0)
+        compare(f.catalog.albumTracks("A").length, 0)
+        compare(f.catalog.albumTracks("a").map(t => t.id), [2,3,4,1])
+    }
+
+
     function test_collection_order_is_local_and_stable() {
         const page = createTemporaryObject(browser, win.contentItem, {windowWidth: 1001})
         verify(page && waitForRendering(page))
@@ -295,7 +347,7 @@ FolderCase {
             }
             const [criterion, order] = expected[i]
             tryCompare(sort, "currentValue", criterion)
-            compare(keys(page.orderedAlbums), order)
+            compare(keys(Array.from({length: page.albumModel.count}, (_, index) => page.albumModel.at(index))), order)
             compare(keys(page.store.albums), "abcdefghi")
             compare(page.store.albumSort, "added")
             compare(page.store.selectedAlbumKey, "")
