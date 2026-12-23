@@ -249,20 +249,17 @@ fn download_plugin_track_with_cancel(
     if parent_cancel.is_some_and(|token| token.is_cancelled()) {
         return Err(download_cancelled());
     }
-    if let Ok(Some(mapped)) = db.get_plugin_track_map(&plugin_uri) {
-        if let Some(track_id) = mapped.local_track_id {
-            if let Ok(Some(local)) = db.get_track_by_id(track_id) {
-                if Path::new(&local.path).is_file() {
-                    let bytes_written = fs::metadata(&local.path).map(|m| m.len()).unwrap_or(0);
-                    return Ok(DownloadResult {
-                        plugin_uri: plugin_uri.clone(),
-                        local_path: local.path,
-                        local_track_id: Some(local.id),
-                        bytes_written,
-                        reused_existing: true,
-                        job_id: None,
-                    });
-                }
+    if let Ok(Some(local)) = db.verified_plugin_track(&plugin_uri) {
+        if let Ok(file) = fs::metadata(&local.path) {
+            if file.is_file() {
+                return Ok(DownloadResult {
+                    plugin_uri: plugin_uri.clone(),
+                    local_path: local.path,
+                    local_track_id: Some(local.id),
+                    bytes_written: file.len(),
+                    reused_existing: true,
+                    job_id: None,
+                });
             }
         }
     }
@@ -396,14 +393,19 @@ fn download_plugin_track_with_cancel(
             .map_err(CoreError::from)?;
 
         let dest_str = dest_path.to_string_lossy().into_owned();
-        let lookup_indexed = || -> CoreResult<Option<crate::models::Track>> {
-            if let Some(track) = db.get_track_by_path(&dest_str).map_err(CoreError::from)? {
-                return Ok(Some(track));
+        let lookup_indexed = || -> CoreResult<Option<(i64, String)>> {
+            // Both spellings come from the destination we wrote, never from a
+            // candidate index row. Reject ambiguous exact paths and case-folded matches.
+            if let Some(id) = db.download_index_id(&dest_str)? {
+                return Ok(Some((id, dest_str.clone())));
             }
             if let Ok(canon) = canonicalize_clean(&dest_path) {
-                return db
-                    .get_track_by_path(&canon.to_string_lossy())
-                    .map_err(CoreError::from);
+                let canon = canon.to_string_lossy().into_owned();
+                if canon != dest_str {
+                    if let Some(id) = db.download_index_id(&canon)? {
+                        return Ok(Some((id, canon)));
+                    }
+                }
             }
             Ok(None)
         };
@@ -412,23 +414,25 @@ fn download_plugin_track_with_cancel(
             indexer.index_all_sync(db).map_err(CoreError::from)?;
             indexed = lookup_indexed()?;
         }
+        let (local_track_id, final_path) =
+            indexed.map_or((None, dest_str), |(id, file)| (Some(id), file));
 
-        let local_track_id = indexed.as_ref().map(|t| t.id);
-        let final_path = indexed.map(|t| t.path).unwrap_or(dest_str);
-
-        db.upsert_plugin_track_map(&PluginTrackMapRow {
-            plugin_uri: plugin_uri.clone(),
-            local_track_id,
-            title: effective_track.title.clone(),
-            artist: effective_track.artists.join(", "),
-            album: effective_track.album.clone(),
-            duration_ms: effective_track.duration_ms,
-            artwork_url,
-            mime_type: effective_track.mime_type.clone().unwrap_or_default(),
-            bitrate: effective_track.bitrate.unwrap_or(0),
-            lossless: effective_track.lossless.unwrap_or(false),
-            updated_at: 0,
-        })
+        db.record_plugin_download(
+            &PluginTrackMapRow {
+                plugin_uri: plugin_uri.clone(),
+                local_track_id,
+                title: effective_track.title.clone(),
+                artist: effective_track.artists.join(", "),
+                album: effective_track.album.clone(),
+                duration_ms: effective_track.duration_ms,
+                artwork_url,
+                mime_type: effective_track.mime_type.clone().unwrap_or_default(),
+                bitrate: effective_track.bitrate.unwrap_or(0),
+                lossless: effective_track.lossless.unwrap_or(false),
+                updated_at: 0,
+            },
+            &final_path,
+        )
         .map_err(CoreError::from)?;
         Ok((final_path, local_track_id))
     })();

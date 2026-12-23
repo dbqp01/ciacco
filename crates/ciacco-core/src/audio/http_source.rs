@@ -3,6 +3,7 @@
 
 use std::future::Future;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -59,6 +60,7 @@ pub struct HttpRangeSource {
     content_type: Option<String>,
     internet: Option<InternetLease>,
     mode: SourceMode,
+    complete: Arc<AtomicBool>,
 }
 
 enum SourceMode {
@@ -72,10 +74,14 @@ struct RangeReader {
     pos: u64,
     chunk_start: u64,
     chunk: Vec<u8>,
+    chunk_verified: bool,
+    verified_prefix: u64,
     prefetch: Option<PrefetchChunk>,
 }
 
-type RangeChunkResult = AudioResult<(u64, Vec<u8>)>;
+// Parsed Content-Range remains evidence only; playback keeps its existing
+// fallback for servers with non-standard headers.
+type RangeChunkResult = AudioResult<(u64, Vec<u8>, Option<(u64, u64, u64)>)>;
 
 /// Next Range chunk fetched on the shared media runtime while the current one is
 /// being consumed, so the audio worker rarely waits on the network mid-playback.
@@ -159,6 +165,7 @@ impl RangeReader {
 
 struct SequentialReader {
     byte_len: Option<u64>,
+    body_finished: Arc<AtomicBool>,
     pos: u64,
     rx: Mutex<mpsc::Receiver<Result<Vec<u8>, String>>>,
     buf: Vec<u8>,
@@ -204,6 +211,8 @@ impl HttpRangeSource {
                         pos: 0,
                         chunk_start,
                         chunk,
+                        chunk_verified: true,
+                        verified_prefix: 0,
                         prefetch: None,
                     };
                     reader.arm_prefetch(url, &headers, &sanitized_url, internet.clone());
@@ -213,11 +222,13 @@ impl HttpRangeSource {
             InitialFetch::Sequential {
                 content_type,
                 byte_len,
+                body_finished,
                 rx,
             } => (
                 content_type,
                 SourceMode::Sequential(SequentialReader {
                     byte_len,
+                    body_finished,
                     pos: 0,
                     rx: Mutex::new(rx),
                     buf: Vec::new(),
@@ -234,7 +245,12 @@ impl HttpRangeSource {
             content_type,
             internet,
             mode,
+            complete: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    pub(super) fn completion_probe(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.complete)
     }
 
     pub fn url(&self) -> &str {
@@ -387,7 +403,7 @@ impl Read for HttpRangeSource {
                             ),
                         ))
                     };
-                    let (start, bytes) =
+                    let (start, bytes, declared) =
                         fetched.map_err(|err| io::Error::other(err.to_string()))?;
 
                     if bytes.is_empty() {
@@ -409,6 +425,12 @@ impl Read for HttpRangeSource {
                             ),
                         ));
                     }
+                    range.chunk_verified = declared.is_some_and(|(begin, end, total)| {
+                        begin == start
+                            && end.checked_add(1) == Some(new_end)
+                            && total == range.total_len
+                            && new_end <= total
+                    });
                     range.chunk_start = start;
                     range.chunk = bytes;
                     range.arm_prefetch(
@@ -423,7 +445,14 @@ impl Read for HttpRangeSource {
                 let available = &range.chunk[offset..];
                 let to_copy = available.len().min(buf.len());
                 buf[..to_copy].copy_from_slice(&available[..to_copy]);
+                let start = range.pos;
                 range.pos = range.pos.saturating_add(to_copy as u64);
+                if range.chunk_verified && start <= range.verified_prefix {
+                    range.verified_prefix = range.verified_prefix.max(range.pos);
+                    if range.verified_prefix == range.total_len {
+                        self.complete.store(true, Ordering::Release);
+                    }
+                }
                 Ok(to_copy)
             }
             SourceMode::Sequential(seq) => {
@@ -449,6 +478,11 @@ impl Read for HttpRangeSource {
                         }
                         Err(_) => {
                             seq.eof = true;
+                            if seq.byte_len == Some(seq.pos)
+                                && seq.body_finished.load(Ordering::Acquire)
+                            {
+                                self.complete.store(true, Ordering::Release);
+                            }
                             return Ok(0);
                         }
                     }
@@ -459,6 +493,9 @@ impl Read for HttpRangeSource {
                 buf[..to_copy].copy_from_slice(&available[..to_copy]);
                 seq.buf_offset += to_copy;
                 seq.pos = seq.pos.saturating_add(to_copy as u64);
+                if seq.byte_len == Some(seq.pos) && seq.body_finished.load(Ordering::Acquire) {
+                    self.complete.store(true, Ordering::Release);
+                }
                 Ok(to_copy)
             }
         }
@@ -547,6 +584,7 @@ enum InitialFetch {
     Sequential {
         content_type: Option<String>,
         byte_len: Option<u64>,
+        body_finished: Arc<AtomicBool>,
         rx: mpsc::Receiver<Result<Vec<u8>, String>>,
     },
 }
@@ -706,6 +744,8 @@ async fn fetch_initial(
         let byte_len = resp.content_length();
         let (tx, rx) = mpsc::sync_channel::<Result<Vec<u8>, String>>(SEQ_QUEUE_DEPTH);
         let rt = media_runtime()?;
+        let body_finished = Arc::new(AtomicBool::new(false));
+        let finished = Arc::clone(&body_finished);
         rt.handle().spawn(async move {
             let stream = async move {
                 loop {
@@ -718,7 +758,10 @@ async fn fetch_initial(
                                 break;
                             }
                         }
-                        Ok(Ok(None)) => break,
+                        Ok(Ok(None)) => {
+                            finished.store(true, Ordering::Release);
+                            break;
+                        }
                         Ok(Err(_)) => {
                             let _ = send_with_backpressure(
                                 &tx,
@@ -750,6 +793,7 @@ async fn fetch_initial(
         return Ok(InitialFetch::Sequential {
             content_type,
             byte_len,
+            body_finished,
             rx,
         });
     }
@@ -797,7 +841,7 @@ async fn fetch_range_chunk(
     start: u64,
     end: u64,
     sanitized_url: String,
-) -> AudioResult<(u64, Vec<u8>)> {
+) -> RangeChunkResult {
     let client = http_client()?;
     let range_header = format!("bytes={start}-{end}");
     let resp = tokio::time::timeout(
@@ -818,13 +862,11 @@ async fn fetch_range_chunk(
 
     let status = resp.status();
     if status == StatusCode::PARTIAL_CONTENT {
-        let parsed_start = resp
+        let declared = resp
             .headers()
             .get(CONTENT_RANGE)
             .and_then(|v| v.to_str().ok())
-            .and_then(parse_content_range)
-            .map(|(s, _, _)| s)
-            .unwrap_or(start);
+            .and_then(parse_content_range);
         let bytes = tokio::time::timeout(IO_TIMEOUT, resp.bytes())
             .await
             .map_err(|_| {
@@ -835,7 +877,11 @@ async fn fetch_range_chunk(
                     "Failed reading HTTP Range body for '{sanitized_url}'"
                 ))
             })?;
-        return Ok((parsed_start, bytes.to_vec()));
+        return Ok((
+            declared.map_or(start, |(s, _, _)| s),
+            bytes.to_vec(),
+            declared,
+        ));
     }
 
     if status == StatusCode::OK && start == 0 {
@@ -845,7 +891,7 @@ async fn fetch_range_chunk(
             .map_err(|_| {
                 AudioError::Message(format!("Failed reading HTTP body for '{sanitized_url}'"))
             })?;
-        return Ok((0, bytes.to_vec()));
+        return Ok((0, bytes.to_vec(), None));
     }
 
     Err(AudioError::Message(format!(

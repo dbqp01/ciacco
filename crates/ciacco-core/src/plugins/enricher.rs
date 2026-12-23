@@ -1078,7 +1078,8 @@ mod tests {
         env.db.lock_conn().unwrap().execute_batch(
             "INSERT INTO Track (TrackID, Artists, AlbumArtists, TrackTitle, AlbumTitle, Path, SafePath, IndexingSuccess)
              VALUES (1, ';Fixture;', ';Fixture;', 'Start', 'Release', 'fixture.wav','fixture.wav', 1);
-             INSERT INTO PluginTrackMap(PluginUri,LocalTrackID) VALUES('plugin://fixture-provider/Song',1);"
+             INSERT INTO PluginTrackMap(PluginUri,LocalTrackID) VALUES('plugin://fixture-provider/Song',1);
+             INSERT INTO PluginDownloadedCopy(PluginUri,TrackID,FilePath) VALUES('plugin://fixture-provider/Song',1,'fixture.wav');"
         ).unwrap();
         let enricher =
             PluginEnricher::new(env.plugins.clone(), env.db.clone(), env.settings.clone());
@@ -1168,7 +1169,7 @@ mod tests {
                 env.db
                     .lock_conn()
                     .unwrap()
-                    .execute("UPDATE PluginTrackMap SET LocalTrackID=NULL", [])
+                    .execute("DELETE FROM PluginDownloadedCopy", [])
                     .unwrap();
                 fail.release.notify_one();
             })
@@ -1202,7 +1203,8 @@ mod tests {
         env.db.lock_conn().unwrap().execute_batch(
             "INSERT INTO Track (TrackID, Artists, AlbumArtists, TrackTitle, AlbumTitle, Path, SafePath, IndexingSuccess)
              VALUES (1, ';Fixture;', ';Fixture;', 'Start', 'Release', 'fixture.wav','fixture.wav', 1);
-             INSERT INTO PluginTrackMap(PluginUri,LocalTrackID) VALUES('plugin://fixture-provider/Song',1);"
+             INSERT INTO PluginTrackMap(PluginUri,LocalTrackID) VALUES('plugin://fixture-provider/Song',1);
+             INSERT INTO PluginDownloadedCopy(PluginUri,TrackID,FilePath) VALUES('plugin://fixture-provider/Song',1,'fixture.wav');"
         ).unwrap();
         let fetch = |current: Arc<AtomicBool>| {
             // Separate enrichers, just like CiaccoCore::resolve_artist_source.

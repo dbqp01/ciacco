@@ -36,7 +36,7 @@ fn origins(conn: &Connection, name: &str, provider: &str) -> DbResult<ArtistOrig
     let prefix = format!("plugin://{provider}/");
     let mut stmt = conn.prepare_cached(
         "SELECT t.TrackID, t.Artists, t.AlbumArtists, t.TrackTitle, t.AlbumTitle, m.PluginUri
-         FROM Track t LEFT JOIN PluginTrackMap m ON m.LocalTrackID = t.TrackID
+         FROM Track t LEFT JOIN PluginDownloadedCopy m ON m.TrackID = t.TrackID AND m.FilePath=t.Path COLLATE BINARY
               AND substr(m.PluginUri, 1, length(?1)) = ?1 COLLATE BINARY
          WHERE (t.IndexingSuccess IS NULL OR t.IndexingSuccess = 1)
            AND (coalesce(t.ArtistsKey,'') = '' OR instr(t.ArtistsKey,?2) > 0)
@@ -203,7 +203,11 @@ mod tests {
              (1,';Twin;',';Twin;','Intro','One'), (2,';Twín;',NULL,'Intro','One'),
              (3,';Lead;;Twin;',';Lead;','Intro (live)','Two');
              INSERT INTO PluginTrackMap(PluginUri,LocalTrackID) VALUES
-             ('plugin://source/Song',1),('plugin://source/song',3),('plugin://peer/Song',2);",
+             ('plugin://source/Song',1),('plugin://source/song',3),('plugin://peer/Song',2),
+             ('plugin://source/WeakImported',1);
+             UPDATE Track SET Path=TrackID||'.wav';
+             INSERT INTO PluginDownloadedCopy(PluginUri,TrackID,FilePath) VALUES
+             ('plugin://source/Song',1,'1.wav'),('plugin://source/song',3,'3.wav'),('plugin://peer/Song',2,'2.wav');",
             )
             .unwrap();
         db
@@ -341,7 +345,7 @@ mod tests {
             "SELECT (SELECT count(*) FROM ArtistSourceLink),(SELECT count(*) FROM ArtistSourceMetadata),
              (SELECT count(*) FROM Track),(SELECT count(*) FROM PluginTrackMap)",[],
              |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
-        assert_eq!(counts, (0, 0, 3, 3));
+        assert_eq!(counts, (0, 0, 3, 4));
     }
 
     #[test]

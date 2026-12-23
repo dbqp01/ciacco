@@ -2461,19 +2461,22 @@ fn player_prefers_local_download_for_plugin_uri_and_resolves_remote() {
     Indexer::new().index_all_sync(&env.db).unwrap();
     let local_row = env.db.get_tracks(None).unwrap().pop().unwrap();
     env.db
-        .upsert_plugin_track_map(&PluginTrackMapRow {
-            plugin_uri: "plugin://player-plugin/song-1".into(),
-            local_track_id: Some(local_row.id),
-            title: local_row.title.clone(),
-            artist: local_row.artists.join(", "),
-            album: local_row.album_title.clone(),
-            duration_ms: local_row.duration_ms,
-            artwork_url: None,
-            mime_type: String::new(),
-            bitrate: 0,
-            lossless: false,
-            updated_at: 0,
-        })
+        .record_plugin_download(
+            &PluginTrackMapRow {
+                plugin_uri: "plugin://player-plugin/song-1".into(),
+                local_track_id: Some(local_row.id),
+                title: local_row.title.clone(),
+                artist: local_row.artists.join(", "),
+                album: local_row.album_title.clone(),
+                duration_ms: local_row.duration_ms,
+                artwork_url: None,
+                mime_type: String::new(),
+                bitrate: 0,
+                lossless: false,
+                updated_at: 0,
+            },
+            &local_row.path,
+        )
         .unwrap();
     plugins.set_enabled("player-plugin", false).unwrap();
 

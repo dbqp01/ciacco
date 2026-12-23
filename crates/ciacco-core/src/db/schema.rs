@@ -6,7 +6,7 @@ use rusqlite::{params, Connection};
 
 use crate::db::DbResult;
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 9;
+pub const CURRENT_SCHEMA_VERSION: i32 = 10;
 pub const COLUMN_VALUE_DELIMITER: char = ';';
 
 /// Initializes a new or existing Ciacco v5 SQLite connection with WAL mode,
@@ -359,6 +359,31 @@ CREATE TABLE IF NOT EXISTS PluginTrackMap (
 );
 
 CREATE INDEX IF NOT EXISTS idx_plugin_track_local ON PluginTrackMap (LocalTrackID);
+
+-- Generic maps may refer to fuzzy playlist-import matches. Only the downloader
+-- witnesses which indexed file a provider URI actually delivered. Existing
+-- maps have no provenance; keep them for metadata, never manufacture proof.
+CREATE TABLE IF NOT EXISTS PluginDownloadedCopy (
+    PluginUri TEXT PRIMARY KEY COLLATE BINARY REFERENCES PluginTrackMap(PluginUri) ON DELETE CASCADE,
+    TrackID INTEGER NOT NULL REFERENCES Track(TrackID) ON DELETE CASCADE,
+    FilePath TEXT NOT NULL COLLATE BINARY
+);
+CREATE INDEX IF NOT EXISTS idx_downloaded_copy_track ON PluginDownloadedCopy (TrackID);
+
+-- TrackID uses rowid allocation and can be reused immediately after deletion.
+CREATE TRIGGER IF NOT EXISTS plugin_unmap_deleted_track AFTER DELETE ON Track
+BEGIN
+    UPDATE PluginTrackMap SET LocalTrackID = NULL WHERE LocalTrackID = OLD.TrackID;
+END;
+-- Same index row, different physical recording or path. Reindexing unchanged
+-- file metadata (e.g. a love/play count) must not remove a valid download.
+CREATE TRIGGER IF NOT EXISTS plugin_unmap_changed_file
+AFTER UPDATE OF Path, FileSize, DateFileModified ON Track
+WHEN OLD.Path IS NOT NEW.Path OR OLD.FileSize IS NOT NEW.FileSize
+     OR OLD.DateFileModified IS NOT NEW.DateFileModified
+BEGIN
+    DELETE FROM PluginDownloadedCopy WHERE TrackID = OLD.TrackID;
+END;
 
 CREATE TABLE IF NOT EXISTS RecommendationExclusion (
     Kind TEXT NOT NULL CHECK (Kind IN ('track', 'artist')),

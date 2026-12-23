@@ -4,6 +4,7 @@ pub(crate) mod artist_source;
 mod feedback;
 pub mod indexer;
 pub mod playlists;
+pub(crate) mod radio_features;
 pub mod schema;
 pub mod settings;
 
@@ -1662,9 +1663,11 @@ impl Database {
         }
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare_cached(
-            "SELECT PluginUri FROM PluginTrackMap
-             WHERE LocalTrackID = ?1
-             ORDER BY UpdatedAt DESC, PluginUri ASC
+            "SELECT c.PluginUri FROM PluginDownloadedCopy c
+             JOIN Track t ON t.TrackID=c.TrackID AND t.Path=c.FilePath COLLATE BINARY
+             JOIN PluginTrackMap m ON m.PluginUri=c.PluginUri
+             WHERE c.TrackID=?1 AND COALESCE(t.IndexingSuccess,1)=1
+             ORDER BY m.UpdatedAt DESC, c.PluginUri ASC
              LIMIT 16",
         )?;
         let rows = stmt.query_map(params![local_track_id], |row| col_string(row, 0))?;
@@ -1702,7 +1705,93 @@ impl Database {
         .map_err(DbError::from)
     }
 
+    /// An operation that actually wrote a file may not infer its identity
+    /// through SafePath: case-distinct files share a folded key on POSIX.
+    pub(crate) fn download_index_id(&self, exact_file: &str) -> DbResult<Option<i64>> {
+        let conn = self.lock_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT MIN(TrackID) FROM Track WHERE Path=?1 COLLATE BINARY
+            AND COALESCE(IndexingSuccess,1)=1 HAVING COUNT(*)=1",
+                [exact_file],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn indexed_copy_is_current(file: &str, size: u64, mtime: i64) -> bool {
+        fs::metadata(file).ok().is_some_and(|data| {
+            data.is_file()
+                && size > 0
+                && data.len() == size
+                && mtime > 0
+                && data
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .is_some_and(|d| d.as_millis() == mtime as u128)
+        })
+    }
+
+    /// Resolves the indexed URI, path, size and timestamp in a single snapshot,
+    /// then checks the physical file without holding SQLite during filesystem I/O.
+    pub(crate) fn verified_plugin_track(&self, plugin_uri: &str) -> DbResult<Option<Track>> {
+        let row = {
+            let conn = self.lock_conn()?;
+            let sql = format!("SELECT recorded.*, t.DateFileModified AS checked_mtime
+                FROM PluginDownloadedCopy c JOIN Track t ON t.TrackID=c.TrackID AND c.FilePath=t.Path COLLATE BINARY
+                JOIN ({TRACK_SELECT_SQL}) recorded ON recorded.TrackID=t.TrackID
+                WHERE c.PluginUri=?1 AND COALESCE(t.IndexingSuccess,1)=1");
+            conn.query_row(&sql, [plugin_uri], |r| {
+                Ok((
+                    self.map_track_row(r)?,
+                    r.get::<_, Option<i64>>("checked_mtime")?.unwrap_or(0),
+                ))
+            })
+            .optional()?
+        };
+        Ok(row.and_then(|(track, mtime)| {
+            Self::indexed_copy_is_current(&track.path, track.file_size, mtime).then_some(track)
+        }))
+    }
+
+    /// Only the completed download operation can attest this path; importer
+    /// matches, names, timestamps and partial audio fingerprints are not proof.
+    pub fn record_plugin_download(
+        &self,
+        row: &PluginTrackMapRow,
+        exact_file: &str,
+    ) -> DbResult<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        Self::write_plugin_track_map(&tx, row)?;
+        tx.execute(
+            "DELETE FROM PluginDownloadedCopy WHERE PluginUri=?1",
+            [&row.plugin_uri],
+        )?;
+        if let Some(id) = row.local_track_id {
+            let verified = tx.execute(
+                "INSERT INTO PluginDownloadedCopy (PluginUri, TrackID, FilePath)
+                 SELECT ?1, MIN(TrackID), ?3 FROM Track WHERE Path=?3 COLLATE BINARY
+                   AND COALESCE(IndexingSuccess,1)=1 HAVING COUNT(*)=1 AND MIN(TrackID)=?2",
+                params![row.plugin_uri, id, exact_file],
+            )?;
+            if verified != 1 {
+                return Err(DbError::Message(
+                    "Downloaded file changed before it could be linked".into(),
+                ));
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn upsert_plugin_track_map(&self, row: &PluginTrackMapRow) -> DbResult<()> {
+        let conn = self.lock_conn()?;
+        Self::write_plugin_track_map(&conn, row)
+    }
+
+    fn write_plugin_track_map(conn: &Connection, row: &PluginTrackMapRow) -> DbResult<()> {
         let uri = row.plugin_uri.trim();
         if uri.is_empty() {
             return Err(DbError::Message("Plugin URI cannot be empty".into()));
@@ -1712,7 +1801,7 @@ impl Database {
         } else {
             now_millis()
         };
-        self.lock_conn()?.execute(
+        conn.execute(
             "INSERT INTO PluginTrackMap
                 (PluginUri, LocalTrackID, Title, Artist, Album, DurationMs, ArtworkUrl, UpdatedAt,
                  MimeType, Bitrate, Lossless)
@@ -1773,8 +1862,9 @@ impl Database {
     pub fn saved_plugin_track_ids(&self) -> DbResult<BTreeMap<String, i64>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT m.PluginUri, t.TrackID FROM PluginTrackMap m
-             JOIN Track t ON t.TrackID = m.LocalTrackID",
+            "SELECT c.PluginUri, t.TrackID FROM PluginDownloadedCopy c
+             JOIN Track t ON t.TrackID=c.TrackID AND t.Path=c.FilePath COLLATE BINARY
+             WHERE COALESCE(t.IndexingSuccess,1)=1",
         )?;
         let rows = stmt.query_map([], |row| Ok((col_string(row, 0)?, row.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1786,8 +1876,10 @@ impl Database {
             "SELECT m.PluginUri, m.Title, m.Artist, m.Album, m.DurationMs, m.ArtworkUrl,
                     m.MimeType, m.Bitrate, m.Lossless
              FROM PluginTrackMap m
-             LEFT JOIN Track t ON t.TrackID = m.LocalTrackID
-             WHERE m.LocalTrackID IS NULL OR t.TrackID IS NULL
+             LEFT JOIN PluginDownloadedCopy c ON c.PluginUri=m.PluginUri
+             LEFT JOIN Track t ON t.TrackID=c.TrackID AND t.Path=c.FilePath COLLATE BINARY
+                   AND COALESCE(t.IndexingSuccess,1)=1
+             WHERE t.TrackID IS NULL
              ORDER BY m.UpdatedAt DESC, m.Title COLLATE NOCASE ASC
              LIMIT 10000",
         )?;

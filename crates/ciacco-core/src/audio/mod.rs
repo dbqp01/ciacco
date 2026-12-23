@@ -7,6 +7,7 @@ pub mod analysis;
 pub mod decoder;
 pub mod eq;
 pub mod http_source;
+mod radio_evidence;
 pub mod resampler;
 pub mod ring_buffer;
 
@@ -22,7 +23,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use thiserror::Error;
 
-use crate::contracts::{CoreEvent, EventSink, NullEventSink, PlayerSnapshot};
+use crate::contracts::{CoreEvent, EventSink, NullEventSink, PlayerSnapshot, QueueItem};
 use crate::models::{
     AudioMeters, EqSettings, FilterKind, MultibandBandConfig, MultibandConfig, ParametricFilter,
     PlaybackProgress, PlaybackState, ReplayGainMode, Track,
@@ -34,6 +35,8 @@ pub use eq::{
     MAX_PARAMETRIC_BANDS,
 };
 pub use http_source::{HttpRangeSource, HttpStreamOptions};
+use radio_evidence::{Attempts, Cursor, RenderCounter};
+pub(crate) use radio_evidence::{RadioPlayback, RadioSignal, RadioSkip};
 use resampler::Resampler;
 use ring_buffer::PcmRingBuffer;
 
@@ -53,6 +56,7 @@ pub(crate) enum TransportEnd {
 type EofCallback = Arc<dyn Fn(u64, TransportEnd) + Send + Sync>;
 type EofNotice = (EofCallback, u64, bool, TransportEnd);
 type OutputDeviceCallback = Arc<dyn Fn(Option<String>) + Send + Sync>;
+type RadioObserver = Arc<dyn Fn(QueueItem, RadioSignal) + Send + Sync>;
 
 fn dispatch_eof_notice(shared: &SharedAudio, (callback, epoch, promotion, end): EofNotice) {
     callback(epoch, end);
@@ -230,6 +234,8 @@ struct SharedEqConfig {
 /// Lock-free shared state accessed by the real-time `cpal` callback and the engine.
 struct SharedAudio {
     pcm_ring: PcmRingBuffer,
+    radio_render: RenderCounter,
+    radio_observer: Mutex<Option<RadioObserver>>,
     is_playing: AtomicBool,
     is_muted: AtomicBool,
     volume_bits: AtomicU32,
@@ -313,6 +319,8 @@ impl SharedAudio {
 
         Self {
             pcm_ring: PcmRingBuffer::new(PCM_RING_CAPACITY),
+            radio_render: RenderCounter::default(),
+            radio_observer: Mutex::new(None),
             is_playing: AtomicBool::new(false),
             is_muted: AtomicBool::new(false),
             volume_bits: AtomicU32::new(DEFAULT_VOLUME.to_bits()),
@@ -607,6 +615,7 @@ enum EngineCommand {
     Play {
         track: Track,
         http_options: Option<HttpStreamOptions>,
+        radio: Option<RadioPlayback>,
         reply: Sender<AudioResult<PlaybackState>>,
     },
     AcknowledgeTerminal {
@@ -617,6 +626,7 @@ enum EngineCommand {
         track: Track,
         media: PreparedPlayback,
         epoch: u64,
+        radio: Option<RadioPlayback>,
         reply: Sender<AudioResult<Option<PlaybackState>>>,
     },
     Pause {
@@ -638,7 +648,12 @@ enum EngineCommand {
     },
     PreloadNext {
         track: Option<Track>,
+        row: Option<QueueItem>,
         reply: Sender<AudioResult<()>>,
+    },
+    RadioSkipAtClick {
+        entry_id: String,
+        reply: Sender<AudioResult<Option<RadioSkip>>>,
     },
     FeedbackHandoff {
         reply: Sender<AudioResult<Option<String>>>,
@@ -900,6 +915,23 @@ impl AudioEngine {
             .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
     }
 
+    /// Off the callback, and must not take Player's transport lock or do I/O.
+    pub(crate) fn set_radio_observer(&self, observer: RadioObserver) {
+        if let Ok(mut slot) = self.shared.radio_observer.lock() {
+            *slot = Some(observer);
+        }
+    }
+
+    pub(crate) fn capture_radio_skip(&self, entry_id: &str) -> Option<RadioSkip> {
+        self.shared.radio_render.cursor()?;
+        self.request(|reply| EngineCommand::RadioSkipAtClick {
+            entry_id: entry_id.to_owned(),
+            reply,
+        })
+        .ok()
+        .flatten()
+    }
+
     pub fn play(&self, track: Track) -> AudioResult<PlaybackState> {
         self.play_with_options(track, None)
     }
@@ -909,9 +941,19 @@ impl AudioEngine {
         track: Track,
         http_options: Option<HttpStreamOptions>,
     ) -> AudioResult<PlaybackState> {
+        self.play_with_radio(track, http_options, None)
+    }
+
+    pub(crate) fn play_with_radio(
+        &self,
+        track: Track,
+        http_options: Option<HttpStreamOptions>,
+        radio: Option<RadioPlayback>,
+    ) -> AudioResult<PlaybackState> {
         self.request(|reply| EngineCommand::Play {
             track,
             http_options,
+            radio,
             reply,
         })
     }
@@ -921,11 +963,13 @@ impl AudioEngine {
         track: Track,
         media: PreparedPlayback,
         epoch: u64,
+        radio: Option<RadioPlayback>,
     ) -> AudioResult<Option<PlaybackState>> {
         self.request(|reply| EngineCommand::PlayPrepared {
             track,
             media,
             epoch,
+            radio,
             reply,
         })
     }
@@ -952,13 +996,17 @@ impl AudioEngine {
     }
 
     pub fn preload_next(&self, track: Option<Track>) -> AudioResult<()> {
-        self.request(|reply| EngineCommand::PreloadNext { track, reply })
+        self.request(|reply| EngineCommand::PreloadNext {
+            track,
+            row: None,
+            reply,
+        })
     }
 
     /// Queue an opportunistic preload without waiting for the decoder worker.
-    pub(crate) fn preload_next_background(&self, track: Option<Track>) {
+    pub(crate) fn preload_next_background(&self, track: Option<Track>, row: Option<QueueItem>) {
         let (reply, _ignored) = mpsc::channel();
-        let _ = self.send_command(EngineCommand::PreloadNext { track, reply });
+        let _ = self.send_command(EngineCommand::PreloadNext { track, row, reply });
     }
 
     /// Queue edits may discard an uncommitted preload, not a track that is
@@ -1347,6 +1395,8 @@ struct CallbackState {
     meter_was_enabled: bool,
     fade: OutputFade,
     master: MasterGain,
+    observe_radio: bool,
+    prior_pcm: Option<(Cursor, u64)>,
 }
 
 impl CallbackState {
@@ -1359,6 +1409,8 @@ impl CallbackState {
             meter_was_enabled: true,
             fade: OutputFade::new(sample_rate),
             master: MasterGain::new(sample_rate),
+            observe_radio: cfg!(target_os = "windows"),
+            prior_pcm: None,
         }
     }
 
@@ -1372,6 +1424,8 @@ impl CallbackState {
             meter_was_enabled: true,
             fade: OutputFade::at_full_gain(sample_rate),
             master: MasterGain::new(sample_rate),
+            observe_radio: false,
+            prior_pcm: None,
         }
     }
 }
@@ -1390,6 +1444,7 @@ where
         log::error!("[AudioEngine] cpal stream error: {}", err);
         // Every cpal 0.15 StreamError ends the stream's render loop, so always let the
         // worker reopen the device instead of leaving a dead stream marked active.
+        err_shared.radio_render.invalidate();
         err_shared.stream_active.store(false, Ordering::Release);
     };
 
@@ -1426,6 +1481,8 @@ fn fill_audio_callback<T>(
         meter_was_enabled: true,
         fade: OutputFade::at_full_gain(rate),
         master: MasterGain::new(rate),
+        observe_radio: false,
+        prior_pcm: None,
     };
     fill_audio_callback_with_meter(data, shared, channels, &mut dsp);
     *eq = dsp.eq;
@@ -1442,6 +1499,14 @@ fn fill_audio_callback_with_meter<T>(
 ) where
     T: SizedSample + FromSample<f32>,
 {
+    let radio_start = if dsp.observe_radio {
+        if let Some((start, popped)) = dsp.prior_pcm.take() {
+            shared.radio_render.acknowledge(start, popped);
+        }
+        shared.radio_render.cursor()
+    } else {
+        None
+    };
     let latest_reset_gen = shared.eq_reset_generation.load(Ordering::Acquire);
     if latest_reset_gen != dsp.eq_reset_gen {
         dsp.eq.reset();
@@ -1744,6 +1809,9 @@ fn fill_audio_callback_with_meter<T>(
         }
     }
 
+    if total_frames_popped > 0 {
+        dsp.prior_pcm = radio_start.map(|cursor| (cursor, total_frames_popped));
+    }
     if dsp.fade.gain == 0.0 || (fade_target == 0.0 && total_frames_popped == 0) {
         shared.output_fade_ack.fetch_add(1, Ordering::Release);
     }
@@ -1928,6 +1996,9 @@ struct WorkerContext {
     preloaded: Option<(SymphoniaDecoder, Track)>,
     active_crossfade: Option<ActiveCrossfade>,
     pending_gapless_track: Option<Track>,
+    radio: Attempts,
+    radio_start: Option<RadioPlayback>,
+    radio_preload: Option<QueueItem>,
     observed_transitions: u64,
     resampler: Resampler,
     raw_buf: Vec<f32>,
@@ -1948,6 +2019,31 @@ struct WorkerContext {
 }
 
 impl WorkerContext {
+    fn emit_radio(&self, row: QueueItem, signal: RadioSignal) {
+        let observer = self
+            .shared
+            .radio_observer
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone());
+        if let Some(observer) = observer {
+            observer(row, signal);
+        }
+    }
+
+    fn settle_radio_gapless(&mut self) {
+        if let Some(row) = self
+            .radio
+            .settle_gapless(&self.shared.radio_render, self.output_rate)
+        {
+            self.emit_radio(row, RadioSignal::Completed);
+        }
+    }
+
+    fn clean_source_end(&self) -> Option<radio_evidence::SourceEnd> {
+        self.decoder.as_ref()?.radio_source_end()
+    }
+
     fn snapshot_state(&self) -> AudioResult<PlaybackState> {
         live_state(&self.state, &self.shared)
     }
@@ -2029,6 +2125,7 @@ impl WorkerContext {
     }
 
     fn flush_buffers(&mut self) {
+        self.radio.invalidate(&self.shared.radio_render);
         let active = self.shared.stream_active.load(Ordering::Acquire);
         self.shared.pcm_ring.request_flush(active);
         self.ring_may_hold_previous_track = false;
@@ -2222,8 +2319,18 @@ impl WorkerContext {
         self.terminal_transport = false;
 
         self.ensure_audio_opened();
+        let selection = self.radio_start.take();
 
         self.fade_output_out();
+        // Revalidate the exact attempt after any errors during the fade.
+        let skipped = if self.pending_gapless_track.is_none() && !self.decoder_failed {
+            selection.as_ref().and_then(|selection| {
+                self.radio
+                    .replaced(&self.shared.radio_render, selection.manual_skip?)
+            })
+        } else {
+            None
+        };
         self.shared.is_playing.store(false, Ordering::Release);
         self.flush_buffers();
         let frames = position_ms.saturating_mul(self.output_rate as u64) / 1000;
@@ -2245,6 +2352,21 @@ impl WorkerContext {
         // packet sits ready in `pending_samples` for immediate copy.
         self.pump_decoder_step(true);
 
+        if position_ms == 0
+            && self._stream.is_some()
+            && cfg!(target_os = "windows")
+            && !self.decoder_failed
+            && !self.terminal_transport
+            && self
+                .decoder
+                .as_ref()
+                .is_none_or(|decoder| !decoder.radio_tainted())
+        {
+            if let Some(selection) = selection {
+                self.radio.start(&self.shared.radio_render, selection.row);
+            }
+        }
+
         let state = {
             let mut guard = self
                 .state
@@ -2261,6 +2383,11 @@ impl WorkerContext {
         self.fade_output_in();
         self.shared.is_playing.store(true, Ordering::Release);
         self.ensure_stream_running();
+        if self.shared.stream_active.load(Ordering::Acquire) && !self.decoder_failed {
+            if let Some(row) = skipped {
+                self.emit_radio(row, RadioSignal::QuickSkip);
+            }
+        }
         // The Player will publish the prepared selection together with its
         // committed queue, not an intermediate snapshot with the old rows.
         if !prevalidated {
@@ -2378,6 +2505,7 @@ impl WorkerContext {
     }
 
     fn handle_seek(&mut self, position_ms: u64) -> AudioResult<PlaybackState> {
+        self.radio.invalidate(&self.shared.radio_render);
         // A seek that reaches the worker before the frontend handles a natural
         // EOF supersedes that EOF; remember it to reopen the decoder below.
         let was_awaiting_eof = self.shared.awaiting_frontend.load(Ordering::Acquire);
@@ -2615,6 +2743,7 @@ impl WorkerContext {
     /// Replaces the output stream (new device or fresh default) and re-anchors playback
     /// at the new device format.
     fn reopen_output_stream(&mut self) -> bool {
+        self.radio.invalidate(&self.shared.radio_render);
         if !self.enable_audio {
             return false;
         }
@@ -2937,6 +3066,11 @@ impl WorkerContext {
             return false;
         };
         let boundary = self.written_frames_in_track;
+        self.settle_radio_gapless();
+        let end = self.clean_source_end();
+        let row = self.radio_preload.take();
+        self.radio
+            .gapless(&self.shared.radio_render, row, end, boundary);
         self.resampler
             .reconfigure(next_dec.sample_rate(), next_dec.channels());
         self.decoder = Some(next_dec);
@@ -3041,6 +3175,19 @@ impl WorkerContext {
                 }
                 // Even an unknown-duration stream is now terminal: a seek
                 // arriving before the queued notice must recover the track.
+                self.settle_radio_gapless();
+                if !self.decoder_failed && self.shared.stream_active.load(Ordering::Acquire) {
+                    let end = self.clean_source_end();
+                    if let Some(row) = self.radio.finish(
+                        &self.shared.radio_render,
+                        end,
+                        self.written_frames_in_track,
+                        self.output_rate,
+                    ) {
+                        self.emit_radio(row, RadioSignal::Completed);
+                    }
+                }
+                self.radio.invalidate(&self.shared.radio_render);
                 self.terminal_transport = true;
                 self.shared.awaiting_frontend.store(true, Ordering::Release);
                 self.shared.is_playing.store(false, Ordering::Release);
@@ -3082,6 +3229,9 @@ impl WorkerContext {
             Ok(None) => false,
             Ok(Some(true)) => {
                 let dec = self.decoder.as_ref().expect("decoded packet");
+                if dec.radio_tainted() {
+                    self.radio.invalidate(&self.shared.radio_render);
+                }
                 let (dec_rate, dec_channels) = (dec.sample_rate(), dec.channels());
                 self.resampled_buf.clear();
                 if dec_rate != self.resampler.src_rate()
@@ -3140,6 +3290,8 @@ impl WorkerContext {
                                 > fade_start
                         {
                             if let Some((next_dec, next_track)) = self.preloaded.take() {
+                                // Mixed frames cannot be credited to either attempt.
+                                self.radio.invalidate(&self.shared.radio_render);
                                 let mut cf = ActiveCrossfade::new(
                                     next_dec,
                                     next_track,
@@ -3204,6 +3356,7 @@ impl WorkerContext {
             }
             Err(err) => {
                 log::error!("[AudioEngine] Decode failure: {}", err);
+                self.radio.invalidate(&self.shared.radio_render);
                 self.active_crossfade = None;
                 self.decoder_eof = true;
                 self.decoder_failed = true;
@@ -3279,6 +3432,9 @@ fn run_audio_worker(
         preloaded: None,
         active_crossfade: None,
         pending_gapless_track: None,
+        radio: Attempts::default(),
+        radio_start: None,
+        radio_preload: None,
         observed_transitions: 0,
         resampler: Resampler::new(
             DEFAULT_SAMPLE_RATE,
@@ -3326,6 +3482,7 @@ fn run_audio_worker(
 
         ctx.sync_replay_gain_mode();
         ctx.check_gapless_transition();
+        ctx.settle_radio_gapless();
 
         if is_playing {
             let mut iterations = 0;
@@ -3400,9 +3557,12 @@ fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
         EngineCommand::Play {
             track,
             http_options,
+            radio,
             reply,
         } => {
+            ctx.radio_start = radio;
             let _ = reply.send(ctx.handle_play(track, http_options));
+            ctx.radio_start = None;
         }
         EngineCommand::AcknowledgeTerminal { epoch, reply } => {
             // Only consume the frontend notice, never stop or bump the epoch:
@@ -3416,9 +3576,12 @@ fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
             track,
             media,
             epoch,
+            radio,
             reply,
         } => {
+            ctx.radio_start = radio;
             let _ = reply.send(ctx.handle_play_prepared(track, media, epoch));
+            ctx.radio_start = None;
         }
         EngineCommand::Pause { reply } => {
             let _ = reply.send(ctx.handle_pause());
@@ -3438,8 +3601,23 @@ fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
         EngineCommand::SetVolume { volume, reply } => {
             let _ = reply.send(ctx.handle_set_volume(volume));
         }
-        EngineCommand::PreloadNext { track, reply } => {
-            let _ = reply.send(ctx.handle_preload_next(track));
+        EngineCommand::PreloadNext { track, row, reply } => {
+            let result = ctx.handle_preload_next(track);
+            ctx.radio_preload = ctx.preloaded.as_ref().and(row);
+            let _ = reply.send(result);
+        }
+        EngineCommand::RadioSkipAtClick { entry_id, reply } => {
+            let token = if !ctx.decoder_failed && ctx.pending_gapless_track.is_none() {
+                ctx.radio.quick_skip_at_click(
+                    &ctx.shared.radio_render,
+                    &entry_id,
+                    ctx.written_frames_in_track,
+                    ctx.output_rate,
+                )
+            } else {
+                None
+            };
+            let _ = reply.send(Ok(token));
         }
         EngineCommand::FeedbackHandoff { reply } => {
             let path = if ctx.discard_uncommitted_preload() {
@@ -3551,6 +3729,9 @@ mod tests {
             preloaded: None,
             active_crossfade: None,
             pending_gapless_track: None,
+            radio: Attempts::default(),
+            radio_start: None,
+            radio_preload: None,
             observed_transitions: 0,
             resampler: Resampler::new(48_000, 2, 48_000, 2),
             raw_buf: Vec::new(),

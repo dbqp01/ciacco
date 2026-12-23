@@ -6145,22 +6145,25 @@ mod tests {
             (saved_uri, Some(track_id)),
             ("plugin://disabled-source/Hidden", None),
         ] {
-            core.inner
-                .db
-                .upsert_plugin_track_map(&ciacco_core::db::PluginTrackMapRow {
-                    plugin_uri: uri.into(),
-                    local_track_id: local,
-                    title: "Same title".into(),
-                    artist: "Same credit".into(),
-                    album: String::new(),
-                    duration_ms: 300,
-                    artwork_url: None,
-                    mime_type: String::new(),
-                    bitrate: 0,
-                    lossless: false,
-                    updated_at: 0,
-                })
-                .unwrap();
+            let row = ciacco_core::db::PluginTrackMapRow {
+                plugin_uri: uri.into(),
+                local_track_id: local,
+                title: "Same title".into(),
+                artist: "Same credit".into(),
+                album: String::new(),
+                duration_ms: 300,
+                artwork_url: None,
+                mime_type: String::new(),
+                bitrate: 0,
+                lossless: false,
+                updated_at: 0,
+            };
+            if let Some(id) = local {
+                let file = core.inner.db.get_track_by_id(id).unwrap().unwrap().path;
+                core.inner.db.record_plugin_download(&row, &file).unwrap();
+            } else {
+                core.inner.db.upsert_plugin_track_map(&row).unwrap();
+            }
         }
         let canonical =
             || serde_json::from_str::<serde_json::Value>(&library_snapshot_json(&core)).unwrap();

@@ -410,7 +410,7 @@ fn initializes_current_schema_and_all_tables() {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
         assert_eq!(version, CURRENT_SCHEMA_VERSION);
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
 
         let expected_tables = [
             "Folder",
@@ -517,6 +517,35 @@ fn migrates_v6_plugin_track_map_without_losing_rows() {
     assert!(!remote[0].lossless);
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn legacy_importer_matches_are_retained_as_metadata_not_promoted_to_downloads() {
+    let root = unique_temp_dir("v8-uncertified-download");
+    let uri = "plugin://fixture/MixedCase";
+    {
+        let db = Database::open_at(root.clone()).unwrap();
+        let conn = db.lock_conn().unwrap();
+        conn.execute_batch(
+            "DROP TRIGGER plugin_unmap_changed_file;
+             DROP TRIGGER plugin_unmap_deleted_track;
+             DROP TABLE PluginDownloadedCopy;
+             PRAGMA user_version=9;
+             INSERT INTO Track(TrackID, Path, SafePath, TrackTitle) VALUES(1,'a.wav','a.wav','Namesake');
+             INSERT INTO PluginTrackMap(PluginUri, LocalTrackID, Title) VALUES('plugin://fixture/MixedCase',1,'Namesake');",
+        ).unwrap();
+    }
+    let db = Database::open_at(root.clone()).unwrap();
+    let old = db.get_plugin_track_map(uri).unwrap().unwrap();
+    assert_eq!(old.local_track_id, Some(1));
+    assert_eq!(old.title, "Namesake");
+    assert!(db.get_track_by_id(1).unwrap().is_some());
+    assert!(db.verified_plugin_track(uri).unwrap().is_none());
+    assert!(db.saved_plugin_track_ids().unwrap().is_empty());
+    assert!(db.plugin_uris_for_local_track(1).unwrap().is_empty());
+    assert_eq!(db.get_plugin_track_map_remote().unwrap()[0].plugin_uri, uri);
+    drop(db);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

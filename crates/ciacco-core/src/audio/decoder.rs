@@ -8,7 +8,9 @@ use std::sync::{Arc, OnceLock};
 
 use symphonia::core::audio::{Channels, SampleBuffer};
 use symphonia::core::codecs::{
-    CodecRegistry, Decoder, DecoderOptions, CODEC_TYPE_NULL, CODEC_TYPE_OPUS,
+    CodecRegistry, Decoder, DecoderOptions, CODEC_TYPE_AAC, CODEC_TYPE_ALAC, CODEC_TYPE_FLAC,
+    CODEC_TYPE_NULL, CODEC_TYPE_OPUS, CODEC_TYPE_PCM_F32LE, CODEC_TYPE_PCM_S16LE,
+    CODEC_TYPE_PCM_S24LE, CODEC_TYPE_PCM_S32LE, CODEC_TYPE_PCM_U8,
 };
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
@@ -18,7 +20,28 @@ use symphonia::core::probe::Hint;
 use symphonia::core::units::{Time, TimeBase};
 
 use super::http_source::{infer_extension_hint, HttpRangeSource, HttpStreamOptions};
+use super::radio_evidence::SourceEnd;
 use super::{AudioError, AudioResult};
+
+fn exact_source_frames(
+    ticks: Option<u64>,
+    time_base: Option<TimeBase>,
+    rate: Option<u32>,
+) -> Option<SourceEnd> {
+    let rate = rate.filter(|rate| *rate > 0)?;
+    let ticks = ticks.filter(|ticks| *ticks > 0)?;
+    let frames = if let Some(tb) = time_base {
+        let count = u128::from(ticks) * u128::from(tb.numer) * u128::from(rate);
+        let denominator = u128::from(tb.denom);
+        if denominator == 0 || count % denominator != 0 {
+            return None;
+        }
+        u64::try_from(count / denominator).ok()?
+    } else {
+        ticks
+    };
+    (frames > 0).then_some(SourceEnd { frames, rate })
+}
 
 struct ProbeSeekGate {
     inner: Box<dyn MediaSource>,
@@ -98,6 +121,10 @@ pub struct SymphoniaDecoder {
     sample_buf: Option<SampleBuffer<f32>>,
     prefetched_samples: Vec<f32>,
     normalization_gain: f32,
+    radio_source: Option<SourceEnd>,
+    radio_decoded: u64,
+    radio_tainted: bool,
+    radio_http_complete: Option<Arc<AtomicBool>>,
     eof: bool,
     #[cfg(test)]
     test_panic_on_seek: bool,
@@ -129,6 +156,7 @@ impl SymphoniaDecoder {
                 1.0
             };
         let source = HttpRangeSource::open(url, &options)?;
+        let completion = source.completion_probe();
         let extension = infer_extension_hint(url, &options, source.content_type());
         let mut hint = Hint::new();
         if let Some(ext) = extension.as_deref() {
@@ -146,6 +174,7 @@ impl SymphoniaDecoder {
         };
         let mut decoder = Self::open_source_guarded(&label, source, hint, probe_permit)?;
         decoder.normalization_gain = normalization_gain;
+        decoder.radio_http_complete = Some(completion);
         Ok(decoder)
     }
 
@@ -249,6 +278,24 @@ impl SymphoniaDecoder {
             _ => 0,
         };
 
+        let radio_source = if matches!(
+            codec_params.codec,
+            CODEC_TYPE_FLAC
+                | CODEC_TYPE_AAC
+                | CODEC_TYPE_ALAC
+                | CODEC_TYPE_OPUS
+                | CODEC_TYPE_PCM_F32LE
+                | CODEC_TYPE_PCM_S16LE
+                | CODEC_TYPE_PCM_S24LE
+                | CODEC_TYPE_PCM_S32LE
+                | CODEC_TYPE_PCM_U8
+        ) {
+            exact_source_frames(codec_params.n_frames, time_base, codec_params.sample_rate)
+        } else {
+            // E.g. MP3 may infer n_frames from bitrate and file size.
+            None
+        };
+
         let registry = if codec_params.codec == CODEC_TYPE_OPUS {
             opus_codecs()
         } else {
@@ -273,10 +320,30 @@ impl SymphoniaDecoder {
             sample_buf: None,
             prefetched_samples: Vec::new(),
             normalization_gain: 1.0,
+            radio_source,
+            radio_decoded: 0,
+            radio_tainted: false,
+            radio_http_complete: None,
             eof: false,
             #[cfg(test)]
             test_panic_on_seek: false,
         })
+    }
+
+    pub(super) fn radio_tainted(&self) -> bool {
+        self.radio_tainted
+    }
+
+    pub(super) fn radio_source_end(&self) -> Option<SourceEnd> {
+        let end = self.radio_source?;
+        (self.eof
+            && !self.radio_tainted
+            && self.radio_decoded == end.frames
+            && self
+                .radio_http_complete
+                .as_ref()
+                .is_none_or(|complete| complete.load(Ordering::Acquire)))
+        .then_some(end)
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -368,6 +435,7 @@ impl SymphoniaDecoder {
                     return Ok(false);
                 }
                 Err(SymphoniaError::ResetRequired) => {
+                    self.radio_tainted = true;
                     self.decoder.reset();
                     continue;
                 }
@@ -397,6 +465,12 @@ impl SymphoniaDecoder {
                             spec.rate, self.path
                         )));
                     }
+                    if let Some(source) = self.radio_source {
+                        if spec.rate != source.rate {
+                            self.radio_tainted = true;
+                        }
+                        self.radio_decoded = self.radio_decoded.saturating_add(frames as u64);
+                    }
                     self.sample_rate = spec.rate;
                     self.channels = spec.channels.count().max(1);
                     self.channel_layout = spec.channels;
@@ -423,6 +497,7 @@ impl SymphoniaDecoder {
                     }
                 }
                 Err(SymphoniaError::DecodeError(msg)) => {
+                    self.radio_tainted = true;
                     consecutive_decode_errors += 1;
                     log::warn!(
                         "[Decoder] Recoverable decode error in '{}': {}",
@@ -438,6 +513,7 @@ impl SymphoniaDecoder {
                     continue;
                 }
                 Err(SymphoniaError::ResetRequired) => {
+                    self.radio_tainted = true;
                     self.decoder.reset();
                     continue;
                 }
@@ -455,6 +531,7 @@ impl SymphoniaDecoder {
     /// A corrupt container can panic inside symphonia's seek; the worker dispatches seeks
     /// without a catch, so contain it here like `decode_next` does.
     pub fn seek(&mut self, position_ms: u64) -> AudioResult<u64> {
+        self.radio_tainted = true;
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.seek_inner(position_ms)
         })) {

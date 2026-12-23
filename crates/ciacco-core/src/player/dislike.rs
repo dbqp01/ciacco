@@ -12,13 +12,13 @@ fn vote_path_key(path: &str) -> String {
 }
 
 pub(super) struct FeedbackSelection {
-    source: String,
+    sources: HashSet<String>,
     proof: Option<preferences::RecordingProof>,
     preferences: TrackPreferences,
 }
 impl FeedbackSelection {
     pub(super) fn allows(&self, row: &QueueItem, automatic: bool) -> bool {
-        if vote_path_key(&row.path) == self.source
+        if self.sources.contains(&vote_path_key(&row.path))
             || automatic && self.preferences.veto(Candidate::from(row))
         {
             return false;
@@ -31,9 +31,13 @@ impl FeedbackSelection {
 }
 impl Player {
     fn same_vote_target(&self, path: &str, current: &QueueItem) -> bool {
-        // Only the actual queued source/path. Legacy imported map rows are not
-        // proof that the local file is the remote recording.
-        vote_path_key(path) == vote_path_key(&current.path)
+        let target = vote_path_key(&current.path);
+        vote_path_key(path) == target
+            || self
+                .inner
+                .db
+                .verified_vote_aliases(path)
+                .is_ok_and(|ids| ids.iter().any(|alias| vote_path_key(alias) == target))
     }
 
     fn reaction_occurrence(&self, path: &str) -> Option<(String, u64, u64)> {
@@ -78,13 +82,17 @@ impl Player {
         let Ok(prefs) = self.inner.db.track_preferences() else {
             return;
         };
+        let mut sources = HashSet::from([vote_path_key(path)]);
+        if let Ok(aliases) = self.inner.db.verified_vote_aliases(path) {
+            sources.extend(aliases.iter().map(|alias| vote_path_key(alias)));
+        }
         let filter = {
             let state = self.lock_state();
             let Some(current) = state.current_item().filter(|r| r.entry_id == captured) else {
                 return;
             };
             FeedbackSelection {
-                source: vote_path_key(path),
+                sources,
                 proof: preferences::RecordingProof::new(
                     &current.title,
                     &current.artist,
@@ -100,7 +108,7 @@ impl Player {
             // must instead be superseded, fencing even a notice in flight.
             let rejected = {
                 let state = self.lock_state();
-                vote_path_key(&promoted) == filter.source
+                filter.sources.contains(&vote_path_key(&promoted))
                     || state.queue.iter().any(|r| {
                         vote_path_key(&r.path) == vote_path_key(&promoted)
                             && !filter.allows(r, state.radio.entries.contains(&r.entry_id))

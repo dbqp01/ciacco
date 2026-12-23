@@ -10,6 +10,34 @@ pub(crate) struct VoteWrite {
     pub evidence_changed: bool,
 }
 
+struct VoteCopy {
+    uri: String,
+    file: String,
+    size: u64,
+    mtime: i64,
+}
+fn vote_copy(r: &rusqlite::Row<'_>) -> rusqlite::Result<VoteCopy> {
+    Ok(VoteCopy {
+        uri: r.get(0)?,
+        file: r.get(1)?,
+        size: r.get::<_, Option<u64>>(2)?.unwrap_or(0),
+        mtime: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+    })
+}
+fn current_aliases(copies: Vec<VoteCopy>) -> Vec<String> {
+    let mut files = std::collections::HashMap::new();
+    let mut aliases = Vec::new();
+    for copy in copies {
+        let valid = files.entry(copy.file.clone()).or_insert_with(|| {
+            Database::indexed_copy_is_current(&copy.file, copy.size, copy.mtime)
+        });
+        if *valid {
+            aliases.extend([copy.uri, copy.file]);
+        }
+    }
+    aliases
+}
+
 impl Database {
     /// The extra evidence belongs to an explicit local reaction only. It must
     /// not create a library entry or store a stream URL, cover or credentials.
@@ -47,7 +75,36 @@ impl Database {
         })
     }
 
+    /// Only certified provider identities for the same physical recording.
+    /// Never cross a name, partial audio fingerprint, or importer match here.
+    pub(crate) fn verified_vote_aliases(&self, path: &str) -> DbResult<Vec<String>> {
+        let copies = {
+            let conn = self.lock_conn()?;
+            let mut stmt = conn.prepare_cached(
+            "WITH seed(id) AS (
+            SELECT c.TrackID FROM PluginDownloadedCopy c JOIN Track t ON t.TrackID=c.TrackID
+               AND t.Path=c.FilePath COLLATE BINARY WHERE c.PluginUri=?1
+            UNION SELECT t.TrackID FROM Track t WHERE t.Path=?1)
+            SELECT c.PluginUri,t.Path,t.FileSize,t.DateFileModified FROM seed s JOIN Track t ON t.TrackID=s.id
+            JOIN PluginDownloadedCopy c ON c.TrackID=t.TrackID AND c.FilePath=t.Path COLLATE BINARY
+            WHERE COALESCE(t.IndexingSuccess,1)=1",
+        )?;
+            let records = stmt
+                .query_map([path], vote_copy)?
+                .collect::<Result<Vec<_>, _>>()?;
+            records
+        };
+        Ok(current_aliases(copies))
+    }
+
     pub(crate) fn track_preferences(&self) -> DbResult<TrackPreferences> {
+        let (mut pref, copies) = self.indexed_preferences()?;
+        pref.rejected.extend(current_aliases(copies));
+        Ok(pref)
+    }
+
+    fn indexed_preferences(&self) -> DbResult<(TrackPreferences, Vec<VoteCopy>)> {
+        let mut certificates = Vec::new();
         let conn = self.lock_conn()?;
         let mut pref = TrackPreferences::default();
         let mut local = conn.prepare_cached(
@@ -117,12 +174,30 @@ impl Database {
                 pref.rejected.insert(path?);
             }
         }
+        if !pref.rejected.is_empty() {
+            // Explicit votes propagate across verified copies only. Do not
+            // let an importer match or a weak metadata fingerprint become
+            // transitive proof of another provider's recording.
+            let mut copies = conn.prepare_cached("WITH voted(id) AS (
+                SELECT t.TrackID FROM RecommendationExclusion e JOIN Track t ON t.Path=e.Target
+                  WHERE e.Provider='' AND e.Kind='track'
+                UNION SELECT c.TrackID FROM PluginTrackReaction r JOIN PluginDownloadedCopy c
+                  ON c.PluginUri=('plugin://'||r.PluginID||'/'||r.RemoteID) COLLATE BINARY
+                  JOIN Track linked ON linked.TrackID=c.TrackID AND linked.Path=c.FilePath COLLATE BINARY
+                  WHERE r.Reaction=-1)
+                SELECT c.PluginUri,t.Path,t.FileSize,t.DateFileModified FROM voted v JOIN Track t ON t.TrackID=v.id
+                JOIN PluginDownloadedCopy c ON c.TrackID=t.TrackID AND c.FilePath=t.Path COLLATE BINARY
+                WHERE COALESCE(t.IndexingSuccess,1)=1")?;
+            certificates = copies
+                .query_map([], vote_copy)?
+                .collect::<Result<Vec<_>, _>>()?;
+        }
         if pref.needs_library_credits() {
             let mut stmt=conn.prepare_cached("SELECT DISTINCT Artists FROM Track WHERE COALESCE(Artists,'')<>'' AND COALESCE(Path,'')<>'' AND instr(Path,'://')=0")?;
             for raw in stmt.query_map([], |r| r.get::<_, String>(0))? {
                 pref.credit_library(&parse_delimited(Some(&raw?)));
             }
         }
-        Ok(pref)
+        Ok((pref, certificates))
     }
 }
