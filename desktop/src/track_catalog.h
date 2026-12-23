@@ -30,6 +30,7 @@ public:
     QVariantList added() const { return pick(m_added); }
     QVariantList favorites() const { return pick(m_favorites); }
     Q_INVOKABLE QVariant byId(qint64 id) const;
+    Q_INVOKABLE QVariantList stationCandidates(const QVariantMap &seed, const QVariantMap &exclusions) const;
 
 signals:
     void librarySourceChanged();
@@ -85,6 +86,9 @@ public:
     QHash<int, QByteArray> roleNames() const override;
     Q_INVOKABLE QVariant at(int index) const;
     Q_INVOKABLE QVariantList snapshot() const;
+    // Ordered scalar IDs, with the same physical-local eligibility rules as Store.playLocalRow.
+    // A plugin URI leaves the mixed-source transport entirely to its established resolver.
+    bool localRowIds(QVariantList &ids, bool &contextEligible) const;
     Q_INVOKABLE int indexOf(const QString &path, const QVariant &id) const;
 
 signals:

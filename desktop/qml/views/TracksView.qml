@@ -77,6 +77,8 @@ Item {
     }
 
     function playFrom(index, replaceQueue = false) {
+        if (!merged && !replaceQueue && typeof store.tryPlayLocalListing === "function"
+                && store.tryPlayLocalListing(listing, index)) return;
         const songs = shownTracks();
         const track = songs[index];
         if (!track) return;

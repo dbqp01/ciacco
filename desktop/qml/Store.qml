@@ -2109,28 +2109,12 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     function localStationCandidates(track) {
-        // Build a small, local-only pool from the existing library snapshot.
-        // Exact credits first, then neutral library fallback. No audio model
-        // or plugin lookup is triggered by this row action.
-        const normalizeCredit = name => String(name).trim().toLowerCase();
-        const names = new Set((track.artists || []).map(normalizeCredit));
-        names.delete("");
-        const excludedPaths = new Set(localRecommendationExclusions.tracks || []);
-        const excludedCredits = new Set(localRecommendationExclusions.artists || []);
-        // Filter before taking the first 15 so an excluded favorite artist
-        // cannot starve the pool while other playable music exists.
-        const pools = [[], [], [], []];
-        const limit = 15;
-        for (const item of tracks) {
-            if (!(item.id > 0) || item.id === track.id || !item.path
-                    || String(item.path).includes("://") || excludedPaths.has(item.path)) continue;
-            const credits = (item.artists || []).map(normalizeCredit);
-            if (credits.some(name => excludedCredits.has(name))) continue;
-            const pool = pools[(credits.some(name => names.has(name)) ? 0 : 2) + (item.love > 0 ? 0 : 1)];
-            if (pool.length < limit) pool.push(item.id);
-            if (pools[0].length === limit) break;
-        }
-        return pools[0].concat(pools[1], pools[2], pools[3]).slice(0, limit);
+        return trackCatalog.stationCandidates(track, localRecommendationExclusions);
+    }
+
+    function tryPlayLocalListing(listing, index) {
+        return typeof core.tryPlayLocalListing === "function"
+            && core.tryPlayLocalListing(listing, index, localRecommendationExclusions);
     }
 
     function playLocalRow(list, index) {

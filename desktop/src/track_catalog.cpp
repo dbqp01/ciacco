@@ -4,6 +4,8 @@
 #include <QJSValue>
 #include <QLocale>
 #include <QRegularExpression>
+#include <QSet>
+#include <array>
 #include <algorithm>
 #include <utility>
 
@@ -123,6 +125,46 @@ QVariant TrackCatalog::byId(qint64 id) const
     return it == m_ids.cend() ? QVariant{} : m_rows.at(it.value());
 }
 
+QVariantList TrackCatalog::stationCandidates(const QVariantMap &seed, const QVariantMap &exclusions) const
+{
+    constexpr int limit = 15;
+    const auto paths = exclusions.value(QStringLiteral("tracks")).toStringList();
+    const auto artists = exclusions.value(QStringLiteral("artists")).toStringList();
+    const QSet<QString> excludedPaths(paths.begin(), paths.end()), excludedArtists(artists.begin(), artists.end());
+    QSet<QString> seedCredits;
+    for (const auto &name : seed.value(QStringLiteral("artists")).toStringList()) {
+        const auto credit = name.trimmed().toLower();
+        if (!credit.isEmpty()) seedCredits.insert(credit);
+    }
+    const auto seedId = seed.value(QStringLiteral("id")).toLongLong();
+    std::array<QVariantList, 4> pools;
+    for (const auto &value : m_rows) {
+        const auto row = value.toMap();
+        const auto id = row.value(QStringLiteral("id")).toLongLong();
+        const auto path = row.value(QStringLiteral("path")).toString();
+        if (id <= 0 || id == seedId || path.isEmpty() || path.contains(QStringLiteral("://"))
+            || excludedPaths.contains(path)) continue;
+        bool match = false, excluded = false;
+        for (const auto &name : row.value(QStringLiteral("artists")).toStringList()) {
+            const auto credit = name.trimmed().toLower();
+            if (excludedArtists.contains(credit)) { excluded = true; break; }
+            match |= seedCredits.contains(credit);
+        }
+        if (excluded) continue;
+        auto &pool = pools[(match ? 0 : 2) + (row.value(QStringLiteral("love")).toInt() > 0 ? 0 : 1)];
+        if (pool.size() < limit) pool.append(id);
+        if (pools.front().size() == limit) break;
+    }
+    QVariantList result;
+    for (const auto &pool : pools) {
+        for (const auto &id : pool) {
+            result.append(id);
+            if (result.size() == limit) return result;
+        }
+    }
+    return result;
+}
+
 void TrackListingModel::setCatalog(TrackCatalog *value)
 {
     if (m_catalog == value) return;
@@ -198,6 +240,21 @@ QVariantList TrackListingModel::snapshot() const
     for (const auto i : m_order) result.append(m_projectedRows.at(i));
     return result;
 }
+bool TrackListingModel::localRowIds(QVariantList &ids, bool &contextEligible) const
+{
+    ids.reserve(count());
+    contextEligible = count() <= 4000;
+    for (const auto i : m_order) {
+        const auto row = m_projectedRows.at(i).toMap();
+        const auto path = row.value(QStringLiteral("path")).toString();
+        if (path.startsWith(QStringLiteral("plugin://"))) return false;
+        const auto id = row.value(QStringLiteral("id")).toLongLong();
+        if (contextEligible && (id <= 0 || path.contains(QStringLiteral("://")))) contextEligible = false;
+        ids.append(id);
+    }
+    return true;
+}
+
 int TrackListingModel::indexOf(const QString &path, const QVariant &id) const
 {
     int firstId = -1;

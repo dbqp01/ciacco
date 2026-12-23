@@ -1,6 +1,7 @@
 #pragma once
 
 #include "startup_problem.h"
+#include "track_catalog.h"
 
 #include <QHash>
 #include <QJsonValue>
@@ -107,6 +108,9 @@ public:
     Q_INVOKABLE QVariantMap trackEqOverride(qint64 trackId);
     Q_INVOKABLE bool saveTrackEqOverride(qint64 trackId, const QVariantMap &eq);
     Q_INVOKABLE bool deleteTrackEqOverride(qint64 trackId);
+    // Returns true when this local row intent was handled (including a transport error).
+    // False means mixed/provider input and only then may the caller use its mixed path.
+    Q_INVOKABLE bool tryPlayLocalListing(TrackListingModel *listing, int index, const QVariantMap &exclusions);
     Q_INVOKABLE bool playTracks(const QVariantList &trackIds, int startIndex);
     Q_INVOKABLE bool playLocalStation(qint64 trackId, const QVariantList &candidates);
     Q_INVOKABLE bool playLocalContext(const QVariantList &trackIds, int startIndex,

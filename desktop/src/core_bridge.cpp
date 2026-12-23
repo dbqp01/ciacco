@@ -1253,6 +1253,24 @@ bool CoreBridge::setLove(qint64 trackId, bool loved)
     return true;
 }
 
+bool CoreBridge::tryPlayLocalListing(TrackListingModel *listing, int index, const QVariantMap &exclusions)
+{
+    if (!listing || !listing->catalog()) return false;
+    if (index < 0 || index >= listing->count()) return true;
+    QVariantList ids;
+    bool contextEligible;
+    if (!listing->localRowIds(ids, contextEligible)) return false;
+    const auto id = ids.at(index).toLongLong();
+    if (id > 0 && (ids.size() == 1 || contextEligible)) {
+        const auto pool = listing->catalog()->stationCandidates(listing->at(index).toMap(), exclusions);
+        if (ids.size() == 1) playLocalStation(id, pool);
+        else playLocalContext(ids, index, pool);
+    } else {
+        playTracks(ids, index);
+    }
+    return true;
+}
+
 bool CoreBridge::playTracks(const QVariantList &trackIds, int startIndex)
 {
     if (!m_ready) {
