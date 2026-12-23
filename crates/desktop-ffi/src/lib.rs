@@ -2933,7 +2933,10 @@ pub fn local_artist_for_source_request(
             .map_err(|e| e.to_string())?;
         let same = proof["status"].as_str() == Some("fresh")
             && proof["remoteArtistId"].as_str() == Some(remote_id.as_str())
-            && matches!(proof["evidence"].as_str(), Some("exactMap" | "releases"));
+            && matches!(
+                proof["evidence"].as_str(),
+                Some("exactMap" | "releases" | "tracks")
+            );
         Ok(serde_json::json!(same.then_some(candidate)))
     }) {
         Ok(id) => request_started(id, "localArtistForSource"),

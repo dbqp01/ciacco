@@ -37,6 +37,7 @@ pub fn initialize_database(conn: &Connection) -> DbResult<()> {
     tx.execute_batch(V5_SCHEMA_SQL)?;
     ensure_plugin_track_quality_columns(&tx)?;
     ensure_unique_folder_paths(&tx)?;
+    ensure_artist_source_link_evidence_check(&tx)?;
     if user_version < CURRENT_SCHEMA_VERSION {
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
     }
@@ -125,6 +126,44 @@ fn ensure_plugin_track_quality_columns(conn: &Connection) -> DbResult<()> {
     Ok(())
 }
 
+fn ensure_artist_source_link_evidence_check(conn: &Connection) -> DbResult<()> {
+    let sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ArtistSourceLink'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    let needs_upgrade = sql.as_deref().is_some_and(|ddl| !ddl.contains("'tracks'"));
+    if !needs_upgrade {
+        return Ok(());
+    }
+    conn.execute_batch(
+        r#"
+        CREATE TABLE ArtistSourceLink_new (
+            ProviderID TEXT NOT NULL COLLATE BINARY,
+            LocalKey TEXT NOT NULL COLLATE BINARY,
+            LocalName TEXT NOT NULL,
+            RemoteArtistID TEXT NOT NULL COLLATE BINARY,
+            Evidence TEXT NOT NULL CHECK (Evidence IN ('exactMap', 'releases', 'tracks')),
+            AnchorVersion TEXT NOT NULL,
+            SourceVersion TEXT NOT NULL,
+            PRIMARY KEY (ProviderID, LocalKey),
+            FOREIGN KEY (ProviderID, RemoteArtistID)
+                REFERENCES ArtistSourceMetadata (ProviderID, RemoteArtistID) ON DELETE CASCADE
+        );
+        INSERT INTO ArtistSourceLink_new
+            (ProviderID, LocalKey, LocalName, RemoteArtistID, Evidence, AnchorVersion, SourceVersion)
+        SELECT ProviderID, LocalKey, LocalName, RemoteArtistID, Evidence, AnchorVersion, SourceVersion
+        FROM ArtistSourceLink;
+        DROP TABLE ArtistSourceLink;
+        ALTER TABLE ArtistSourceLink_new RENAME TO ArtistSourceLink;
+        CREATE INDEX IF NOT EXISTS idx_artist_source_remote ON ArtistSourceLink(ProviderID, RemoteArtistID);
+        "#,
+    )?;
+    Ok(())
+}
+
 const V5_SCHEMA_SQL: &str = r#"
 -- Name-based plugin_artist_cache is legacy, never evidence for these links.
 CREATE TABLE IF NOT EXISTS ArtistSourceMetadata (
@@ -141,7 +180,7 @@ CREATE TABLE IF NOT EXISTS ArtistSourceLink (
     LocalKey TEXT NOT NULL COLLATE BINARY,
     LocalName TEXT NOT NULL,
     RemoteArtistID TEXT NOT NULL COLLATE BINARY,
-    Evidence TEXT NOT NULL CHECK (Evidence IN ('exactMap', 'releases')),
+    Evidence TEXT NOT NULL CHECK (Evidence IN ('exactMap', 'releases', 'tracks')),
     AnchorVersion TEXT NOT NULL,
     SourceVersion TEXT NOT NULL,
     PRIMARY KEY (ProviderID, LocalKey),

@@ -5130,7 +5130,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         artistSourcePending = pending;
         if (artistSourceAllowed(provider) && payload?.providerId === provider
                 && ["fresh","stale","offline"].includes(payload.status)
-                && ["exactMap","releases"].includes(payload.evidence)
+                && ["exactMap","releases","tracks"].includes(payload.evidence)
                 && payload.remoteArtistId && payload.detail?.artist?.remoteId === payload.remoteArtistId
                 && (internetEnabled || payload.status === "offline")) {
             const next = Object.assign({}, artistSourceCatalogs);

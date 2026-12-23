@@ -11,9 +11,10 @@ use super::{
 };
 use crate::contracts::{CoreError, CoreResult};
 
-const MAX_NAMESAKES: usize = 2;
+const MAX_NAMESAKES: usize = 6;
 const MAX_SEARCH_PAGES: usize = 3;
 const MAX_ALBUM_PROBES: usize = 4;
+const MAX_FALLBACK_QUERIES: usize = 2;
 
 /// Fold accents on Latin letters and presentational format chars for evidence
 /// only. Preserve punctuation, credits, script and edition qualifiers. Never
@@ -57,10 +58,29 @@ fn owns_release(credits: &[String], key: &str) -> bool {
         .is_some_and(|lead| evidence_key(lead) == key)
 }
 
+fn allows_release_owner(credits: &[String], key: &str) -> bool {
+    credits.is_empty() || owns_release(credits, key)
+}
+
 enum Proof {
-    Verified(&'static str),
+    Verified(&'static str, usize),
     NoMatch,
     Inconclusive,
+}
+
+fn proof_score(reason: &str, count: usize) -> (u8, usize) {
+    match reason {
+        "exactMap" => (3, 1),
+        "releases" => (2, count),
+        "tracks" => (1, 1),
+        _ => (0, 0),
+    }
+}
+
+enum MatchOutcome {
+    Verified(Box<PluginArtistDetail>, &'static str),
+    NoMatch,
+    Ambiguous,
 }
 
 fn check(allowed: &dyn Fn() -> bool) -> CoreResult<()> {
@@ -72,12 +92,14 @@ fn check(allowed: &dyn Fn() -> bool) -> CoreResult<()> {
 struct Evidence<'a> {
     mapped: HashSet<&'a str>,
     releases: HashMap<String, HashSet<String>>,
+    songs: HashSet<String>,
 }
 
 impl<'a> Evidence<'a> {
     fn new(anchors: &'a [LocalArtistAnchor]) -> Self {
         let mut releases: HashMap<String, HashSet<String>> = HashMap::new();
         let mut mapped = HashSet::new();
+        let mut songs = HashSet::new();
         for anchor in anchors.iter().filter(|a| a.track_id > 0) {
             if let Some(id) = anchor
                 .mapped_remote_id
@@ -88,15 +110,22 @@ impl<'a> Evidence<'a> {
             }
             let album = evidence_key(&anchor.album);
             let song = evidence_key(&anchor.title);
+            if !song.is_empty() {
+                songs.insert(song.clone());
+            }
             if anchor.owned && !album.is_empty() && !song.is_empty() {
                 releases.entry(album).or_default().insert(song);
             }
         }
-        Self { mapped, releases }
+        Self {
+            mapped,
+            releases,
+            songs,
+        }
     }
 
     fn could_link(&self) -> bool {
-        !self.mapped.is_empty() || self.releases.len() >= 2
+        !self.mapped.is_empty() || !self.releases.is_empty() || !self.songs.is_empty()
     }
 
     fn proof(
@@ -110,47 +139,62 @@ impl<'a> Evidence<'a> {
             .iter()
             .any(|t| self.mapped.contains(t.remote_id.as_str()) && credited(&t.artists, name_key))
         {
-            return Ok(Proof::Verified("exactMap"));
+            return Ok(Proof::Verified("exactMap", 1));
         }
-        if self.releases.len() < 2 {
-            return Ok(Proof::NoMatch);
-        }
-        let mut tested = HashSet::new();
+        let mut inconclusive = false;
         let mut proven_releases = HashSet::new();
-        for album in &detail.albums {
-            let key = evidence_key(&album.title);
-            let Some(songs) = self.releases.get(&key) else {
-                continue;
-            };
-            if !usable_id(&album.remote_id)
-                || !owns_release(&album.artists, name_key)
-                || proven_releases.contains(&key)
-                || !tested.insert(&album.remote_id)
-            {
-                continue;
-            }
-            // An unexamined candidate is not a negative vote against a namesake.
-            if tested.len() > MAX_ALBUM_PROBES {
-                return Ok(Proof::Inconclusive);
-            }
-            let fetched = fetch_album(&album.remote_id)?;
-            if fetched.album.remote_id != album.remote_id
-                || evidence_key(&fetched.album.title) != key
-                || !owns_release(&fetched.album.artists, name_key)
-            {
-                continue;
-            }
-            if fetched.tracks.iter().any(|t| {
-                usable_id(&t.remote_id)
-                    && credited(&t.artists, name_key)
-                    && (t.album.is_empty() || evidence_key(&t.album) == key)
-                    && songs.contains(&evidence_key(&t.title))
-            }) {
-                proven_releases.insert(key);
-                if proven_releases.len() == 2 {
-                    return Ok(Proof::Verified("releases"));
+        if !self.releases.is_empty() {
+            let mut tested = HashSet::new();
+            for album in &detail.albums {
+                let key = evidence_key(&album.title);
+                let Some(songs) = self.releases.get(&key) else {
+                    continue;
+                };
+                if !usable_id(&album.remote_id)
+                    || !allows_release_owner(&album.artists, name_key)
+                    || proven_releases.contains(&key)
+                    || !tested.insert(&album.remote_id)
+                {
+                    continue;
+                }
+                // An unexamined candidate is not a negative vote against a namesake.
+                if tested.len() > MAX_ALBUM_PROBES {
+                    inconclusive = true;
+                    break;
+                }
+                let fetched = fetch_album(&album.remote_id)?;
+                if fetched.album.remote_id != album.remote_id
+                    || evidence_key(&fetched.album.title) != key
+                    || !allows_release_owner(&fetched.album.artists, name_key)
+                {
+                    continue;
+                }
+                let fetched_owned = owns_release(&fetched.album.artists, name_key);
+                if fetched.tracks.iter().any(|t| {
+                    usable_id(&t.remote_id)
+                        && (credited(&t.artists, name_key)
+                            || (t.artists.is_empty() && fetched_owned))
+                        && (t.album.is_empty() || evidence_key(&t.album) == key)
+                        && songs.contains(&evidence_key(&t.title))
+                }) {
+                    proven_releases.insert(key);
                 }
             }
+        }
+        if !proven_releases.is_empty() {
+            return Ok(Proof::Verified("releases", proven_releases.len()));
+        }
+        if !self.songs.is_empty()
+            && detail.tracks.iter().any(|t| {
+                usable_id(&t.remote_id)
+                    && (t.artists.is_empty() || credited(&t.artists, name_key))
+                    && self.songs.contains(&evidence_key(&t.title))
+            })
+        {
+            return Ok(Proof::Verified("tracks", 1));
+        }
+        if inconclusive {
+            return Ok(Proof::Inconclusive);
         }
         Ok(Proof::NoMatch)
     }
@@ -174,9 +218,9 @@ fn candidate_ids(items: &[PluginSearchItem], key: &str) -> Vec<String> {
         .collect()
 }
 
-// A shortlist with an unseen continuation is not a complete set of namesakes.
-// Follow a bounded number of forward pages; a loop or remaining pages are unknown,
-// not a negative vote against an artist that we did not examine.
+// Collect up to MAX_NAMESAKES distinct matching IDs across a bounded number of
+// forward pages. Keep candidates even when more pages remain so high-volume
+// name searches are still checked against real release/track evidence.
 fn discovery_pages(
     key: &str,
     mut page: PluginSearchResult,
@@ -188,8 +232,8 @@ fn discovery_pages(
         for id in candidate_ids(&page.items, key) {
             if !ids.contains(&id) {
                 ids.push(id);
-                if ids.len() > MAX_NAMESAKES {
-                    return Ok(None);
+                if ids.len() >= MAX_NAMESAKES {
+                    return Ok(Some(ids));
                 }
             }
         }
@@ -199,10 +243,31 @@ fn discovery_pages(
                 current = next;
                 page = fetch(next)?;
             }
-            _ => return Ok(None),
+            _ => break,
         }
     }
-    Ok(None)
+    Ok((!ids.is_empty()).then_some(ids))
+}
+
+fn fallback_titles(anchors: &[LocalArtistAnchor]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for owned_pass in [true, false] {
+        for anchor in anchors
+            .iter()
+            .filter(|a| a.track_id > 0 && a.owned == owned_pass)
+        {
+            let title = anchor.title.trim();
+            let key = evidence_key(title);
+            if !key.is_empty() && seen.insert(key) {
+                out.push(title.to_owned());
+                if out.len() == MAX_FALLBACK_QUERIES {
+                    return out;
+                }
+            }
+        }
+    }
+    out
 }
 
 fn unique_proof(
@@ -211,25 +276,42 @@ fn unique_proof(
     evidence: &Evidence,
     mut artist: impl FnMut(&str) -> CoreResult<PluginArtistDetail>,
     mut album: impl FnMut(&str) -> CoreResult<PluginAlbumDetail>,
-) -> CoreResult<Option<(PluginArtistDetail, &'static str)>> {
-    // Do not arbitrarily pick the first two of three homonyms.
+) -> CoreResult<MatchOutcome> {
+    // Do not arbitrarily pick a subset when given more than MAX_NAMESAKES.
     if ids.len() > MAX_NAMESAKES {
-        return Ok(None);
+        return Ok(MatchOutcome::Ambiguous);
     }
-    let mut winner = None;
+    let mut winner: Option<(PluginArtistDetail, &'static str)> = None;
+    let mut best_score = (0u8, 0usize);
+    let mut tied = false;
     for id in ids {
         let detail = artist(id)?;
         if detail.artist.remote_id != *id || evidence_key(&detail.artist.name) != name_key {
             // The endpoint returned a different identity: neither a positive nor a reliable negative.
-            return Ok(None);
+            return Ok(MatchOutcome::Ambiguous);
         }
         match evidence.proof(name_key, &detail, &mut album)? {
-            Proof::Verified(reason) if winner.is_none() => winner = Some((detail, reason)),
+            Proof::Verified(reason, count) => {
+                let score = proof_score(reason, count);
+                if score > best_score {
+                    winner = Some((detail, reason));
+                    best_score = score;
+                    tied = false;
+                } else if score == best_score {
+                    tied = true;
+                }
+            }
             Proof::NoMatch => (),
-            Proof::Verified(_) | Proof::Inconclusive => return Ok(None),
+            Proof::Inconclusive => return Ok(MatchOutcome::Ambiguous),
         }
     }
-    Ok(winner)
+    if tied {
+        return Ok(MatchOutcome::Ambiguous);
+    }
+    Ok(match winner {
+        Some((detail, reason)) => MatchOutcome::Verified(Box::new(detail), reason),
+        None => MatchOutcome::NoMatch,
+    })
 }
 
 pub(super) fn resolve_verified(
@@ -254,53 +336,92 @@ pub(super) fn resolve_verified(
     {
         return Ok(None);
     }
-    let search = |kind: &str, page: u32| {
+    let has_artist_tracks = info
+        .manifest
+        .capabilities
+        .contains(&PluginCapability::ArtistTracks);
+    let mut fetch_artist = |id: &str| {
         check(allowed)?;
-        plugins.search(provider, name, kind, page)
+        let mut detail = plugins.get_artist(provider, id)?;
+        if detail.artist.remote_id == id
+            && evidence_key(&detail.artist.name) == key
+            && detail.tracks.is_empty()
+            && (!evidence.mapped.is_empty() || !evidence.songs.is_empty())
+            && has_artist_tracks
+        {
+            // Some adapters keep all tracks on a separate endpoint. Probe page
+            // zero only when there is local mapping or song evidence.
+            check(allowed)?;
+            detail.tracks = plugins.get_artist_tracks(provider, id, 0)?.tracks;
+        }
+        Ok(detail)
+    };
+    let mut fetch_album = |id: &str| {
+        check(allowed)?;
+        plugins.get_album(provider, id)
+    };
+    let search = |query: &str, kind: &str, page: u32| {
+        check(allowed)?;
+        plugins.search(provider, query, kind, page)
     };
     let mut kind = "artist";
-    let mut first = search(kind, 0);
+    let mut first = search(name, kind, 0);
     if first.as_ref().map_or(true, |r| {
         r.next_page.is_none() && candidate_ids(&r.items, &key).is_empty()
     }) && info.manifest.runtime == PluginRuntimeKind::Http
         && info.manifest.capabilities.contains(&PluginCapability::Home)
     {
         kind = "all";
-        first = search(kind, 0);
+        first = search(name, kind, 0);
     }
-    let Some(ids) = discovery_pages(&key, first?, |page| search(kind, page))? else {
-        return Ok(None);
-    };
-    let winner = unique_proof(
-        &ids,
-        &key,
-        &evidence,
-        |id| {
-            check(allowed)?;
-            let mut detail = plugins.get_artist(provider, id)?;
-            if detail.artist.remote_id == id
-                && evidence_key(&detail.artist.name) == key
-                && detail.tracks.is_empty()
-                && !evidence.mapped.is_empty()
-                && info
-                    .manifest
-                    .capabilities
-                    .contains(&PluginCapability::ArtistTracks)
-            {
-                // Some adapters keep all tracks on a separate endpoint. Probe
-                // page zero only for an actual local mapping, never exhaust pages.
+    let mut tried = HashSet::new();
+    if let Some(ids) = discovery_pages(&key, first?, |page| search(name, kind, page))? {
+        for id in &ids {
+            tried.insert(id.clone());
+        }
+        match unique_proof(&ids, &key, &evidence, &mut fetch_artist, &mut fetch_album)? {
+            MatchOutcome::Verified(detail, reason) => {
                 check(allowed)?;
-                detail.tracks = plugins.get_artist_tracks(provider, id, 0)?.tracks;
+                return Ok(Some((*detail, reason)));
             }
-            Ok(detail)
-        },
-        |id| {
-            check(allowed)?;
-            plugins.get_album(provider, id)
-        },
-    )?;
+            MatchOutcome::Ambiguous => {
+                check(allowed)?;
+                return Ok(None);
+            }
+            MatchOutcome::NoMatch => (),
+        }
+    }
+    for title in fallback_titles(anchors) {
+        let query = format!("{} {title}", name.trim());
+        let page = search(&query, "all", 0)?;
+        let fallback_ids: Vec<String> = candidate_ids(&page.items, &key)
+            .into_iter()
+            .filter(|id| tried.insert(id.clone()))
+            .take(MAX_NAMESAKES)
+            .collect();
+        if fallback_ids.is_empty() {
+            continue;
+        }
+        match unique_proof(
+            &fallback_ids,
+            &key,
+            &evidence,
+            &mut fetch_artist,
+            &mut fetch_album,
+        )? {
+            MatchOutcome::Verified(detail, reason) => {
+                check(allowed)?;
+                return Ok(Some((*detail, reason)));
+            }
+            MatchOutcome::Ambiguous => {
+                check(allowed)?;
+                return Ok(None);
+            }
+            MatchOutcome::NoMatch => (),
+        }
+    }
     check(allowed)?;
-    Ok(winner)
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -352,7 +473,7 @@ mod tests {
         albums: &[PluginAlbumDetail],
     ) -> Option<(String, &'static str)> {
         let ids: Vec<_> = artists.iter().map(|d| d.artist.remote_id.clone()).collect();
-        unique_proof(
+        match unique_proof(
             &ids,
             &evidence_key(CREDIT),
             &Evidence::new(anchors),
@@ -375,7 +496,10 @@ mod tests {
             },
         )
         .unwrap()
-        .map(|(d, why)| (d.artist.remote_id, why))
+        {
+            MatchOutcome::Verified(d, why) => Some((d.artist.remote_id, why)),
+            MatchOutcome::NoMatch | MatchOutcome::Ambiguous => None,
+        }
     }
 
     #[test]
@@ -401,57 +525,143 @@ mod tests {
     }
 
     #[test]
-    fn releases_need_two_distinct_owned_title_song_credit_pairs_in_album_endpoints() {
-        let mut anchors = vec![
-            anchor("Étude\u{2060} one"),
-            anchor("Live!"),
-            anchor("Guest"),
-        ];
-        anchors[2].owned = false;
+    fn single_release_accepts_empty_summary_artists_and_rejects_wrong_owner_or_song() {
+        let anchors = vec![anchor("Étude\u{2060} one")];
         let mut d = artist("id");
-        d.albums = vec![
-            release("1", "Etude one"),
-            release("1a", "Étude one"),
-            release("2", "Live!"),
-            release("3", "Guest"),
-        ];
-        d.tracks = vec![song("track", TRACK); 42];
-        let mut albums: Vec<_> = d
-            .albums
-            .iter()
-            .map(|album| PluginAlbumDetail {
-                album: album.clone(),
-                tracks: vec![song("track", TRACK)],
-                ..Default::default()
-            })
-            .collect();
+        let mut summary = release("1", "Etude one");
+        summary.artists.clear();
+        d.albums = vec![summary];
+        let mut detail = PluginAlbumDetail {
+            album: release("1", "Etude one"),
+            tracks: vec![song("track", TRACK)],
+            ..Default::default()
+        };
         let resolve =
             |a: &[PluginAlbumDetail]| run_candidates(&anchors, std::slice::from_ref(&d), a);
-        assert_eq!(resolve(&albums), Some(("id".into(), "releases")));
-        albums[2].tracks[0].title = "Opening (Remix)".into();
         assert_eq!(
-            resolve(&albums),
-            None,
-            "duplicate edition/guest/song from artist preview do not corroborate"
+            resolve(std::slice::from_ref(&detail)),
+            Some(("id".into(), "releases"))
         );
-        albums[2].tracks[0] = song("track", TRACK);
-        albums[2].tracks[0].artists = vec!["Other".into()];
-        assert_eq!(resolve(&albums), None);
-        albums[2].tracks[0] = song("track", TRACK);
-        albums[2].album.artists = vec!["Lead artist".into(), CREDIT.into()];
+        detail.tracks[0].artists.clear();
         assert_eq!(
-            resolve(&albums),
+            resolve(std::slice::from_ref(&detail)),
+            Some(("id".into(), "releases")),
+            "empty track artists inherit owned album lead"
+        );
+        detail.album.artists.clear();
+        assert_eq!(
+            resolve(std::slice::from_ref(&detail)),
+            None,
+            "missing album owner and missing track credit cannot verify"
+        );
+        detail.tracks[0] = song("track", TRACK);
+        assert_eq!(
+            resolve(std::slice::from_ref(&detail)),
+            Some(("id".into(), "releases")),
+            "credited track verifies even when album artists are omitted"
+        );
+        detail.tracks[0].title = "Opening (Remix)".into();
+        assert_eq!(resolve(std::slice::from_ref(&detail)), None);
+        detail.tracks[0] = song("track", TRACK);
+        detail.tracks[0].artists = vec!["Other".into()];
+        assert_eq!(resolve(std::slice::from_ref(&detail)), None);
+        detail.tracks[0] = song("track", TRACK);
+        detail.album.artists = vec!["Lead artist".into(), CREDIT.into()];
+        assert_eq!(
+            resolve(std::slice::from_ref(&detail)),
             None,
             "a guest album is not an owned release"
         );
-        albums[2].album.artists = vec![CREDIT.into()];
-        albums[2].album.remote_id = "wrong-id".into();
-        assert_eq!(resolve(&albums), None, "wrong album endpoint");
+        detail.album.artists = vec![CREDIT.into()];
+        detail.album.remote_id = "wrong-id".into();
+        assert_eq!(
+            resolve(std::slice::from_ref(&detail)),
+            None,
+            "wrong album endpoint"
+        );
         assert_ne!(evidence_key("Live!"), evidence_key("Live"));
+        assert_eq!(evidence_key("Mérida"), evidence_key("Merida"));
     }
 
     #[test]
-    fn incomplete_competitor_or_three_namesakes_never_picks_first() {
+    fn detail_tracks_match_single_songs_and_reject_ambiguous_homonyms() {
+        let anchors = [anchor("Single EP")];
+        let mut first = artist("a");
+        first.tracks = vec![song("t1", "Opening")];
+        assert_eq!(
+            run_candidates(&anchors, std::slice::from_ref(&first), &[]),
+            Some(("a".into(), "tracks"))
+        );
+        let mut empty_artists = artist("a");
+        let mut t = song("t1", "Opening");
+        t.artists.clear();
+        empty_artists.tracks = vec![t];
+        assert_eq!(
+            run_candidates(&anchors, &[empty_artists], &[]),
+            Some(("a".into(), "tracks"))
+        );
+        let mut wrong_artist = artist("a");
+        let mut t = song("t1", "Opening");
+        t.artists = vec!["Other".into()];
+        wrong_artist.tracks = vec![t];
+        assert_eq!(run_candidates(&anchors, &[wrong_artist], &[]), None);
+
+        let mut second = artist("b");
+        second.tracks = vec![song("t2", "Opening")];
+        assert_eq!(
+            run_candidates(&anchors, &[first, second], &[]),
+            None,
+            "two verified homonyms stay ambiguous"
+        );
+    }
+
+    #[test]
+    fn more_corroborated_releases_beat_single_release_homonym_while_ties_stay_ambiguous() {
+        let anchors = vec![anchor("Album One"), anchor("Album Two")];
+        let mut full = artist("full");
+        full.albums = vec![release("a1", "Album One"), release("a2", "Album Two")];
+        let mut partial = artist("partial");
+        partial.albums = vec![release("b1", "Album One")];
+        let albums = vec![
+            PluginAlbumDetail {
+                album: release("a1", "Album One"),
+                tracks: vec![song("t1", TRACK)],
+                ..Default::default()
+            },
+            PluginAlbumDetail {
+                album: release("a2", "Album Two"),
+                tracks: vec![song("t2", TRACK)],
+                ..Default::default()
+            },
+            PluginAlbumDetail {
+                album: release("b1", "Album One"),
+                tracks: vec![song("t3", TRACK)],
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            run_candidates(&anchors, &[full, partial.clone()], &albums),
+            Some(("full".into(), "releases"))
+        );
+        let mut tied = artist("tied");
+        tied.albums = vec![release("c1", "Album One")];
+        let tied_albums = vec![
+            albums[2].clone(),
+            PluginAlbumDetail {
+                album: release("c1", "Album One"),
+                tracks: vec![song("t4", TRACK)],
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            run_candidates(&anchors, &[partial, tied], &tied_albums),
+            None,
+            "equal release evidence stays ambiguous"
+        );
+    }
+
+    #[test]
+    fn incomplete_competitor_or_namesake_cap_never_picks_first() {
         let anchors = [LocalArtistAnchor {
             mapped_remote_id: Some("Track".into()),
             ..anchor("Release")
@@ -477,35 +687,89 @@ mod tests {
             try_ids(&["A".into(), "B".into()]).is_err(),
             "second artist failed; don't claim unique"
         );
-        assert!(try_ids(&["A".into(), "B".into(), "C".into()])
-            .unwrap()
-            .is_none());
+        let over_cap: Vec<String> = (0..=MAX_NAMESAKES).map(|i| format!("id-{i}")).collect();
+        assert!(matches!(
+            try_ids(&over_cap).unwrap(),
+            MatchOutcome::Ambiguous
+        ));
     }
 
     #[test]
-    fn discovery_requires_complete_bounded_pages_and_deduplicates_exact_ids() {
-        let page = |id: &str, next_page| PluginSearchResult {
-            items: vec![PluginSearchItem::Artist(artist(id).artist)],
+    fn discovery_keeps_bounded_candidates_even_when_more_pages_remain() {
+        let page = |ids: &[&str], next_page| PluginSearchResult {
+            items: ids
+                .iter()
+                .map(|id| PluginSearchItem::Artist(artist(id).artist))
+                .collect(),
             next_page,
         };
-        let found = discovery_pages("melodie", page("A", Some(7)), |next| {
+        let found = discovery_pages("melodie", page(&["A"], Some(7)), |next| {
             assert_eq!(next, 7);
-            Ok(page("A", None))
+            Ok(page(&["A", "B"], None))
         })
         .unwrap();
-        assert_eq!(found, Some(vec!["A".into()]));
+        assert_eq!(found, Some(vec!["A".into(), "B".into()]));
+
         let mut reads = 1;
-        assert!(discovery_pages("melodie", page("A", Some(1)), |next| {
+        let bounded = discovery_pages("melodie", page(&["A"], Some(1)), |next| {
             reads += 1;
-            Ok(page("A", Some(next + 1)))
+            Ok(page(&["A"], Some(next + 1)))
         })
-        .unwrap()
-        .is_none());
+        .unwrap();
+        assert_eq!(bounded, Some(vec!["A".into()]));
         assert_eq!(reads, MAX_SEARCH_PAGES);
+
+        assert_eq!(
+            discovery_pages("melodie", page(&["A"], Some(0)), |_| unreachable!()).unwrap(),
+            Some(vec!["A".into()]),
+            "stalled cursor keeps already-discovered candidates without looping"
+        );
         assert!(
-            discovery_pages("melodie", page("A", Some(0)), |_| unreachable!())
+            discovery_pages("melodie", page(&[], Some(0)), |_| unreachable!())
                 .unwrap()
                 .is_none()
+        );
+        let many: Vec<String> = (0..MAX_NAMESAKES + 3).map(|i| format!("n{i}")).collect();
+        let many_refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        let capped = discovery_pages("melodie", page(&many_refs, Some(2)), |_| unreachable!())
+            .unwrap()
+            .unwrap();
+        assert_eq!(capped.len(), MAX_NAMESAKES);
+    }
+
+    #[test]
+    fn fallback_titles_prefer_owned_and_deduplicate() {
+        let guest = LocalArtistAnchor {
+            track_id: 1,
+            title: "Collab".into(),
+            album: "Other".into(),
+            owned: false,
+            mapped_remote_id: None,
+        };
+        let owned = LocalArtistAnchor {
+            track_id: 2,
+            title: "Cénit".into(),
+            album: "Cénit".into(),
+            owned: true,
+            mapped_remote_id: None,
+        };
+        let dup = LocalArtistAnchor {
+            track_id: 3,
+            title: "Cenit".into(),
+            album: "Cénit".into(),
+            owned: true,
+            mapped_remote_id: None,
+        };
+        let guest2 = LocalArtistAnchor {
+            track_id: 4,
+            title: "Second Guest".into(),
+            album: "Other".into(),
+            owned: false,
+            mapped_remote_id: None,
+        };
+        assert_eq!(
+            fallback_titles(&[guest, owned, dup, guest2]),
+            vec!["Cénit", "Collab"]
         );
     }
 
@@ -516,7 +780,7 @@ mod tests {
             .map(|id| PluginSearchItem::Artist(artist(id).artist))
             .collect();
         assert_eq!(candidate_ids(&items, "melodie"), vec!["x", "X"]);
-        assert!(!Evidence::new(&[anchor("Only one")]).could_link());
+        assert!(Evidence::new(&[anchor("Only one")]).could_link());
         let anchors = [LocalArtistAnchor {
             track_id: 0,
             mapped_remote_id: Some("id".into()),

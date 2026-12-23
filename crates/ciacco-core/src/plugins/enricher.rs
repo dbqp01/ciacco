@@ -859,7 +859,10 @@ mod tests {
                                 {"kind":"artist","remoteId":"band","name":"Fixture"}],
                                 "nextPage":outage.third_namesake.load(Ordering::SeqCst).then_some(1)})
                         }
-                    } else if matches!(path, "/v1/artists/Band" | "/v1/artists/band") {
+                    } else if matches!(
+                        path,
+                        "/v1/artists/Band" | "/v1/artists/band" | "/v1/artists/BAND"
+                    ) {
                         search_all_hits.fetch_add(1, Ordering::SeqCst);
                         let id = path.rsplit('/').next().unwrap();
                         let mapped = if id == "Band" { "song" } else { "Song" };
@@ -1088,14 +1091,14 @@ mod tests {
         let ambiguous = fetch().await.unwrap();
         assert_eq!(
             ambiguous["status"], "unverified",
-            "page two contains a third namesake"
+            "page two contains a third namesake that also verifies exactMap"
         );
         assert!(ambiguous["detail"].is_null());
         assert_eq!(searches.load(Ordering::SeqCst), 2);
         assert_eq!(
             details.load(Ordering::SeqCst),
-            0,
-            "do not probe or bind a truncated set"
+            3,
+            "all three bounded candidates are checked against real evidence"
         );
         fail.third_namesake.store(false, Ordering::SeqCst);
         let first = fetch().await.unwrap();
@@ -1496,5 +1499,157 @@ mod tests {
         assert!(second.resolved);
         assert!(!second.from_cache);
         assert_eq!(all_hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn track_anchored_fallback_and_artist_tracks_probe_resolve_single_release_and_accents() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let queries = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let tracks_probes = Arc::new(AtomicUsize::new(0));
+        let q_clone = Arc::clone(&queries);
+        let t_clone = Arc::clone(&tracks_probes);
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let queries = Arc::clone(&q_clone);
+                let tracks_probes = Arc::clone(&t_clone);
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(stream);
+                    let mut request_line = String::new();
+                    if reader.read_line(&mut request_line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let path = request_line.split_whitespace().nth(1).unwrap_or("");
+                    loop {
+                        let mut header = String::new();
+                        if reader.read_line(&mut header).await.unwrap_or(0) == 0
+                            || header.trim().is_empty()
+                        {
+                            break;
+                        }
+                    }
+                    if path.starts_with("/v1/search") {
+                        queries.lock().unwrap().push(path.to_owned());
+                    }
+                    let body = if path.starts_with("/v1/search")
+                        && path.contains("kind=artist")
+                        && path.contains("q=Ron")
+                    {
+                        json!({
+                            "items": [
+                                {"kind": "artist", "remoteId": "famous-ron", "name": "Ron"}
+                            ],
+                            "nextPage": 1
+                        })
+                    } else if path.starts_with("/v1/search")
+                        && path.contains("kind=all")
+                        && path.contains("q=Ron")
+                        && path.contains("Alba")
+                    {
+                        json!({
+                            "items": [
+                                {"kind": "artist", "remoteId": "eselronn", "name": "Ron"}
+                            ]
+                        })
+                    } else if path == "/v1/artists/famous-ron" {
+                        json!({
+                            "artist": {"remoteId": "famous-ron", "name": "Ron"},
+                            "albums": [],
+                            "tracks": [{"remoteId": "f1", "title": "Other", "artists": ["Ron"]}]
+                        })
+                    } else if path == "/v1/artists/eselronn" {
+                        json!({
+                            "artist": {"remoteId": "eselronn", "name": "Ron"},
+                            "albums": [{"remoteId": "alb-cenit", "title": "Cénit"}],
+                            "tracks": []
+                        })
+                    } else if path == "/v1/albums/alb-cenit" {
+                        json!({
+                            "album": {"remoteId": "alb-cenit", "title": "Cénit", "artists": ["Ron"]},
+                            "tracks": [{"remoteId": "r1", "title": "Alba", "artists": ["Ron"]}]
+                        })
+                    } else if path.starts_with("/v1/search")
+                        && path.contains("kind=artist")
+                        && path.contains("q=M")
+                    {
+                        json!({
+                            "items": [
+                                {"kind": "artist", "remoteId": "merida-id", "name": "Merida"}
+                            ],
+                            "nextPage": 1
+                        })
+                    } else if path == "/v1/artists/merida-id" {
+                        json!({
+                            "artist": {"remoteId": "merida-id", "name": "Merida"},
+                            "albums": [],
+                            "tracks": []
+                        })
+                    } else if path.starts_with("/v1/artists/merida-id/tracks") {
+                        tracks_probes.fetch_add(1, Ordering::SeqCst);
+                        json!({
+                            "tracks": [{"remoteId": "m1", "title": "Viento", "artists": ["Merida"]}],
+                            "coverage": "popular",
+                            "incomplete": true
+                        })
+                    } else if path.starts_with("/v1/artists/eselronn/tracks") {
+                        tracks_probes.fetch_add(1, Ordering::SeqCst);
+                        json!({
+                            "tracks": [],
+                            "coverage": "popular",
+                            "incomplete": true
+                        })
+                    } else {
+                        json!({ "items": [] })
+                    };
+                    let bytes = serde_json::to_vec(&body).unwrap();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        bytes.len()
+                    );
+                    let mut stream = reader.into_inner();
+                    let _ = stream.write_all(response.as_bytes()).await;
+                    let _ = stream.write_all(&bytes).await;
+                });
+            }
+        });
+
+        let env = TestEnv::new("artist-fallback");
+        env.install_http_plugin("fixture-provider", &format!("http://{addr}"), false);
+        env.db
+            .lock_conn()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO Track (TrackID, Artists, AlbumArtists, TrackTitle, AlbumTitle, Path, SafePath, IndexingSuccess)
+                 VALUES (1, ';Ron;', ';Ron;', 'Alba', 'Cénit', 'ron.wav', 'ron.wav', 1),
+                        (2, ';Mérida;', ';Mérida;', 'Viento', 'Sur', 'merida.wav', 'merida.wav', 1);",
+            )
+            .unwrap();
+        let enricher =
+            PluginEnricher::new(env.plugins.clone(), env.db.clone(), env.settings.clone());
+
+        let ron = enricher
+            .resolve_artist_source("Ron", "fixture-provider", || true)
+            .await
+            .unwrap();
+        assert_eq!(ron["status"], "fresh");
+        assert_eq!(ron["remoteArtistId"], "eselronn");
+        assert_eq!(ron["evidence"], "releases");
+        assert!(queries
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|q| q.contains("kind=all") && q.contains("q=Ron")));
+
+        let merida = enricher
+            .resolve_artist_source("Mérida", "fixture-provider", || true)
+            .await
+            .unwrap();
+        assert_eq!(merida["status"], "fresh");
+        assert_eq!(merida["remoteArtistId"], "merida-id");
+        assert_eq!(merida["evidence"], "tracks");
+        assert!(tracks_probes.load(Ordering::SeqCst) >= 1);
     }
 }

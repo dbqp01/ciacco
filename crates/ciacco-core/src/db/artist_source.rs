@@ -385,4 +385,44 @@ mod tests {
             0
         );
     }
+
+    #[test]
+    fn migrates_artist_source_link_evidence_check_to_allow_tracks() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE ArtistSourceMetadata (
+                ProviderID TEXT NOT NULL COLLATE BINARY,
+                RemoteArtistID TEXT NOT NULL COLLATE BINARY,
+                Detail TEXT NOT NULL,
+                SourceVersion TEXT NOT NULL,
+                FetchedAt INTEGER NOT NULL,
+                PRIMARY KEY (ProviderID, RemoteArtistID)
+            );
+            CREATE TABLE ArtistSourceLink (
+                ProviderID TEXT NOT NULL COLLATE BINARY,
+                LocalKey TEXT NOT NULL COLLATE BINARY,
+                LocalName TEXT NOT NULL,
+                RemoteArtistID TEXT NOT NULL COLLATE BINARY,
+                Evidence TEXT NOT NULL CHECK (Evidence IN ('exactMap', 'releases')),
+                AnchorVersion TEXT NOT NULL,
+                SourceVersion TEXT NOT NULL,
+                PRIMARY KEY (ProviderID, LocalKey),
+                FOREIGN KEY (ProviderID, RemoteArtistID)
+                    REFERENCES ArtistSourceMetadata (ProviderID, RemoteArtistID) ON DELETE CASCADE
+            );
+            INSERT INTO ArtistSourceMetadata VALUES('p','r1','{}','s1',100);
+            INSERT INTO ArtistSourceLink VALUES('p','k1','K1','r1','exactMap','a1','s1');",
+        )
+        .unwrap();
+        crate::db::schema::initialize_database(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO ArtistSourceLink VALUES('p','k2','K2','r1','tracks','a2','s1')",
+            [],
+        )
+        .unwrap();
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM ArtistSourceLink", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
+    }
 }
