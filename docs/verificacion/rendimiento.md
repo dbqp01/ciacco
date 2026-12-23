@@ -8,6 +8,8 @@ La [investigación de la Ola 6](rendimiento-ola6.md) distingue la comparación h
 
 La [Ola 13](rendimiento-ola13.md) mide el catálogo local nativo con 416 y 4.992 pistas, el coste V4/JSON y los picos de CPU durante reproducción y navegación, con sus límites.
 
+La [Ola 14](rendimiento-ola14.md) verifica los tres cortes nativos/incrementales y atribuye el pico de Inicio mediante controles de navegación y una traza QML; la corrección causal queda pendiente.
+
 ## Memoria
 
 En Windows 11, Qt 6.12.1 y D3D11, a 1536 × 816 lógicos y 125 %, con 416 FLAC y 104 portadas, el recorrido Release de referencia (`69dd6c1a`) midió memoria privada comprometida: Inicio 248 MiB, paso por Cola mediana 487 y pico 503 MiB, regreso a Inicio en pausa 423 MiB. Sin portadas terminó en 381 MiB; con Sinestesia apagada, 423 MiB. El máximo corresponde al recorrido acumulado, no a Cola por sí sola. El residente y la VRAM se miden por separado.
