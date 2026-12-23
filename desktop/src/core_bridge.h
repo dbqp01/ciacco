@@ -143,6 +143,8 @@ public:
     Q_INVOKABLE QString pluginTrackReaction(const QString &pluginId, const QString &remoteId);
     Q_INVOKABLE bool setPluginTrackReaction(const QString &pluginId, const QString &remoteId,
                                           const QString &reaction);
+    Q_INVOKABLE bool setPluginTrackReactionWithEvidence(const QString &pluginId, const QString &remoteId,
+                                                       const QString &reaction, const QVariantMap &metadata);
     Q_INVOKABLE QVariantMap saveRemotePlaylistTrack(const QString &playlistPath, const QString &name,
                                                     const QString &pluginId, const QVariantMap &track);
     Q_INVOKABLE bool removeRemotePlaylistTrack(const QString &playlistPath, const QString &uri);

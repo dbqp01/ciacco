@@ -320,6 +320,13 @@ mod ffi {
             remote_id: &str,
             reaction: &str,
         ) -> String;
+        fn set_plugin_track_reaction_evidence_json(
+            core: &DesktopCore,
+            plugin_id: &str,
+            remote_id: &str,
+            reaction: &str,
+            hint: &str,
+        ) -> String;
         fn save_remote_playlist_track_json(
             core: &DesktopCore,
             playlist_path: &str,
@@ -3274,6 +3281,16 @@ pub fn set_plugin_track_reaction_json(
     remote_id: &str,
     reaction: &str,
 ) -> String {
+    set_plugin_track_reaction_evidence_json(core, plugin_id, remote_id, reaction, "")
+}
+
+pub fn set_plugin_track_reaction_evidence_json(
+    core: &DesktopCore,
+    plugin_id: &str,
+    remote_id: &str,
+    reaction: &str,
+    hint: &str,
+) -> String {
     if let Err(error) = validate_plugin_reaction_reference(core, plugin_id, remote_id) {
         return err_json(error);
     }
@@ -3283,11 +3300,15 @@ pub fn set_plugin_track_reaction_json(
         "none" => PluginTrackReaction::None,
         _ => return err_json("Reacción no válida."),
     };
-    match core
-        .inner
-        .player
-        .set_plugin_track_reaction(plugin_id, remote_id, reaction)
-    {
+    match core.inner.player.set_plugin_track_reaction_with_hint(
+        plugin_id,
+        remote_id,
+        reaction,
+        (hint.len() <= 16_384)
+            .then(|| serde_json::from_str(hint).ok())
+            .flatten()
+            .as_ref(),
+    ) {
         Ok(()) => ok_json(serde_json::Value::Null),
         Err(_) => err_json("No se pudo guardar la reacción local."),
     }

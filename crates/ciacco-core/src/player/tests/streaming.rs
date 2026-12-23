@@ -13,6 +13,13 @@ struct Fixture {
 
 impl Fixture {
     fn new(label: &str, ids: &[&str]) -> Self {
+        Self::with_gate(label, ids, None)
+    }
+    fn with_gate(
+        label: &str,
+        ids: &[&str],
+        gate: Option<(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>)>,
+    ) -> Self {
         let env = setup_env(label);
         let calls = Calls::default();
         let log = calls.clone();
@@ -23,6 +30,10 @@ impl Fixture {
                 let fresh = args["forceRefresh"] == true;
                 let id = args["remoteId"].as_str().unwrap();
                 log.lock().unwrap().push((id.into(), fresh));
+                if let Some((entered, release)) = &gate {
+                    let _ = entered.send(());
+                    let _ = release.lock().unwrap().recv_timeout(Duration::from_secs(7));
+                }
                 let url = if id.starts_with("bad") || (id == "expired" && !fresh) {
                     "denied"
                 } else {
@@ -350,4 +361,90 @@ fn repeat_one_does_not_skip_a_broken_occurrence() {
         vec![("bad1".into(), false), ("bad1".into(), true)]
     );
     assert_eq!(f.warnings(), vec![("bad1".into(), false)]);
+}
+
+#[test]
+fn dislike_silences_before_remote_open_and_stop_fences_delayed_success() {
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let f = Fixture::with_gate(
+        "dislike-slow",
+        &["seed", "slow"],
+        Some((entered_tx, Mutex::new(release_rx))),
+    );
+    let (saved_tx, saved_rx) = mpsc::channel();
+    let p = f.env.player.clone();
+    let t = std::thread::spawn(move || {
+        saved_tx
+            .send(p.set_plugin_track_reaction("wave-fixture", "seed", PluginTrackReaction::Dislike))
+            .unwrap();
+    });
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(saved_rx
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap()
+        .is_ok());
+    assert!(!f.env.player.snapshot().playing);
+    f.env.player.dispatch(PlayerCommand::Stop).unwrap();
+    release_tx.send(()).unwrap();
+    t.join().unwrap();
+    let until = Instant::now() + Duration::from_secs(3);
+    while f
+        .env
+        .player
+        .inner
+        .plugin_preparations
+        .load(Ordering::Acquire)
+        > 0
+    {
+        assert!(Instant::now() < until);
+        std::thread::yield_now();
+    }
+    assert!(!f.env.player.snapshot().playing);
+    assert_eq!(f.calls(), vec![("slow".into(), false)]);
+}
+
+#[test]
+fn dislike_reaches_remote_successor_once_without_clicking_next_again() {
+    let f = Fixture::new("dislike-remote", &["seed", "ok", "unrequested"]);
+    f.env
+        .player
+        .set_plugin_track_reaction("wave-fixture", "seed", PluginTrackReaction::Dislike)
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(3);
+    while !(f.env.player.snapshot().playing && f.env.player.snapshot().queue_index == 1) {
+        assert!(Instant::now() < until);
+        std::thread::yield_now();
+    }
+    assert_eq!(f.calls(), vec![("ok".into(), false)]);
+}
+
+#[test]
+fn dislike_fallback_does_not_replay_rejected_recording_after_failed_remote_open() {
+    for mode in [LoopMode::One, LoopMode::All] {
+        let f = Fixture::new(
+            "dislike-broken-then-duplicate",
+            &["seed", "bad1", "seed", "ok"],
+        );
+        f.env.player.lock_state().loop_mode = mode;
+        let before = f.env.player.queue();
+        f.env
+            .player
+            .set_plugin_track_reaction("wave-fixture", "seed", PluginTrackReaction::Dislike)
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !(f.env.player.snapshot().playing && f.env.player.snapshot().queue_index == 3) {
+            assert!(Instant::now() < until);
+            std::thread::yield_now();
+        }
+        assert_eq!(before, f.env.player.queue());
+        assert_eq!(
+            f.calls(),
+            vec![
+                ("bad1".into(), false),
+                ("bad1".into(), true),
+                ("ok".into(), false)
+            ]
+        );
+    }
 }

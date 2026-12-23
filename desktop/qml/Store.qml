@@ -2586,8 +2586,15 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         return canReactToPluginTrack(pluginId) ? core.pluginTrackReaction(pluginId, remoteId) : "";
     }
 
-    function setPluginTrackReaction(pluginId, remoteId, reaction) {
-        if (!canReactToPluginTrack(pluginId) || !core.setPluginTrackReaction(pluginId, remoteId, reaction)) {
+    function setPluginTrackReaction(pluginId, remoteId, reaction, track) {
+        const withHint = track?.remoteId === remoteId && typeof core.setPluginTrackReactionWithEvidence === "function";
+        const saved = canReactToPluginTrack(pluginId) && (withHint
+            ? core.setPluginTrackReactionWithEvidence(pluginId, remoteId, reaction, {
+                title: track.title || "", artists: Array.from(track.artists || []),
+                album: track.album || track.albumTitle || "", durationMs: track.durationMs || 0
+            })
+            : core.setPluginTrackReaction(pluginId, remoteId, reaction));
+        if (!saved) {
             showToast(qsTr("No se pudo guardar la reacción."));
             return false;
         }

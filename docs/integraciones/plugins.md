@@ -201,7 +201,7 @@ biblioteca local; las letras externas no entran a la caché de alineación local
 Para [guardar una referencia o reaccionar](../producto/windows.md#listas-y-reacciones-de-invitado), el [puente de escritorio](../../crates/desktop-ffi/src/lib.rs) exige una fuente con `stream` y rechaza `sessionOnly`. La identidad incluye el proveedor y el ID remoto, que distingue mayúsculas. Estas operaciones se realizan en el dispositivo sin escribir en la cuenta externa.
 
 - La lista conserva la referencia. Descargar el archivo requiere `download` por separado.
-- La reacción positiva prioriza la pista y la negativa la excluye de próximas sugerencias automáticas. Quitarla restablece el comportamiento normal. La cola ya creada se conserva.
+- La reacción positiva prioriza la pista y la negativa la excluye de próximas sugerencias automáticas. Quitarla restablece el comportamiento normal. Las filas programadas se conservan: solo se avanza si la pista rechazada es la que está sonando. Cuando existen metadatos corroborantes, el veto también se aplica a copias y remasterizaciones de la misma grabación.
 
 Ver las pruebas de [listas](../../desktop/tests/quick/tst_guest_playlist.qml) y [reacciones](../../desktop/tests/quick/tst_guest_reactions.qml).
 

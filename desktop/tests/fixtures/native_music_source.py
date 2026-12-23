@@ -1,7 +1,7 @@
 """Synthetic, unauthenticated HTTP provider for tst_plugin_native_flow.qml.
 
-Run with --ready-file in a scratch directory and --delay-last-ms 550 for
-the cancellation cases. Set CIACCO_TEST_NATIVE_SOURCE_PORT to the chosen
+For the native flow, use --ready-file in a scratch directory, --fresh-gap
+and --delay-last-ms 550 for the cancellation cases. Set CIACCO_TEST_NATIVE_SOURCE_PORT to the chosen
 loopback port and stop this process when Qt tests finish.
 No provider, music service, other workstation or profile data is involved.
 """
@@ -31,6 +31,8 @@ SVG = (b'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
 class NativeFixture(BaseHTTPRequestHandler):
     home_checks = 0
     gap_resolves = 0
+    manual_retry_attempts = 0
+    gap_fresh = False
     empty_searches = 0
     account_page_failures = 0
     radio_probe_resolves = 0
@@ -451,15 +453,29 @@ class NativeFixture(BaseHTTPRequestHandler):
         if not 0 < size < 4096:
             self.result({}, 400)
             return
-        row = json.loads(self.rfile.read(size)).get("remoteId")
-        if row == "gap":
+        request = json.loads(self.rfile.read(size))
+        row = request.get("remoteId")
+        if self.server.fresh_gap and row == "manual-gap":
+            type(self).manual_retry_attempts += 1
+            if self.manual_retry_attempts == 1:
+                self.result({}, 503)
+                return
+        if row == "gap" and not self.server.fresh_gap:
             type(self).gap_resolves += 1
             if self.gap_resolves <= 2:
                 self.result({}, 503)
                 return
+        if self.server.fresh_gap and row == "gap" and not self.gap_fresh:
+            # Only a fresh resolve can recover the transition. A second
+            # ordinary resolve must not make the fixture green by accident.
+            if request.get("forceRefresh") is not True:
+                self.result({}, 503)
+                return
+            type(self).gap_fresh = True
         artist_track = self.server.unified and row == self.cuarteto()[1]["remoteId"]
         radio_track = isinstance(row, str) and re.fullmatch(r"continuation-\d{1,2}", row)
-        if not (artist_track or radio_track) and row not in (
+        manual_track = self.server.fresh_gap and row == "manual-gap"
+        if not (artist_track or radio_track or manual_track) and row not in (
                 "first", "gap", "last", "radio-a", "radio-b", "related-a",
                 "continuous-seed", "radio-delayed", "delayed-recommendation",
                 "radio-probe-seed", "radio-probe-recommendation",
@@ -479,6 +495,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ready-file", type=Path, required=True)
     parser.add_argument("--delay-last-ms", default=0, type=int)
+    parser.add_argument("--fresh-gap", action="store_true")
     parser.add_argument("--unified", action="store_true")
     parser.add_argument("--artist-release-proof", action="store_true")
     parser.add_argument("--delay-catalog-ms", default=0, type=int)
@@ -496,6 +513,7 @@ if __name__ == "__main__":
             refused.bind(("127.0.0.1", 0))
             args.refused_port_file.write_text(str(refused.getsockname()[1]), encoding="ascii")
         fixture.delay_last_ms = args.delay_last_ms
+        fixture.fresh_gap = args.fresh_gap
         fixture.delay_catalog_ms = args.delay_catalog_ms
         fixture.unified = args.unified
         fixture.artist_release_proof = args.artist_release_proof

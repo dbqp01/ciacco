@@ -181,6 +181,8 @@ Pulsa **Guardar en lista** y elige una lista local o escribe un nombre en **Nuev
 
 En **En reproducción**, el corazón es **Me gusta** y el círculo con un menos es **No me gusta**. En las canciones de un álbum local también puedes marcar **No me gusta** desde su menú. En la ficha de un artista, **No me gusta** excluye sus créditos de las futuras adiciones automáticas de esa fuente. Pulsa de nuevo para deshacerlo.
 
+Si marcas la pista que está sonando, Ciacco salta al siguiente tema sin cambiar el orden programado. Si no queda otro tema, se detiene. Rechazar una pista en pausa o desde otra fila no interrumpe la música. El veto incluye las copias identificadas de esa grabación, no todo el artista ni todo el género.
+
 Inicio no usa las canciones locales rechazadas como base para sugerir álbumes. Tampoco sugiere álbumes de un artista local marcado. Ciacco guarda estas preferencias en este dispositivo. No borra descargas, listas ni favoritos locales; tampoco cambia lo que ya programaste ni impide reproducir un resultado a propósito. No escribe nada en la cuenta de YouTube. Para las recomendaciones remotas, los proveedores que solo envían nombres de artistas se comparan por crédito completo dentro de la misma fuente; no se aplica esa preferencia a artistas de otros orígenes.
 
 ## Antes de actualizar o informar de un problema

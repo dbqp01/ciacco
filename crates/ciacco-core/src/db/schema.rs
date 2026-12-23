@@ -6,7 +6,7 @@ use rusqlite::{params, Connection};
 
 use crate::db::DbResult;
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 8;
+pub const CURRENT_SCHEMA_VERSION: i32 = 9;
 pub const COLUMN_VALUE_DELIMITER: char = ';';
 
 /// Initializes a new or existing Ciacco v5 SQLite connection with WAL mode,
@@ -373,6 +373,15 @@ CREATE TABLE IF NOT EXISTS PluginTrackReaction (
     RemoteID TEXT COLLATE BINARY NOT NULL,
     Reaction INTEGER NOT NULL CHECK (Reaction IN (-1, 1)),
     PRIMARY KEY (PluginID, RemoteID)
+);
+
+-- Purged on undo. Explicit vote evidence is not an imported track/catalog row.
+CREATE TABLE IF NOT EXISTS TrackFeedbackHint (
+    PluginID TEXT COLLATE BINARY NOT NULL,
+    RemoteID TEXT COLLATE BINARY NOT NULL,
+    Title TEXT NOT NULL, Credit TEXT NOT NULL, Album TEXT NOT NULL, DurationMs INTEGER NOT NULL,
+    PRIMARY KEY (PluginID, RemoteID),
+    FOREIGN KEY (PluginID, RemoteID) REFERENCES PluginTrackReaction(PluginID, RemoteID) ON DELETE CASCADE
 );
 "#;
 

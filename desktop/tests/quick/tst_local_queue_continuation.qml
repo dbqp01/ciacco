@@ -75,6 +75,23 @@ FolderCase {
         tryVerify(() => app.playing && app.currentId === next.trackId)
     }
 
+    function test_dislike_playing_song_advances_once_without_changing_the_manual_queue() {
+        const first = localTrack("Patio de papel")
+        const second = localTrack("Circuito abierto")
+        const third = localTrack("Vuelta lenta")
+        app.playTracksList([first, second, third], 0)
+        tryVerify(() => app.currentId === first.id && app.playing)
+        try {
+            verify(app.setLocalTrackDisliked(first, true))
+            tryVerify(() => app.currentId === second.id && app.playing)
+            verify(app.setLocalTrackDisliked(first, true))
+            compare(app.currentId, second.id)
+            compare(app.queue.map(row => row.trackId).slice(0, 3), [first.id, second.id, third.id])
+        } finally {
+            verify(app.setLocalTrackDisliked(first, false))
+        }
+    }
+
     function test_exclusions_apply_to_automatic_additions_not_explicit_play() {
         const seed = localTrack("Patio de papel")
         const disliked = localTrack("Circuito abierto")

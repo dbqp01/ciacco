@@ -64,12 +64,18 @@ Item {
             tryCompare(app, "pluginHomeStatus", "ready", 10000);
 
             const items = app.pluginDetail.tracks;
-            verify(app.playPluginTracks("native-qa", items, 1));
+            // A failed direct selection preserves the current queue. Its
+            // explicit Retry action is distinct from Next's automatic retry.
+            const manual = Object.assign({}, items[1], {remoteId: "manual-gap"});
+            verify(app.playPluginTracks("native-qa", [manual], 0));
             tryVerify(() => !!app.pluginPlaybackRetry, 10000);
-            compare(app.pluginPlaybackRetry.remoteId, "gap");
+            compare(app.pluginPlaybackRetry.remoteId, "manual-gap");
             compare(app.currentTrack.path, track.path);
             compare(queueIds(), priorQueue);
             verify(app.playing);
+            verify(app.retryPluginPlayback());
+            tryVerify(() => app.playing && app.currentTrack?.path === "plugin://native-qa/manual-gap", 10000);
+            verify(!app.pluginPlaybackRetry);
 
             verify(app.playPluginTracks("native-qa", items, 0));
             tryVerify(() => app.playing && app.currentTrack.path === "plugin://native-qa/first", 10000);
@@ -109,12 +115,11 @@ Item {
             compare(app.studioOpen, false);
             app.restoreRemoteLyrics();
             compare(app.lyricsData.text, originalLyric);
-            app.next();
-            tryVerify(() => !app.playing && app.currentTrack.path === "plugin://native-qa/gap", 10000);
-            tryVerify(() => app.pluginPlaybackRetry?.remoteId === "gap", 10000);
-            compare(queueIds(), sourceQueue);
-            verify(app.retryPluginPlayback());
-            tryVerify(() => app.playing && app.currentTrack.path === "plugin://native-qa/gap", 10000);
+            verify(app.next());
+            // The fixture refuses ordinary resolution of gap. Next recovers
+            // on one fresh URL without requiring a second user action.
+            tryVerify(() => app.playing && app.currentTrack?.path === "plugin://native-qa/gap", 10000);
+            verify(!app.pluginPlaybackRetry);
             compare(queueIds(), sourceQueue);
             tryCompare(app, "lyricsLoading", false, 10000);
             tryVerify(() => app.lyricsData.text === "Una estrofa sin tiempos", 10000);

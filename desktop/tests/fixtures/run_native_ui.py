@@ -65,7 +65,7 @@ def main() -> int:
             env[variable] = stack.enter_context(service(directory, name, script, *args))
 
         start("CIACCO_TEST_REGISTRY_PORT", "registry", "native_registry_catalogue.py")
-        start("CIACCO_TEST_NATIVE_SOURCE_PORT", "source", provider, "--delay-last-ms", "550")
+        start("CIACCO_TEST_NATIVE_SOURCE_PORT", "source", provider, "--delay-last-ms", "550", "--fresh-gap")
         start("CIACCO_TEST_NATIVE_BROWSER_PORT", "browser", provider, "--delay-last-ms", "550")
         start("CIACCO_TEST_TRANSPORT_REGRESSION_PORT", "step", provider, "--delay-last-ms", "800")
         start("CIACCO_TEST_DOWNLOAD_REGRESSION_PORT", "save", provider, "--unified", "--delay-last-ms", "800")

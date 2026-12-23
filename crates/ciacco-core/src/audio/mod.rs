@@ -640,6 +640,9 @@ enum EngineCommand {
         track: Option<Track>,
         reply: Sender<AudioResult<()>>,
     },
+    FeedbackHandoff {
+        reply: Sender<AudioResult<Option<String>>>,
+    },
     DiscardUncommittedPreload {
         reply: Sender<AudioResult<bool>>,
     },
@@ -962,6 +965,12 @@ impl AudioEngine {
     /// already mixed, committed, or waiting for the Player's EOF callback.
     pub(crate) fn discard_uncommitted_preload(&self) -> AudioResult<bool> {
         self.request(|reply| EngineCommand::DiscardUncommittedPreload { reply })
+    }
+
+    /// Atomically discard a speculative preload, or report the already
+    /// committed destination (not necessarily a different recording).
+    pub(crate) fn feedback_handoff(&self) -> AudioResult<Option<String>> {
+        self.request(|reply| EngineCommand::FeedbackHandoff { reply })
     }
 
     #[cfg(test)]
@@ -3431,6 +3440,23 @@ fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
         }
         EngineCommand::PreloadNext { track, reply } => {
             let _ = reply.send(ctx.handle_preload_next(track));
+        }
+        EngineCommand::FeedbackHandoff { reply } => {
+            let path = if ctx.discard_uncommitted_preload() {
+                None
+            } else {
+                ctx.active_crossfade
+                    .as_ref()
+                    .map(|fade| fade.next_track.path.clone())
+                    .or_else(|| ctx.pending_gapless_track.as_ref().map(|t| t.path.clone()))
+                    .or_else(|| {
+                        ctx.state
+                            .lock()
+                            .ok()
+                            .and_then(|s| s.current_track.as_ref().map(|t| t.path.clone()))
+                    })
+            };
+            let _ = reply.send(Ok(path));
         }
         EngineCommand::DiscardUncommittedPreload { reply } => {
             let _ = reply.send(Ok(ctx.discard_uncommitted_preload()));

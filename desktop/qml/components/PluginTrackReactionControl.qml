@@ -9,6 +9,7 @@ Item {
     required property var store
     required property string pluginId
     required property string remoteId
+    property var media: null
     readonly property bool available: !!remoteId && typeof store.canReactToPluginTrack === "function"
                                       && store.canReactToPluginTrack(pluginId)
     readonly property string key: JSON.stringify([pluginId, remoteId])
@@ -54,7 +55,7 @@ Item {
 
             function choose(value) {
                 if (root.available && trackKey === root.key)
-                    root.store.setPluginTrackReaction(root.pluginId, root.remoteId, value);
+                    root.store.setPluginTrackReaction(root.pluginId, root.remoteId, value, root.media);
             }
 
             GestureMenuItem {

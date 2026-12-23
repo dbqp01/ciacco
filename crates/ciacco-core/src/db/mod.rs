@@ -1,6 +1,7 @@
 //! SQLite database and audio file indexer module.
 
 pub(crate) mod artist_source;
+mod feedback;
 pub mod indexer;
 pub mod playlists;
 pub mod schema;
@@ -1550,22 +1551,23 @@ impl Database {
         target: &str,
         credit: &str,
         excluded: bool,
-    ) -> DbResult<()> {
+    ) -> DbResult<bool> {
         let conn = self.lock_conn()?;
-        if excluded {
+        let changed = if excluded {
             conn.execute(
                 "INSERT INTO RecommendationExclusion (Kind, Provider, Target, Credit)
                  VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (Kind, Provider, Target) DO UPDATE SET Credit = excluded.Credit",
+                 ON CONFLICT (Kind, Provider, Target) DO UPDATE SET Credit = excluded.Credit
+                 WHERE RecommendationExclusion.Credit <> excluded.Credit",
                 params![kind, provider, target, credit],
-            )?;
+            )?
         } else {
             conn.execute(
                 "DELETE FROM RecommendationExclusion WHERE Kind = ?1 AND Provider = ?2 AND Target = ?3",
                 params![kind, provider, target],
-            )?;
-        }
-        Ok(())
+            )?
+        };
+        Ok(changed > 0)
     }
 
     pub fn recommendation_excluded(
@@ -1616,22 +1618,8 @@ impl Database {
         remote_id: &str,
         reaction: PluginTrackReaction,
     ) -> DbResult<bool> {
-        let conn = self.lock_conn()?;
-        let changed = if reaction == PluginTrackReaction::None {
-            conn.execute(
-                "DELETE FROM PluginTrackReaction WHERE PluginID = ?1 AND RemoteID = ?2",
-                params![plugin_id, remote_id],
-            )?
-        } else {
-            conn.execute(
-                "INSERT INTO PluginTrackReaction (PluginID, RemoteID, Reaction)
-                 VALUES (?1, ?2, ?3)
-                 ON CONFLICT (PluginID, RemoteID) DO UPDATE SET Reaction = excluded.Reaction
-                 WHERE PluginTrackReaction.Reaction <> excluded.Reaction",
-                params![plugin_id, remote_id, reaction as i32],
-            )?
-        };
-        Ok(changed > 0)
+        self.write_track_reaction(plugin_id, remote_id, reaction, None)
+            .map(|write| write.reaction_changed)
     }
 
     pub fn plugin_track_reactions(

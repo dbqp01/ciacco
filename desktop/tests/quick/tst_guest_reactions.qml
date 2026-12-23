@@ -121,6 +121,13 @@ FolderCase {
         } finally {
             verify(app.setArtistDisliked("Artista de prueba", source, "ArtistAb", false));
         }
+        const nextPath = app.queue[app.currentQueueIndex + 1].path;
+        search("Semilla de reacciones");
+        clickName(menuButton, true);
+        clickName("pluginTrackReactionDislike");
+        tryVerify(() => app.playing && app.currentTrack?.path === nextPath, 8000);
+        clickName(menuButton, true);
+        clickName("pluginTrackReactionClear");
         compare(app.trackCount, 0);
     }
 }

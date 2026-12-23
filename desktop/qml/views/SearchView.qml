@@ -2050,6 +2050,7 @@ Item {
                             store: root.store
                             pluginId: topResult.row?.providerId || ""
                             remoteId: topResult.media?.remoteId || ""
+                            media: topResult.media
                         }
                         ActionButton {
                             objectName: "searchTopTrackArtist"

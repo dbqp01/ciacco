@@ -1,6 +1,8 @@
 //! Core playback state machine: owns queue, shuffle/loop order, sleep timer,
 //! automatic EOF queue advancement, session persistence, and `PlaybackChanged` events.
 
+mod dislike;
+pub mod preferences;
 pub mod queue;
 mod recovery;
 use recovery::{RecoveryState, RemoteTransition, TransitionStart};
@@ -98,10 +100,6 @@ fn remaining_queue_is_from_source(remaining: &[QueueItem], plugin_id: &str) -> b
     remaining
         .iter()
         .all(|item| parse_plugin_uri(&item.path).is_some_and(|(id, _)| id == plugin_id))
-}
-
-fn queue_remote_id(row: &QueueItem) -> Option<&str> {
-    parse_plugin_uri(&row.path).map(|(_, remote_id)| remote_id)
 }
 
 fn plugin_queue_item(plugin_id: &str, meta: crate::plugins::PluginTrack) -> Option<QueueItem> {
@@ -3223,8 +3221,10 @@ impl Player {
             return;
         };
         // Don't hold the player state while querying SQLite.
-        let Ok((excluded_tracks, excluded_artists)) = self.inner.db.recommendation_exclusions("")
-        else {
+        let Ok(prefs) = self.inner.db.track_preferences() else {
+            return;
+        };
+        let Ok((_, excluded_artists)) = self.inner.db.recommendation_exclusions("") else {
             return;
         };
         let db_candidates = if needs_db_pool {
@@ -3289,7 +3289,7 @@ impl Player {
                             && !track.path.contains("://")
                             && !excluded.contains(&queue_path_key(&track.path))
                             && !already.contains(&queue_path_key(&track.path))
-                            && !excluded_tracks.contains(&track.path)
+                            && !prefs.veto_local(track)
                             && !artist_credit_excluded(
                                 track.artists.iter().map(String::as_str),
                                 &excluded_artists,
@@ -3299,6 +3299,7 @@ impl Player {
                 eligible.sort_by_key(|track| {
                     std::cmp::Reverse(recency.get(&track.id).copied().unwrap_or(usize::MAX))
                 });
+                dislike::soften_local_traits(&prefs, &mut eligible);
                 for track in eligible.into_iter().take(remaining) {
                     already.insert(queue_path_key(&track.path));
                     out.push(queue_item(track));
@@ -3378,7 +3379,7 @@ impl Player {
                                         && !track.path.is_empty()
                                         && !track.path.contains("://")
                                         && !excluded.contains(&queue_path_key(&track.path))
-                                        && !excluded_tracks.contains(&track.path)
+                                        && !prefs.veto_local(track)
                                         && !artist_credit_excluded(
                                             track.artists.iter().map(String::as_str),
                                             &excluded_artists,
@@ -3390,6 +3391,7 @@ impl Player {
                                     recency.get(&track.id).copied().unwrap_or(usize::MAX),
                                 )
                             });
+                            dislike::soften_local_traits(&prefs, &mut eligible);
                             let items: Vec<_> =
                                 eligible.into_iter().take(budget).map(queue_item).collect();
                             if !items.is_empty() {
@@ -3411,8 +3413,10 @@ impl Player {
         if !cfg.infinite_queue {
             return;
         }
-        let Ok((excluded_tracks, excluded_artists)) = self.inner.db.recommendation_exclusions("")
-        else {
+        let Ok(prefs) = self.inner.db.track_preferences() else {
+            return;
+        };
+        let Ok((_, excluded_artists)) = self.inner.db.recommendation_exclusions("") else {
             return;
         };
         let db_candidates = self
@@ -3478,7 +3482,7 @@ impl Player {
                             && !track.path.contains("://")
                             && !excluded.contains(&queue_path_key(&track.path))
                             && !already.contains(&queue_path_key(&track.path))
-                            && !excluded_tracks.contains(&track.path)
+                            && !prefs.veto_local(track)
                             && !artist_credit_excluded(
                                 track.artists.iter().map(String::as_str),
                                 &excluded_artists,
@@ -3488,6 +3492,7 @@ impl Player {
                 eligible.sort_by_key(|track| {
                     std::cmp::Reverse(recency.get(&track.id).copied().unwrap_or(usize::MAX))
                 });
+                dislike::soften_local_traits(&prefs, &mut eligible);
                 for track in eligible.into_iter().take(budget - items.len()) {
                     already.insert(queue_path_key(&track.path));
                     items.push(queue_item(track));
@@ -3752,79 +3757,6 @@ impl Player {
         });
     }
 
-    pub fn set_recommendation_exclusion(
-        &self,
-        kind: &str,
-        provider: &str,
-        target: &str,
-        credit: &str,
-        excluded: bool,
-    ) -> CoreResult<()> {
-        self.inner
-            .db
-            .set_recommendation_exclusion(kind, provider, target, credit, excluded)?;
-        if !provider.is_empty() {
-            self.invalidate_queue_extension();
-            // Pending rows carry flattened labels, not structured credits.
-            // Re-read from the provider on a preference change instead of guessing
-            // which commas are separators (the queue still deduplicates tracks).
-            let mut state = self.lock_state();
-            if state
-                .radio
-                .cursor
-                .as_ref()
-                .is_some_and(|cursor| cursor.plugin_id == provider)
-            {
-                state.radio.cursor = None;
-            }
-        }
-        Ok(())
-    }
-
-    pub fn set_plugin_track_reaction(
-        &self,
-        plugin_id: &str,
-        remote_id: &str,
-        reaction: PluginTrackReaction,
-    ) -> CoreResult<()> {
-        if self
-            .inner
-            .db
-            .set_plugin_track_reaction(plugin_id, remote_id, reaction)?
-        {
-            // Only future suggestions change; do not touch the visible queue
-            // or start another provider request in response to this action.
-            let active_provider = self.lock_state().current_item().is_some_and(|row| {
-                parse_plugin_uri(&row.path).is_some_and(|(provider, _)| provider == plugin_id)
-            });
-            if active_provider {
-                self.invalidate_queue_extension();
-            }
-        }
-        Ok(())
-    }
-
-    fn rank_radio_candidates<T>(
-        &self,
-        plugin_id: &str,
-        mut rows: Vec<T>,
-        remote_id: impl Fn(&T) -> Option<&str>,
-    ) -> CoreResult<Vec<T>> {
-        let ids = rows.iter().filter_map(&remote_id).collect::<Vec<_>>();
-        let reactions = self.inner.db.plugin_track_reactions(plugin_id, &ids)?;
-        if !reactions.is_empty() {
-            let reaction = |row: &T| {
-                remote_id(row)
-                    .and_then(|id| reactions.get(id))
-                    .copied()
-                    .unwrap_or_default()
-            };
-            rows.retain(|row| reaction(row) != PluginTrackReaction::Dislike);
-            rows.sort_by_key(|row| reaction(row) != PluginTrackReaction::Like);
-        }
-        Ok(rows)
-    }
-
     fn invalidate_queue_extension(&self) {
         let mut extend = self
             .inner
@@ -4055,15 +3987,12 @@ impl Player {
         };
         // Track metadata from this provider carries credits, not channel IDs.
         // Restrict matching to complete credits within this exact provider.
-        let Ok(pending) = self.rank_radio_candidates(
-            &cursor.plugin_id,
-            cursor.pending.drain(..).collect(),
-            queue_remote_id,
-        ) else {
+        let Ok(prefs) = self.inner.db.track_preferences() else {
             fallback_local();
             return;
         };
-        let mut pending = pending.into_iter();
+        let mut pending =
+            dislike::rank_auto_rows(&prefs, cursor.pending.drain(..).collect()).into_iter();
         batch.extend(pending.by_ref());
         cursor.pending.extend(pending);
         let needs_successor = job.current_index + 1 == job.queue_len;
@@ -4089,8 +4018,8 @@ impl Player {
             match plugins.get_radio(&cursor.plugin_id, "track", &cursor.remote_id, page) {
                 Ok(result) => {
                     cursor.next_page = result.next_page.filter(|next| *next > page);
-                    let Ok(rows) = self.rank_radio_candidates(
-                        &cursor.plugin_id,
+                    let mut rows = dislike::rank_auto_rows(
+                        &prefs,
                         result
                             .tracks
                             .into_iter()
@@ -4100,15 +4029,10 @@ impl Player {
                                     &excluded_artists,
                                 )
                             })
+                            .filter_map(|track| plugin_queue_item(&cursor.plugin_id, track))
                             .collect(),
-                        |track| Some(track.remote_id.trim()),
-                    ) else {
-                        fallback_local();
-                        return;
-                    };
-                    let mut rows = rows
-                        .into_iter()
-                        .filter_map(|track| plugin_queue_item(&cursor.plugin_id, track));
+                    )
+                    .into_iter();
                     batch.extend(rows.by_ref());
                     cursor.pending.extend(rows.take(AUTO_RADIO_PENDING_MAX));
                 }
@@ -4130,8 +4054,8 @@ impl Player {
                 return;
             }
             if let Ok(related) = plugins.get_related(&cursor.plugin_id, &cursor.remote_id) {
-                let Ok(rows) = self.rank_radio_candidates(
-                    &cursor.plugin_id,
+                batch.extend(dislike::rank_auto_rows(
+                    &prefs,
                     related
                         .tracks
                         .into_iter()
@@ -4141,16 +4065,9 @@ impl Player {
                                 &excluded_artists,
                             )
                         })
+                        .filter_map(|track| plugin_queue_item(&cursor.plugin_id, track))
                         .collect(),
-                    |track| Some(track.remote_id.trim()),
-                ) else {
-                    fallback_local();
-                    return;
-                };
-                batch.extend(
-                    rows.into_iter()
-                        .filter_map(|track| plugin_queue_item(&cursor.plugin_id, track)),
-                );
+                ));
             }
         }
         if !radio_allowed(&plugins, &cursor.plugin_id) {
@@ -4667,6 +4584,253 @@ mod tests {
         }
         crate::db::Indexer::new().index_all_sync(&env.db).unwrap();
         env.db.get_tracks(None).unwrap()
+    }
+
+    #[test]
+    fn dislike_during_committed_repeat_one_advances_past_the_same_recording() {
+        let env = setup_env("dislike-promotion");
+        env.settings
+            .patch(SettingsPatch {
+                infinite_queue: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        let tracks = insert_db_tracks(&env, 2);
+        env.player.play_queue(tracks.clone(), 0).unwrap();
+        env.player
+            .dispatch(PlayerCommand::SetLoop {
+                mode: LoopMode::One,
+            })
+            .unwrap();
+        let (entered, at_notice) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let wait = Mutex::new(wait);
+        env.audio.set_eof_callback(Arc::new(move || {
+            let _ = entered.send(());
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(5));
+        }));
+        env.audio.simulate_promotion_notice().unwrap();
+        at_notice.recv_timeout(Duration::from_secs(2)).unwrap();
+        env.player
+            .set_recommendation_exclusion("track", "", &tracks[0].path, "", true)
+            .unwrap();
+        let _ = release.send(());
+        assert_eq!(env.player.snapshot().track_id, Some(tracks[1].id));
+        assert!(env.player.snapshot().playing);
+    }
+
+    #[test]
+    fn disliking_active_local_skips_once_even_on_repeat_one_but_does_not_rewrite_manual_rows() {
+        let env = setup_env("dislike-active-local");
+        env.settings
+            .patch(SettingsPatch {
+                infinite_queue: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        let tracks = insert_db_tracks(&env, 3);
+        env.player.play_queue(tracks.clone(), 0).unwrap();
+        env.player
+            .dispatch(PlayerCommand::SetLoop {
+                mode: LoopMode::One,
+            })
+            .unwrap();
+        let manual = env.player.queue();
+        env.player
+            .set_recommendation_exclusion("track", "", &tracks[0].path, "", true)
+            .unwrap();
+        assert_eq!(env.player.snapshot().track_id, Some(tracks[1].id));
+        assert_eq!(env.player.queue(), manual);
+        env.player
+            .set_recommendation_exclusion("track", "", &tracks[0].path, "", true)
+            .unwrap();
+        assert_eq!(env.player.snapshot().track_id, Some(tracks[1].id));
+        assert_eq!(
+            env.db
+                .get_track_by_id(tracks[0].id)
+                .unwrap()
+                .unwrap()
+                .play_count,
+            0
+        );
+        env.player.dispatch(PlayerCommand::Pause).unwrap();
+        env.player
+            .set_recommendation_exclusion("track", "", &tracks[1].path, "", true)
+            .unwrap();
+        assert_eq!(env.player.snapshot().track_id, Some(tracks[1].id));
+        assert!(env.player.snapshot().paused);
+        env.player.play_queue(vec![tracks[2].clone()], 0).unwrap();
+        env.player
+            .dispatch(PlayerCommand::SetLoop {
+                mode: LoopMode::All,
+            })
+            .unwrap();
+        env.player
+            .set_recommendation_exclusion("track", "", &tracks[2].path, "", true)
+            .unwrap();
+        assert!(!env.player.snapshot().playing);
+    }
+
+    #[test]
+    fn active_plugin_vote_advances_to_local_but_stale_or_other_source_vote_does_not() {
+        let env = setup_env("dislike-plugin-transition");
+        env.settings
+            .patch(SettingsPatch {
+                infinite_queue: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        let tracks = insert_db_tracks(&env, 2);
+        let remote = Track {
+            path: "plugin://fixture/X".into(),
+            title: "Seed".into(),
+            artists: vec!["Act".into()],
+            duration_ms: 180_000,
+            ..Default::default()
+        };
+        let rows = vec![
+            queue_item(&remote),
+            queue_item(&tracks[0]),
+            queue_item(&tracks[1]),
+        ];
+        {
+            let mut state = env.player.lock_state();
+            state.queue = rows.clone();
+            state.queue_index = Some(0);
+            state.playing = true;
+            state.paused = false;
+        }
+        env.player
+            .set_plugin_track_reaction("other", "X", PluginTrackReaction::Dislike)
+            .unwrap();
+        assert_eq!(env.player.snapshot().queue_index, 0);
+        env.player
+            .set_plugin_track_reaction("fixture", "x", PluginTrackReaction::Dislike)
+            .unwrap();
+        assert_eq!(env.player.snapshot().queue_index, 0);
+        env.player
+            .set_plugin_track_reaction("fixture", "X", PluginTrackReaction::Dislike)
+            .unwrap();
+        assert_eq!(env.player.snapshot().queue_index, 1);
+        assert!(env.player.snapshot().playing);
+        env.player
+            .set_plugin_track_reaction("fixture", "X", PluginTrackReaction::Dislike)
+            .unwrap();
+        assert_eq!(env.player.snapshot().queue_index, 1);
+        assert_eq!(env.player.queue(), rows);
+    }
+
+    #[test]
+    fn feedback_ignores_unverified_map_but_filters_corroborated_remasters_without_artist_ban() {
+        use crate::player::preferences::{Candidate, VoteHint};
+        let env = setup_env("dislike-evidence");
+        let tracks = insert_db_tracks(&env, 2);
+        let path = "plugin://fixture/Original";
+        let hint = VoteHint {
+            title: "Orilla".into(),
+            artists: vec!["Act".into()],
+            album: "Río".into(),
+            duration_ms: 190_000,
+        };
+        env.db
+            .upsert_plugin_track_map(&crate::db::PluginTrackMapRow {
+                plugin_uri: path.into(),
+                local_track_id: Some(tracks[0].id),
+                title: "Original".into(),
+                artist: "Act".into(),
+                album: "Río".into(),
+                duration_ms: 190_000,
+                artwork_url: None,
+                mime_type: String::new(),
+                bitrate: 0,
+                lossless: false,
+                updated_at: 0,
+            })
+            .unwrap();
+        env.player
+            .set_plugin_track_reaction_with_hint(
+                "fixture",
+                "Original",
+                PluginTrackReaction::Dislike,
+                Some(&hint),
+            )
+            .unwrap();
+        let p = env.db.track_preferences().unwrap();
+        let next = Candidate {
+            path: "plugin://fixture/other",
+            title: "Otra",
+            credit: "Act",
+            album: "Río",
+            duration_ms: 190_000,
+        };
+        assert!(
+            !p.veto_local(&tracks[0]),
+            "legacy map alone must never reject another file"
+        );
+        assert!(!p.veto(next));
+        assert_eq!(p.negative_cost(next, false), 0);
+        assert!(p.veto(Candidate {
+            title: "Orilla - Remastered 2022",
+            ..next
+        }));
+        assert!(!p.veto(Candidate {
+            title: "Orilla (Live)",
+            ..next
+        }));
+        assert!(!p.veto(Candidate {
+            title: "Orilla - Remaster",
+            credit: "Another Act",
+            ..next
+        }));
+        let more = VoteHint {
+            title: "Hay dos".into(),
+            ..hint
+        };
+        env.player
+            .set_plugin_track_reaction_with_hint(
+                "fixture",
+                "OtherDislike",
+                PluginTrackReaction::Dislike,
+                Some(&more),
+            )
+            .unwrap();
+        let p = env.db.track_preferences().unwrap();
+        assert!(p.negative_cost(next, false) > 0);
+        assert_eq!(p.negative_cost(next, true), 0);
+        assert!(!p.veto(next));
+        let liked = VoteHint {
+            title: "Favorita".into(),
+            ..more
+        };
+        env.player
+            .set_plugin_track_reaction_with_hint(
+                "fixture",
+                "Love",
+                PluginTrackReaction::Like,
+                Some(&liked),
+            )
+            .unwrap();
+        assert_eq!(
+            env.db
+                .track_preferences()
+                .unwrap()
+                .negative_cost(next, false),
+            0
+        );
+        env.player
+            .set_plugin_track_reaction("fixture", "Original", PluginTrackReaction::None)
+            .unwrap();
+        let p = env.db.track_preferences().unwrap();
+        assert!(!p.veto_local(&tracks[0]));
+        assert!(!p.veto(Candidate {
+            title: "Orilla - Remaster",
+            ..next
+        }));
+        assert!(env
+            .db
+            .get_plugin_track_map("plugin://fixture/Love")
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -5644,10 +5808,7 @@ mod tests {
             item("best", "Same Recording"),
             item("other", "Neutral end"),
         ];
-        let ranked = env
-            .player
-            .rank_radio_candidates("fixture", candidates, queue_remote_id)
-            .unwrap();
+        let ranked = dislike::rank_auto_rows(&env.db.track_preferences().unwrap(), candidates);
         let mut batch = RadioBatch::new(vec![RadioTrackKey::from(&manual)], 16);
         batch.extend(ranked);
         assert_eq!(
@@ -5665,10 +5826,10 @@ mod tests {
         env.player
             .set_plugin_track_reaction("fixture", "Muted", PluginTrackReaction::None)
             .unwrap();
-        let restored = env
-            .player
-            .rank_radio_candidates("fixture", vec![item("Muted", "Available")], queue_remote_id)
-            .unwrap();
+        let restored = dislike::rank_auto_rows(
+            &env.db.track_preferences().unwrap(),
+            vec![item("Muted", "Available")],
+        );
         assert_eq!(restored.len(), 1);
     }
 

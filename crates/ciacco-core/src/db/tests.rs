@@ -294,6 +294,112 @@ fn plugin_reactions_reopen_without_touching_existing_v7_data() {
 }
 
 #[test]
+fn feedback_local_partial_fingerprint_alone_never_vetoes_another_artist() {
+    let root = unique_temp_dir("feedback-collision");
+    let db = Database::open_at(root.clone()).unwrap();
+    db.lock_conn().unwrap().execute_batch(
+        "INSERT INTO Track(Path,TrackTitle,Artists,AlbumTitle,FileSize,Duration,AudioHash) VALUES
+        ('original','Track','Singer A','Edition',1000,180000,'same-prefix'),
+        ('copy','Track','Singer A','Edition',1000,180000,'same-prefix'),
+        ('other','Track','Singer B','Edition',1000,180000,'same-prefix')"
+    ).unwrap();
+    db.set_recommendation_exclusion("track", "", "original", "", true)
+        .unwrap();
+    let p = db.track_preferences().unwrap();
+    assert!(p.rejected.contains("copy"));
+    assert!(!p.rejected.contains("other"));
+    drop(db);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn feedback_owned_artist_protects_remote_affinity_despite_multiple_rejections() {
+    use crate::player::preferences::{Candidate, VoteHint};
+    let root = unique_temp_dir("feedback-library-evidence");
+    let db = Database::open_at(root.clone()).unwrap();
+    for (id, title) in [("A", "First"), ("B", "Second")] {
+        db.write_track_reaction(
+            "source",
+            id,
+            PluginTrackReaction::Dislike,
+            Some(&VoteHint {
+                title: title.into(),
+                artists: vec!["Act".into()],
+                album: "Album".into(),
+                duration_ms: 140_000,
+            }),
+        )
+        .unwrap();
+    }
+    let other = Candidate {
+        path: "plugin://source/C",
+        title: "Third",
+        credit: "Act",
+        album: "Album",
+        duration_ms: 144_000,
+    };
+    assert!(db.track_preferences().unwrap().negative_cost(other, false) > 0);
+    db.lock_conn().unwrap().execute("INSERT INTO Track(Path,TrackTitle,Artists,AlbumTitle,Duration) VALUES('mine','Favourite','Act','Album',180000)",[]).unwrap();
+    let protected = db.track_preferences().unwrap();
+    assert_eq!(protected.negative_cost(other, false), 0);
+    assert!(!protected.veto(other));
+    drop(db);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn feedback_v8_reactions_migrate_without_guessing_or_losing_votes() {
+    use crate::player::preferences::{Candidate, VoteHint};
+    let root = unique_temp_dir("feedback-v8");
+    let db = Database::open_at(root.clone()).unwrap();
+    db.set_plugin_track_reaction("source", "A", PluginTrackReaction::Dislike)
+        .unwrap();
+    db.lock_conn()
+        .unwrap()
+        .execute_batch("DROP TABLE TrackFeedbackHint; PRAGMA user_version=8")
+        .unwrap();
+    drop(db);
+    let db = Database::open_at(root.clone()).unwrap();
+    let row = Candidate {
+        path: "plugin://source/Other",
+        title: "Song - Remaster",
+        credit: "Act",
+        album: "Album",
+        duration_ms: 180_000,
+    };
+    let old = db.track_preferences().unwrap();
+    assert!(old.rejected.contains("plugin://source/A"));
+    assert!(!old.veto(row));
+    let hint = VoteHint {
+        title: "Song".into(),
+        artists: vec!["Act".into()],
+        album: "Album".into(),
+        duration_ms: 180_000,
+    };
+    let enriched = db
+        .write_track_reaction("source", "A", PluginTrackReaction::Dislike, Some(&hint))
+        .unwrap();
+    assert!(enriched.evidence_changed && !enriched.reaction_changed);
+    let repeat = db
+        .write_track_reaction("source", "A", PluginTrackReaction::Dislike, Some(&hint))
+        .unwrap();
+    assert!(!repeat.evidence_changed && !repeat.reaction_changed);
+    assert!(db.track_preferences().unwrap().veto(row));
+    db.set_plugin_track_reaction("source", "A", PluginTrackReaction::None)
+        .unwrap();
+    assert_eq!(
+        db.lock_conn()
+            .unwrap()
+            .query_row("SELECT count(*) FROM TrackFeedbackHint", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    drop(db);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn initializes_current_schema_and_all_tables() {
     let tmp = unique_temp_dir("schema");
     let db = Database::open_at(tmp.clone()).expect("open db");
@@ -304,7 +410,7 @@ fn initializes_current_schema_and_all_tables() {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
         assert_eq!(version, CURRENT_SCHEMA_VERSION);
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
 
         let expected_tables = [
             "Folder",
@@ -327,6 +433,8 @@ fn initializes_current_schema_and_all_tables() {
             "ArtistSourceLink",
             "PluginState",
             "PluginTrackMap",
+            "PluginTrackReaction",
+            "TrackFeedbackHint",
         ];
 
         for table in expected_tables {

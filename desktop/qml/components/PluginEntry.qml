@@ -207,6 +207,7 @@ Item {
             store: entry.store
             pluginId: entry.sourceId
             remoteId: entry.media.remoteId || ""
+            media: entry.media
             onReceivedFocus: entry.receivedFocus()
         }
         PlaylistSaveControl {

@@ -13,6 +13,7 @@ pub(super) struct RecoveryState {
 
 pub(super) enum TransitionStart {
     Open,
+    Feedback(Box<dislike::FeedbackSelection>),
     Decode {
         position_ms: u64,
         recovery: RecoveryState,
@@ -83,14 +84,22 @@ impl Player {
         first_entry: String,
         start: TransitionStart,
     ) -> CoreResult<PlayerSnapshot> {
-        let (mut failures, mut resume, mut already_failed, wrap) = match start {
-            TransitionStart::Open => (0, None, false, true),
+        let wait_slot = transition.terminal || matches!(&start, TransitionStart::Feedback(_));
+        let (mut failures, mut resume, mut already_failed, wrap, feedback) = match start {
+            TransitionStart::Open => (0, None, false, true, None),
+            TransitionStart::Feedback(selection) => (0, None, false, true, Some(selection)),
             TransitionStart::Decode {
                 position_ms,
                 recovery,
             } => {
                 let resume = (position_ms > 0 && !recovery.resumed).then_some(position_ms);
-                (recovery.failed_before, resume, resume.is_none(), false)
+                (
+                    recovery.failed_before,
+                    resume,
+                    resume.is_none(),
+                    false,
+                    None,
+                )
             }
         };
         let mut expected_entry = first_entry;
@@ -100,7 +109,7 @@ impl Player {
             if let Some(slot) = PluginPreparation::try_reserve(&self.inner.plugin_preparations) {
                 break slot;
             }
-            if !transition.terminal {
+            if !wait_slot {
                 return Err(plugin_play_conflict());
             }
             // Unlike a click, a terminal notice has no later owner. Wait for one
@@ -172,19 +181,26 @@ impl Player {
             failures += 1;
             let successor = {
                 let state = self.lock_state();
-                let next = if index + 1 < state.queue.len() {
-                    Some(index + 1)
-                } else if wrap && state.loop_mode == LoopMode::All {
-                    Some(0)
+                let wrap_end = if wrap && state.loop_mode == LoopMode::All {
+                    index
                 } else {
-                    None
+                    0
                 };
-                next.filter(|next| {
-                    failures < MAX_FAILED_ROWS
-                        && !visited.contains(next)
-                        && state.loop_mode != LoopMode::One
-                })
-                .map(|next| (next, state.queue[next].clone()))
+                let mut following = (index + 1..state.queue.len()).chain(0..wrap_end);
+                let next = if failures >= MAX_FAILED_ROWS {
+                    None
+                } else if let Some(selection) = &feedback {
+                    following.find(|&i| {
+                        let r = &state.queue[i];
+                        !visited.contains(&i)
+                            && selection.allows(r, state.radio.entries.contains(&r.entry_id))
+                    })
+                } else if state.loop_mode == LoopMode::One {
+                    None
+                } else {
+                    following.next().filter(|i| !visited.contains(i))
+                };
+                next.map(|next| (next, state.queue[next].clone()))
             };
             self.warn_failed_row(&item, successor.is_some());
             if let Some((next, next_item)) = successor {

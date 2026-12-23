@@ -1604,6 +1604,20 @@ bool CoreBridge::setPluginTrackReaction(const QString &pluginId, const QString &
     return applyEnvelope(raw, &data, &error, false);
 }
 
+bool CoreBridge::setPluginTrackReactionWithEvidence(const QString &pluginId, const QString &remoteId,
+                                                   const QString &reaction, const QVariantMap &metadata)
+{
+    if (!m_ready)
+        return false;
+    const QByteArray plugin = pluginId.toUtf8(), remote = remoteId.toUtf8(), state = reaction.toUtf8();
+    const QByteArray hint = QJsonDocument(QJsonObject::fromVariantMap(metadata)).toJson(QJsonDocument::Compact);
+    const QString raw = rustString(set_plugin_track_reaction_evidence_json(
+        **m_core->core, rustStr(plugin), rustStr(remote), rustStr(state), rustStr(hint)));
+    QJsonValue data;
+    QString error;
+    return applyEnvelope(raw, &data, &error, false);
+}
+
 QVariantMap CoreBridge::saveRemotePlaylistTrack(const QString &playlistPath, const QString &name,
                                                      const QString &pluginId, const QVariantMap &track)
 {
