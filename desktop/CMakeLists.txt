@@ -90,6 +90,7 @@ set(CIACCO_QML_FILES
         qml/components/CollectionDiscoveryButton.qml
         qml/components/Toast.qml
         qml/components/CoverArt.qml
+        qml/components/CroppedCoverTexture.qml
         qml/components/ArtistPortrait.qml
         qml/components/WheelFlow.qml
         qml/components/GlassSurface.qml
@@ -309,6 +310,15 @@ if(BUILD_TESTING)
         TIMEOUT 180
     )
 endif()
+
+# Keep the cover sampler available in the app and its isolated QuickTest renderer.
+foreach(_target IN ITEMS ciacco_desktop ciacco_ui_tests)
+    if(TARGET ${_target})
+        qt6_add_shaders(${_target} "${_target}_cover_shader"
+            PREFIX "/qt/qml/Ciacco/Desktop"
+            FILES qml/components/cropped_cover.frag)
+    endif()
+endforeach()
 
 install(TARGETS ciacco_desktop
     BUNDLE DESTINATION .

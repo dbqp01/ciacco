@@ -1235,6 +1235,14 @@ FolderCase {
         const portrait = part(page, "artistHeroPortrait")
         page.store.core.artistInfoReady("Sol", {name: "Sol", imagePath: path})
         tryCompare(portrait, "hasPhoto", true)
+        const backdrop = part(page, "artistHeroBackdrop")
+        if (portrait.useGpuMask) {
+            tryVerify(() => !!portrait.heroTexture && backdrop.item?.source === portrait.heroTexture)
+            compare(portrait.heroTexture.status, Image.Ready)
+        } else {
+            tryVerify(() => backdrop.item?.status === Image.Ready)
+            compare(decodeURI(String(backdrop.item.source)), decodeURI(portrait.photo))
+        }
         tryVerify(() => {
             const image = grabImage(win.contentItem)
             const ratio = win.screen.devicePixelRatio

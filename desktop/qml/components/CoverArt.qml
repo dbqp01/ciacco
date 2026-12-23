@@ -11,6 +11,8 @@ Item {
     property string title: ""
     property real radius: Theme.coverRadius
     property bool masked: false
+    // The collection sleeve draws its own mask. Other users keep the ordinary image/layer.
+    property bool directMask: false
     // Opt in only for a focal cover, not every recycled grid or list cell.
     property bool animateReveal: false
     property color fallbackColor: Theme.coverBg
@@ -145,8 +147,8 @@ Item {
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             cache: root.cacheDecoded
-            visible: status === Image.Ready
-            layer.enabled: root.useMask
+            visible: status === Image.Ready && !(root.directMask && root.useMask)
+            layer.enabled: root.useMask && !root.directMask
             layer.effect: MultiEffect {
                 maskEnabled: true
                 maskSource: mask
@@ -157,8 +159,8 @@ Item {
             id: mask
             z: -1
             anchors.fill: parent
-            visible: root.useMask
-            layer.enabled: root.useMask
+            visible: root.useMask && !root.directMask
+            layer.enabled: root.useMask && !root.directMask
 
             Rectangle {
                 anchors.fill: parent

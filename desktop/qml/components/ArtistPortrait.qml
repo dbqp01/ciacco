@@ -55,6 +55,9 @@ Item {
     readonly property size gpuDecodeSize: Qt.size(
         Theme.rasterPixels(Math.max(1, width), portraitDpr, 1.0),
         Theme.rasterPixels(Math.max(1, height), portraitDpr, 1.0))
+    // A hero's background can sample this decoded texture without loading its URL again.
+    readonly property Image heroTexture: hero && useGpuMask
+        ? (photo ? gpuPicture.item?.decodedImage ?? null : gpuRecord.item?.decodedImage ?? null) : null
     readonly property bool hasPhoto: useGpuMask
         ? (gpuPicture.item?.ready === true)
         : (picture.item?.ready === true)
@@ -142,6 +145,7 @@ Item {
         opacity: portrait.hasSleeve ? 1 : 0
         sourceComponent: Item {
             id: gpuSleeveWrap
+            readonly property alias decodedImage: gpuSleeveImg
             readonly property bool loaded: gpuSleeveImg.status === Image.Ready
             opacity: loaded ? 1 : 0
             Behavior on opacity {
@@ -182,6 +186,7 @@ Item {
         opacity: portrait.hasPhoto ? 1 : 0
         sourceComponent: Item {
             id: gpuPhotoWrap
+            readonly property alias decodedImage: gpuPhotoImg
             readonly property bool ready: gpuPhotoImg.status === Image.Ready
             readonly property real naturalRatio: gpuPhotoImg.implicitHeight > 0
                 ? gpuPhotoImg.implicitWidth / gpuPhotoImg.implicitHeight : 1.0

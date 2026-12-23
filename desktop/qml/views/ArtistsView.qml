@@ -944,18 +944,31 @@ Item {
                 }
                 // Blur a small cropped texture once; stretching a tiny image
                 // straight to the hero width distorted the portrait.
-                Image {
+                Loader {
+                    id: backdrop
+                    objectName: "artistHeroBackdrop"
                     anchors.centerIn: parent
                     width: 144; height: 144
                     scale: Math.max(hero.width, hero.height) / width
                     readonly property string backdropSource: portrait.photo || portrait.sleeveSource
-                    source: backdropSource
-                    sourceSize: Qt.size(144, 144)
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: true
-                    cache: false
-                    smooth: true
-                    visible: !!backdropSource
+                    active: !!backdropSource
+                    visible: active
+                    sourceComponent: portrait.useGpuMask ? heroTextureCrop : softwareBackdrop
+                    Component {
+                        id: heroTextureCrop
+                        CroppedCoverTexture { source: portrait.heroTexture }
+                    }
+                    Component {
+                        id: softwareBackdrop
+                        Image {
+                            source: backdrop.backdropSource
+                            sourceSize: Qt.size(144, 144)
+                            fillMode: Image.PreserveAspectCrop
+                            asynchronous: true
+                            cache: false
+                            smooth: true
+                        }
+                    }
                     opacity: Theme.dark ? 0.34 : 0.22
                     layer.enabled: visible && hero.canBlur
                     layer.effect: MultiEffect {

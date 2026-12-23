@@ -85,6 +85,7 @@ Item {
 
     CoverArt {
         id: cover
+        objectName: "albumCoverSurface"
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
@@ -94,10 +95,19 @@ Item {
         visible: !root.blankSleeve
         radius: Theme.coverRadius
         masked: root.rounded
+        directMask: root.albumBrowser
         scale: 1 + .018 * sleeve.approach - .035 * sleeve.press
         transform: Translate {
             y: Theme.motion && hover.hovered ? -4 : 0
             Behavior on y { NumberAnimation { duration: Theme.motion ? 240 : 0; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
+        }
+
+        // Only a collection card instantiates the one-pass sampler. It inherits
+        // the sleeve's complete hover transform and sits below the rim and badges.
+        Loader {
+            anchors.fill: parent
+            active: cover.directMask && cover.useMask
+            sourceComponent: CroppedCoverTexture { source: cover.paletteImage as Image; radius: cover.radius }
         }
 
         // Subtle rim so dark sleeves on dark backgrounds and light sleeves on light backgrounds stay crisp.
