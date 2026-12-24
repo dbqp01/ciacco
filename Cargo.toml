@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/ciacco-core",
+    "crates/desktop-ui",
     "crates/desktop-ffi",
     "crates/android-ffi",
     "cli",

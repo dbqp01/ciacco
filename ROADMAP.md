@@ -21,6 +21,23 @@ Orden por impacto: arrancar **A y B en paralelo** con el mismo corte y perfiles 
 
 **Criterio de avance:** todo fallo reproducible termina con pasos mínimos, revisión y prueba que falla antes del arreglo y pasa después. Si no hay equipo, permiso o réplica fiable, registrar esa limitación en [aceptación](docs/verificacion/aceptacion.md); no cerrar el caso ni atribuirlo a CPU, DSP o interfaz por descarte.
 
+## Experimento propuesto · Interfaz propia en Rust
+
+¿Cuánta memoria se puede ahorrar conservando la apariencia y la fluidez de Ciacco?
+El primer ensayo reutilizaría `ciacco-core` y compararía una misma escena en Windows
+con el escritorio Qt de referencia. Seguir los [contratos propuestos](docs/desarrollo/contratos-renderer.md)
+y el [protocolo de comparación](bench/rust-renderer/README.md).
+
+Si el ahorro desaparece al igualar portadas, letras y efectos, documentar el resultado
+y detener la ampliación. Si se mantiene entre rondas sin perjudicar la reproducción
+ni la interacción, evaluar una segunda escena. La sustitución de Qt y una prueba
+en Android son decisiones independientes.
+
+El primer [shell nativo Rust](crates/desktop-ui/README.md) y sus
+[resultados](docs/verificacion/resultados.md#shell-nativo-rust--23-de-diciembre-de-2026)
+mantienen el ahorro de RAM y VRAM con la interfaz local integrada. Faltan FPS/p95,
+paridad de plugins, accesibilidad y recuperación antes de retirar Qt.
+
 ## Olas posteriores
 
 1. **Distribución y recuperación.** Tras cerrar las regresiones de Windows, ensayar firma, instalación limpia, actualización entre dos versiones v5 distintas y retorno con copia del perfil. El [procedimiento de distribución](docs/verificacion/distribucion.md) es independiente de que GitHub ya ofrezca un instalador.

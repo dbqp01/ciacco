@@ -1,0 +1,11 @@
+[package]
+name = "tiny"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+arena = { path = "../common" }
+softbuffer = { version = "0.4", default-features = false }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+winit = "0.30"

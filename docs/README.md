@@ -17,6 +17,7 @@
 | Investigar la reproducción compartida | [Sala experimental](desarrollo/sala-lan.md) |
 | Verificar un cambio | [Comandos por tipo de cambio](verificacion-v5.md) · [Resultados por revisión](verificacion/resultados.md) |
 | Medir o distribuir | [Rendimiento](verificacion/rendimiento.md) · [Distribución en Windows](verificacion/distribucion.md) |
+| Evaluar una interfaz propia en Rust | [Contratos propuestos](desarrollo/contratos-renderer.md) · [Shell nativo Rust](../crates/desktop-ui/README.md) · [Resultados del corte](verificacion/resultados.md#shell-nativo-rust--23-de-diciembre-de-2026) |
 
 ## Qué documentar
 

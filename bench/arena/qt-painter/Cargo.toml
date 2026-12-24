@@ -1,0 +1,13 @@
+[package]
+name = "qt-painter"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+arena = { path = "../common" }
+softbuffer = { version = "0.4", default-features = false }
+winit = "0.30"
+
+[build-dependencies]
+cc = "1"

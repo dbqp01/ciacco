@@ -8,8 +8,11 @@ Registra las pruebas funcionales en el [checklist](../docs/verificacion/aceptaci
 
 | Carpeta | Qué es | Uso actual |
 |---|---|---|
-| `bench/native/` | Arnés C++/Qt Quick que carga el QML del mock; mide FPS, p95, CPU y RAM sin el suelo de Python | **Canónico para UI/mock**. Ver [guía del banco nativo](native/README.md) |
+| `bench/native/` | Arnés C++/Qt Quick que carga el QML del mock; mide FPS, p95, CPU y RAM sin el suelo de Python | **Solo UI del mock QML**. Ver [guía del banco nativo](native/README.md) |
 | `bench/windows-memory.ps1` | Tour del ejecutable real de Windows con FLAC, biblioteca sintética y telemetría por vista | Línea base de memoria del escritorio Release |
+| [Now Playing en Rust](rust-renderer/README.md) | Maqueta interactiva de Windows con reloj simulado | Diseño y controles. La comparación con Qt Release sigue pendiente |
+| [Comparativa de composición](arena/README.md) | Ocho variantes Release de la escena Flores con el mismo contenido | Direct2D/DXGI cumple el corte; QPainter queda como referencia de mínima memoria y Qt Quick aislado supera el presupuesto |
+| [Prototipo Rust integrado](arena/rust-shell/README.md) | Núcleo real, audio, 416 pistas, portadas, letras y Direct2D/DirectWrite | Verificar el ahorro de memoria fuera de la escena aislada antes de migrar más vistas |
 | [Mock](mock/README.md) | Mock funcional de la UI en PySide6; hizo falta para validar la experiencia antes del shell C++ | Histórico de investigación; no usar como gate |
 | [Efectos](effects/README.md) | Medición aislada de bloom, glass, karaoke y flotante en PySide6 | Histórico de investigación |
 | [Prototipo móvil](mobile/README.md) | Prototipo QML en Android | Histórico: la app móvil v5 es Jetpack Compose en `devices/` |

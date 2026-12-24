@@ -1,0 +1,10 @@
+[package]
+name = "arena"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+winit = "0.30"
+fontdue = "0.9"
+image = { version = "0.25", default-features = false, features = ["webp"] }

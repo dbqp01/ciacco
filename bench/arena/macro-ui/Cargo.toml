@@ -1,0 +1,10 @@
+[package]
+name = "macro-ui"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+arena = { path = "../common" }
+macroquad = "=0.4.16"
+winit = "0.30"
