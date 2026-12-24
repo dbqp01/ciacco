@@ -26,6 +26,9 @@ use super::{
     PluginSearchResult, PluginServiceArtifact, PluginServiceSpec, PluginServiceState,
 };
 
+#[path = "tests_warmup.rs"]
+mod stream_warmup;
+
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[test]
@@ -109,6 +112,95 @@ fn account_requirements_are_validated_as_reviewed_presentation_text() {
 fn loopback_plugin_timeout_covers_remote_proxy_resolution() {
     assert_eq!(super::plugin_http_timeout(true), Duration::from_secs(30));
     assert_eq!(super::plugin_http_timeout(false), Duration::from_secs(15));
+}
+
+#[test]
+fn bundled_external_http_descriptor_rebinds_without_persisting_sidecar_token() {
+    let env = TestEnv::new("bundled-external-http");
+    let request_count = Arc::new(AtomicU64::new(0));
+    let server = |token: &'static str| {
+        let count = Arc::clone(&request_count);
+        spawn_test_server(move |target, headers, _| {
+            count.fetch_add(1, Ordering::Relaxed);
+            if target == "/v1/health"
+                && headers.get("authorization").map(String::as_str) == Some(token)
+            {
+                (200, vec![], br#"{"status":"ok"}"#.to_vec())
+            } else {
+                (401, vec![], b"unauthorized".to_vec())
+            }
+        })
+    };
+    let old = server("Bearer synthetic-first");
+    let new = server("Bearer synthetic-second");
+    let id = "bundled-local-fixture";
+    let source = env.root.join("bundled-descriptor");
+    let installed = env.paths.plugins_dir().join(id);
+    let install = |origin: &str| {
+        let manifest: PluginManifest = serde_json::from_value(json!({
+            "id": id, "name": "Bundled fixture", "version": "1.0.0",
+            "apiVersion": 1, "runtime": "http", "endpoint": origin,
+            "defaultEnabled": false, "allowLocalhost": true, "allowedDomains": [],
+            "capabilities": ["health", "auth", "search"]
+        }))
+        .unwrap();
+        write_test_plugin(&source, &manifest, "");
+        let info = env.plugins.install_from_path(&source).unwrap();
+        assert!(info.service.is_none());
+        assert!(!info.enabled);
+    };
+    let activate = |origin: &str, token: &str| {
+        fs::write(
+            installed.join("sidecar.json"),
+            serde_json::to_vec(&json!({"pluginId": id, "origin": origin, "token": token})).unwrap(),
+        )
+        .unwrap();
+        env.plugins
+            .set_config(
+                id,
+                json!({"baseUrl": origin, "token": null, "bearerToken": null}),
+                Some(true),
+            )
+            .unwrap();
+        assert_eq!(
+            env.plugins.get_health(id).unwrap().status,
+            super::PluginHealthStatus::Ok
+        );
+        let raw = env.db.get_plugin_state(id).unwrap().unwrap().config_json;
+        assert!(!raw.contains("synthetic-"));
+    };
+
+    install(&old.base_url);
+    env.plugins
+        .set_config(
+            id,
+            json!({"token": "legacy-fixture", "preferred": "keep"}),
+            None,
+        )
+        .unwrap();
+    activate(&old.base_url, "synthetic-first");
+    assert_eq!(request_count.load(Ordering::Relaxed), 1);
+    // A fresh packaged process may bind a different ephemeral port. Replacing
+    // the descriptor revokes the old access scope until explicit activation.
+    install(&new.base_url);
+    assert!(env.plugins.get_health(id).is_err());
+    assert_eq!(request_count.load(Ordering::Relaxed), 1);
+    assert!(!installed.join("sidecar.json").exists());
+    activate(&new.base_url, "synthetic-second");
+    assert_eq!(request_count.load(Ordering::Relaxed), 2);
+    let raw = env.db.get_plugin_state(id).unwrap().unwrap().config_json;
+    assert!(raw.contains("keep"));
+    assert!(!raw.contains("legacy-fixture"));
+
+    env.settings
+        .patch(SettingsPatch {
+            internet_enabled: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(env.plugins.get_health(id).is_err());
+    assert_eq!(request_count.load(Ordering::Relaxed), 2);
+    assert!(!env.plugins.disconnect_plugin(id).unwrap().enabled);
 }
 
 #[test]
@@ -5227,4 +5319,213 @@ fn download_same_origin_redirect_keeps_plugin_headers() {
         Some("stream-secret")
     );
     assert!(landing[0].contains_key("range"));
+}
+
+#[test]
+fn playlist_import_preview_matches_local_first_and_queries_only_authorized_metadata() {
+    use super::playlist_import_match::{PlaylistMatchKind, PlaylistMatchSource};
+    use super::playlist_import_parse::{PlaylistImportEntry, PlaylistProvenance};
+    use std::sync::atomic::AtomicBool;
+
+    let env = TestEnv::new("playlist-preview");
+    let local_path = env
+        .root
+        .join("synthetic-local.flac")
+        .to_string_lossy()
+        .into_owned();
+    let local_id = {
+        let conn = env.db.lock_conn().unwrap();
+        conn.execute(
+            "INSERT INTO Track(Path,TrackTitle,Artists,AlbumTitle,Duration) VALUES(?1,?2,?3,?4,?5)",
+            rusqlite::params![
+                &local_path,
+                "Local Fixture",
+                ";Local Artist;",
+                "Local Album",
+                180000
+            ],
+        )
+        .unwrap();
+        // This raw synthetic fixture intentionally bypasses the indexer,
+        // including its SafePath normalization.
+        conn.last_insert_rowid()
+    };
+    // A malformed remote path with corroborated metadata must not suppress
+    // the explicit provider lookup by masquerading as a local file.
+    env.db
+        .lock_conn()
+        .unwrap()
+        .execute(
+            "INSERT INTO Track(Path,TrackTitle,Artists,AlbumTitle,Duration) VALUES(?1,?2,?3,?4,?5)",
+            rusqlite::params![
+                "plugin://broken",
+                "Remote Fixture",
+                ";Remote Artist;",
+                "Remote Album",
+                180000
+            ],
+        )
+        .unwrap();
+    let mut manifest = sample_js_manifest("preview-source", vec![], false);
+    manifest.capabilities = vec![PluginCapability::Search, PluginCapability::Stream];
+    let package = env.root.join("preview-package");
+    write_test_plugin(
+        &package,
+        &manifest,
+        r#"
+        globalThis.plugin = {
+            search(query) {
+                if (query.startsWith("Broken")) throw new Error("Synthetic lookup failure");
+                return {items: [{kind: "track", remoteId: "OpaqueCase",
+                    title: "Remote Fixture", artists: ["Remote Artist"],
+                    album: "Remote Album", durationMs: 180000}]};
+            },
+            resolveStream() { throw new Error("Preview must never resolve a stream"); }
+        };
+    "#,
+    );
+    env.plugins.install_from_dir(&package).unwrap();
+    env.plugins.set_enabled(&manifest.id, true).unwrap();
+    let provider_ids = vec![manifest.id.clone()];
+    let make_entry = |position, title: &str, artist: &str, album: &str| PlaylistImportEntry {
+        position,
+        title: title.into(),
+        artists: vec![artist.into()],
+        album: Some(album.into()),
+        duration_ms: Some(180_000),
+        isrc: None,
+        version: None,
+        provenance: PlaylistProvenance::Csv,
+    };
+    let local_input = make_entry(0, "Local Fixture", "Local Artist", "Local Album");
+    let remote_input = make_entry(1, "Remote Fixture", "Remote Artist", "Remote Album");
+    let cancel = AtomicBool::new(false);
+    let result = env
+        .plugins
+        .preview_playlist_import_matches(
+            &[local_input.clone(), remote_input.clone()],
+            &provider_ids,
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(result.remote_queries, 1);
+    assert_eq!(result.remote_attempts, 1);
+    // Native schemas have no authoritative ISRC evidence; high metadata
+    // confidence is a local/remote proposal, never an automatic identity.
+    assert_eq!(result.rows[0].kind, PlaylistMatchKind::ProbableMatch);
+    assert_eq!(
+        result.rows[0].alternatives[0].candidate.source,
+        PlaylistMatchSource::Local { track_id: local_id }
+    );
+    assert_eq!(result.rows[0].selected, None);
+    assert!(!result.rows[0].remote_candidates_partial);
+    assert_eq!(result.rows[1].kind, PlaylistMatchKind::ProbableMatch);
+    assert_eq!(
+        result.rows[1].alternatives[0].candidate.source,
+        PlaylistMatchSource::Remote {
+            plugin_id: manifest.id.clone(),
+            remote_id: "OpaqueCase".into(),
+        }
+    );
+    assert_eq!(result.rows[1].selected, None);
+    assert_eq!(env.db.count_tracks().unwrap(), 2);
+    assert!(env
+        .db
+        .get_plugin_track_map("plugin://preview-source/OpaqueCase")
+        .unwrap()
+        .is_none());
+
+    let mut repeated = remote_input.clone();
+    repeated.position = 17;
+    repeated.provenance = PlaylistProvenance::Json;
+    let mut divergent = repeated.clone();
+    divergent.position = 18;
+    divergent.duration_ms = Some(500_000);
+    let duplicates = env
+        .plugins
+        .preview_playlist_import_matches(
+            &[remote_input.clone(), repeated, divergent],
+            &provider_ids,
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(duplicates.remote_queries, 1);
+    assert_eq!(duplicates.remote_attempts, 1);
+    assert_eq!(duplicates.remote_cache_hits, 2);
+    assert_eq!(
+        duplicates
+            .rows
+            .iter()
+            .map(|row| row.position)
+            .collect::<Vec<_>>(),
+        [1, 17, 18]
+    );
+    assert_eq!(duplicates.rows[0].provenance, PlaylistProvenance::Csv);
+    assert_eq!(duplicates.rows[1].provenance, PlaylistProvenance::Json);
+    assert_eq!(duplicates.rows[0].kind, PlaylistMatchKind::ProbableMatch);
+    assert_eq!(duplicates.rows[1].kind, PlaylistMatchKind::ProbableMatch);
+    // A reused candidate is scored separately for each occurrence.
+    assert_eq!(duplicates.rows[2].kind, PlaylistMatchKind::Unmatched);
+
+    let failed_entry = make_entry(3, "Broken", "Remote Artist", "Remote Album");
+    let failures = env
+        .plugins
+        .preview_playlist_import_matches(
+            &[failed_entry.clone(), failed_entry],
+            &provider_ids,
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(failures.remote_queries, 2);
+    assert_eq!(failures.remote_failures, 2);
+    assert_eq!(failures.remote_cache_hits, 0);
+    assert!(failures
+        .rows
+        .iter()
+        .all(|row| row.remote_candidates_partial));
+
+    let budget_inputs: Vec<_> = (0..80)
+        .map(|position| {
+            let mut input = remote_input.clone();
+            input.position = position;
+            input.title = format!("Remote Fixture {position}");
+            input
+        })
+        .collect();
+    let bounded = env
+        .plugins
+        .preview_playlist_import_matches(&budget_inputs, &provider_ids, &cancel)
+        .unwrap();
+    assert_eq!(bounded.remote_attempts, 64);
+    assert_eq!(bounded.remote_queries, 64);
+    assert!(bounded.remote_budget_exhausted);
+    assert!(bounded.rows[79].remote_candidates_partial);
+
+    env.settings
+        .patch(SettingsPatch {
+            internet_enabled: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    let offline = env
+        .plugins
+        .preview_playlist_import_matches(
+            &[local_input, remote_input.clone()],
+            &provider_ids,
+            &cancel,
+        )
+        .unwrap();
+    assert!(offline.offline);
+    assert_eq!(offline.remote_queries, 0);
+    assert_eq!(offline.rows[0].kind, PlaylistMatchKind::ProbableMatch);
+    assert_eq!(offline.rows[1].kind, PlaylistMatchKind::Unmatched);
+
+    cancel.store(true, std::sync::atomic::Ordering::Release);
+    let cancelled = env
+        .plugins
+        .preview_playlist_import_matches(&[remote_input], &provider_ids, &cancel)
+        .unwrap();
+    assert!(cancelled.cancelled);
+    assert!(cancelled.rows.is_empty());
+    assert_eq!(cancelled.remote_queries, 0);
 }

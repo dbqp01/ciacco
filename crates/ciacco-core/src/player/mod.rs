@@ -3787,6 +3787,35 @@ impl Player {
             return;
         }
         let preferred = preferred_plugin_stream_quality(plugins.as_ref(), &job.uri);
+        // Only this existing background worker negotiates optional provider
+        // warmup. Ordinary resolve (including lyrics) stays side-effect free.
+        let epoch = plugins.artist_source_epoch();
+        let worker = self.clone();
+        let current_job = PluginPrefetchJob {
+            sequence: job.sequence,
+            uri: job.uri.clone(),
+        };
+        let current_internet = internet.clone();
+        let current_plugins = Arc::clone(&plugins);
+        let current: crate::plugins::PluginWarmupCurrent = Arc::new(move || {
+            worker.plugin_prefetch_current(&current_job)
+                && current_internet.check().is_ok()
+                && current_plugins.artist_source_epoch_current(epoch)
+        });
+        use crate::plugins::PluginWarmupOutcome;
+        match plugins.warmup_uri(&job.uri, preferred, Arc::clone(&current)) {
+            // The host's legacy Range warmup retains neither decoder, URL nor
+            // bytes. A provider receipt confirms its own prefix is ready, so
+            // do not spend two more loopback requests resolving/fetching it.
+            Ok(PluginWarmupOutcome::Warmed { .. }) => return,
+            Ok(PluginWarmupOutcome::Unsupported) => {}
+            // Speculation is optional. In particular, never issue another
+            // resolve immediately after a provider rate limit or saturation.
+            Ok(PluginWarmupOutcome::Unavailable | PluginWarmupOutcome::Skipped) | Err(_) => return,
+        }
+        if !current() || self.resolve_plugin_local_track(&job.uri).is_some() {
+            return;
+        }
         let resolved = match plugins.resolve_uri(&job.uri, preferred) {
             Ok(resolved) => resolved,
             Err(err) => {
@@ -3794,7 +3823,7 @@ impl Player {
                 return;
             }
         };
-        if !self.plugin_prefetch_current(&job) {
+        if !current() {
             return;
         }
         if self.resolve_plugin_local_track(&job.uri).is_some() {

@@ -13,6 +13,10 @@ use serde_json::{json, Value};
 use crate::contracts::{CoreError, CoreResult};
 use crate::network::{run_optional, InternetLease};
 
+#[path = "runtime_http_error.rs"]
+mod error;
+use error::{HttpFailure, HttpRequestError};
+
 use super::manifest::{is_safe_stream_url, is_url_allowed, validate_plugin_id, PluginManifest};
 use super::{
     plugin_http_client_for, run_plugin_async, PluginAlbumDetail, PluginArtistDetail,
@@ -29,11 +33,22 @@ pub struct HttpPluginAdapter {
     base_url: reqwest::Url,
     bearer_token: Option<String>,
     explicit_token: Option<String>,
+    bundled_local_only: bool,
+    bundled_token_root: Option<PathBuf>,
     internet: Option<InternetLease>,
+    cooldown_scope: u64,
 }
 
 impl HttpPluginAdapter {
     pub fn new(manifest: PluginManifest, config: HashMap<String, Value>) -> CoreResult<Self> {
+        Self::new_for_platform(manifest, config, cfg!(target_os = "android"))
+    }
+
+    fn new_for_platform(
+        manifest: PluginManifest,
+        config: HashMap<String, Value>,
+        android: bool,
+    ) -> CoreResult<Self> {
         let raw_base = config
             .get("baseUrl")
             .and_then(Value::as_str)
@@ -78,14 +93,36 @@ impl HttpPluginAdapter {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
+        // The Android application supervises its bundled bridge process and
+        // publishes an exact-origin descriptor and credential in its private
+        // profile. Never fall back to an old desktop endpoint/token.
+        let bundled_local_only = android && manifest.id == "yt-music";
+        if bundled_local_only
+            && (manifest.service.is_some()
+                || config.get("token").is_some_and(|v| !v.is_null())
+                || config.get("bearerToken").is_some_and(|v| !v.is_null())
+                || !sidecar_origin(&manifest, raw_base).is_some_and(|origin| {
+                    origin == raw_base && origin.starts_with("http://127.0.0.1:")
+                }))
+        {
+            return Err(bundled_bridge_unavailable());
+        }
         // Never discover credentials using an untrusted plugin id alone.
         // Explicitly configured credentials retain precedence.
-        let token_root = auto_token_root();
+        // Bundled Android credentials must come from the explicit app profile
+        // supplied by PluginManager, never an environment/home fallback.
+        let token_root = (!bundled_local_only).then(auto_token_root).flatten();
         let bearer_token = discover_token(
             &manifest,
             raw_base,
             explicit_token.as_deref(),
             token_root.as_deref(),
+        );
+        let cooldown_scope = error::rate_scope(
+            &manifest.id,
+            &base_url,
+            token_root.as_deref(),
+            bearer_token.as_deref(),
         );
 
         Ok(Self {
@@ -93,7 +130,10 @@ impl HttpPluginAdapter {
             base_url,
             bearer_token,
             explicit_token,
+            bundled_local_only,
+            bundled_token_root: None,
             internet: None,
+            cooldown_scope,
         })
     }
 
@@ -109,7 +149,31 @@ impl HttpPluginAdapter {
             self.explicit_token.as_deref(),
             Some(root.as_path()),
         );
+        self.cooldown_scope = error::rate_scope(
+            &self.manifest.id,
+            &self.base_url,
+            Some(&root),
+            self.bearer_token.as_deref(),
+        );
+        if self.bundled_local_only {
+            self.bundled_token_root = Some(root);
+        }
         self
+    }
+
+    fn check_bundled_credential(&self) -> CoreResult<()> {
+        if !self.bundled_local_only {
+            return Ok(());
+        }
+        let current = self.bundled_token_root.as_deref().and_then(|root| {
+            discover_token(&self.manifest, self.base_url.as_str(), None, Some(root))
+        });
+        // Revalidate the mirror before each operation: removal or replacement
+        // revokes an adapter created before shutdown or process restart.
+        if current.is_none() || current != self.bearer_token {
+            return Err(bundled_bridge_unavailable());
+        }
+        Ok(())
     }
 
     fn endpoint(&self, segments: &[&str], query: &[(&str, &str)]) -> CoreResult<String> {
@@ -138,17 +202,50 @@ impl HttpPluginAdapter {
         url: String,
         body: Option<Value>,
     ) -> CoreResult<T> {
-        let result = self.send_json_inner(method, url, body);
+        self.send_json_inner(method, url, body)
+            .map_err(|err| self.public_error(err))
+    }
+
+    fn public_error(&self, error: HttpRequestError) -> CoreError {
         if self.manifest.session_only {
-            result.map_err(|_| {
-                CoreError::Internal(format!(
-                    "No se pudo consultar la fuente '{}'.",
-                    self.manifest.id
-                ))
-            })
+            CoreError::Internal(format!(
+                "No se pudo consultar la fuente '{}'.",
+                self.manifest.id
+            ))
         } else {
-            result
+            error.into_core(&self.manifest.id)
         }
+    }
+
+    fn check_cooldown_for(&self, url: &str) -> Result<(), HttpRequestError> {
+        // The public offline/cancellation contract has precedence over cached
+        // rate limits; no existing InternetLease is revived by this guard.
+        if let Some(lease) = &self.internet {
+            lease.check()?;
+        }
+        self.check_bundled_credential()?;
+        let control = reqwest::Url::parse(url).is_ok_and(|url| {
+            [
+                "/v1/health",
+                "/v1/auth/status",
+                "/v1/auth/device",
+                "/v1/auth/logout",
+            ]
+            .iter()
+            .any(|suffix| url.path().ends_with(suffix))
+        });
+        // Health and authentication are control-plane calls (often entirely
+        // loopback/local); users must be able to inspect or disconnect them.
+        if !control {
+            if let Some(failure) = error::active_rate_limit(self.cooldown_scope) {
+                return Err(HttpRequestError::Status(failure));
+            }
+        }
+        Ok(())
+    }
+
+    fn note_http_failure(&self, failure: &HttpFailure) {
+        error::note_rate_limit(self.cooldown_scope, failure);
     }
 
     fn send_json_inner<T: DeserializeOwned>(
@@ -156,21 +253,20 @@ impl HttpPluginAdapter {
         method: reqwest::Method,
         url: String,
         body: Option<Value>,
-    ) -> CoreResult<T> {
+    ) -> Result<T, HttpRequestError> {
+        self.check_cooldown_for(&url)?;
         let token = self.bearer_token.clone();
         let plugin_id = self.manifest.id.clone();
         let payload = body
             .map(|v| {
-                serde_json::to_vec(&v).map_err(|err| {
-                    CoreError::Internal(format!(
-                        "HTTP plugin '{plugin_id}' JSON encode error: {err}"
-                    ))
+                serde_json::to_vec(&v).map_err(|_| {
+                    CoreError::Internal(format!("HTTP plugin '{plugin_id}' JSON encode error"))
                 })
             })
             .transpose()?;
 
         let local = matches!(self.base_url.host_str(), Some("127.0.0.1" | "[::1]"));
-        let bytes = run_plugin_async(run_optional(self.internet.clone(), async move {
+        let response = run_plugin_async(run_optional(self.internet.clone(), async move {
             let client = plugin_http_client_for(local)?;
             let mut req = client.request(method, &url);
             if let Some(tok) = token {
@@ -179,32 +275,45 @@ impl HttpPluginAdapter {
             if let Some(raw) = payload {
                 req = req.header(CONTENT_TYPE, "application/json").body(raw);
             }
-            let resp = req.send().await.map_err(|err| {
-                CoreError::Internal(format!("HTTP plugin '{plugin_id}' failed: {err}"))
-            })?;
+            let resp = req
+                .send()
+                .await
+                .map_err(|err| error::transport_error(&plugin_id, &err))?;
             let status = resp.status();
             if !status.is_success() {
-                return Err(CoreError::Internal(format!(
-                    "HTTP plugin '{plugin_id}' returned HTTP {}",
-                    status.as_u16()
-                )));
+                return Ok(Err(error::classify_response(resp).await));
             }
-            crate::http_util::body_limited(resp, MAX_RESPONSE_BYTES)
+            let bytes = crate::http_util::body_limited(resp, MAX_RESPONSE_BYTES)
                 .await
                 .ok_or_else(|| {
                     CoreError::Internal(format!(
                         "HTTP plugin '{plugin_id}' response exceeded 4 MiB cap"
                     ))
-                })
+                })?;
+            Ok(Ok(bytes))
         }))?;
+        let bytes = match response {
+            Ok(bytes) => bytes,
+            Err(failure) => {
+                self.note_http_failure(&failure);
+                return Err(HttpRequestError::Status(failure));
+            }
+        };
 
-        serde_json::from_slice::<T>(&bytes).map_err(|err| {
+        serde_json::from_slice::<T>(&bytes).map_err(|_| {
             CoreError::Internal(format!(
-                "HTTP plugin '{}' returned invalid JSON: {err}",
+                "HTTP plugin '{}' returned invalid JSON",
                 self.manifest.id
             ))
+            .into()
         })
     }
+}
+
+fn bundled_bridge_unavailable() -> CoreError {
+    CoreError::Conflict(
+        "El servicio local incluido no está disponible. Activa la fuente en Plugins.".into(),
+    )
 }
 
 fn discover_token(
@@ -242,6 +351,11 @@ impl HttpPluginAdapter {
     }
 }
 
+#[path = "runtime_http_home.rs"]
+mod home;
+#[path = "runtime_http_warmup.rs"]
+mod warmup;
+
 impl PluginProvider for HttpPluginAdapter {
     fn manifest(&self) -> &PluginManifest {
         &self.manifest
@@ -257,8 +371,7 @@ impl PluginProvider for HttpPluginAdapter {
     }
 
     fn get_home(&self) -> CoreResult<PluginHomeFeed> {
-        let url = self.endpoint(&["v1", "home"], &[])?;
-        self.send_json(reqwest::Method::GET, url, None)
+        home::get_home(self)
     }
 
     fn search(&self, query: &str, kind: &str, page: u32) -> CoreResult<PluginSearchResult> {
@@ -272,6 +385,15 @@ impl PluginProvider for HttpPluginAdapter {
 
     fn resolve_stream(&self, remote_id: &str, quality: Option<&str>) -> CoreResult<ResolvedStream> {
         self.resolve_media(remote_id, quality, false)
+    }
+
+    fn warmup_stream(
+        &self,
+        remote_id: &str,
+        quality: Option<&str>,
+        current: super::PluginWarmupCurrent,
+    ) -> CoreResult<super::PluginWarmupOutcome> {
+        warmup::warmup(self, remote_id, quality, current)
     }
 
     fn resolve_stream_fresh(
@@ -432,6 +554,71 @@ fn read_sidecar_token_in(root: &Path, plugin_id: &str, origin: &str) -> Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_bundled_bridge_rejects_remote_or_stale_credentials_before_requests() {
+        let origin = "http://127.0.0.1:47910";
+        let manifest: PluginManifest = serde_json::from_value(json!({
+            "id": "yt-music", "name": "Synthetic bundled fixture", "version": "1.0.0",
+            "apiVersion": 1, "runtime": "http", "endpoint": origin,
+            "capabilities": ["health", "auth", "search"], "allowLocalhost": true,
+            "allowedDomains": ["example.invalid"]
+        }))
+        .unwrap();
+        for config in [
+            json!({"baseUrl": "https://example.invalid"}),
+            json!({"baseUrl": "http://127.0.0.1:47911"}),
+            json!({"baseUrl": "http://127.0.0.1:47910/path"}),
+            json!({"baseUrl": "http://localhost:47910"}),
+            json!({"token": "old-synthetic"}),
+            json!({"bearerToken": "old-synthetic"}),
+        ] {
+            let config = serde_json::from_value(config).unwrap();
+            assert!(HttpPluginAdapter::new_for_platform(manifest.clone(), config, true).is_err());
+        }
+        let config = HashMap::from([("baseUrl".into(), json!("https://example.invalid"))]);
+        assert!(
+            HttpPluginAdapter::new_for_platform(manifest.clone(), config.clone(), false).is_ok()
+        );
+        let mut other = manifest.clone();
+        other.id = "other-fixture".into();
+        assert!(HttpPluginAdapter::new_for_platform(other, config, true).is_ok());
+
+        let root = std::env::temp_dir().join(format!(
+            "ciacco-android-sidecar-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let dir = root.join("yt-music");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("sidecar.json");
+        let adapter = HttpPluginAdapter::new_for_platform(manifest, HashMap::new(), true).unwrap();
+        let health = format!("{origin}/v1/health");
+        assert!(adapter.check_cooldown_for(&health).is_err());
+        let write_token = |token: &str| {
+            std::fs::write(
+                &path,
+                serde_json::to_vec(&json!({
+                    "pluginId": "yt-music", "origin": origin, "token": token
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        };
+        write_token("synthetic-first");
+        let adapter = adapter.with_token_root(root.clone());
+        assert!(adapter.check_cooldown_for(&health).is_ok());
+        write_token("synthetic-replacement");
+        assert!(adapter.check_cooldown_for(&health).is_err());
+        std::fs::remove_file(&path).unwrap();
+        assert!(adapter.check_cooldown_for(&health).is_err());
+        std::fs::remove_dir(&dir).unwrap();
+        std::fs::remove_dir(&root).unwrap();
+    }
 
     #[test]
     fn sidecar_discovery_needs_an_explicit_matching_loopback_origin() {

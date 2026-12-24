@@ -36,6 +36,28 @@ static SERVICE_STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
 static SERVICE_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 static SERVICE_LOOPBACK_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 
+// Android only executes native sidecars packaged and supervised by the app.
+// Registry-managed desktop descriptors may still be visible on Android, but
+// must never download or execute their artifacts from app-writable storage.
+fn check_managed_service_platform(android: bool) -> CoreResult<()> {
+    if android {
+        return Err(CoreError::Conflict(
+            "Los servicios externos descargables no están disponibles en Android; usa la fuente local incluida en la aplicación.".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn downloaded_managed_services_are_rejected_on_android_only() {
+    assert!(matches!(
+        check_managed_service_platform(true),
+        Err(CoreError::Conflict(_))
+    ));
+    assert!(check_managed_service_platform(false).is_ok());
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PluginServiceState {
@@ -166,6 +188,18 @@ impl ManagedServices {
 
     pub(super) fn status(&self, manifest: &PluginManifest) -> Option<PluginServiceStatus> {
         let spec = manifest.service.as_ref()?;
+        if let Err(err) = check_managed_service_platform(cfg!(target_os = "android")) {
+            return Some(PluginServiceStatus {
+                installed: false,
+                version: None,
+                state: PluginServiceState::Failed,
+                running: false,
+                health: None,
+                error: Some(err.to_string()),
+                executable: spec.executable.clone(),
+                artifact_count: spec.artifacts.len(),
+            });
+        }
         let installed = self.installed_dir(manifest).ok().flatten().is_some();
         let installed_version = installed.then(|| manifest.version.clone());
         let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
@@ -246,6 +280,7 @@ impl ManagedServices {
         manifest: &PluginManifest,
         internet: Option<InternetLease>,
     ) -> CoreResult<PathBuf> {
+        check_managed_service_platform(cfg!(target_os = "android"))?;
         let spec = manifest.service.as_ref().ok_or_else(|| {
             CoreError::InvalidArgument(format!(
                 "Plugin '{}' does not declare a managed service",
@@ -349,6 +384,7 @@ impl ManagedServices {
         config: &HashMap<String, Value>,
         internet: &InternetLease,
     ) -> CoreResult<PluginServiceStatus> {
+        check_managed_service_platform(cfg!(target_os = "android"))?;
         internet.check()?;
         let spec = manifest.service.as_ref().ok_or_else(|| {
             CoreError::InvalidArgument(format!(

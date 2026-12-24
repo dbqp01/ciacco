@@ -7,12 +7,17 @@ pub mod downloader;
 pub mod enricher;
 pub mod importer;
 pub mod manifest;
+pub mod playlist_import_match;
+pub mod playlist_import_parse;
 pub mod registry;
 mod registry_catalog;
 pub mod runtime_http;
 pub mod runtime_js;
 pub mod service;
+mod stream_warmup;
 pub(crate) mod unified_artist;
+
+pub use stream_warmup::{PluginWarmupCurrent, PluginWarmupOutcome};
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -511,6 +516,15 @@ pub trait PluginProvider: Send + Sync {
     fn get_health(&self) -> CoreResult<PluginHealth>;
     fn search(&self, query: &str, kind: &str, page: u32) -> CoreResult<PluginSearchResult>;
     fn resolve_stream(&self, remote_id: &str, quality: Option<&str>) -> CoreResult<ResolvedStream>;
+    /// Explicit speculative prefetch only. Legacy providers require no new API.
+    fn warmup_stream(
+        &self,
+        _remote_id: &str,
+        _quality: Option<&str>,
+        _current: PluginWarmupCurrent,
+    ) -> CoreResult<PluginWarmupOutcome> {
+        Ok(PluginWarmupOutcome::Unsupported)
+    }
     /// Resolve again and ask the provider to evict only this recording/quality.
     /// Older providers still perform a new ordinary resolve.
     fn resolve_stream_fresh(
@@ -562,6 +576,7 @@ pub struct PluginManager {
     artist_source_revision: AtomicU64,
     artist_source_writers: AtomicU64,
     artist_source_slots: Arc<tokio::sync::Semaphore>,
+    stream_warmup_slot: tokio::sync::Semaphore,
 }
 
 // Reads inside the final SQLite transaction must not re-enter the plugin DB or
@@ -626,6 +641,7 @@ impl PluginManager {
             artist_source_revision: AtomicU64::new(0),
             artist_source_writers: AtomicU64::new(0),
             artist_source_slots: Arc::new(tokio::sync::Semaphore::new(artist_work::SLOTS)),
+            stream_warmup_slot: tokio::sync::Semaphore::new(1),
         };
         manager.remember_installed_session_only();
         manager
