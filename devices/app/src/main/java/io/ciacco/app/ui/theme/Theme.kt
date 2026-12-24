@@ -1,285 +1,229 @@
 package io.ciacco.app.ui.theme
 
 import android.app.Activity
-import android.content.Context
 import android.provider.Settings
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import io.ciacco.app.core.AppUiSettings
+import io.ciacco.app.core.CoverPalette
 
-/** Warm neutral surfaces shared with the desktop player. */
-object CiaccoColors {
-    val DarkBg = Color(0xFF151412)
-    val DarkSide = Color(0xFF211F1C)
-    val DarkElevated = Color(0xFF292724)
-    val DarkHighest = Color(0xFF3A3834)
-    val DarkHero = Color(0xFF1C1B19)
-    val DarkText = Color(0xFFF4F3EC)
-    val DarkTextSecondary = Color(0xFFCAC6C0)
-    val DarkMuted = Color(0xFFACA69F)
-    val DarkDefaultAccent = Color(0xFFEDEDED)
-    val DarkBorder = Color.White.copy(alpha = 0.13f)
-    val DarkBorderSoft = Color.White.copy(alpha = 0.06f)
+@Immutable
+data class CiaccoRadii(
+    val xs: Dp = 6.dp,
+    val sm: Dp = 10.dp,
+    val md: Dp = 14.dp,
+    val lg: Dp = 18.dp,
+    val xl: Dp = 26.dp,
+    val cover: Dp = 12.dp,
+    val heroCover: Dp = 20.dp,
+    val pill: Dp = 999.dp,
+)
 
-    val LightBg = Color(0xFFEEEDEF)
-    val LightSide = Color(0xFFF8F8FA)
-    val LightElevated = Color(0xFFFDFDFE)
-    val LightHighest = Color(0xFFE5E8F0)
-    val LightHero = Color(0xFFFDFDFE)
-    val LightText = Color(0xFF14151A)
-    val LightTextSecondary = Color(0xFF5C5E63)
-    val LightMuted = Color(0xFF596664)
-    val LightDefaultAccent = Color(0xFF1C1B1A)
-    val LightBorder = Color(0xFF14151A).copy(alpha = 0.14f)
-    val LightBorderSoft = Color(0xFF14151A).copy(alpha = 0.075f)
+@Immutable
+data class CiaccoSpacing(
+    val screenHorizontal: Dp = 20.dp,
+    val sectionGap: Dp = 30.dp,
+    val itemGap: Dp = 12.dp,
+    val bottomDockHeight: Dp = 62.dp,
+    val miniPlayerHeight: Dp = 64.dp,
+    val bottomChromeClearance: Dp = 172.dp,
+)
 
-    val Love = Color(0xFFF43F5E)
-    val Success = Color(0xFF10B981)
-    val Error = Color(0xFFEF4444)
-    val ErrorDark = Color(0xFFFCA5A5)
+@Immutable
+data class CiaccoTokens(
+    val dark: Boolean,
+    val void: Color,
+    val bg: Color,
+    val surface1: Color,
+    val surface2: Color,
+    val surface3: Color,
+    val surfaceHighest: Color,
+    val ink: Color,
+    val inkSecondary: Color,
+    val inkMuted: Color,
+    val glass: Color,
+    val glassStrong: Color,
+    val glassStroke: Color,
+    val glassStrokeSoft: Color,
+    val hairline: Color,
+    val love: Color,
+    val dislike: Color,
+    val success: Color,
+    val warning: Color,
+    val error: Color,
+    val radii: CiaccoRadii = CiaccoRadii(),
+    val spacing: CiaccoSpacing = CiaccoSpacing(),
+) {
+    companion object {
+        val Dark = CiaccoTokens(
+            dark = true,
+            void = CiaccoPalette.DarkVoid,
+            bg = CiaccoPalette.DarkBg,
+            surface1 = CiaccoPalette.DarkSurface1,
+            surface2 = CiaccoPalette.DarkSurface2,
+            surface3 = CiaccoPalette.DarkSurface3,
+            surfaceHighest = CiaccoPalette.DarkSurfaceHighest,
+            ink = CiaccoPalette.DarkInk,
+            inkSecondary = CiaccoPalette.DarkInkSecondary,
+            inkMuted = CiaccoPalette.DarkInkMuted,
+            glass = CiaccoPalette.DarkGlass,
+            glassStrong = CiaccoPalette.DarkGlassStrong,
+            glassStroke = CiaccoPalette.DarkGlassStroke,
+            glassStrokeSoft = CiaccoPalette.DarkGlassStrokeSoft,
+            hairline = CiaccoPalette.DarkHairline,
+            love = CiaccoPalette.Love,
+            dislike = CiaccoPalette.Dislike,
+            success = CiaccoPalette.Success,
+            warning = CiaccoPalette.Warning,
+            error = CiaccoPalette.ErrorDark,
+        )
+
+        val Light = CiaccoTokens(
+            dark = false,
+            void = CiaccoPalette.LightVoid,
+            bg = CiaccoPalette.LightBg,
+            surface1 = CiaccoPalette.LightSurface1,
+            surface2 = CiaccoPalette.LightSurface2,
+            surface3 = CiaccoPalette.LightSurface3,
+            surfaceHighest = CiaccoPalette.LightSurfaceHighest,
+            ink = CiaccoPalette.LightInk,
+            inkSecondary = CiaccoPalette.LightInkSecondary,
+            inkMuted = CiaccoPalette.LightInkMuted,
+            glass = CiaccoPalette.LightGlass,
+            glassStrong = CiaccoPalette.LightGlassStrong,
+            glassStroke = CiaccoPalette.LightGlassStroke,
+            glassStrokeSoft = CiaccoPalette.LightGlassStrokeSoft,
+            hairline = CiaccoPalette.LightHairline,
+            love = CiaccoPalette.Love,
+            dislike = CiaccoPalette.Dislike,
+            success = CiaccoPalette.Success,
+            warning = CiaccoPalette.Warning,
+            error = CiaccoPalette.ErrorLight,
+        )
+    }
 }
 
-object CiaccoAccents {
-    val choices = listOf(
-        "#ededed", "#f43f5e", "#f59e0b", "#10b981",
-        "#3b82f6", "#8b5cf6", "#ec4899", "#14b8a6",
-    )
-}
-
+val LocalCiaccoTokens = compositionLocalOf { CiaccoTokens.Dark }
+val LocalBloomPalette = compositionLocalOf { BloomPalette.NeutralDark }
 val LocalReducedMotion = compositionLocalOf { false }
 
-val CoverRadius = 10.dp
+/** Primary design-token accessor for all Ciacco v6 composables. */
+object CiaccoTheme {
+    val tokens: CiaccoTokens
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalCiaccoTokens.current
 
-fun parseAccent(value: String): Color? = try {
-    val hex = value.trim().removePrefix("#")
-    when (hex.length) {
-        6 -> Color(0xFF000000L or hex.toLong(16))
-        8 -> Color(hex.toLong(16))
-        else -> null
-    }
-} catch (_: NumberFormatException) {
-    null
+    val bloom: BloomPalette
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalBloomPalette.current
+
+    val reducedMotion: Boolean
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalReducedMotion.current
 }
 
-internal fun contrastRatio(first: Color, second: Color): Float {
-    val a = first.luminance()
-    val b = second.luminance()
-    return (maxOf(a, b) + 0.05f) / (minOf(a, b) + 0.05f)
-}
+private val CiaccoShapes = Shapes(
+    extraSmall = RoundedCornerShape(6.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(18.dp),
+    extraLarge = RoundedCornerShape(26.dp),
+)
 
-internal fun onColorFor(background: Color): Color {
-    val ink = Color(0xFF111114)
-    return when {
-        contrastRatio(ink, background) >= 4.5f -> ink
-        contrastRatio(Color.White, background) >= 4.5f -> Color.White
-        else -> Color.Black
-    }
-}
-
-/** Preserve the chosen hue; only lift/lower its tone when text would disappear on a surface. */
-internal fun readableAccent(source: Color, dark: Boolean): Color {
-    val surface = if (dark) CiaccoColors.DarkHighest else CiaccoColors.LightHighest
-    val color = source.compositeOver(surface)
-    if (contrastRatio(color, surface) >= 4.5f) return color
-
-    val endpoint = if (dark) Color.White else Color.Black
-    var low = 0f
-    var high = 1f
-    var best = endpoint
-    repeat(9) {
-        val mix = (low + high) / 2f
-        val candidate = endpoint.copy(alpha = mix).compositeOver(color)
-        if (contrastRatio(candidate, surface) >= 4.5f) {
-            best = candidate
-            high = mix
-        } else {
-            low = mix
-        }
-    }
-    return best
-}
-
-private fun darkScheme(accent: Color): ColorScheme = darkColorScheme(
+private fun buildDarkScheme(accent: Color): ColorScheme = darkColorScheme(
     primary = accent,
     onPrimary = onColorFor(accent),
-    primaryContainer = accent.copy(alpha = 0.18f).compositeOver(CiaccoColors.DarkBg),
-    onPrimaryContainer = CiaccoColors.DarkText,
+    primaryContainer = accent.copy(alpha = 0.16f).compositeOver(CiaccoPalette.DarkSurface1),
+    onPrimaryContainer = CiaccoPalette.DarkInk,
     inversePrimary = readableAccent(accent, dark = false),
     secondary = accent,
     onSecondary = onColorFor(accent),
-    secondaryContainer = CiaccoColors.DarkElevated,
-    onSecondaryContainer = CiaccoColors.DarkText,
-    tertiary = CiaccoColors.DarkTextSecondary,
-    onTertiary = CiaccoColors.DarkBg,
-    background = CiaccoColors.DarkBg,
-    onBackground = CiaccoColors.DarkText,
-    surface = CiaccoColors.DarkBg,
-    onSurface = CiaccoColors.DarkText,
-    surfaceVariant = CiaccoColors.DarkElevated,
-    onSurfaceVariant = CiaccoColors.DarkTextSecondary,
-    surfaceContainerLowest = CiaccoColors.DarkBg,
-    surfaceContainerLow = CiaccoColors.DarkSide,
-    surfaceContainer = CiaccoColors.DarkElevated,
-    surfaceContainerHigh = Color(0xFF302E2B),
-    surfaceContainerHighest = CiaccoColors.DarkHighest,
+    secondaryContainer = CiaccoPalette.DarkSurface2,
+    onSecondaryContainer = CiaccoPalette.DarkInk,
+    tertiary = CiaccoPalette.Love,
+    onTertiary = Color.White,
+    background = CiaccoPalette.DarkBg,
+    onBackground = CiaccoPalette.DarkInk,
+    surface = CiaccoPalette.DarkBg,
+    onSurface = CiaccoPalette.DarkInk,
+    surfaceVariant = CiaccoPalette.DarkSurface2,
+    onSurfaceVariant = CiaccoPalette.DarkInkSecondary,
+    surfaceContainerLowest = CiaccoPalette.DarkVoid,
+    surfaceContainerLow = CiaccoPalette.DarkSurface1,
+    surfaceContainer = CiaccoPalette.DarkSurface2,
+    surfaceContainerHigh = CiaccoPalette.DarkSurface3,
+    surfaceContainerHighest = CiaccoPalette.DarkSurfaceHighest,
     surfaceTint = accent,
-    inverseSurface = CiaccoColors.DarkText,
-    inverseOnSurface = CiaccoColors.DarkBg,
-    error = CiaccoColors.ErrorDark,
-    onError = CiaccoColors.DarkBg,
-    errorContainer = Color(0xFF3A1112),
-    onErrorContainer = CiaccoColors.ErrorDark,
-    outline = CiaccoColors.DarkBorder,
-    outlineVariant = CiaccoColors.DarkBorderSoft,
+    inverseSurface = CiaccoPalette.DarkInk,
+    inverseOnSurface = CiaccoPalette.DarkBg,
+    error = CiaccoPalette.ErrorDark,
+    onError = CiaccoPalette.DarkVoid,
+    errorContainer = Color(0xFF3A1214),
+    onErrorContainer = CiaccoPalette.ErrorDark,
+    outline = CiaccoPalette.DarkGlassStroke,
+    outlineVariant = CiaccoPalette.DarkHairline,
     scrim = Color.Black,
 )
 
-private fun lightScheme(accent: Color): ColorScheme = lightColorScheme(
+private fun buildLightScheme(accent: Color): ColorScheme = lightColorScheme(
     primary = accent,
     onPrimary = onColorFor(accent),
-    primaryContainer = accent.copy(alpha = 0.12f).compositeOver(CiaccoColors.LightBg),
-    onPrimaryContainer = CiaccoColors.LightText,
+    primaryContainer = accent.copy(alpha = 0.12f).compositeOver(CiaccoPalette.LightSurface1),
+    onPrimaryContainer = CiaccoPalette.LightInk,
     inversePrimary = readableAccent(accent, dark = true),
     secondary = accent,
     onSecondary = onColorFor(accent),
-    secondaryContainer = CiaccoColors.LightElevated,
-    onSecondaryContainer = CiaccoColors.LightText,
-    tertiary = CiaccoColors.LightTextSecondary,
+    secondaryContainer = CiaccoPalette.LightSurface2,
+    onSecondaryContainer = CiaccoPalette.LightInk,
+    tertiary = CiaccoPalette.Love,
     onTertiary = Color.White,
-    background = CiaccoColors.LightBg,
-    onBackground = CiaccoColors.LightText,
-    surface = CiaccoColors.LightBg,
-    onSurface = CiaccoColors.LightText,
-    surfaceVariant = CiaccoColors.LightElevated,
-    onSurfaceVariant = CiaccoColors.LightTextSecondary,
-    surfaceContainerLowest = Color.White,
-    surfaceContainerLow = CiaccoColors.LightSide,
-    surfaceContainer = CiaccoColors.LightElevated,
-    surfaceContainerHigh = Color(0xFFECEFF5),
-    surfaceContainerHighest = CiaccoColors.LightHighest,
+    background = CiaccoPalette.LightBg,
+    onBackground = CiaccoPalette.LightInk,
+    surface = CiaccoPalette.LightBg,
+    onSurface = CiaccoPalette.LightInk,
+    surfaceVariant = CiaccoPalette.LightSurface2,
+    onSurfaceVariant = CiaccoPalette.LightInkSecondary,
+    surfaceContainerLowest = CiaccoPalette.LightSurface1,
+    surfaceContainerLow = CiaccoPalette.LightSurface1,
+    surfaceContainer = CiaccoPalette.LightSurface2,
+    surfaceContainerHigh = CiaccoPalette.LightSurface3,
+    surfaceContainerHighest = CiaccoPalette.LightSurfaceHighest,
     surfaceTint = accent,
-    inverseSurface = CiaccoColors.LightText,
-    inverseOnSurface = CiaccoColors.LightBg,
-    error = Color(0xFFB91C1C),
+    inverseSurface = CiaccoPalette.LightInk,
+    inverseOnSurface = CiaccoPalette.LightBg,
+    error = CiaccoPalette.ErrorLight,
     onError = Color.White,
     errorContainer = Color(0xFFFEE2E2),
     onErrorContainer = Color(0xFF7F1D1D),
-    outline = CiaccoColors.LightBorder,
-    outlineVariant = CiaccoColors.LightBorderSoft,
+    outline = CiaccoPalette.LightGlassStroke,
+    outlineVariant = CiaccoPalette.LightHairline,
     scrim = Color.Black,
-)
-
-private val CiaccoTypography = Typography(
-    displayLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 44.sp,
-        lineHeight = 50.sp,
-        letterSpacing = (-0.5).sp,
-    ),
-    displaySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 32.sp,
-        lineHeight = 38.sp,
-        letterSpacing = (-0.3).sp,
-    ),
-    headlineMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 26.sp,
-        lineHeight = 32.sp,
-    ),
-    headlineSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 22.sp,
-        lineHeight = 28.sp,
-    ),
-    titleLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
-    ),
-    titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
-    ),
-    titleSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-    ),
-    bodyLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 16.sp,
-        lineHeight = 24.sp,
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 21.sp,
-    ),
-    bodySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 17.sp,
-    ),
-    labelLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-    ),
-    labelMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-    ),
-    labelSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 15.sp,
-    ),
-)
-
-private val CiaccoShapes = Shapes(
-    extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(4.dp),
-    small = androidx.compose.foundation.shape.RoundedCornerShape(6.dp),
-    medium = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
-    large = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-    extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
 )
 
 @Composable
@@ -296,10 +240,24 @@ fun rememberSystemReducedMotion(): Boolean {
     }
 }
 
+/** Convenience overload accepting a single hex cover accent string. */
 @Composable
 fun CiaccoTheme(
     settings: AppUiSettings,
     coverAccent: String?,
+    content: @Composable () -> Unit,
+) {
+    val palette = remember(coverAccent) {
+        coverAccent?.let { CoverPalette(accent = it, secondary = null, tertiary = null, ramp = null) }
+    }
+    CiaccoTheme(settings = settings, coverPalette = palette, content = content)
+}
+
+/** Full Ciacco v6 theme with live OKLCH-derived bloom palette crossfade. */
+@Composable
+fun CiaccoTheme(
+    settings: AppUiSettings,
+    coverPalette: CoverPalette?,
     content: @Composable () -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -308,18 +266,58 @@ fun CiaccoTheme(
         "system" -> systemDark
         else -> true
     }
-    val accent = when {
-        settings.followAlbumCoverColor && coverAccent != null ->
-            parseAccent(coverAccent) ?: defaultAccent(dark)
-        !dark && settings.accentColor.equals("#ededed", ignoreCase = true) -> defaultAccent(false)
-        else -> parseAccent(settings.accentColor) ?: defaultAccent(dark)
+
+    val tokens = if (dark) CiaccoTokens.Dark else CiaccoTokens.Light
+    val defaultAccent = if (dark) CiaccoPalette.DarkDefaultAccent else CiaccoPalette.LightDefaultAccent
+
+    val activeCoverPalette = if (settings.followAlbumCoverColor) coverPalette else null
+    val rawBloom = remember(dark, activeCoverPalette, settings.accentColor) {
+        if (activeCoverPalette != null) {
+            deriveBloomPalette(
+                accentHex = activeCoverPalette.accent,
+                secondaryHex = activeCoverPalette.secondary,
+                tertiaryHex = activeCoverPalette.tertiary,
+                dark = dark,
+            )
+        } else {
+            val chosen = if (!dark && settings.accentColor.equals("#ededed", ignoreCase = true)) null
+            else settings.accentColor
+            deriveBloomPalette(chosen, dark = dark)
+        }
     }
-    val scheme = remember(dark, accent) {
-        val readable = readableAccent(accent, dark)
-        if (dark) darkScheme(readable) else lightScheme(readable)
+
+    val targetAccent = remember(dark, activeCoverPalette, settings.accentColor) {
+        val raw = when {
+            activeCoverPalette != null -> parseHexColor(activeCoverPalette.accent) ?: defaultAccent
+            !dark && settings.accentColor.equals("#ededed", ignoreCase = true) -> defaultAccent
+            else -> parseHexColor(settings.accentColor) ?: defaultAccent
+        }
+        readableAccent(raw, dark)
     }
+
     val systemReduced = rememberSystemReducedMotion()
     val reduced = settings.reducedMotion || settings.liteMode || systemReduced
+
+    // Animate palette transitions smoothly across track skips; snap immediately under reduced motion.
+    val colorSpec = if (reduced) snap() else CiaccoMotion.BloomColorSpec
+    val animPrimary by animateColorAsState(rawBloom.primary, colorSpec, label = "bloomPrimary")
+    val animSecondary by animateColorAsState(rawBloom.secondary, colorSpec, label = "bloomSecondary")
+    val animTertiary by animateColorAsState(rawBloom.tertiary, colorSpec, label = "bloomTertiary")
+    val animAccent by animateColorAsState(targetAccent, colorSpec, label = "bloomAccent")
+    val animTint by animateColorAsState(rawBloom.surfaceTint, colorSpec, label = "bloomTint")
+
+    val bloom = BloomPalette(
+        primary = animPrimary,
+        secondary = animSecondary,
+        tertiary = animTertiary,
+        accent = animAccent,
+        surfaceTint = animTint,
+        isNeutral = rawBloom.isNeutral,
+    )
+
+    val scheme = remember(dark, targetAccent) {
+        if (dark) buildDarkScheme(targetAccent) else buildLightScheme(targetAccent)
+    }
 
     val view = LocalView.current
     val context = LocalContext.current
@@ -333,18 +331,15 @@ fun CiaccoTheme(
 
     MaterialTheme(
         colorScheme = scheme,
-        typography = CiaccoTypography,
+        typography = CiaccoType.materialTypography,
         shapes = CiaccoShapes,
     ) {
-        // Onboarding, lyrics and the full player live outside Scaffold. Give them the same
-        // foreground as the shell instead of inheriting Compose's default black in dark mode.
         CompositionLocalProvider(
+            LocalCiaccoTokens provides tokens,
+            LocalBloomPalette provides bloom,
             LocalReducedMotion provides reduced,
-            LocalContentColor provides scheme.onBackground,
+            LocalContentColor provides tokens.ink,
             content = content,
         )
     }
 }
-
-private fun defaultAccent(dark: Boolean): Color =
-    if (dark) CiaccoColors.DarkDefaultAccent else CiaccoColors.LightDefaultAccent

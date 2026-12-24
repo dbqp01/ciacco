@@ -1,5 +1,6 @@
 package io.ciacco.app.core
 
+import androidx.compose.runtime.Immutable
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.max
@@ -23,6 +24,7 @@ fun JSONObject.stringOrNull(key: String): String? =
 fun JSONObject.longOrNull(key: String): Long? =
     if (!has(key) || isNull(key)) null else optLong(key)
 
+@Immutable
 data class Track(
     val id: Long,
     val path: String,
@@ -51,6 +53,12 @@ data class Track(
     val dateLastPlayed: Long,
     val hasLyrics: Boolean,
     val artworkId: String?,
+    val artworkUrl: String? = null,
+    val lossless: Boolean = false,
+    val replayGainTrackGain: Double? = null,
+    val replayGainTrackPeak: Double? = null,
+    val replayGainAlbumGain: Double? = null,
+    val replayGainAlbumPeak: Double? = null,
 ) {
     val artistLine: String get() = artists.joinToString(", ").ifBlank { "Artista desconocido" }
     val albumLine: String get() = albumTitle.ifBlank { "Álbum desconocido" }
@@ -84,8 +92,15 @@ fun JSONObject.toTrack(): Track = Track(
     dateLastPlayed = optLong("dateLastPlayed"),
     hasLyrics = optBoolean("hasLyrics"),
     artworkId = stringOrNull("artworkId"),
+    artworkUrl = stringOrNull("artworkUrl"),
+    lossless = optBoolean("lossless"),
+    replayGainTrackGain = if (has("replayGainTrackGain") && !isNull("replayGainTrackGain")) optDouble("replayGainTrackGain") else null,
+    replayGainTrackPeak = if (has("replayGainTrackPeak") && !isNull("replayGainTrackPeak")) optDouble("replayGainTrackPeak") else null,
+    replayGainAlbumGain = if (has("replayGainAlbumGain") && !isNull("replayGainAlbumGain")) optDouble("replayGainAlbumGain") else null,
+    replayGainAlbumPeak = if (has("replayGainAlbumPeak") && !isNull("replayGainAlbumPeak")) optDouble("replayGainAlbumPeak") else null,
 )
 
+@Immutable
 data class TrackAnalysis(
     val bpm: Float,
     val key: String,
@@ -118,6 +133,7 @@ fun parseTrackAnalysis(json: String): TrackAnalysis? {
     )
 }
 
+@Immutable
 data class Album(
     val albumKey: String,
     val title: String,
@@ -146,6 +162,7 @@ fun JSONObject.toAlbum(): Album = Album(
     artworkId = stringOrNull("artworkId"),
 )
 
+@Immutable
 data class Artist(
     val name: String,
     val albumCount: Int,
@@ -160,6 +177,7 @@ fun JSONObject.toArtist(): Artist = Artist(
     artworkId = stringOrNull("artworkId"),
 )
 
+@Immutable
 data class Genre(val name: String, val albumCount: Int, val trackCount: Int)
 
 fun JSONObject.toGenre(): Genre = Genre(
@@ -168,6 +186,7 @@ fun JSONObject.toGenre(): Genre = Genre(
     trackCount = optInt("trackCount"),
 )
 
+@Immutable
 data class Folder(val id: Long, val path: String, val showInCollection: Boolean)
 
 fun JSONObject.toFolder(): Folder = Folder(
@@ -176,6 +195,7 @@ fun JSONObject.toFolder(): Folder = Folder(
     showInCollection = optBoolean("showInCollection", true),
 )
 
+@Immutable
 data class Playlist(val name: String, val path: String, val folderName: String, val trackCount: Int)
 
 fun JSONObject.toPlaylist(): Playlist = Playlist(
@@ -185,6 +205,7 @@ fun JSONObject.toPlaylist(): Playlist = Playlist(
     trackCount = optInt("trackCount"),
 )
 
+@Immutable
 data class CustomPlaylist(
     val name: String,
     val id: String,
@@ -199,6 +220,7 @@ fun JSONObject.toCustomPlaylist(): CustomPlaylist = CustomPlaylist(
     createdAt = optLong("createdAt"),
 )
 
+@Immutable
 data class LibrarySnapshot(
     val folders: List<Folder>,
     val tracks: List<Track>,
@@ -238,6 +260,7 @@ fun parseLibrarySnapshot(json: String): LibrarySnapshot {
     )
 }
 
+@Immutable
 data class SearchPage(val total: Int, val offset: Int, val tracks: List<Track>)
 
 fun parseSearchPage(json: String): SearchPage {
@@ -266,9 +289,11 @@ enum class LoopMode(val wire: String) {
     }
 }
 
+@Immutable
 sealed interface SleepTimer {
     data object Off : SleepTimer
     data object EndOfTrack : SleepTimer
+    @Immutable
     data class Minutes(val minutes: Int) : SleepTimer
 }
 
@@ -278,6 +303,7 @@ fun parseSleepTimer(json: JSONObject?): SleepTimer = when (json?.optString("kind
     else -> SleepTimer.Off
 }
 
+@Immutable
 data class PlayerSnapshot(
     val trackId: Long?,
     val title: String,
@@ -295,6 +321,11 @@ data class PlayerSnapshot(
     val sleepTimerRemainingSec: Long?,
     val queueIndex: Int,
     val queueLen: Int,
+    val artworkUrl: String? = null,
+    val lossless: Boolean = false,
+    val streamBitrate: Int? = null,
+    val streamMime: String? = null,
+    val streamSource: String? = null,
 ) {
     val hasTrack: Boolean get() = trackId != null
     val progress: Float
@@ -342,8 +373,14 @@ fun JSONObject.toPlayerSnapshot(): PlayerSnapshot = PlayerSnapshot(
     sleepTimerRemainingSec = longOrNull("sleepTimerRemainingSec"),
     queueIndex = optInt("queueIndex"),
     queueLen = optInt("queueLen"),
+    artworkUrl = stringOrNull("artworkUrl"),
+    lossless = optBoolean("lossless"),
+    streamBitrate = if (has("streamBitrate") && !isNull("streamBitrate")) optInt("streamBitrate") else null,
+    streamMime = stringOrNull("streamMime"),
+    streamSource = stringOrNull("streamSource"),
 )
 
+@Immutable
 data class QueueItem(
     val trackId: Long,
     val path: String,
@@ -353,7 +390,11 @@ data class QueueItem(
     val durationMs: Long,
     val artworkId: String?,
     val entryId: String? = null,
-)
+    val sessionOnly: Boolean = false,
+    val autoAdded: Boolean = false,
+) {
+    val isRemote: Boolean get() = path.startsWith("plugin://")
+}
 
 // A track ID can appear more than once. Reject clicks from an obsolete list
 // rather than selecting the new occupant of that index.
@@ -375,11 +416,14 @@ fun parseQueue(json: String): List<QueueItem> {
                 album = it.optString("album"),
                 durationMs = it.optLong("durationMs"),
                 artworkId = it.stringOrNull("artworkId"),
+                sessionOnly = it.optBoolean("sessionOnly"),
+                autoAdded = it.optBoolean("autoAdded"),
             )
         }
     }
 }
 
+@Immutable
 data class AudioMeters(
     val level: Float,
     val levelLow: Float,
@@ -393,6 +437,7 @@ data class AudioMeters(
     val spectralCentroid: Float,
 )
 
+@Immutable
 data class ProgressSnapshot(
     val isPlaying: Boolean,
     val isPaused: Boolean,
@@ -444,6 +489,14 @@ fun parseProgress(json: String): ProgressSnapshot = JSONObject(json).let { root 
     )
 }
 
+@Immutable
+data class SavedArtist(
+    val name: String,
+    val providerId: String = "",
+    val remoteId: String = "",
+)
+
+@Immutable
 data class EqState(
     val enabled: Boolean,
     val preset: String,
@@ -454,6 +507,9 @@ data class EqState(
     val loudness: Boolean,
 )
 
+// `raw` is treated as an immutable snapshot (callers copy before mutating).
+// Custom equals/hashCode compares `raw` structurally so StateFlow deduplicates identical payloads.
+@Immutable
 data class AppUiSettings(
     val theme: String,
     val accentColor: String,
@@ -479,9 +535,91 @@ data class AppUiSettings(
     val syncToken: String,
     val onboardingVersion: Int,
     val autoCheckUpdates: Boolean,
+    val infiniteQueue: Boolean = true,
+    val internetEnabled: Boolean = true,
+    val autoAnalyzeLibrary: Boolean = false,
+    val pluginCatalogueOnline: Boolean = true,
+    val savedArtists: List<SavedArtist> = emptyList(),
+    val hiddenArtists: List<String> = emptyList(),
+    val pluginArtistPhotos: Map<String, String> = emptyMap(),
     val pluginRegistries: List<String> = emptyList(),
     val raw: JSONObject,
 ) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is AppUiSettings) return false
+        return theme == other.theme &&
+            accentColor == other.accentColor &&
+            fallbackAccentColor == other.fallbackAccentColor &&
+            followAlbumCoverColor == other.followAlbumCoverColor &&
+            volume == other.volume &&
+            ambientMode == other.ambientMode &&
+            ambientVolume == other.ambientVolume &&
+            reducedMotion == other.reducedMotion &&
+            controlsLayout == other.controlsLayout &&
+            downloadLyricsOnline == other.downloadLyricsOnline &&
+            saveLyricsToLrc == other.saveLyricsToLrc &&
+            karaokeHeuristic == other.karaokeHeuristic &&
+            gaplessPlayback == other.gaplessPlayback &&
+            crossfadeSeconds == other.crossfadeSeconds &&
+            replayGainMode == other.replayGainMode &&
+            eq == other.eq &&
+            bloomIntensity == other.bloomIntensity &&
+            bloomStyle == other.bloomStyle &&
+            liteMode == other.liteMode &&
+            syncEnabled == other.syncEnabled &&
+            syncPort == other.syncPort &&
+            syncToken == other.syncToken &&
+            onboardingVersion == other.onboardingVersion &&
+            autoCheckUpdates == other.autoCheckUpdates &&
+            infiniteQueue == other.infiniteQueue &&
+            internetEnabled == other.internetEnabled &&
+            autoAnalyzeLibrary == other.autoAnalyzeLibrary &&
+            pluginCatalogueOnline == other.pluginCatalogueOnline &&
+            savedArtists == other.savedArtists &&
+            hiddenArtists == other.hiddenArtists &&
+            pluginArtistPhotos == other.pluginArtistPhotos &&
+            pluginRegistries == other.pluginRegistries &&
+            raw.toString() == other.raw.toString()
+    }
+
+    override fun hashCode(): Int {
+        var result = theme.hashCode()
+        result = 31 * result + accentColor.hashCode()
+        result = 31 * result + fallbackAccentColor.hashCode()
+        result = 31 * result + followAlbumCoverColor.hashCode()
+        result = 31 * result + volume.hashCode()
+        result = 31 * result + ambientMode.hashCode()
+        result = 31 * result + ambientVolume.hashCode()
+        result = 31 * result + reducedMotion.hashCode()
+        result = 31 * result + controlsLayout.hashCode()
+        result = 31 * result + downloadLyricsOnline.hashCode()
+        result = 31 * result + saveLyricsToLrc.hashCode()
+        result = 31 * result + karaokeHeuristic.hashCode()
+        result = 31 * result + gaplessPlayback.hashCode()
+        result = 31 * result + crossfadeSeconds
+        result = 31 * result + replayGainMode.hashCode()
+        result = 31 * result + eq.hashCode()
+        result = 31 * result + bloomIntensity.hashCode()
+        result = 31 * result + bloomStyle.hashCode()
+        result = 31 * result + liteMode.hashCode()
+        result = 31 * result + syncEnabled.hashCode()
+        result = 31 * result + syncPort
+        result = 31 * result + syncToken.hashCode()
+        result = 31 * result + onboardingVersion
+        result = 31 * result + autoCheckUpdates.hashCode()
+        result = 31 * result + infiniteQueue.hashCode()
+        result = 31 * result + internetEnabled.hashCode()
+        result = 31 * result + autoAnalyzeLibrary.hashCode()
+        result = 31 * result + pluginCatalogueOnline.hashCode()
+        result = 31 * result + savedArtists.hashCode()
+        result = 31 * result + hiddenArtists.hashCode()
+        result = 31 * result + pluginArtistPhotos.hashCode()
+        result = 31 * result + pluginRegistries.hashCode()
+        result = 31 * result + raw.toString().hashCode()
+        return result
+    }
+
     companion object {
         val DEFAULT = AppUiSettings(
             theme = "dark",
@@ -550,15 +688,43 @@ fun parseAppSettings(json: String): AppUiSettings {
         syncToken = root.optString("syncToken"),
         onboardingVersion = root.optInt("onboardingVersion"),
         autoCheckUpdates = root.optBoolean("autoCheckUpdates", true),
+        infiniteQueue = root.optBoolean("infiniteQueue", true),
+        internetEnabled = root.optBoolean("internetEnabled", true),
+        autoAnalyzeLibrary = root.optBoolean("autoAnalyzeLibrary", false),
+        pluginCatalogueOnline = root.optBoolean("pluginCatalogueOnline", true),
+        savedArtists = root.optJSONArray("savedArtists")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val name = obj.optString("name")
+                if (name.isBlank()) null
+                else SavedArtist(
+                    name = name,
+                    providerId = obj.optString("providerId"),
+                    remoteId = obj.optString("remoteId"),
+                )
+            }
+        }.orEmpty(),
+        hiddenArtists = root.optJSONArray("hiddenArtists")?.stringList().orEmpty(),
+        pluginArtistPhotos = root.optJSONObject("pluginArtistPhotos")?.let { obj ->
+            buildMap {
+                obj.keys().forEach { k ->
+                    val v = obj.optString(k)
+                    if (v.isNotBlank()) put(k, v)
+                }
+            }
+        }.orEmpty(),
         pluginRegistries = root.optJSONArray("pluginRegistries")?.stringList().orEmpty(),
         raw = root,
     )
 }
 
+@Immutable
 data class LyricWord(val timeMs: Long, val endMs: Long?, val text: String)
 
+@Immutable
 data class LyricsLine(val timeMs: Long, val text: String, val words: List<LyricWord>)
 
+@Immutable
 data class LyricsResult(
     val source: String,
     val text: String,
@@ -609,6 +775,7 @@ fun parseLyrics(json: String): LyricsResult {
     )
 }
 
+@Immutable
 data class JobInfo(
     val id: String,
     val kind: String,
@@ -637,6 +804,7 @@ fun parseJobs(json: String): List<JobInfo> {
     }
 }
 
+@Immutable
 data class SyncPairing(val url: String, val token: String, val remoteUrl: String?, val pendingSync: Boolean)
 
 fun parsePairing(json: String): SyncPairing? {
@@ -653,6 +821,7 @@ fun parsePairing(json: String): SyncPairing? {
     )
 }
 
+@Immutable
 data class DiscoveredServer(val name: String, val url: String, val token: String, val version: Int)
 
 fun parseDiscoveredServers(json: String): List<DiscoveredServer> {
@@ -668,6 +837,7 @@ fun parseDiscoveredServers(json: String): List<DiscoveredServer> {
     }
 }
 
+@Immutable
 data class RemoteNowPlaying(
     val device: String,
     val isPlaying: Boolean,
@@ -696,6 +866,7 @@ fun parseRemoteNowPlaying(json: String): RemoteNowPlaying? {
     )
 }
 
+@Immutable
 data class SyncResultOut(
     val copied: Int,
     val skipped: Int,
@@ -715,7 +886,67 @@ fun parseSyncResult(json: String): SyncResultOut {
     )
 }
 
+@Immutable
 data class AccentPalette(val accent: String, val secondary: String?, val tertiary: String?)
+
+@Immutable
+data class ThemeRamp(
+    val bg: String,
+    val elevated: String,
+    val hero: String,
+    val text: String,
+    val textSecondary: String,
+    val muted: String,
+    val accent: String,
+    val accentSoft: String,
+    val onAccent: String,
+    val border: String,
+    val love: String,
+    val success: String,
+)
+
+@Immutable
+data class CoverPalette(
+    val accent: String,
+    val secondary: String?,
+    val tertiary: String?,
+    val ramp: ThemeRamp?,
+)
+
+fun JSONObject.toThemeRamp(): ThemeRamp = ThemeRamp(
+    bg = optString("bg"),
+    elevated = optString("elevated"),
+    hero = optString("hero"),
+    text = optString("text"),
+    textSecondary = optString("textSecondary"),
+    muted = optString("muted"),
+    accent = optString("accent"),
+    accentSoft = optString("accentSoft"),
+    onAccent = optString("onAccent"),
+    border = optString("border"),
+    love = optString("love"),
+    success = optString("success"),
+)
+
+fun parseThemeRamp(json: String): ThemeRamp? {
+    if (json.isBlank() || json == "null") return null
+    val root = JSONObject(json)
+    return if (root.optString("accent").isBlank()) null else root.toThemeRamp()
+}
+
+fun parseCoverPalette(json: String): CoverPalette? {
+    if (json.isBlank() || json == "null") return null
+    val root = JSONObject(json)
+    val accent = root.optString("accent")
+    if (accent.isBlank()) return null
+    val ramp = root.optJSONObject("ramp")?.toThemeRamp()
+    return CoverPalette(
+        accent = accent,
+        secondary = root.stringOrNull("secondary"),
+        tertiary = root.stringOrNull("tertiary"),
+        ramp = ramp,
+    )
+}
 
 fun parseAccentPalette(json: String): AccentPalette? {
     if (json.isBlank() || json == "null") return null
@@ -729,8 +960,10 @@ fun parseAccentPalette(json: String): AccentPalette? {
     )
 }
 
+@Immutable
 data class SimilarArtist(val name: String, val url: String, val imageUrl: String)
 
+@Immutable
 data class ArtistInfo(
     val name: String,
     val biography: String,
@@ -806,6 +1039,7 @@ fun audioFrequencies(): List<String> =
 
 fun clampBandGain(db: Float): Float = max(-12f, min(12f, db))
 
+@Immutable
 data class PluginConfigFieldUi(
     val key: String,
     val label: String,
@@ -814,6 +1048,8 @@ data class PluginConfigFieldUi(
     val secret: Boolean,
 )
 
+// `config` is treated as an immutable snapshot; equals/hashCode compares it structurally.
+@Immutable
 data class PluginInfoUi(
     val id: String,
     val name: String,
@@ -826,8 +1062,40 @@ data class PluginInfoUi(
     val enabled: Boolean,
     val config: JSONObject,
     val installedAt: Long,
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is PluginInfoUi) return false
+        return id == other.id &&
+            name == other.name &&
+            version == other.version &&
+            runtime == other.runtime &&
+            capabilities == other.capabilities &&
+            allowedDomains == other.allowedDomains &&
+            allowLocalhost == other.allowLocalhost &&
+            configSchema == other.configSchema &&
+            enabled == other.enabled &&
+            installedAt == other.installedAt &&
+            config.toString() == other.config.toString()
+    }
 
+    override fun hashCode(): Int {
+        var result = id.hashCode()
+        result = 31 * result + name.hashCode()
+        result = 31 * result + version.hashCode()
+        result = 31 * result + runtime.hashCode()
+        result = 31 * result + capabilities.hashCode()
+        result = 31 * result + allowedDomains.hashCode()
+        result = 31 * result + allowLocalhost.hashCode()
+        result = 31 * result + configSchema.hashCode()
+        result = 31 * result + enabled.hashCode()
+        result = 31 * result + installedAt.hashCode()
+        result = 31 * result + config.toString().hashCode()
+        return result
+    }
+}
+
+@Immutable
 data class RegistryEntryUi(
     val id: String,
     val name: String,
@@ -842,6 +1110,76 @@ data class RegistryEntryUi(
     val homepage: String?,
 )
 
+@Immutable
+data class SimilarTrackUi(val track: Track, val score: Float)
+
+fun parseSimilarTracks(json: String): List<SimilarTrackUi> {
+    val array = JSONArray(json)
+    return (0 until array.length()).mapNotNull { i ->
+        val obj = array.optJSONObject(i) ?: return@mapNotNull null
+        val trackObj = obj.optJSONObject("track") ?: obj
+        SimilarTrackUi(
+            track = trackObj.toTrack(),
+            score = obj.optDouble("score", 0.0).toFloat(),
+        )
+    }
+}
+
+@Immutable
+data class RecommendationExclusions(
+    val tracks: List<String>,
+    val artists: List<String>,
+) {
+    companion object {
+        val EMPTY = RecommendationExclusions(emptyList(), emptyList())
+    }
+}
+
+fun parseRecommendationExclusions(json: String): RecommendationExclusions {
+    val root = JSONObject(json)
+    return RecommendationExclusions(
+        tracks = root.optJSONArray("tracks")?.stringList().orEmpty(),
+        artists = root.optJSONArray("artists")?.stringList().orEmpty(),
+    )
+}
+
+data class VoteHintPayload(
+    val title: String,
+    val artists: List<String> = emptyList(),
+    val album: String = "",
+    val durationMs: Long = 0L,
+) {
+    fun toJson(): String = JSONObject()
+        .put("title", title)
+        .put("artists", JSONArray(artists))
+        .put("album", album)
+        .put("durationMs", durationMs.coerceAtLeast(0L))
+        .toString()
+}
+
+sealed interface UnifiedQueueRowInput {
+    fun toJsonObject(): JSONObject
+
+    data class Local(val trackId: Long) : UnifiedQueueRowInput {
+        override fun toJsonObject(): JSONObject = JSONObject()
+            .put("local", true)
+            .put("trackId", trackId)
+    }
+
+    data class Remote(val pluginId: String, val item: PluginSearchItemUi) : UnifiedQueueRowInput {
+        override fun toJsonObject(): JSONObject = JSONObject()
+            .put("local", false)
+            .put("pluginId", pluginId)
+            .put("remoteId", item.remoteId)
+            .put("title", item.title)
+            .put("artists", JSONArray(item.artists))
+            .put("album", item.album)
+            .put("durationMs", item.durationMs.coerceAtLeast(0L))
+            .put("artworkUrl", item.artworkUrl ?: JSONObject.NULL)
+    }
+}
+
+@Immutable
 data class PluginSearchItemUi(
     val kind: String,
     val remoteId: String,
@@ -851,8 +1189,391 @@ data class PluginSearchItemUi(
     val durationMs: Long,
     val artworkUrl: String?,
     val trackCount: Int?,
+    val mimeType: String? = null,
+    val bitrate: Int? = null,
+    val lossless: Boolean? = null,
 ) {
     val artistLine: String get() = artists.joinToString(", ")
+
+    fun toPluginTrackJsonObject(): JSONObject = JSONObject()
+        .put("remoteId", remoteId)
+        .put("title", title)
+        .put("artists", JSONArray(artists))
+        .put("album", album)
+        .put("durationMs", durationMs.coerceAtLeast(0L))
+        .put("artworkUrl", artworkUrl ?: JSONObject.NULL)
+        .apply {
+            if (mimeType != null) put("mimeType", mimeType)
+            if (bitrate != null) put("bitrate", bitrate)
+            if (lossless != null) put("lossless", lossless)
+        }
+}
+
+@Immutable
+data class PluginAlbumUi(
+    val remoteId: String,
+    val title: String,
+    val artists: List<String>,
+    val year: Int?,
+    val trackCount: Int?,
+    val artworkUrl: String?,
+) {
+    val artistLine: String get() = artists.joinToString(", ")
+}
+
+@Immutable
+data class PluginPlaylistUi(
+    val remoteId: String,
+    val title: String,
+    val owner: String?,
+    val trackCount: Int?,
+    val artworkUrl: String?,
+)
+
+@Immutable
+data class PluginArtistUi(
+    val remoteId: String,
+    val name: String,
+    val artworkUrl: String?,
+    val subscriberCount: Long?,
+)
+
+@Immutable
+data class ResolvedArtistCatalogUi(
+    val artistKey: String,
+    val artistName: String,
+    val pluginId: String,
+    val remoteId: String,
+    val artworkUrl: String,
+    val description: String,
+    val subscriberCount: Long?,
+    val albums: List<PluginAlbumUi>,
+    val tracks: List<PluginSearchItemUi>,
+    val playlists: List<PluginPlaylistUi>,
+    val similarArtists: List<PluginArtistUi>,
+    val fetchedAt: Long,
+    val fromCache: Boolean,
+    val resolved: Boolean,
+)
+
+@Immutable
+data class PluginArtistDetailUi(
+    val artist: PluginArtistUi,
+    val description: String?,
+    val tracks: List<PluginSearchItemUi>,
+    val albums: List<PluginAlbumUi>,
+    val playlists: List<PluginPlaylistUi>,
+    val similarArtists: List<PluginArtistUi>,
+    val radioId: String?,
+)
+
+@Immutable
+data class PluginArtistTracksPageUi(
+    val tracks: List<PluginSearchItemUi>,
+    val nextPage: Int?,
+    val coverage: String,
+    val incomplete: Boolean,
+)
+
+@Immutable
+data class PluginAlbumDetailUi(
+    val album: PluginAlbumUi,
+    val tracks: List<PluginSearchItemUi>,
+    val incomplete: Boolean,
+    val nextPage: Int?,
+)
+
+@Immutable
+data class PluginPlaylistDetailUi(
+    val playlist: PluginPlaylistUi,
+    val tracks: List<PluginSearchItemUi>,
+    val incomplete: Boolean,
+)
+
+@Immutable
+data class PluginRelatedUi(
+    val tracks: List<PluginSearchItemUi>,
+    val otherVersions: List<PluginSearchItemUi>,
+    val albums: List<PluginAlbumUi>,
+    val artists: List<PluginArtistUi>,
+    val playlists: List<PluginPlaylistUi>,
+)
+
+@Immutable
+data class PluginTracksPageUi(
+    val tracks: List<PluginSearchItemUi>,
+    val nextPage: Int?,
+)
+
+@Immutable
+data class PluginPlaylistsPageUi(
+    val playlists: List<PluginPlaylistUi>,
+    val nextPage: Int?,
+)
+
+@Immutable
+data class PluginHomeShelfUi(
+    val title: String,
+    val items: List<PluginSearchItemUi>,
+)
+
+@Immutable
+data class PluginHomeFeedUi(
+    val shelves: List<PluginHomeShelfUi>,
+)
+
+@Immutable
+data class PluginAuthStatusUi(
+    val authenticated: Boolean,
+    val libraryImportAvailable: Boolean?,
+    val method: String?,
+    val state: String,
+    val verificationUrl: String?,
+    val userCode: String?,
+    val message: String?,
+)
+
+@Immutable
+data class RemoteLibraryTrackUi(
+    val pluginUri: String,
+    val pluginId: String,
+    val remoteId: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+    val artworkUrl: String?,
+    val mimeType: String,
+    val bitrate: Int,
+    val lossless: Boolean,
+)
+
+@Immutable
+data class PluginLyricDocumentUi(
+    val text: String,
+    val footer: String,
+    val lines: List<LyricsLine>,
+    val isSynced: Boolean,
+    val hasWordTiming: Boolean,
+)
+
+fun JSONObject.toPluginTrackUi(): PluginSearchItemUi {
+    val remoteId = optString("remoteId")
+    return PluginSearchItemUi(
+        kind = optString("kind", "track"),
+        remoteId = remoteId,
+        title = optString("title").ifBlank { remoteId },
+        artists = optJSONArray("artists")?.stringList().orEmpty(),
+        album = optString("album"),
+        durationMs = optLong("durationMs"),
+        artworkUrl = stringOrNull("artworkUrl"),
+        trackCount = if (has("trackCount") && !isNull("trackCount")) optInt("trackCount") else null,
+        mimeType = stringOrNull("mimeType"),
+        bitrate = if (has("bitrate") && !isNull("bitrate")) optInt("bitrate") else null,
+        lossless = if (has("lossless") && !isNull("lossless")) optBoolean("lossless") else null,
+    )
+}
+
+fun JSONObject.toPluginAlbumUi(): PluginAlbumUi = PluginAlbumUi(
+    remoteId = optString("remoteId"),
+    title = optString("title"),
+    artists = optJSONArray("artists")?.stringList().orEmpty(),
+    year = if (has("year") && !isNull("year")) optInt("year") else null,
+    trackCount = if (has("trackCount") && !isNull("trackCount")) optInt("trackCount") else null,
+    artworkUrl = stringOrNull("artworkUrl"),
+)
+
+fun JSONObject.toPluginPlaylistUi(): PluginPlaylistUi = PluginPlaylistUi(
+    remoteId = optString("remoteId"),
+    title = optString("title"),
+    owner = stringOrNull("owner"),
+    trackCount = if (has("trackCount") && !isNull("trackCount")) optInt("trackCount") else null,
+    artworkUrl = stringOrNull("artworkUrl"),
+)
+
+fun JSONObject.toPluginArtistUi(): PluginArtistUi = PluginArtistUi(
+    remoteId = optString("remoteId"),
+    name = optString("name"),
+    artworkUrl = stringOrNull("artworkUrl"),
+    subscriberCount = longOrNull("subscriberCount"),
+)
+
+private fun <T> JSONArray?.mapObjects(mapper: (JSONObject) -> T?): List<T> =
+    if (this == null) emptyList()
+    else (0 until length()).mapNotNull { optJSONObject(it)?.let(mapper) }
+
+fun parseResolvedArtistCatalog(json: String): ResolvedArtistCatalogUi {
+    val root = JSONObject(json)
+    return ResolvedArtistCatalogUi(
+        artistKey = root.optString("artistKey"),
+        artistName = root.optString("artistName"),
+        pluginId = root.optString("pluginId"),
+        remoteId = root.optString("remoteId"),
+        artworkUrl = root.optString("artworkUrl"),
+        description = root.optString("description"),
+        subscriberCount = root.longOrNull("subscriberCount"),
+        albums = root.optJSONArray("albums").mapObjects { it.toPluginAlbumUi() },
+        tracks = root.optJSONArray("tracks").mapObjects { it.toPluginTrackUi() },
+        playlists = root.optJSONArray("playlists").mapObjects { it.toPluginPlaylistUi() },
+        similarArtists = root.optJSONArray("similarArtists").mapObjects { it.toPluginArtistUi() },
+        fetchedAt = root.optLong("fetchedAt"),
+        fromCache = root.optBoolean("fromCache"),
+        resolved = root.optBoolean("resolved"),
+    )
+}
+
+fun parsePluginArtistDetail(json: String): PluginArtistDetailUi {
+    val root = JSONObject(json)
+    return PluginArtistDetailUi(
+        artist = (root.optJSONObject("artist") ?: JSONObject()).toPluginArtistUi(),
+        description = root.stringOrNull("description"),
+        tracks = root.optJSONArray("tracks").mapObjects { it.toPluginTrackUi() },
+        albums = root.optJSONArray("albums").mapObjects { it.toPluginAlbumUi() },
+        playlists = root.optJSONArray("playlists").mapObjects { it.toPluginPlaylistUi() },
+        similarArtists = root.optJSONArray("similarArtists").mapObjects { it.toPluginArtistUi() },
+        radioId = root.stringOrNull("radioId"),
+    )
+}
+
+fun parsePluginArtistTracksPage(json: String): PluginArtistTracksPageUi {
+    val root = JSONObject(json)
+    return PluginArtistTracksPageUi(
+        tracks = root.optJSONArray("tracks").mapObjects { it.toPluginTrackUi() },
+        nextPage = if (root.has("nextPage") && !root.isNull("nextPage")) root.optInt("nextPage") else null,
+        coverage = root.optString("coverage", "popular"),
+        incomplete = root.optBoolean("incomplete"),
+    )
+}
+
+fun parsePluginAlbumDetail(json: String): PluginAlbumDetailUi {
+    val root = JSONObject(json)
+    return PluginAlbumDetailUi(
+        album = (root.optJSONObject("album") ?: JSONObject()).toPluginAlbumUi(),
+        tracks = root.optJSONArray("tracks").mapObjects { it.toPluginTrackUi() },
+        incomplete = root.optBoolean("incomplete"),
+        nextPage = if (root.has("nextPage") && !root.isNull("nextPage")) root.optInt("nextPage") else null,
+    )
+}
+
+fun parsePluginPlaylistDetail(json: String): PluginPlaylistDetailUi {
+    val root = JSONObject(json)
+    return PluginPlaylistDetailUi(
+        playlist = (root.optJSONObject("playlist") ?: JSONObject()).toPluginPlaylistUi(),
+        tracks = root.optJSONArray("tracks").mapObjects { it.toPluginTrackUi() },
+        incomplete = root.optBoolean("incomplete"),
+    )
+}
+
+fun parsePluginRelated(json: String): PluginRelatedUi {
+    val root = JSONObject(json)
+    return PluginRelatedUi(
+        tracks = root.optJSONArray("tracks").mapObjects { it.toPluginTrackUi() },
+        otherVersions = root.optJSONArray("otherVersions").mapObjects { it.toPluginTrackUi() },
+        albums = root.optJSONArray("albums").mapObjects { it.toPluginAlbumUi() },
+        artists = root.optJSONArray("artists").mapObjects { it.toPluginArtistUi() },
+        playlists = root.optJSONArray("playlists").mapObjects { it.toPluginPlaylistUi() },
+    )
+}
+
+fun parsePluginTracksPage(json: String): PluginTracksPageUi {
+    val root = JSONObject(json)
+    return PluginTracksPageUi(
+        tracks = root.optJSONArray("tracks").mapObjects { it.toPluginTrackUi() },
+        nextPage = if (root.has("nextPage") && !root.isNull("nextPage")) root.optInt("nextPage") else null,
+    )
+}
+
+fun parsePluginPlaylistsPage(json: String): PluginPlaylistsPageUi {
+    val root = JSONObject(json)
+    return PluginPlaylistsPageUi(
+        playlists = root.optJSONArray("playlists").mapObjects { it.toPluginPlaylistUi() },
+        nextPage = if (root.has("nextPage") && !root.isNull("nextPage")) root.optInt("nextPage") else null,
+    )
+}
+
+fun parsePluginHomeFeed(json: String): PluginHomeFeedUi {
+    val root = JSONObject(json)
+    val shelves = root.optJSONArray("shelves").mapObjects { shelf ->
+        PluginHomeShelfUi(
+            title = shelf.optString("title"),
+            items = shelf.optJSONArray("items").mapObjects { it.toPluginTrackUi() },
+        )
+    }
+    return PluginHomeFeedUi(shelves = shelves)
+}
+
+fun parsePluginAuthStatus(json: String): PluginAuthStatusUi {
+    val root = JSONObject(json)
+    return PluginAuthStatusUi(
+        authenticated = root.optBoolean("authenticated"),
+        libraryImportAvailable = if (root.has("libraryImportAvailable") && !root.isNull("libraryImportAvailable")) root.optBoolean("libraryImportAvailable") else null,
+        method = root.stringOrNull("method"),
+        state = root.optString("state"),
+        verificationUrl = root.stringOrNull("verificationUrl"),
+        userCode = root.stringOrNull("userCode"),
+        message = root.stringOrNull("message"),
+    )
+}
+
+fun parsePluginLyricDocument(json: String): PluginLyricDocumentUi {
+    val root = JSONObject(json)
+    val lines = root.optJSONArray("lines").mapObjects { line ->
+        val words = line.optJSONArray("words").mapObjects { w ->
+            LyricWord(w.optLong("timeMs"), w.longOrNull("endMs"), w.optString("text"))
+        }
+        LyricsLine(line.optLong("timeMs"), line.optString("text"), words)
+    }
+    return PluginLyricDocumentUi(
+        text = root.optString("text"),
+        footer = root.optString("footer"),
+        lines = lines,
+        isSynced = root.optBoolean("isSynced"),
+        hasWordTiming = root.optBoolean("hasWordTiming"),
+    )
+}
+
+fun parseRemoteLibraryTracks(json: String): List<RemoteLibraryTrackUi> {
+    val array = JSONArray(json)
+    return array.mapObjects { obj ->
+        val uri = obj.optString("pluginUri")
+        val withoutScheme = uri.removePrefix("plugin://")
+        val sep = withoutScheme.indexOf('/')
+        val pluginId = if (sep > 0) withoutScheme.substring(0, sep) else ""
+        val remoteId = if (sep > 0) withoutScheme.substring(sep + 1) else ""
+        RemoteLibraryTrackUi(
+            pluginUri = uri,
+            pluginId = pluginId,
+            remoteId = remoteId,
+            title = obj.optString("title"),
+            artist = obj.optString("artist"),
+            album = obj.optString("album"),
+            durationMs = obj.optLong("durationMs"),
+            artworkUrl = obj.stringOrNull("artworkUrl"),
+            mimeType = obj.optString("mimeType"),
+            bitrate = obj.optInt("bitrate"),
+            lossless = obj.optBoolean("lossless"),
+        )
+    }
+}
+
+fun parseArtistPhotosMap(json: String): Map<String, String> {
+    val root = JSONObject(json)
+    return buildMap {
+        root.keys().forEach { key ->
+            val value = root.optString(key)
+            if (value.isNotBlank()) put(key, value)
+        }
+    }
+}
+
+fun parseReactionsMap(json: String): Map<String, String> {
+    val root = JSONObject(json)
+    return buildMap {
+        root.keys().forEach { key ->
+            val value = root.optString(key)
+            if (value.isNotBlank()) put(key, value)
+        }
+    }
 }
 
 fun JSONObject.toPluginInfoUi(): PluginInfoUi {

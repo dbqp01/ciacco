@@ -1,7 +1,6 @@
-package io.ciacco.app.ui
+package io.ciacco.app.ui.screens
 
 import android.Manifest
-import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,19 +20,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.QrCodeScanner
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -45,6 +44,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -59,20 +59,32 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import io.ciacco.app.R
 import io.ciacco.app.sync.SyncScheduler
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import org.json.JSONObject
+import io.ciacco.app.ui.components.CiaccoGhostButton
+import io.ciacco.app.ui.components.CiaccoHeader
+import io.ciacco.app.ui.components.CiaccoPrimaryButton
+import io.ciacco.app.ui.components.CiaccoTonalButton
+import io.ciacco.app.ui.components.GlassCard
+import io.ciacco.app.ui.components.LocalRepository
+import io.ciacco.app.ui.theme.CiaccoTheme
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 @Composable
-fun QrScannerScreen(onBack: () -> Unit, onPaired: () -> Unit) {
+fun QrScannerScreen(
+    onBack: () -> Unit,
+    onPaired: () -> Unit,
+) {
     val context = LocalContext.current
     val repository = LocalRepository.current
+    val tokens = CiaccoTheme.tokens
+    val bloom = CiaccoTheme.bloom
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+
     var granted by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -82,6 +94,7 @@ fun QrScannerScreen(onBack: () -> Unit, onPaired: () -> Unit) {
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted = it }
+
     LaunchedEffect(Unit) {
         if (!granted) permissionLauncher.launch(Manifest.permission.CAMERA)
     }
@@ -141,8 +154,8 @@ fun QrScannerScreen(onBack: () -> Unit, onPaired: () -> Unit) {
         }
     }
 
-    LaunchedEffect(granted) {
-        if (!granted) return@LaunchedEffect
+    LaunchedEffect(granted, manual) {
+        if (!granted || manual) return@LaunchedEffect
         try {
             val provider = suspendCancellableCoroutine { continuation ->
                 val future = ProcessCameraProvider.getInstance(context)
@@ -189,49 +202,62 @@ fun QrScannerScreen(onBack: () -> Unit, onPaired: () -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        CiaccoTopBar(
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(tokens.bg),
+    ) {
+        CiaccoHeader(
             title = stringResource(R.string.action_scan_qr),
             onBack = onBack,
             actions = {
-                TextButton(onClick = { manual = !manual }) {
-                    Text(
-                        if (manual) stringResource(R.string.qr_use_camera)
-                        else stringResource(R.string.qr_manual),
-                    )
-                }
+                CiaccoGhostButton(
+                    label = if (manual) {
+                        stringResource(R.string.qr_use_camera)
+                    } else {
+                        stringResource(R.string.qr_manual)
+                    },
+                    onClick = { manual = !manual },
+                    contentColor = bloom.accent,
+                )
             },
         )
+
         if (manual || !granted) {
-            ManualPairing(
+            ManualPairingPane(
                 granted = granted,
                 url = manualUrl,
                 token = manualToken,
                 pairing = pairing,
                 onUrlChange = { manualUrl = it },
                 onTokenChange = { manualToken = it },
-                onRequestPermission = {
-                    permissionLauncher.launch(Manifest.permission.CAMERA)
-                },
+                onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
                 onPair = {
                     if (manualUrl.isNotBlank() && !pairing) {
                         pairing = true
                         scope.launch {
-                            repository.pair(manualUrl.trim(), manualToken.trim().takeIf(String::isNotBlank))
-                                .onSuccess {
-                                    SyncScheduler(context).scheduleIfEnabled()
-                                    onPaired()
-                                }
-                                .onFailure {
-                                    repository.notify(it.message ?: "No se pudo emparejar")
-                                    pairing = false
-                                }
+                            repository.pair(
+                                manualUrl.trim(),
+                                manualToken.trim().takeIf(String::isNotBlank),
+                            ).onSuccess {
+                                SyncScheduler(context).scheduleIfEnabled()
+                                onPaired()
+                            }.onFailure {
+                                repository.notify(it.message ?: "No se pudo emparejar")
+                                pairing = false
+                            }
                         }
                     }
                 },
             )
         } else {
-            Box(Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .clip(RoundedCornerShape(tokens.radii.xl)),
+            ) {
                 AndroidView(
                     factory = { previewView },
                     modifier = Modifier.fillMaxSize(),
@@ -242,9 +268,9 @@ fun QrScannerScreen(onBack: () -> Unit, onPaired: () -> Unit) {
                         .background(
                             Brush.verticalGradient(
                                 listOf(
-                                    Color.Black.copy(alpha = 0.35f),
+                                    Color.Black.copy(alpha = 0.42f),
                                     Color.Transparent,
-                                    Color.Black.copy(alpha = 0.45f),
+                                    Color.Black.copy(alpha = 0.65f),
                                 ),
                             ),
                         ),
@@ -252,25 +278,26 @@ fun QrScannerScreen(onBack: () -> Unit, onPaired: () -> Unit) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .size(246.dp)
+                        .size(248.dp)
                         .border(
-                            width = 1.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                            shape = RoundedCornerShape(12.dp),
+                            width = 2.dp,
+                            color = bloom.accent.copy(alpha = 0.9f),
+                            shape = RoundedCornerShape(24.dp),
                         ),
                 )
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 28.dp, vertical = 40.dp),
+                        .navigationBarsPadding()
+                        .padding(horizontal = 24.dp, vertical = 28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     if (pairing) {
                         CircularProgressIndicator(
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(26.dp),
-                            color = MaterialTheme.colorScheme.primary,
+                            color = bloom.accent,
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
@@ -280,7 +307,7 @@ fun QrScannerScreen(onBack: () -> Unit, onPaired: () -> Unit) {
                         )
                     } else {
                         Icon(
-                            Icons.Rounded.QrCodeScanner,
+                            imageVector = Icons.Rounded.QrCodeScanner,
                             contentDescription = null,
                             tint = Color.White,
                             modifier = Modifier.size(24.dp),
@@ -295,12 +322,13 @@ fun QrScannerScreen(onBack: () -> Unit, onPaired: () -> Unit) {
                     }
                 }
             }
+            Spacer(Modifier.height(16.dp).navigationBarsPadding())
         }
     }
 }
 
 @Composable
-private fun ManualPairing(
+private fun ManualPairingPane(
     granted: Boolean,
     url: String,
     token: String,
@@ -310,96 +338,88 @@ private fun ManualPairing(
     onRequestPermission: () -> Unit,
     onPair: () -> Unit,
 ) {
+    val tokens = CiaccoTheme.tokens
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.Top,
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (!granted) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Rounded.CameraAlt,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.size(10.dp))
-                Text(
-                    text = stringResource(R.string.permission_camera_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CameraAlt,
+                        contentDescription = null,
+                        tint = tokens.inkSecondary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = stringResource(R.string.permission_camera_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.inkSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Box(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp)) {
+                    CiaccoTonalButton(
+                        label = stringResource(R.string.permission_grant),
+                        onClick = onRequestPermission,
+                    )
+                }
             }
-            TextButton(onClick = onRequestPermission) {
-                Text(stringResource(R.string.permission_grant))
-            }
-            Spacer(Modifier.height(8.dp))
         }
-        Text(
-            text = stringResource(R.string.qr_manual_hint),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(14.dp))
-        OutlinedTextField(
-            value = url,
-            onValueChange = onUrlChange,
-            label = { Text("URL del PC") },
-            placeholder = { Text("ciacco-sync://192.168.1.20:47823?v=5&token=…") },
-            singleLine = true,
-            shape = RoundedCornerShape(6.dp),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
-            value = token,
-            onValueChange = onTokenChange,
-            label = { Text(stringResource(R.string.settings_sync_token)) },
-            singleLine = true,
-            shape = RoundedCornerShape(6.dp),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(14.dp))
-        Button(
-            onClick = onPair,
-            enabled = url.isNotBlank() && !pairing,
-            shape = RoundedCornerShape(6.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            if (pairing) {
-                CircularProgressIndicator(
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(18.dp),
-                    color = MaterialTheme.colorScheme.onPrimary,
-                )
-                Spacer(Modifier.size(8.dp))
-            }
-            Text(stringResource(R.string.action_pair))
-        }
-        Spacer(Modifier.height(12.dp))
-        Text(
-            text = "El QR del escritorio incluye el token; el código manual sirve si la cámara no está disponible.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
 
-private fun parsePairingPayload(raw: String): Pair<String, String?>? {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return null
-    if (trimmed.startsWith("{")) {
-        val root = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
-        val url = root.optString("pairingUrl").ifBlank { root.optString("url") }
-        if (url.isBlank()) return null
-        val token = root.optString("token").takeIf(String::isNotBlank)
-        return url to token
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.qr_manual_hint),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tokens.inkSecondary,
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = onUrlChange,
+                    label = { Text("URL del PC") },
+                    placeholder = { Text("ciacco-sync://192.168.1.20:47823?v=5&token=…") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(tokens.radii.md),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = token,
+                    onValueChange = onTokenChange,
+                    label = { Text(stringResource(R.string.settings_sync_token)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(tokens.radii.md),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                CiaccoPrimaryButton(
+                    label = stringResource(R.string.action_pair),
+                    onClick = onPair,
+                    enabled = url.isNotBlank() && !pairing,
+                    loading = pairing,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        Text(
+            text = "El QR del escritorio incluye el token; el modo manual funciona si la cámara no está disponible.",
+            style = MaterialTheme.typography.bodySmall,
+            color = tokens.inkSecondary,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
     }
-    if (trimmed.startsWith("http://", ignoreCase = true) ||
-        trimmed.startsWith("https://", ignoreCase = true) ||
-        trimmed.startsWith("ciacco-sync://", ignoreCase = true)
-    ) {
-        return trimmed to null
-    }
-    return null
 }

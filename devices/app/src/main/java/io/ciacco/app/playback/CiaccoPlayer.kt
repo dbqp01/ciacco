@@ -1,6 +1,8 @@
 package io.ciacco.app.playback
 
 import android.os.Looper
+import android.os.SystemClock
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -13,60 +15,176 @@ import io.ciacco.app.core.CoreRepository
 import io.ciacco.app.core.LoopMode
 import io.ciacco.app.core.PlayerSnapshot
 import io.ciacco.app.core.QueueItem
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
  * Media3 façade over the Rust player. It never decodes audio: every command is
  * forwarded to `ciacco-core`, and the core's `PlayerSnapshot` is the only state
- * Media3 renders in the notification / lockscreen.
+ * Media3 renders in the notification, lockscreen, and HyperOS Dynamic Island.
  */
 @UnstableApi
 class CiaccoPlayer(
     looper: Looper,
     private val repository: CoreRepository,
+    private val scope: CoroutineScope,
 ) : SimpleBasePlayer(looper) {
     @Volatile private var snapshot: PlayerSnapshot = repository.player.value
+    @Volatile private var positionAnchorMs: Long = snapshot.positionMs
+    @Volatile private var positionAnchorElapsedMs: Long = SystemClock.elapsedRealtime()
     // Retain the occurrence identifiers that correspond to Media3's last timeline.
     private var presentedQueue: List<QueueItem> = emptyList()
 
+    private var activeArtworkKey: String? = null
+    @Volatile private var activeArtworkBytes: ByteArray? = null
+    private var artworkJob: Job? = null
+    private val artworkCache = object : LinkedHashMap<String, ByteArray>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean =
+            size > ARTWORK_CACHE_LIMIT
+    }
+
     fun update(next: PlayerSnapshot) {
         snapshot = next
+        positionAnchorMs = next.positionMs
+        positionAnchorElapsedMs = SystemClock.elapsedRealtime()
+        ensureArtworkLoaded(next.artworkId, next.artworkUrl)
         invalidateState()
+    }
+
+    fun updatePosition(positionMs: Long, durationMs: Long, isPlaying: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        val expected = effectivePositionMs(snapshot, now)
+        val drift = abs(positionMs - expected)
+        if (drift >= POSITION_DRIFT_SYNC_MS || (durationMs > 0 && snapshot.durationMs != durationMs) || snapshot.playing != isPlaying) {
+            snapshot = snapshot.copy(
+                positionMs = positionMs,
+                durationMs = if (durationMs > 0) durationMs else snapshot.durationMs,
+                playing = isPlaying,
+            )
+            positionAnchorMs = positionMs
+            positionAnchorElapsedMs = now
+            invalidateState()
+        }
     }
 
     fun invalidate() {
         invalidateState()
     }
 
+    private fun artworkKeyFor(artworkId: String?, artworkUrl: String?): String? = when {
+        !artworkId.isNullOrBlank() -> "id:$artworkId"
+        !artworkUrl.isNullOrBlank() -> "url:$artworkUrl"
+        else -> null
+    }
+
+    private fun ensureArtworkLoaded(artworkId: String?, artworkUrl: String?) {
+        val key = artworkKeyFor(artworkId, artworkUrl)
+        if (key == null) {
+            artworkJob?.cancel()
+            artworkJob = null
+            activeArtworkKey = null
+            activeArtworkBytes = null
+            return
+        }
+        if (key == activeArtworkKey) return
+        artworkJob?.cancel()
+        activeArtworkKey = key
+        val cached = artworkCache[key]
+        if (cached != null) {
+            activeArtworkBytes = cached
+            return
+        }
+        // Clear previous track art immediately so SystemUI doesn't display the
+        // wrong cover under the new title while decoding on IO.
+        activeArtworkBytes = null
+        artworkJob = scope.launch {
+            val bytes = repository.artworkBytes(
+                artworkId = artworkId,
+                artworkUrl = artworkUrl,
+                maxSizePx = ARTWORK_MAX_PX,
+            )
+            if (activeArtworkKey == key && bytes != null && bytes.isNotEmpty()) {
+                artworkCache[key] = bytes
+                activeArtworkBytes = bytes
+                invalidateState()
+            }
+        }
+    }
+
+    private fun effectivePositionMs(current: PlayerSnapshot, nowElapsedMs: Long): Long {
+        if (current.durationMs <= 0) {
+            return positionAnchorMs.coerceAtLeast(0L)
+        }
+        val extrapolated = if (current.playing) {
+            positionAnchorMs + (nowElapsedMs - positionAnchorElapsedMs).coerceAtLeast(0L)
+        } else {
+            positionAnchorMs
+        }
+        return extrapolated.coerceIn(0L, current.durationMs)
+    }
+
     override fun getState(): State {
         val current = snapshot
         val queue = repository.queue.value
-        presentedQueue = queue
-        val playlist = if (queue.isEmpty() && current.trackId != null) {
-            listOf(singleItem(current))
+        val currentArtworkKey = artworkKeyFor(current.artworkId, current.artworkUrl)
+        val currentArtworkBytes = if (currentArtworkKey != null && currentArtworkKey == activeArtworkKey) {
+            activeArtworkBytes
         } else {
-            queue.mapIndexed { index, item ->
+            null
+        }
+
+        val matchingQueueIndex = when {
+            queue.isEmpty() || current.trackId == null -> C.INDEX_UNSET
+            queue.getOrNull(current.queueIndex)?.trackId == current.trackId -> current.queueIndex
+            else -> queue.indexOfFirst { it.trackId == current.trackId }
+        }
+        val useSingleItem = current.trackId != null && (queue.isEmpty() || matchingQueueIndex == C.INDEX_UNSET)
+
+        val playlist: List<MediaItemData>
+        val index: Int
+        if (useSingleItem) {
+            presentedQueue = emptyList()
+            playlist = listOf(singleItem(current, currentArtworkBytes))
+            index = 0
+        } else {
+            presentedQueue = queue
+            index = if (queue.isEmpty()) {
+                C.INDEX_UNSET
+            } else {
+                matchingQueueIndex.coerceIn(0, queue.lastIndex)
+            }
+            playlist = queue.mapIndexed { itemIndex, item ->
+                // Attach artworkData only to the active item to stay well within
+                // Binder transaction size limits on large queues.
+                val art = if (itemIndex == index) currentArtworkBytes else null
                 mediaItem(
-                    item.entryId?.let { "queue:$it" } ?: "queue:$index:${item.trackId}",
-                    item.trackId,
-                    item.title,
-                    item.artist,
-                    item.album,
-                    item.durationMs,
+                    uid = item.entryId?.let { "queue:$it" } ?: "queue:$itemIndex:${item.trackId}",
+                    trackId = item.trackId,
+                    title = if (itemIndex == index && current.title.isNotBlank()) current.title else item.title,
+                    artist = if (itemIndex == index && current.artist.isNotBlank()) current.artist else item.artist,
+                    album = if (itemIndex == index && current.album.isNotBlank()) current.album else item.album,
+                    durationMs = if (itemIndex == index && current.durationMs > 0) current.durationMs else item.durationMs,
+                    artworkData = art,
                 )
             }
         }
-        val index = if (playlist.isEmpty()) {
-            C.INDEX_UNSET
+
+        val position = if (playlist.isEmpty()) {
+            C.TIME_UNSET
         } else {
-            current.queueIndex.coerceIn(0, playlist.lastIndex)
+            effectivePositionMs(current, SystemClock.elapsedRealtime())
         }
-        val position = when {
-            playlist.isEmpty() -> C.TIME_UNSET
-            current.durationMs > 0 -> current.positionMs.coerceIn(0, current.durationMs)
-            else -> current.positionMs.coerceAtLeast(0)
+        val positionSupplier = if (playlist.isNotEmpty() && current.playing && current.durationMs > 0) {
+            PositionSupplier.getExtrapolating(position, 1f)
+        } else {
+            PositionSupplier.getConstant(position)
         }
-        val builder = State.Builder()
+
+        return State.Builder()
             .setAvailableCommands(COMMANDS)
+            .setAudioAttributes(MUSIC_AUDIO_ATTRIBUTES)
             .setPlayWhenReady(current.playing, Player.PLAYBACK_SUPPRESSION_REASON_NONE)
             .setPlaybackState(if (playlist.isEmpty()) Player.STATE_IDLE else Player.STATE_READY)
             .setIsLoading(false)
@@ -81,8 +199,8 @@ class CiaccoPlayer(
             .setVolume(current.volume.coerceIn(0f, 1f))
             .setPlaylist(playlist)
             .setCurrentMediaItemIndex(index)
-            .setContentPositionMs(position)
-            .setContentBufferedPositionMs(SimpleBasePlayer.PositionSupplier.getConstant(position))
+            .setContentPositionMs(positionSupplier)
+            .setContentBufferedPositionMs(PositionSupplier.getConstant(position))
             .setPlaylistMetadata(
                 MediaMetadata.Builder()
                     .setTitle("Ciacco")
@@ -90,17 +208,18 @@ class CiaccoPlayer(
                     .setIsPlayable(false)
                     .build(),
             )
-        return builder.build()
+            .build()
     }
 
-    private fun singleItem(current: PlayerSnapshot): MediaItemData =
+    private fun singleItem(current: PlayerSnapshot, artworkData: ByteArray?): MediaItemData =
         mediaItem(
-            "single:${current.trackId}",
-            current.trackId ?: 0L,
-            current.title,
-            current.artist,
-            current.album,
-            current.durationMs,
+            uid = "single:${current.trackId}",
+            trackId = current.trackId ?: 0L,
+            title = current.title,
+            artist = current.artist,
+            album = current.album,
+            durationMs = current.durationMs,
+            artworkData = artworkData,
         )
 
     private fun mediaItem(
@@ -110,19 +229,28 @@ class CiaccoPlayer(
         artist: String,
         album: String,
         durationMs: Long,
+        artworkData: ByteArray?,
     ): MediaItemData {
         val metadata = MediaMetadata.Builder()
             .setTitle(title)
+            .setDisplayTitle(title)
             .setArtist(artist)
             .setAlbumTitle(album)
+            .setAlbumArtist(artist)
             .setIsBrowsable(false)
             .setIsPlayable(true)
+            .apply {
+                if (durationMs > 0) setDurationMs(durationMs)
+                if (artworkData != null && artworkData.isNotEmpty()) {
+                    setArtworkData(artworkData, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                }
+            }
             .build()
         return MediaItemData.Builder(uid)
             .setMediaItem(MediaItem.Builder().setMediaId(trackId.toString()).build())
             .setMediaMetadata(metadata)
             .setDurationUs(if (durationMs > 0) durationMs * 1000 else C.TIME_UNSET)
-            .setIsSeekable(true)
+            .setIsSeekable(durationMs > 0)
             .build()
     }
 
@@ -138,7 +266,11 @@ class CiaccoPlayer(
         return Futures.immediateVoidFuture()
     }
 
-    override fun handleRelease(): ListenableFuture<*> = Futures.immediateVoidFuture()
+    override fun handleRelease(): ListenableFuture<*> {
+        artworkJob?.cancel()
+        artworkJob = null
+        return Futures.immediateVoidFuture()
+    }
 
     override fun handleSetVolume(volume: Float): ListenableFuture<*> {
         repository.setVolume(volume)
@@ -194,6 +326,15 @@ class CiaccoPlayer(
     }
 
     private companion object {
+        const val ARTWORK_MAX_PX = 512
+        const val ARTWORK_CACHE_LIMIT = 8
+        const val POSITION_DRIFT_SYNC_MS = 1_500L
+
+        val MUSIC_AUDIO_ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+
         val COMMANDS: Player.Commands = Player.Commands.Builder()
             .addAll(
                 Player.COMMAND_PLAY_PAUSE,
@@ -214,6 +355,7 @@ class CiaccoPlayer(
                 Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
                 Player.COMMAND_GET_TIMELINE,
                 Player.COMMAND_GET_METADATA,
+                Player.COMMAND_GET_AUDIO_ATTRIBUTES,
                 Player.COMMAND_GET_VOLUME,
                 Player.COMMAND_SET_VOLUME,
             )

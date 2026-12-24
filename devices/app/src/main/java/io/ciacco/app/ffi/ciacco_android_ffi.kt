@@ -777,6 +777,12 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_clear_queue(
     ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_clear_queue_except_current(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_connect_plugin_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_cover_theme_json(
+    ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_create_playlist_json(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_delegate_cancel(
@@ -785,7 +791,11 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_delete_playlist(
     ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_disconnect_plugin_json(
+    ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_dispatch_command_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_download_plugin_album_json(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_download_plugin_track_json(
     ): Int
@@ -797,11 +807,21 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_import_plugin_playlist_json(
     ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_import_plugin_subscriptions_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_install_bundled_plugin_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_install_catalogue_entry_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_install_plugin_from_path_json(
+    ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_install_plugin_from_url_json(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_job_json(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_jobs_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_library_remote_tracks_json(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_library_snapshot_json(
     ): Int
@@ -809,13 +829,25 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_list_plugins_json(
     ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_local_artist_for_source(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_local_recommendation_exclusions_json(
+    ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_lyrics_json(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_move_in_queue(
     ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_normalize_plugin_registry(
+    ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_patch_settings_json(
     ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_play_local_context(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_play_local_station(
+    ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_play_playlist(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_play_plugin_queue(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_play_plugin_track(
     ): Int
@@ -825,9 +857,39 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_playlist_entries_json(
     ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_artist_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_artist_tracks_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_auth_logout_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_auth_start_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_auth_status_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_detail_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_health_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_home_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_lyrics_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_track_reaction(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_track_reactions_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_user_library_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_plugins_bundled_catalog_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_plugins_catalogue_json(
+    ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_progress_json(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_queue_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_recommendation_excluded(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_remote_control(
     ): Int
@@ -839,13 +901,21 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_remove_from_queue(
     ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_remove_remote_playlist_track(
+    ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_rename_playlist_json(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_replace_settings_json(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_resolve_artist_catalog_json(
     ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_resolve_artist_source_json(
+    ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_save_lyrics_lrc(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_save_queue_playlist_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_save_remote_playlist_track_json(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_scan_library(
     ): Int
@@ -861,6 +931,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_set_plugin_config_json(
     ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_set_plugin_track_reaction(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_set_recommendation_exclusion(
+    ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_set_track_love(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_set_track_rating(
@@ -868,6 +942,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_settings_json(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_shutdown(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_similar_tracks_json(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_start_sync_server(
     ): Int
@@ -889,7 +965,15 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_sync_status_json(
     ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_theme_ramp_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_toggle_saved_artist_json(
+    ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_track_analysis_json(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_unified_enqueue(
+    ): Int
+    external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_unified_play_queue(
     ): Int
     external fun uniffi_ciacco_android_ffi_checksum_method_corehandle_uninstall_plugin(
     ): Int
@@ -945,15 +1029,25 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_clear_queue(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_clear_queue_except_current(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_connect_plugin_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_cover_theme_json(`ptr`: Long,`artworkPath`: RustBuffer.ByValue,`dark`: Byte,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_create_playlist_json(`ptr`: Long,`name`: RustBuffer.ByValue,`trackPaths`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_delegate_cancel(`ptr`: Long,uniffi_out_err: Pointer,
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_delegate_cancel(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_delegate_track_job(`ptr`: Long,`kind`: RustBuffer.ByValue,`trackId`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_delete_playlist(`ptr`: Long,`playlistPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_disconnect_plugin_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_dispatch_command_json(`ptr`: Long,`commandJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_download_plugin_album_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,`remoteId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_download_plugin_track_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,`remoteId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,`artist`: RustBuffer.ByValue,`album`: RustBuffer.ByValue,`durationMs`: Long,`artworkUrl`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -965,11 +1059,21 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_import_plugin_playlist_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,`remoteId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_import_plugin_subscriptions_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_install_bundled_plugin_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_install_catalogue_entry_json(`ptr`: Long,`entryJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_install_plugin_from_path_json(`ptr`: Long,`path`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_install_plugin_from_url_json(`ptr`: Long,`url`: RustBuffer.ByValue,`expectedSha256`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_job_json(`ptr`: Long,`jobId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_jobs_json(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_library_remote_tracks_json(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_library_snapshot_json(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -977,13 +1081,25 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_list_plugins_json(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_local_artist_for_source(`ptr`: Long,`provider`: RustBuffer.ByValue,`remoteId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_local_recommendation_exclusions_json(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_lyrics_json(`ptr`: Long,`trackId`: Long,`allowOnline`: Byte,`saveLrc`: Byte,`force`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_move_in_queue(`ptr`: Long,`from`: Int,`to`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_normalize_plugin_registry(`ptr`: Long,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_patch_settings_json(`ptr`: Long,`patchJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_play_local_context(`ptr`: Long,`trackIds`: RustBuffer.ByValue,`startIndex`: Int,`candidateIds`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_play_local_station(`ptr`: Long,`trackId`: Long,`candidateIds`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_play_playlist(`ptr`: Long,`playlistPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_play_plugin_queue(`ptr`: Long,`pluginId`: RustBuffer.ByValue,`rowsJson`: RustBuffer.ByValue,`startIndex`: Int,`preserveQueue`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_play_plugin_track(`ptr`: Long,`pluginId`: RustBuffer.ByValue,`remoteId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,`artist`: RustBuffer.ByValue,`album`: RustBuffer.ByValue,`durationMs`: Long,`artworkUrl`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -993,10 +1109,40 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_playlist_entries_json(`ptr`: Long,`playlistPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_artist_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,`remoteId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_artist_tracks_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,`remoteId`: RustBuffer.ByValue,`page`: Int,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_auth_logout_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_auth_start_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_auth_status_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_detail_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,`detailKind`: RustBuffer.ByValue,`remoteId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_health_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_home_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_lyrics_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,`remoteId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_track_reaction(`ptr`: Long,`pluginId`: RustBuffer.ByValue,`remoteId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_track_reactions_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,`remoteIds`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_user_library_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,`collectionKind`: RustBuffer.ByValue,`page`: Int,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_plugins_bundled_catalog_json(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_plugins_catalogue_json(`ptr`: Long,`mode`: RustBuffer.ByValue,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_progress_json(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_queue_json(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_recommendation_excluded(`ptr`: Long,`kind`: RustBuffer.ByValue,`provider`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_remote_control(`ptr`: Long,`action`: RustBuffer.ByValue,`positionMs`: RustBuffer.ByValue,`volume`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_remote_now_playing_json(`ptr`: Long,uniffi_out_err: Pointer, 
@@ -1007,14 +1153,22 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_remove_from_queue(`ptr`: Long,`index`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_remove_remote_playlist_track(`ptr`: Long,`playlistPath`: RustBuffer.ByValue,`uri`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_rename_playlist_json(`ptr`: Long,`playlistPath`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_replace_settings_json(`ptr`: Long,`settingsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_resolve_artist_catalog_json(`ptr`: Long,`artistName`: RustBuffer.ByValue,`localAlbumsJson`: RustBuffer.ByValue,`forceRefresh`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_resolve_artist_source_json(`ptr`: Long,`artistName`: RustBuffer.ByValue,`providerId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_save_lyrics_lrc(`ptr`: Long,`trackId`: Long,`lrc`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_save_queue_playlist_json(`ptr`: Long,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_save_remote_playlist_track_json(`ptr`: Long,`playlistPath`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`pluginId`: RustBuffer.ByValue,`trackJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_scan_library(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Int
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_search_plugin_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`page`: Int,uniffi_out_err: Pointer, 
@@ -1029,6 +1183,10 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_set_plugin_config_json(`ptr`: Long,`pluginId`: RustBuffer.ByValue,`enabled`: Byte,`configJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_set_plugin_track_reaction(`ptr`: Long,`pluginId`: RustBuffer.ByValue,`remoteId`: RustBuffer.ByValue,`reaction`: RustBuffer.ByValue,`hintJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_set_recommendation_exclusion(`ptr`: Long,`kind`: RustBuffer.ByValue,`provider`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,`credit`: RustBuffer.ByValue,`excluded`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_set_track_love(`ptr`: Long,`trackId`: Long,`love`: Int,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_set_track_rating(`ptr`: Long,`trackId`: Long,`rating`: Int,uniffi_out_err: Pointer, 
@@ -1037,6 +1195,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_shutdown(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_similar_tracks_json(`ptr`: Long,`trackId`: Long,`limit`: Int,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_start_sync_server(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_stop_sync_server(`ptr`: Long,uniffi_out_err: Pointer, 
@@ -1057,7 +1217,15 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_sync_status_json(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_theme_ramp_json(`ptr`: Long,`accentHex`: RustBuffer.ByValue,`dark`: Byte,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_toggle_saved_artist_json(`ptr`: Long,`name`: RustBuffer.ByValue,`provider`: RustBuffer.ByValue,`remoteId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_track_analysis_json(`ptr`: Long,`trackId`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_unified_enqueue(`ptr`: Long,`rowsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ciacco_android_ffi_fn_method_corehandle_unified_play_queue(`ptr`: Long,`rowsJson`: RustBuffer.ByValue,`startIndex`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ciacco_android_ffi_fn_method_corehandle_uninstall_plugin(`ptr`: Long,`pluginId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
@@ -1216,6 +1384,15 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_clear_queue() and 0xFFFF) != 28545) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_clear_queue_except_current() and 0xFFFF) != 46613) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_connect_plugin_json() and 0xFFFF) != 54733) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_cover_theme_json() and 0xFFFF) != 61856) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_create_playlist_json() and 0xFFFF) != 59078) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1228,7 +1405,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_delete_playlist() and 0xFFFF) != 3611) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_disconnect_plugin_json() and 0xFFFF) != 18124) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_dispatch_command_json() and 0xFFFF) != 36660) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_download_plugin_album_json() and 0xFFFF) != 48611) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_download_plugin_track_json() and 0xFFFF) != 59619) {
@@ -1246,6 +1429,18 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_import_plugin_playlist_json() and 0xFFFF) != 63594) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_import_plugin_subscriptions_json() and 0xFFFF) != 60002) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_install_bundled_plugin_json() and 0xFFFF) != 37257) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_install_catalogue_entry_json() and 0xFFFF) != 3963) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_install_plugin_from_path_json() and 0xFFFF) != 3202) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_install_plugin_from_url_json() and 0xFFFF) != 51511) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1253,6 +1448,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_jobs_json() and 0xFFFF) != 761) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_library_remote_tracks_json() and 0xFFFF) != 49038) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_library_snapshot_json() and 0xFFFF) != 21933) {
@@ -1264,16 +1462,34 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_list_plugins_json() and 0xFFFF) != 56587) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_local_artist_for_source() and 0xFFFF) != 26525) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_local_recommendation_exclusions_json() and 0xFFFF) != 41314) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_lyrics_json() and 0xFFFF) != 3896) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_move_in_queue() and 0xFFFF) != 43756) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_normalize_plugin_registry() and 0xFFFF) != 39825) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_patch_settings_json() and 0xFFFF) != 6856) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_play_local_context() and 0xFFFF) != 35611) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_play_local_station() and 0xFFFF) != 3924) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_play_playlist() and 0xFFFF) != 2599) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_play_plugin_queue() and 0xFFFF) != 16553) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_play_plugin_track() and 0xFFFF) != 12589) {
@@ -1288,10 +1504,55 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_playlist_entries_json() and 0xFFFF) != 55560) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_artist_json() and 0xFFFF) != 45844) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_artist_tracks_json() and 0xFFFF) != 38564) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_auth_logout_json() and 0xFFFF) != 55179) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_auth_start_json() and 0xFFFF) != 64207) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_auth_status_json() and 0xFFFF) != 39735) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_detail_json() and 0xFFFF) != 56821) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_health_json() and 0xFFFF) != 60320) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_home_json() and 0xFFFF) != 51056) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_lyrics_json() and 0xFFFF) != 57928) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_track_reaction() and 0xFFFF) != 16808) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_track_reactions_json() and 0xFFFF) != 39677) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_plugin_user_library_json() and 0xFFFF) != 42171) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_plugins_bundled_catalog_json() and 0xFFFF) != 38414) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_plugins_catalogue_json() and 0xFFFF) != 8211) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_progress_json() and 0xFFFF) != 23444) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_queue_json() and 0xFFFF) != 63039) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_recommendation_excluded() and 0xFFFF) != 25008) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_remote_control() and 0xFFFF) != 8525) {
@@ -1309,6 +1570,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_remove_from_queue() and 0xFFFF) != 16130) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_remove_remote_playlist_track() and 0xFFFF) != 8511) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_rename_playlist_json() and 0xFFFF) != 15502) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1318,7 +1582,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_resolve_artist_catalog_json() and 0xFFFF) != 50303) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_resolve_artist_source_json() and 0xFFFF) != 20801) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_save_lyrics_lrc() and 0xFFFF) != 23355) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_save_queue_playlist_json() and 0xFFFF) != 25359) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_save_remote_playlist_track_json() and 0xFFFF) != 53694) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_scan_library() and 0xFFFF) != 13525) {
@@ -1342,6 +1615,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_set_plugin_config_json() and 0xFFFF) != 3747) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_set_plugin_track_reaction() and 0xFFFF) != 59430) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_set_recommendation_exclusion() and 0xFFFF) != 6523) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_set_track_love() and 0xFFFF) != 62891) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1352,6 +1631,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_shutdown() and 0xFFFF) != 10169) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_similar_tracks_json() and 0xFFFF) != 36436) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_start_sync_server() and 0xFFFF) != 23955) {
@@ -1384,7 +1666,19 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_sync_status_json() and 0xFFFF) != 41979) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_theme_ramp_json() and 0xFFFF) != 53941) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_toggle_saved_artist_json() and 0xFFFF) != 3490) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_track_analysis_json() and 0xFFFF) != 17897) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_unified_enqueue() and 0xFFFF) != 52975) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_unified_play_queue() and 0xFFFF) != 41535) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ciacco_android_ffi_checksum_method_corehandle_uninstall_plugin() and 0xFFFF) != 28202) {
@@ -1904,10 +2198,19 @@ public interface CoreHandleInterface {
     
     fun `clearQueue`(): kotlin.String
     
+    fun `clearQueueExceptCurrent`(): kotlin.String
+    
+    fun `connectPluginJson`(`pluginId`: kotlin.String): kotlin.String
+    
+    /**
+     * Full OKLCH cover palette plus WCAG-AA calibrated `ThemeRamp` for cover bloom.
+     */
+    fun `coverThemeJson`(`artworkPath`: kotlin.String, `dark`: kotlin.Boolean): kotlin.String
+    
     fun `createPlaylistJson`(`name`: kotlin.String, `trackPaths`: List<kotlin.String>): kotlin.String
     
     fun `delegateCancel`()
-
+    
     /**
      * Waits for the paired desktop to align lyrics (`kind = "align"`) or run
      * Mood v2 (`kind = "mood"`) and imports the result locally. Returns the
@@ -1917,7 +2220,11 @@ public interface CoreHandleInterface {
     
     fun `deletePlaylist`(`playlistPath`: kotlin.String)
     
+    fun `disconnectPluginJson`(`pluginId`: kotlin.String): kotlin.String
+    
     fun `dispatchCommandJson`(`commandJson`: kotlin.String): kotlin.String
+    
+    fun `downloadPluginAlbumJson`(`pluginId`: kotlin.String, `remoteId`: kotlin.String): kotlin.String
     
     fun `downloadPluginTrackJson`(`pluginId`: kotlin.String, `remoteId`: kotlin.String, `title`: kotlin.String, `artist`: kotlin.String, `album`: kotlin.String, `durationMs`: kotlin.Long, `artworkUrl`: kotlin.String?): kotlin.String
     
@@ -1929,17 +2236,31 @@ public interface CoreHandleInterface {
     
     fun `importPluginPlaylistJson`(`pluginId`: kotlin.String, `remoteId`: kotlin.String): kotlin.String
     
+    fun `importPluginSubscriptionsJson`(`pluginId`: kotlin.String): kotlin.String
+    
+    fun `installBundledPluginJson`(`pluginId`: kotlin.String): kotlin.String
+    
+    fun `installCatalogueEntryJson`(`entryJson`: kotlin.String): kotlin.String
+    
+    fun `installPluginFromPathJson`(`path`: kotlin.String): kotlin.String
+    
     fun `installPluginFromUrlJson`(`url`: kotlin.String, `expectedSha256`: kotlin.String?): kotlin.String
     
     fun `jobJson`(`jobId`: kotlin.String): kotlin.String
     
     fun `jobsJson`(): kotlin.String
     
+    fun `libraryRemoteTracksJson`(): kotlin.String
+    
     fun `librarySnapshotJson`(): kotlin.String
     
     fun `listOutputDevicesJson`(): kotlin.String
     
     fun `listPluginsJson`(): kotlin.String
+    
+    fun `localArtistForSource`(`provider`: kotlin.String, `remoteId`: kotlin.String): kotlin.String?
+    
+    fun `localRecommendationExclusionsJson`(): kotlin.String
     
     /**
      * Loads DB/sidecar/embedded lyrics and, when allowed, LRCLIB. Mobile has no
@@ -1949,12 +2270,26 @@ public interface CoreHandleInterface {
     
     fun `moveInQueue`(`from`: kotlin.UInt, `to`: kotlin.UInt): kotlin.String
     
+    fun `normalizePluginRegistry`(`address`: kotlin.String): kotlin.String
+    
     fun `patchSettingsJson`(`patchJson`: kotlin.String): kotlin.String
+    
+    /**
+     * Plays a browsed local context row while extending the tail via infinite queue.
+     */
+    fun `playLocalContext`(`trackIds`: List<kotlin.Long>, `startIndex`: kotlin.UInt, `candidateIds`: List<kotlin.Long>): kotlin.String
+    
+    /**
+     * Starts a single local track as a radio station with infinite continuation.
+     */
+    fun `playLocalStation`(`trackId`: kotlin.Long, `candidateIds`: List<kotlin.Long>): kotlin.String
     
     /**
      * Plays every existing track of one managed `.m3u8` playlist, in file order.
      */
     fun `playPlaylist`(`playlistPath`: kotlin.String): kotlin.String
+    
+    fun `playPluginQueue`(`pluginId`: kotlin.String, `rowsJson`: kotlin.String, `startIndex`: kotlin.UInt, `preserveQueue`: kotlin.Boolean): kotlin.String
     
     fun `playPluginTrack`(`pluginId`: kotlin.String, `remoteId`: kotlin.String, `title`: kotlin.String, `artist`: kotlin.String, `album`: kotlin.String, `durationMs`: kotlin.Long, `artworkUrl`: kotlin.String?): kotlin.String
     
@@ -1967,9 +2302,39 @@ public interface CoreHandleInterface {
     
     fun `playlistEntriesJson`(`playlistPath`: kotlin.String): kotlin.String
     
+    fun `pluginArtistJson`(`pluginId`: kotlin.String, `remoteId`: kotlin.String): kotlin.String
+    
+    fun `pluginArtistTracksJson`(`pluginId`: kotlin.String, `remoteId`: kotlin.String, `page`: kotlin.UInt): kotlin.String
+    
+    fun `pluginAuthLogoutJson`(`pluginId`: kotlin.String): kotlin.String
+    
+    fun `pluginAuthStartJson`(`pluginId`: kotlin.String): kotlin.String
+    
+    fun `pluginAuthStatusJson`(`pluginId`: kotlin.String): kotlin.String
+    
+    fun `pluginDetailJson`(`pluginId`: kotlin.String, `detailKind`: kotlin.String, `remoteId`: kotlin.String): kotlin.String
+    
+    fun `pluginHealthJson`(`pluginId`: kotlin.String): kotlin.String
+    
+    fun `pluginHomeJson`(`pluginId`: kotlin.String): kotlin.String
+    
+    fun `pluginLyricsJson`(`pluginId`: kotlin.String, `remoteId`: kotlin.String): kotlin.String
+    
+    fun `pluginTrackReaction`(`pluginId`: kotlin.String, `remoteId`: kotlin.String): kotlin.String
+    
+    fun `pluginTrackReactionsJson`(`pluginId`: kotlin.String, `remoteIds`: List<kotlin.String>): kotlin.String
+    
+    fun `pluginUserLibraryJson`(`pluginId`: kotlin.String, `collectionKind`: kotlin.String, `page`: kotlin.UInt): kotlin.String
+    
+    fun `pluginsBundledCatalogJson`(): kotlin.String
+    
+    fun `pluginsCatalogueJson`(`mode`: kotlin.String, `address`: kotlin.String): kotlin.String
+    
     fun `progressJson`(): kotlin.String
     
     fun `queueJson`(): kotlin.String
+    
+    fun `recommendationExcluded`(`kind`: kotlin.String, `provider`: kotlin.String, `target`: kotlin.String): kotlin.Boolean
     
     fun `remoteControl`(`action`: kotlin.String, `positionMs`: kotlin.ULong?, `volume`: kotlin.Float?)
     
@@ -1981,6 +2346,8 @@ public interface CoreHandleInterface {
     
     fun `removeFromQueue`(`index`: kotlin.UInt): kotlin.String
     
+    fun `removeRemotePlaylistTrack`(`playlistPath`: kotlin.String, `uri`: kotlin.String): kotlin.Boolean
+    
     fun `renamePlaylistJson`(`playlistPath`: kotlin.String, `name`: kotlin.String): kotlin.String
     
     /**
@@ -1991,12 +2358,18 @@ public interface CoreHandleInterface {
     
     fun `resolveArtistCatalogJson`(`artistName`: kotlin.String, `localAlbumsJson`: kotlin.String, `forceRefresh`: kotlin.Boolean): kotlin.String
     
+    fun `resolveArtistSourceJson`(`artistName`: kotlin.String, `providerId`: kotlin.String): kotlin.String
+    
     /**
      * Stores manually edited LRC in the app-private lyrics table. Local tracks
      * may not have an audio hash yet, so compute the same partial hash the sync
      * manifest uses before saving.
      */
     fun `saveLyricsLrc`(`trackId`: kotlin.Long, `lrc`: kotlin.String)
+    
+    fun `saveQueuePlaylistJson`(`name`: kotlin.String): kotlin.String
+    
+    fun `saveRemotePlaylistTrackJson`(`playlistPath`: kotlin.String, `name`: kotlin.String, `pluginId`: kotlin.String, `trackJson`: kotlin.String): kotlin.String
     
     fun `scanLibrary`(): kotlin.UInt
     
@@ -2015,6 +2388,20 @@ public interface CoreHandleInterface {
     
     fun `setPluginConfigJson`(`pluginId`: kotlin.String, `enabled`: kotlin.Boolean, `configJson`: kotlin.String): kotlin.String
     
+    /**
+     * Sets `"like"`, `"dislike"`, or `"none"` for a plugin track. Passing
+     * `"dislike"` records `hint_json` evidence, resets the radio cursor, and
+     * immediately skips if it is the current occurrence.
+     */
+    fun `setPluginTrackReaction`(`pluginId`: kotlin.String, `remoteId`: kotlin.String, `reaction`: kotlin.String, `hintJson`: kotlin.String)
+    
+    /**
+     * Marks/unmarks a local or provider track/artist exclusion. When excluding
+     * the currently playing local track, core immediately advances past it
+     * while preserving artist affinity.
+     */
+    fun `setRecommendationExclusion`(`kind`: kotlin.String, `provider`: kotlin.String, `target`: kotlin.String, `credit`: kotlin.String, `excluded`: kotlin.Boolean)
+    
     fun `setTrackLove`(`trackId`: kotlin.Long, `love`: kotlin.Int)
     
     fun `setTrackRating`(`trackId`: kotlin.Long, `rating`: kotlin.Int)
@@ -2022,6 +2409,8 @@ public interface CoreHandleInterface {
     fun `settingsJson`(): kotlin.String
     
     fun `shutdown`()
+    
+    fun `similarTracksJson`(`trackId`: kotlin.Long, `limit`: kotlin.UInt): kotlin.String
     
     fun `startSyncServer`(): kotlin.String
     
@@ -2052,9 +2441,26 @@ public interface CoreHandleInterface {
     fun `syncStatusJson`(): kotlin.String
     
     /**
+     * WCAG-AA OKLCH `ThemeRamp` derived from any hex accent color.
+     */
+    fun `themeRampJson`(`accentHex`: kotlin.String, `dark`: kotlin.Boolean): kotlin.String
+    
+    fun `toggleSavedArtistJson`(`name`: kotlin.String, `provider`: kotlin.String, `remoteId`: kotlin.String): kotlin.String
+    
+    /**
      * Returns the stored analysis (mood, tempo, key, tags) for a track, if any.
      */
     fun `trackAnalysisJson`(`trackId`: kotlin.Long): kotlin.String?
+    
+    /**
+     * Appends a mixed list of local and plugin rows to the queue.
+     */
+    fun `unifiedEnqueue`(`rowsJson`: kotlin.String): kotlin.String
+    
+    /**
+     * Plays a mixed queue of local library tracks and plugin tracks.
+     */
+    fun `unifiedPlayQueue`(`rowsJson`: kotlin.String, `startIndex`: kotlin.UInt): kotlin.String
     
     fun `uninstallPlugin`(`pluginId`: kotlin.String)
     
@@ -2305,6 +2711,54 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
     
 
     
+    @Throws(FfiException::class)override fun `clearQueueExceptCurrent`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_clear_queue_except_current(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `connectPluginJson`(`pluginId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_connect_plugin_json(
+        it,
+        
+        FfiConverterString.lower(`pluginId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Full OKLCH cover palette plus WCAG-AA calibrated `ThemeRamp` for cover bloom.
+     */
+    @Throws(FfiException::class)override fun `coverThemeJson`(`artworkPath`: kotlin.String, `dark`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_cover_theme_json(
+        it,
+        
+        FfiConverterString.lower(`artworkPath`),
+        FfiConverterBoolean.lower(`dark`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FfiException::class)override fun `createPlaylistJson`(`name`: kotlin.String, `trackPaths`: List<kotlin.String>): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
@@ -2318,10 +2772,10 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
     }
     )
     }
-
+    
 
     override fun `delegateCancel`()
-        =
+        = 
     callWithHandle {
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_delegate_cancel(
@@ -2329,7 +2783,7 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
         _status)
 }
     }
-
+    
     
 
     
@@ -2368,6 +2822,21 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
     
 
     
+    @Throws(FfiException::class)override fun `disconnectPluginJson`(`pluginId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_disconnect_plugin_json(
+        it,
+        
+        FfiConverterString.lower(`pluginId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FfiException::class)override fun `dispatchCommandJson`(`commandJson`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
@@ -2376,6 +2845,22 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
         it,
         
         FfiConverterString.lower(`commandJson`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `downloadPluginAlbumJson`(`pluginId`: kotlin.String, `remoteId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_download_plugin_album_json(
+        it,
+        
+        FfiConverterString.lower(`pluginId`),
+        FfiConverterString.lower(`remoteId`),_status)
 }
     }
     )
@@ -2464,6 +2949,66 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
     
 
     
+    @Throws(FfiException::class)override fun `importPluginSubscriptionsJson`(`pluginId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_import_plugin_subscriptions_json(
+        it,
+        
+        FfiConverterString.lower(`pluginId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `installBundledPluginJson`(`pluginId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_install_bundled_plugin_json(
+        it,
+        
+        FfiConverterString.lower(`pluginId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `installCatalogueEntryJson`(`entryJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_install_catalogue_entry_json(
+        it,
+        
+        FfiConverterString.lower(`entryJson`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `installPluginFromPathJson`(`path`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_install_plugin_from_path_json(
+        it,
+        
+        FfiConverterString.lower(`path`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FfiException::class)override fun `installPluginFromUrlJson`(`url`: kotlin.String, `expectedSha256`: kotlin.String?): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
@@ -2500,6 +3045,20 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
     callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_jobs_json(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `libraryRemoteTracksJson`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_library_remote_tracks_json(
         it,
         _status)
 }
@@ -2551,6 +3110,36 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
     
 
     
+    @Throws(FfiException::class)override fun `localArtistForSource`(`provider`: kotlin.String, `remoteId`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_local_artist_for_source(
+        it,
+        
+        FfiConverterString.lower(`provider`),
+        FfiConverterString.lower(`remoteId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `localRecommendationExclusionsJson`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_local_recommendation_exclusions_json(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
     /**
      * Loads DB/sidecar/embedded lyrics and, when allowed, LRCLIB. Mobile has no
      * ONNX aligner: word alignment is delegated to the paired desktop instead.
@@ -2589,6 +3178,21 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
     
 
     
+    @Throws(FfiException::class)override fun `normalizePluginRegistry`(`address`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_normalize_plugin_registry(
+        it,
+        
+        FfiConverterString.lower(`address`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FfiException::class)override fun `patchSettingsJson`(`patchJson`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
@@ -2597,6 +3201,45 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
         it,
         
         FfiConverterString.lower(`patchJson`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Plays a browsed local context row while extending the tail via infinite queue.
+     */
+    @Throws(FfiException::class)override fun `playLocalContext`(`trackIds`: List<kotlin.Long>, `startIndex`: kotlin.UInt, `candidateIds`: List<kotlin.Long>): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_play_local_context(
+        it,
+        
+        FfiConverterSequenceLong.lower(`trackIds`),
+        FfiConverterUInt.lower(`startIndex`),
+        FfiConverterSequenceLong.lower(`candidateIds`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Starts a single local track as a radio station with infinite continuation.
+     */
+    @Throws(FfiException::class)override fun `playLocalStation`(`trackId`: kotlin.Long, `candidateIds`: List<kotlin.Long>): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_play_local_station(
+        it,
+        
+        FfiConverterLong.lower(`trackId`),
+        FfiConverterSequenceLong.lower(`candidateIds`),_status)
 }
     }
     )
@@ -2615,6 +3258,24 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
         it,
         
         FfiConverterString.lower(`playlistPath`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `playPluginQueue`(`pluginId`: kotlin.String, `rowsJson`: kotlin.String, `startIndex`: kotlin.UInt, `preserveQueue`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_play_plugin_queue(
+        it,
+        
+        FfiConverterString.lower(`pluginId`),
+        FfiConverterString.lower(`rowsJson`),
+        FfiConverterUInt.lower(`startIndex`),
+        FfiConverterBoolean.lower(`preserveQueue`),_status)
 }
     }
     )
@@ -2691,6 +3352,226 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
     
 
     
+    @Throws(FfiException::class)override fun `pluginArtistJson`(`pluginId`: kotlin.String, `remoteId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_artist_json(
+        it,
+        
+        FfiConverterString.lower(`pluginId`),
+        FfiConverterString.lower(`remoteId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `pluginArtistTracksJson`(`pluginId`: kotlin.String, `remoteId`: kotlin.String, `page`: kotlin.UInt): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_artist_tracks_json(
+        it,
+        
+        FfiConverterString.lower(`pluginId`),
+        FfiConverterString.lower(`remoteId`),
+        FfiConverterUInt.lower(`page`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `pluginAuthLogoutJson`(`pluginId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_auth_logout_json(
+        it,
+        
+        FfiConverterString.lower(`pluginId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `pluginAuthStartJson`(`pluginId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_auth_start_json(
+        it,
+        
+        FfiConverterString.lower(`pluginId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `pluginAuthStatusJson`(`pluginId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_auth_status_json(
+        it,
+        
+        FfiConverterString.lower(`pluginId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `pluginDetailJson`(`pluginId`: kotlin.String, `detailKind`: kotlin.String, `remoteId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_detail_json(
+        it,
+        
+        FfiConverterString.lower(`pluginId`),
+        FfiConverterString.lower(`detailKind`),
+        FfiConverterString.lower(`remoteId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `pluginHealthJson`(`pluginId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_health_json(
+        it,
+        
+        FfiConverterString.lower(`pluginId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `pluginHomeJson`(`pluginId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_home_json(
+        it,
+        
+        FfiConverterString.lower(`pluginId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `pluginLyricsJson`(`pluginId`: kotlin.String, `remoteId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_lyrics_json(
+        it,
+        
+        FfiConverterString.lower(`pluginId`),
+        FfiConverterString.lower(`remoteId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `pluginTrackReaction`(`pluginId`: kotlin.String, `remoteId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_track_reaction(
+        it,
+        
+        FfiConverterString.lower(`pluginId`),
+        FfiConverterString.lower(`remoteId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `pluginTrackReactionsJson`(`pluginId`: kotlin.String, `remoteIds`: List<kotlin.String>): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_track_reactions_json(
+        it,
+        
+        FfiConverterString.lower(`pluginId`),
+        FfiConverterSequenceString.lower(`remoteIds`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `pluginUserLibraryJson`(`pluginId`: kotlin.String, `collectionKind`: kotlin.String, `page`: kotlin.UInt): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_plugin_user_library_json(
+        it,
+        
+        FfiConverterString.lower(`pluginId`),
+        FfiConverterString.lower(`collectionKind`),
+        FfiConverterUInt.lower(`page`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `pluginsBundledCatalogJson`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_plugins_bundled_catalog_json(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `pluginsCatalogueJson`(`mode`: kotlin.String, `address`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_plugins_catalogue_json(
+        it,
+        
+        FfiConverterString.lower(`mode`),
+        FfiConverterString.lower(`address`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FfiException::class)override fun `progressJson`(): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
@@ -2712,6 +3593,23 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
     UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_queue_json(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `recommendationExcluded`(`kind`: kotlin.String, `provider`: kotlin.String, `target`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_recommendation_excluded(
+        it,
+        
+        FfiConverterString.lower(`kind`),
+        FfiConverterString.lower(`provider`),
+        FfiConverterString.lower(`target`),_status)
 }
     }
     )
@@ -2792,6 +3690,22 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
     
 
     
+    @Throws(FfiException::class)override fun `removeRemotePlaylistTrack`(`playlistPath`: kotlin.String, `uri`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_remove_remote_playlist_track(
+        it,
+        
+        FfiConverterString.lower(`playlistPath`),
+        FfiConverterString.lower(`uri`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FfiException::class)override fun `renamePlaylistJson`(`playlistPath`: kotlin.String, `name`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
@@ -2844,6 +3758,22 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
     
 
     
+    @Throws(FfiException::class)override fun `resolveArtistSourceJson`(`artistName`: kotlin.String, `providerId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_resolve_artist_source_json(
+        it,
+        
+        FfiConverterString.lower(`artistName`),
+        FfiConverterString.lower(`providerId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     /**
      * Stores manually edited LRC in the app-private lyrics table. Local tracks
      * may not have an audio hash yet, so compute the same partial hash the sync
@@ -2861,6 +3791,39 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
 }
     }
     
+    
+
+    
+    @Throws(FfiException::class)override fun `saveQueuePlaylistJson`(`name`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_save_queue_playlist_json(
+        it,
+        
+        FfiConverterString.lower(`name`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `saveRemotePlaylistTrackJson`(`playlistPath`: kotlin.String, `name`: kotlin.String, `pluginId`: kotlin.String, `trackJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_save_remote_playlist_track_json(
+        it,
+        
+        FfiConverterString.lower(`playlistPath`),
+        FfiConverterString.lower(`name`),
+        FfiConverterString.lower(`pluginId`),
+        FfiConverterString.lower(`trackJson`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -2976,6 +3939,51 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
     
 
     
+    /**
+     * Sets `"like"`, `"dislike"`, or `"none"` for a plugin track. Passing
+     * `"dislike"` records `hint_json` evidence, resets the radio cursor, and
+     * immediately skips if it is the current occurrence.
+     */
+    @Throws(FfiException::class)override fun `setPluginTrackReaction`(`pluginId`: kotlin.String, `remoteId`: kotlin.String, `reaction`: kotlin.String, `hintJson`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_set_plugin_track_reaction(
+        it,
+        
+        FfiConverterString.lower(`pluginId`),
+        FfiConverterString.lower(`remoteId`),
+        FfiConverterString.lower(`reaction`),
+        FfiConverterString.lower(`hintJson`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Marks/unmarks a local or provider track/artist exclusion. When excluding
+     * the currently playing local track, core immediately advances past it
+     * while preserving artist affinity.
+     */
+    @Throws(FfiException::class)override fun `setRecommendationExclusion`(`kind`: kotlin.String, `provider`: kotlin.String, `target`: kotlin.String, `credit`: kotlin.String, `excluded`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_set_recommendation_exclusion(
+        it,
+        
+        FfiConverterString.lower(`kind`),
+        FfiConverterString.lower(`provider`),
+        FfiConverterString.lower(`target`),
+        FfiConverterString.lower(`credit`),
+        FfiConverterBoolean.lower(`excluded`),_status)
+}
+    }
+    
+    
+
+    
     @Throws(FfiException::class)override fun `setTrackLove`(`trackId`: kotlin.Long, `love`: kotlin.Int)
         = 
     callWithHandle {
@@ -3029,6 +4037,22 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
 }
     }
     
+    
+
+    
+    @Throws(FfiException::class)override fun `similarTracksJson`(`trackId`: kotlin.Long, `limit`: kotlin.UInt): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_similar_tracks_json(
+        it,
+        
+        FfiConverterLong.lower(`trackId`),
+        FfiConverterUInt.lower(`limit`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -3181,6 +4205,42 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
 
     
     /**
+     * WCAG-AA OKLCH `ThemeRamp` derived from any hex accent color.
+     */
+    @Throws(FfiException::class)override fun `themeRampJson`(`accentHex`: kotlin.String, `dark`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_theme_ramp_json(
+        it,
+        
+        FfiConverterString.lower(`accentHex`),
+        FfiConverterBoolean.lower(`dark`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `toggleSavedArtistJson`(`name`: kotlin.String, `provider`: kotlin.String, `remoteId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_toggle_saved_artist_json(
+        it,
+        
+        FfiConverterString.lower(`name`),
+        FfiConverterString.lower(`provider`),
+        FfiConverterString.lower(`remoteId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Returns the stored analysis (mood, tempo, key, tags) for a track, if any.
      */
     @Throws(FfiException::class)override fun `trackAnalysisJson`(`trackId`: kotlin.Long): kotlin.String? {
@@ -3191,6 +4251,43 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
         it,
         
         FfiConverterLong.lower(`trackId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Appends a mixed list of local and plugin rows to the queue.
+     */
+    @Throws(FfiException::class)override fun `unifiedEnqueue`(`rowsJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_unified_enqueue(
+        it,
+        
+        FfiConverterString.lower(`rowsJson`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Plays a mixed queue of local library tracks and plugin tracks.
+     */
+    @Throws(FfiException::class)override fun `unifiedPlayQueue`(`rowsJson`: kotlin.String, `startIndex`: kotlin.UInt): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ciacco_android_ffi_fn_method_corehandle_unified_play_queue(
+        it,
+        
+        FfiConverterString.lower(`rowsJson`),
+        FfiConverterUInt.lower(`startIndex`),_status)
 }
     }
     )

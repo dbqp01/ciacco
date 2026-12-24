@@ -31,7 +31,7 @@ cargo ndk \
   -t arm64-v8a -t x86_64 -P 26 \
   --link-libcxx-shared \
   -o devices/app/src/main/jniLibs \
-  build -p android-ffi "$profile"
+  build --locked -p android-ffi "$profile"
 
 for abi in arm64-v8a x86_64; do
   lib="devices/app/src/main/jniLibs/$abi/libciacco_android_ffi.so"

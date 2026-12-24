@@ -9,6 +9,15 @@ val releaseKeystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
 val releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
 val releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
 
+// A bundled bridge is a separate executable, not a JNI library. Android must
+// install it in the read-only nativeLibraryDir (never execute a writable copy).
+val bridgeAbis = setOf("arm64-v8a", "x86_64")
+val bridgeName = "libciacco_ytm_bridge.so"
+val bridgeJniRoot = file("src/main/jniLibs")
+val bridgeAssets = file("src/main/assets/plugins/yt-music")
+val bridgePresent = bridgeAbis.any { bridgeJniRoot.resolve("$it/$bridgeName").isFile }
+val bridgeRequired = System.getenv("CIACCO_REQUIRE_YTM_BRIDGE") == "1"
+
 android {
     namespace = "io.ciacco.app"
     // Compose 1.13 requires compileSdk 37.1 (API 37 minor 1).
@@ -58,7 +67,11 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            // Use the release keystore whenever configured (CI / signed builds).
+            // For local release profiling on a real device without a keystore, fall back
+            // to the debug signing key so `adb install -r` preserves user data.
             signingConfig = signingConfigs.findByName("release")
+                ?: if (System.getenv("CI") == null) signingConfigs.getByName("debug") else null
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -78,9 +91,11 @@ android {
 
     packaging {
         jniLibs {
-            // The Rust cdylib and libc++_shared.so are already compressed by the
-            // release pipeline; keep them page-aligned for 16 KB devices.
-            useLegacyPackaging = false
+            // Compressed JNI entries make AGP set extractNativeLibs=true when
+            // the standalone sidecar is bundled. Core-only APKs keep mmap packaging.
+            useLegacyPackaging = bridgePresent || bridgeRequired
+            // Do not strip/change the executable after its build hash was recorded.
+            keepDebugSymbols += "**/libciacco_ytm_bridge.so"
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -96,6 +111,16 @@ android {
 // Fail early instead of shipping an APK whose native core silently never loads.
 val checkNativeLibs = tasks.register("checkNativeLibs") {
     doFirst {
+        val stagedBridge = bridgeAbis.filter { bridgeJniRoot.resolve("$it/$bridgeName").isFile }.toSet()
+        if (bridgeRequired || stagedBridge.isNotEmpty() || bridgeAssets.exists()) {
+            if (stagedBridge != bridgeAbis) {
+                throw GradleException("Bundled bridge requires both Android ABIs; found $stagedBridge")
+            }
+            val metadata = listOf("manifest.json", "LICENSE", "NOTICE", "source.json")
+            if (metadata.any { !bridgeAssets.resolve(it).isFile }) {
+                throw GradleException("Missing bundled GPL bridge metadata. Run devices/tools/prepare-ytm-bridge.py.")
+            }
+        }
         val jniRoot = file("src/main/jniLibs")
         val found = jniRoot.walkTopDown()
             .filter { it.isFile && it.name == "libciacco_android_ffi.so" }
@@ -107,11 +132,11 @@ val checkNativeLibs = tasks.register("checkNativeLibs") {
                     "(or devices/tools/build-native.ps1) before assembling the APK."
             )
         }
-        if (System.getenv("CI") != null &&
-            !found.containsAll(setOf("arm64-v8a", "x86_64"))
+        if ((System.getenv("CI") != null || bridgeRequired || stagedBridge.isNotEmpty()) &&
+            !found.containsAll(bridgeAbis)
         ) {
             throw GradleException(
-                "CI must package both ABIs; found only ${found.joinToString()}. " +
+                "CI or bundled bridge APK must package both core ABIs; found only ${found.joinToString()}. " +
                     "Run cargo ndk with -t arm64-v8a -t x86_64."
             )
         }

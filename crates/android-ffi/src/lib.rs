@@ -5,17 +5,23 @@
 //! calls and serializes the returned DTOs as JSON (the same frozen contracts
 //! used by the desktop bridge and the CLI).
 
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ciacco_core::db::Database;
-use ciacco_core::models::{AppSettings, EqSettings, Track};
+use ciacco_core::contracts::QueueItem;
+use ciacco_core::db::{Database, PluginTrackMapRow, PluginTrackReaction};
+use ciacco_core::integrations::accent::{generate_theme_ramp, ThemeRamp};
+use ciacco_core::models::{AppSettings, EqSettings, SavedArtist, Track};
+use ciacco_core::plugins::{
+    PluginCapability, PluginUserLibraryKind, RegistryEntry, RegistryRefresh,
+};
 use ciacco_core::sync::{client as sync_client, discovery, pairing_store};
 use ciacco_core::{
     AppPaths, CiaccoCore, CoreBootConfig, CoreEvent, EventSink, PlayerCommand, SettingsPatch,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "android")]
 mod android_context;
@@ -64,6 +70,69 @@ struct SearchTracksPage<'a> {
     tracks: Vec<&'a Track>,
 }
 
+/// Live queue projection with session-only and radio auto-added markers.
+#[derive(Serialize)]
+struct AndroidQueueRow<'a> {
+    #[serde(flatten)]
+    item: &'a QueueItem,
+    #[serde(rename = "sessionOnly", skip_serializing_if = "Option::is_none")]
+    session_only: Option<bool>,
+    #[serde(rename = "autoAdded", skip_serializing_if = "Option::is_none")]
+    auto_added: Option<bool>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CoverThemePayload {
+    accent: String,
+    secondary: Option<String>,
+    tertiary: Option<String>,
+    ramp: ThemeRamp,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UnifiedQueueRow {
+    #[serde(default)]
+    local: bool,
+    #[serde(default)]
+    track_id: i64,
+    #[serde(default)]
+    plugin_id: String,
+    #[serde(default)]
+    remote_id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    artists: Vec<String>,
+    #[serde(default)]
+    album: String,
+    #[serde(default)]
+    duration_ms: i64,
+    #[serde(default)]
+    artwork_url: Option<String>,
+    #[serde(default)]
+    mime_type: Option<String>,
+    #[serde(default)]
+    bitrate: Option<u32>,
+    #[serde(default)]
+    lossless: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemotePlaylistMetadata {
+    remote_id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    artists: Vec<String>,
+    #[serde(default)]
+    album: String,
+    #[serde(default)]
+    duration_ms: u64,
+}
+
 fn to_ffi_err(err: impl std::fmt::Display) -> FfiError {
     FfiError::Message {
         reason: err.to_string(),
@@ -72,6 +141,233 @@ fn to_ffi_err(err: impl std::fmt::Display) -> FfiError {
 
 fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<String, FfiError> {
     serde_json::to_string(value).map_err(to_ffi_err)
+}
+
+fn playlist_display_text(text: &str) -> String {
+    text.split_whitespace()
+        .filter(|word| !word.contains("://"))
+        .take(100)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(240)
+        .collect()
+}
+
+fn safe_playlist_remote_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 1024
+        && id.trim() == id
+        && !id.contains("://")
+        && !id.contains(['?', '#', '&', '=', '%'])
+        && !id.contains(char::from(92))
+        && !id.chars().any(char::is_control)
+}
+
+fn recommendation_target(kind: &str, provider: &str, target: &str) -> Option<String> {
+    if target.trim().is_empty() || target.len() > 32768 || provider.len() > 256 {
+        return None;
+    }
+    match kind {
+        "track" if provider.is_empty() && !target.contains("://") => Some(target.to_owned()),
+        "artist" if provider.is_empty() => Some(target.trim().to_lowercase()),
+        "artist" => Some(target.to_owned()),
+        _ => None,
+    }
+}
+
+fn validate_plugin_reaction_reference(
+    core: &CiaccoCore,
+    plugin_id: &str,
+    remote_id: &str,
+) -> Result<(), FfiError> {
+    if !safe_playlist_remote_id(remote_id) || remote_id.len() > 512 {
+        return Err(to_ffi_err("Identificador de pista no válido."));
+    }
+    let manifest = core
+        .plugins
+        .get_plugin(plugin_id)
+        .map_err(|_| to_ffi_err("La fuente no está instalada."))?
+        .manifest;
+    if manifest.session_only || !manifest.capabilities.contains(&PluginCapability::Stream) {
+        return Err(to_ffi_err("Esta fuente no admite reacciones locales."));
+    }
+    Ok(())
+}
+
+fn plugin_reaction_wire(reaction: PluginTrackReaction) -> &'static str {
+    match reaction {
+        PluginTrackReaction::Like => "like",
+        PluginTrackReaction::Dislike => "dislike",
+        PluginTrackReaction::None => "none",
+    }
+}
+
+fn android_queue_rows<'a>(core: &CiaccoCore, queue: &'a [QueueItem]) -> Vec<AndroidQueueRow<'a>> {
+    let sources = core.plugins.session_only_sources();
+    let radio_entries = core.player.queue_radio_entries();
+    queue
+        .iter()
+        .map(|item| AndroidQueueRow {
+            item,
+            session_only: ciacco_core::plugins::is_session_only_uri(&item.path, &sources)
+                .then_some(true),
+            auto_added: radio_entries.contains(&item.entry_id).then_some(true),
+        })
+        .collect()
+}
+
+fn sanitize_plugin_artwork(
+    core: &CiaccoCore,
+    plugin_id: &str,
+    artwork_url: Option<&str>,
+) -> Option<String> {
+    let raw = artwork_url
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)?;
+    let info = core.plugins.get_plugin(plugin_id).ok()?;
+    if !info.enabled {
+        return None;
+    }
+    let configured_base_url = info.config.get("baseUrl").and_then(|v| v.as_str());
+    ciacco_core::plugins::public_catalog_artwork_for(&info.manifest, configured_base_url, Some(raw))
+}
+
+fn plugin_track_to_model(
+    core: &CiaccoCore,
+    plugin_id: &str,
+    meta: ciacco_core::plugins::PluginTrack,
+) -> Result<Track, FfiError> {
+    let remote = meta.remote_id.trim();
+    if remote.is_empty() {
+        return Err(to_ffi_err("remoteId cannot be empty"));
+    }
+    let uri = ciacco_core::plugins::format_plugin_uri(plugin_id, remote);
+    let artwork_url = sanitize_plugin_artwork(core, plugin_id, meta.artwork_url.as_deref());
+    Ok(Track {
+        id: 0,
+        path: uri,
+        file_name: remote.to_string(),
+        title: if meta.title.trim().is_empty() {
+            remote.to_string()
+        } else {
+            meta.title.trim().to_string()
+        },
+        artists: meta.artists,
+        album_title: meta.album.trim().to_string(),
+        duration_ms: meta.duration_ms,
+        artwork_url,
+        mime_type: meta.mime_type.unwrap_or_default(),
+        bit_rate: meta.bitrate.unwrap_or(0),
+        lossless: meta.lossless.unwrap_or(false),
+        ..Track::default()
+    })
+}
+
+fn unified_queue_tracks(
+    core: &CiaccoCore,
+    rows_json: &str,
+) -> Result<(Vec<Track>, Vec<bool>), FfiError> {
+    if rows_json.len() > 4 * 1024 * 1024 {
+        return Err(to_ffi_err("La lista supera el tamaño admitido"));
+    }
+    let rows: Vec<UnifiedQueueRow> = serde_json::from_str(rows_json)
+        .map_err(|_| to_ffi_err("La lista de pistas no es válida"))?;
+    if rows.is_empty() {
+        return Err(to_ffi_err("No hay pistas que reproducir"));
+    }
+    if rows.len() > ciacco_core::player::queue::MAX_STORED_QUEUE {
+        return Err(to_ffi_err("No se puede iniciar esa posición de la lista"));
+    }
+
+    let mut tracks = Vec::with_capacity(rows.len());
+    let mut remote_flags = Vec::with_capacity(rows.len());
+    for row in rows {
+        if row.local {
+            if row.track_id <= 0 {
+                return Err(to_ffi_err("La pista local no es válida"));
+            }
+            let track = core
+                .db
+                .get_track_by_id(row.track_id)
+                .map_err(to_ffi_err)?
+                .ok_or_else(|| to_ffi_err("La pista local ya no existe en la biblioteca"))?;
+            tracks.push(track);
+            remote_flags.push(false);
+            continue;
+        }
+        let plugin_id = row.plugin_id.trim();
+        ciacco_core::plugins::validate_plugin_id(plugin_id).map_err(to_ffi_err)?;
+        let remote_id = row.remote_id.trim();
+        if remote_id.is_empty() || remote_id.len() > 512 || remote_id.chars().any(char::is_control)
+        {
+            return Err(to_ffi_err("Identificador remoto de pista inválido"));
+        }
+        let title = row.title.trim();
+        let meta = ciacco_core::plugins::PluginTrack {
+            remote_id: remote_id.to_string(),
+            title: if title.is_empty() {
+                remote_id.to_string()
+            } else {
+                title.chars().take(512).collect()
+            },
+            artists: row
+                .artists
+                .into_iter()
+                .take(16)
+                .map(|artist| artist.trim().chars().take(256).collect::<String>())
+                .filter(|artist| !artist.is_empty())
+                .collect(),
+            album: row.album.trim().chars().take(512).collect(),
+            duration_ms: u64::try_from(row.duration_ms.max(0)).unwrap_or(0),
+            artwork_url: row
+                .artwork_url
+                .and_then(|url| (!url.trim().is_empty()).then(|| url.trim().to_string())),
+            mime_type: row
+                .mime_type
+                .and_then(|mime| (!mime.trim().is_empty()).then(|| mime.trim().to_string())),
+            bitrate: row.bitrate,
+            lossless: row.lossless,
+        };
+        tracks.push(plugin_track_to_model(core, plugin_id, meta)?);
+        remote_flags.push(true);
+    }
+    Ok((tracks, remote_flags))
+}
+
+fn cache_playlist_row(
+    core: &CiaccoCore,
+    uri: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_ms: u64,
+) -> Result<(), ciacco_core::db::DbError> {
+    core.db.cache_playlist_remote_track(&PluginTrackMapRow {
+        plugin_uri: uri.to_owned(),
+        local_track_id: None,
+        title: playlist_display_text(title),
+        artist: playlist_display_text(artist),
+        album: playlist_display_text(album),
+        duration_ms: duration_ms.min(24 * 60 * 60 * 1000),
+        artwork_url: None,
+        mime_type: String::new(),
+        bitrate: 0,
+        lossless: false,
+        updated_at: 0,
+    })
+}
+
+fn filter_remote_tracks(
+    core: &CiaccoCore,
+    tracks: &mut Vec<ciacco_core::models::RemoteLibraryTrack>,
+) {
+    let sources = core.plugins.session_only_sources();
+    if !sources.is_empty() {
+        tracks.retain(|row| !ciacco_core::plugins::is_session_only_uri(&row.plugin_uri, &sources));
+    }
 }
 
 fn tracks_from_ids(db: &Database, track_ids: &[i64]) -> Result<Vec<Track>, FfiError> {
@@ -211,12 +507,23 @@ impl CoreHandle {
             AndroidCommand::Transport(cmd) => self.core.dispatch(cmd),
             AndroidCommand::PlayQueueIndex { index, entry_id } => {
                 let queue = self.core.player.queue();
-                if entry_id.is_empty()
-                    || queue.get(index).is_none_or(|row| row.entry_id != entry_id)
-                {
+                let Some(row) = queue.get(index) else {
+                    return Err(to_ffi_err("La cola cambió. Vuelve a elegir la pista."));
+                };
+                if entry_id.is_empty() || row.entry_id != entry_id {
                     return Err(to_ffi_err("La cola cambió. Vuelve a elegir la pista."));
                 }
-                self.core.player.play_queue_index(index)
+                if ciacco_core::plugins::parse_plugin_uri(&row.path).is_some() {
+                    let request = self
+                        .core
+                        .player
+                        .begin_plugin_queue_index(index, &entry_id)
+                        .map_err(to_ffi_err)?;
+                    request.finish().map_err(to_ffi_err)?;
+                    Ok(self.core.snapshot())
+                } else {
+                    self.core.player.play_queue_index(index)
+                }
             }
         }
         .map_err(to_ffi_err)?;
@@ -267,8 +574,61 @@ impl CoreHandle {
         to_json(&snapshot)
     }
 
+    /// Starts a single local track as a radio station with infinite continuation.
+    pub fn play_local_station(
+        &self,
+        track_id: i64,
+        candidate_ids: Vec<i64>,
+    ) -> Result<String, FfiError> {
+        if candidate_ids.len() >= ciacco_core::player::LOCAL_STATION_LIMIT {
+            return Err(to_ffi_err("Demasiadas pistas para la cola local"));
+        }
+        let track = self
+            .core
+            .db
+            .get_track_by_id(track_id)
+            .map_err(to_ffi_err)?
+            .ok_or_else(|| to_ffi_err("La pista seleccionada ya no existe"))?;
+        let pool = candidate_ids
+            .into_iter()
+            .filter_map(|id| self.core.db.get_track_by_id(id).ok().flatten())
+            .collect();
+        let _edit = self.lock_queue_changes();
+        let snapshot = self
+            .core
+            .player
+            .play_local_station(track, pool)
+            .map_err(to_ffi_err)?;
+        to_json(&snapshot)
+    }
+
+    /// Plays a browsed local context row while extending the tail via infinite queue.
+    pub fn play_local_context(
+        &self,
+        track_ids: Vec<i64>,
+        start_index: u32,
+        candidate_ids: Vec<i64>,
+    ) -> Result<String, FfiError> {
+        if candidate_ids.len() >= ciacco_core::player::LOCAL_STATION_LIMIT {
+            return Err(to_ffi_err("Demasiadas pistas para la cola local"));
+        }
+        let tracks = tracks_from_ids(&self.core.db, &track_ids)?;
+        let pool = candidate_ids
+            .into_iter()
+            .filter_map(|id| self.core.db.get_track_by_id(id).ok().flatten())
+            .collect();
+        let _edit = self.lock_queue_changes();
+        let snapshot = self
+            .core
+            .player
+            .play_local_station_from_row(tracks, start_index as usize, pool)
+            .map_err(to_ffi_err)?;
+        to_json(&snapshot)
+    }
+
     pub fn queue_json(&self) -> Result<String, FfiError> {
-        to_json(&self.core.player.queue())
+        let queue = self.core.player.queue();
+        to_json(&android_queue_rows(&self.core, &queue))
     }
 
     pub fn move_in_queue(&self, from: u32, to: u32) -> Result<String, FfiError> {
@@ -294,6 +654,128 @@ impl CoreHandle {
     pub fn clear_queue(&self) -> Result<String, FfiError> {
         let _edit = self.lock_queue_changes();
         let snapshot = self.core.player.clear_queue().map_err(to_ffi_err)?;
+        to_json(&snapshot)
+    }
+
+    pub fn clear_queue_except_current(&self) -> Result<String, FfiError> {
+        let _edit = self.lock_queue_changes();
+        let (snapshot, _queue) = self
+            .core
+            .player
+            .clear_queue_except_current()
+            .map_err(to_ffi_err)?;
+        to_json(&snapshot)
+    }
+
+    pub fn save_queue_playlist_json(&self, name: String) -> Result<String, FfiError> {
+        let queue = self.core.player.queue();
+        let mut seen = HashSet::new();
+        let paths: Vec<_> = queue
+            .iter()
+            .map(|row| row.path.as_str())
+            .filter(|path| !path.is_empty() && seen.insert(*path))
+            .map(str::to_owned)
+            .collect();
+        if paths.is_empty() {
+            return Err(to_ffi_err("No hay canciones en la cola para guardar."));
+        }
+        let session_only = self.core.plugins.session_only_sources();
+        if paths
+            .iter()
+            .any(|path| ciacco_core::plugins::is_session_only_uri(path, &session_only))
+        {
+            return Err(to_ffi_err(
+                "La cola incluye pistas de una fuente que solo funciona durante la sesión.",
+            ));
+        }
+        if paths.iter().any(|path| {
+            path.as_str() != path.trim()
+                || path.starts_with('#')
+                || path.contains(['\n', '\r', '\0'])
+        }) {
+            return Err(to_ffi_err(
+                "La cola contiene una ruta que no se puede guardar en una lista M3U.",
+            ));
+        }
+        if paths.iter().any(|path| {
+            path.starts_with("plugin://")
+                && ciacco_core::plugins::parse_plugin_uri(path)
+                    .is_none_or(|(_, id)| !safe_playlist_remote_id(id))
+        }) {
+            return Err(to_ffi_err(
+                "La cola incluye una referencia de plugin que no se puede guardar.",
+            ));
+        }
+        let playlist = self
+            .core
+            .db
+            .create_custom_playlist(&name, &paths, None)
+            .map_err(to_ffi_err)?;
+        let mut cached = HashSet::new();
+        for row in &queue {
+            if ciacco_core::plugins::parse_plugin_uri(&row.path)
+                .is_some_and(|(_, id)| safe_playlist_remote_id(id))
+                && cached.insert(row.path.as_str())
+            {
+                let _ = cache_playlist_row(
+                    &self.core,
+                    &row.path,
+                    &row.title,
+                    &row.artist,
+                    &row.album,
+                    row.duration_ms,
+                );
+            }
+        }
+        self.core.sink.emit(CoreEvent::LibraryUpdated);
+        to_json(&playlist)
+    }
+
+    /// Plays a mixed queue of local library tracks and plugin tracks.
+    pub fn unified_play_queue(
+        &self,
+        rows_json: String,
+        start_index: u32,
+    ) -> Result<String, FfiError> {
+        let (tracks, remote_flags) = unified_queue_tracks(&self.core, &rows_json)?;
+        let start = start_index as usize;
+        if start >= tracks.len() {
+            return Err(to_ffi_err("No se puede iniciar esa posición de la lista"));
+        }
+        let _edit = self.lock_queue_changes();
+        let snapshot = if remote_flags[start] {
+            let request = self
+                .core
+                .player
+                .begin_plugin_queue(tracks, start)
+                .map_err(to_ffi_err)?;
+            request.finish().map_err(to_ffi_err)?;
+            self.core.snapshot()
+        } else {
+            self.core
+                .player
+                .play_queue(tracks, start)
+                .map_err(to_ffi_err)?
+        };
+        to_json(&snapshot)
+    }
+
+    /// Appends a mixed list of local and plugin rows to the queue.
+    pub fn unified_enqueue(&self, rows_json: String) -> Result<String, FfiError> {
+        let (tracks, remote_flags) = unified_queue_tracks(&self.core, &rows_json)?;
+        let _edit = self.lock_queue_changes();
+        let queue_empty = self.core.player.snapshot().queue_len == 0;
+        let snapshot = if queue_empty && remote_flags.first().copied().unwrap_or(false) {
+            let request = self
+                .core
+                .player
+                .begin_plugin_queue(tracks, 0)
+                .map_err(to_ffi_err)?;
+            request.finish().map_err(to_ffi_err)?;
+            self.core.snapshot()
+        } else {
+            self.core.player.enqueue(tracks).map_err(to_ffi_err)?
+        };
         to_json(&snapshot)
     }
 
@@ -422,6 +904,176 @@ impl CoreHandle {
         Ok(())
     }
 
+    pub fn similar_tracks_json(&self, track_id: i64, limit: u32) -> Result<String, FfiError> {
+        let items = self
+            .core
+            .db
+            .find_similar_tracks(track_id, limit.clamp(1, 50) as usize)
+            .map_err(to_ffi_err)?;
+        to_json(&items)
+    }
+
+    // --- Smart Dislike & Reactions -----------------------------------------
+
+    pub fn local_recommendation_exclusions_json(&self) -> Result<String, FfiError> {
+        let (tracks, artists) = self
+            .core
+            .db
+            .recommendation_exclusions("")
+            .map_err(to_ffi_err)?;
+        to_json(&serde_json::json!({ "tracks": tracks, "artists": artists }))
+    }
+
+    pub fn recommendation_excluded(
+        &self,
+        kind: String,
+        provider: String,
+        target: String,
+    ) -> Result<bool, FfiError> {
+        let Some(target) = recommendation_target(&kind, &provider, &target) else {
+            return Err(to_ffi_err("Preferencia no válida."));
+        };
+        self.core
+            .db
+            .recommendation_excluded(&kind, &provider, &target)
+            .map_err(to_ffi_err)
+    }
+
+    /// Marks/unmarks a local or provider track/artist exclusion. When excluding
+    /// the currently playing local track, core immediately advances past it
+    /// while preserving artist affinity.
+    pub fn set_recommendation_exclusion(
+        &self,
+        kind: String,
+        provider: String,
+        target: String,
+        credit: String,
+        excluded: bool,
+    ) -> Result<(), FfiError> {
+        let Some(target) = recommendation_target(&kind, &provider, &target) else {
+            return Err(to_ffi_err("Preferencia no válida."));
+        };
+        let credit = credit.trim().to_lowercase();
+        if kind == "artist"
+            && (credit.is_empty()
+                || credit.len() > 4096
+                || (provider.is_empty() && target != credit))
+        {
+            return Err(to_ffi_err("Crédito no válido."));
+        }
+        self.core
+            .player
+            .set_recommendation_exclusion(&kind, &provider, &target, &credit, excluded)
+            .map_err(to_ffi_err)
+    }
+
+    pub fn plugin_track_reaction(
+        &self,
+        plugin_id: String,
+        remote_id: String,
+    ) -> Result<String, FfiError> {
+        let plugin_id = plugin_id.trim();
+        let remote_id = remote_id.trim();
+        validate_plugin_reaction_reference(&self.core, plugin_id, remote_id)?;
+        let reactions = self
+            .core
+            .db
+            .plugin_track_reactions(plugin_id, &[remote_id])
+            .map_err(to_ffi_err)?;
+        let value = reactions.get(remote_id).copied().unwrap_or_default();
+        Ok(plugin_reaction_wire(value).to_string())
+    }
+
+    pub fn plugin_track_reactions_json(
+        &self,
+        plugin_id: String,
+        remote_ids: Vec<String>,
+    ) -> Result<String, FfiError> {
+        let plugin_id = plugin_id.trim();
+        let manifest = self
+            .core
+            .plugins
+            .get_plugin(plugin_id)
+            .map_err(|_| to_ffi_err("La fuente no está instalada."))?
+            .manifest;
+        if manifest.session_only || !manifest.capabilities.contains(&PluginCapability::Stream) {
+            return Err(to_ffi_err("Esta fuente no admite reacciones locales."));
+        }
+        let clean: Vec<&str> = remote_ids
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|id| safe_playlist_remote_id(id) && id.len() <= 512)
+            .collect();
+        let reactions = self
+            .core
+            .db
+            .plugin_track_reactions(plugin_id, &clean)
+            .map_err(to_ffi_err)?;
+        let map: BTreeMap<&str, &'static str> = reactions
+            .iter()
+            .map(|(k, v)| (k.as_str(), plugin_reaction_wire(*v)))
+            .collect();
+        to_json(&map)
+    }
+
+    /// Sets `"like"`, `"dislike"`, or `"none"` for a plugin track. Passing
+    /// `"dislike"` records `hint_json` evidence, resets the radio cursor, and
+    /// immediately skips if it is the current occurrence.
+    pub fn set_plugin_track_reaction(
+        &self,
+        plugin_id: String,
+        remote_id: String,
+        reaction: String,
+        hint_json: String,
+    ) -> Result<(), FfiError> {
+        let plugin_id = plugin_id.trim();
+        let remote_id = remote_id.trim();
+        validate_plugin_reaction_reference(&self.core, plugin_id, remote_id)?;
+        let reaction = match reaction.trim() {
+            "like" => PluginTrackReaction::Like,
+            "dislike" => PluginTrackReaction::Dislike,
+            "none" => PluginTrackReaction::None,
+            _ => return Err(to_ffi_err("Reacción no válida.")),
+        };
+        let hint = (hint_json.len() <= 16_384 && !hint_json.trim().is_empty())
+            .then(|| serde_json::from_str(&hint_json).ok())
+            .flatten();
+        self.core
+            .player
+            .set_plugin_track_reaction_with_hint(plugin_id, remote_id, reaction, hint.as_ref())
+            .map_err(to_ffi_err)
+    }
+
+    pub fn toggle_saved_artist_json(
+        &self,
+        name: String,
+        provider: String,
+        remote_id: String,
+    ) -> Result<String, FfiError> {
+        let artist = SavedArtist {
+            name,
+            provider_id: provider,
+            remote_id,
+        };
+        let updated = self
+            .core
+            .settings
+            .toggle_saved_artist(artist)
+            .map_err(to_ffi_err)?;
+        to_json(&updated)
+    }
+
+    pub fn library_remote_tracks_json(&self) -> Result<String, FfiError> {
+        let mut tracks = self
+            .core
+            .db
+            .get_plugin_track_map_remote()
+            .map_err(to_ffi_err)?;
+        filter_remote_tracks(&self.core, &mut tracks);
+        to_json(&tracks)
+    }
+
     /// Resolves a raw artwork id (album/artist/playlist) to an absolute file path.
     pub fn artwork_path(&self, artwork_id: String) -> Option<String> {
         self.core.db.resolve_cover_art_path(Some(&artwork_id))
@@ -434,6 +1086,30 @@ impl CoreHandle {
             .extract_accent_palette(&artwork_path)
             .map_err(to_ffi_err)?;
         to_json(&palette)
+    }
+
+    /// Full OKLCH cover palette plus WCAG-AA calibrated `ThemeRamp` for cover bloom.
+    pub fn cover_theme_json(&self, artwork_path: String, dark: bool) -> Result<String, FfiError> {
+        let palette = self
+            .core
+            .integrations
+            .extract_accent_palette(&artwork_path)
+            .map_err(to_ffi_err)?;
+        let payload = palette.map(|p| {
+            let ramp = generate_theme_ramp(&p.accent, dark);
+            CoverThemePayload {
+                accent: p.accent,
+                secondary: p.secondary,
+                tertiary: p.tertiary,
+                ramp,
+            }
+        });
+        to_json(&payload)
+    }
+
+    /// WCAG-AA OKLCH `ThemeRamp` derived from any hex accent color.
+    pub fn theme_ramp_json(&self, accent_hex: String, dark: bool) -> Result<String, FfiError> {
+        to_json(&generate_theme_ramp(&accent_hex, dark))
     }
 
     pub fn artist_info_json(
@@ -474,6 +1150,33 @@ impl CoreHandle {
             .map_err(to_ffi_err)?
             .map_err(to_ffi_err)?;
         to_json(&catalog)
+    }
+
+    pub fn resolve_artist_source_json(
+        &self,
+        artist_name: String,
+        provider_id: String,
+    ) -> Result<String, FfiError> {
+        let value = self
+            .core
+            .block_on(self.core.resolve_artist_source(
+                artist_name.trim(),
+                provider_id.trim(),
+                || true,
+            ))
+            .map_err(to_ffi_err)?
+            .map_err(to_ffi_err)?;
+        to_json(&value)
+    }
+
+    pub fn local_artist_for_source(
+        &self,
+        provider: String,
+        remote_id: String,
+    ) -> Result<Option<String>, FfiError> {
+        self.core
+            .local_artist_for_source(provider.trim(), remote_id.trim())
+            .map_err(to_ffi_err)
     }
 
     pub fn cached_artist_photos_json(&self) -> Result<String, FfiError> {
@@ -623,6 +1326,89 @@ impl CoreHandle {
             .get_playlist_entries(&playlist_path)
             .map_err(to_ffi_err)?;
         to_json(&entries)
+    }
+
+    pub fn save_remote_playlist_track_json(
+        &self,
+        playlist_path: String,
+        name: String,
+        plugin_id: String,
+        track_json: String,
+    ) -> Result<String, FfiError> {
+        let track: RemotePlaylistMetadata = serde_json::from_str(&track_json)
+            .map_err(|_| to_ffi_err("No se pudo leer la pista de la fuente."))?;
+        if !safe_playlist_remote_id(&track.remote_id) {
+            return Err(to_ffi_err("Identificador de pista no válido."));
+        }
+        let plugin_id = plugin_id.trim();
+        let plugin = self
+            .core
+            .plugins
+            .get_plugin(plugin_id)
+            .map_err(to_ffi_err)?
+            .manifest;
+        if plugin.session_only || !plugin.capabilities.contains(&PluginCapability::Stream) {
+            return Err(to_ffi_err(
+                "Esta fuente no admite referencias reproducibles en listas locales.",
+            ));
+        }
+        let uri = ciacco_core::plugins::format_plugin_uri(plugin_id, &track.remote_id);
+        let artists = track
+            .artists
+            .iter()
+            .take(20)
+            .map(|s| playlist_display_text(s))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (playlist, added) = if playlist_path.trim().is_empty() {
+            let created = self
+                .core
+                .db
+                .create_custom_playlist(&name, std::slice::from_ref(&uri), None)
+                .map_err(to_ffi_err)?;
+            (Some(created), true)
+        } else {
+            let added = self
+                .core
+                .db
+                .add_remote_playlist_reference(&playlist_path, &uri)
+                .map_err(to_ffi_err)?;
+            (None, added)
+        };
+        let _ = cache_playlist_row(
+            &self.core,
+            &uri,
+            &track.title,
+            &artists,
+            &track.album,
+            track.duration_ms,
+        );
+        self.core.sink.emit(CoreEvent::LibraryUpdated);
+        match playlist {
+            Some(playlist) => to_json(&serde_json::json!({ "playlist": playlist, "added": added })),
+            None => to_json(&serde_json::json!({ "added": added })),
+        }
+    }
+
+    pub fn remove_remote_playlist_track(
+        &self,
+        playlist_path: String,
+        uri: String,
+    ) -> Result<bool, FfiError> {
+        let Some((_, id)) = ciacco_core::plugins::parse_plugin_uri(&uri) else {
+            return Err(to_ffi_err("Identificador de pista no válido."));
+        };
+        if !safe_playlist_remote_id(id) {
+            return Err(to_ffi_err("Identificador de pista no válido."));
+        }
+        let removed = self
+            .core
+            .db
+            .remove_custom_playlist_track(&playlist_path, &uri)
+            .map_err(to_ffi_err)?;
+        self.core.sink.emit(CoreEvent::LibraryUpdated);
+        Ok(removed)
     }
 
     // --- Jobs ---------------------------------------------------------------
@@ -779,9 +1565,310 @@ impl CoreHandle {
         to_json(&items)
     }
 
+    pub fn plugins_bundled_catalog_json(&self) -> Result<String, FfiError> {
+        let items = self.core.plugins.bundled_catalog().map_err(to_ffi_err)?;
+        to_json(&items)
+    }
+
+    pub fn install_bundled_plugin_json(&self, plugin_id: String) -> Result<String, FfiError> {
+        let info = self
+            .core
+            .plugins
+            .install_bundled(plugin_id.trim())
+            .map_err(to_ffi_err)?;
+        to_json(&info)
+    }
+
+    pub fn install_plugin_from_path_json(&self, path: String) -> Result<String, FfiError> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err(to_ffi_err("Elige un archivo .zip o una carpeta de plugin"));
+        }
+        let info = self
+            .core
+            .plugins
+            .install_from_path(Path::new(trimmed))
+            .map_err(to_ffi_err)?;
+        to_json(&info)
+    }
+
     pub fn fetch_marketplace_json(&self) -> Result<String, FfiError> {
         let entries = self.core.plugins.fetch_marketplace().map_err(to_ffi_err)?;
         to_json(&entries)
+    }
+
+    pub fn plugins_catalogue_json(
+        &self,
+        mode: String,
+        address: String,
+    ) -> Result<String, FfiError> {
+        let (mode, include_official) = mode
+            .strip_prefix("configured:")
+            .map_or((mode.as_str(), true), |configured| (configured, false));
+        let refresh = match mode {
+            "cache" => RegistryRefresh::Cached,
+            "open" => RegistryRefresh::Open,
+            "refresh" => RegistryRefresh::All,
+            "add" => {
+                let normalized = ciacco_core::plugins::normalize_registry_address(&address)
+                    .map_err(to_ffi_err)?;
+                RegistryRefresh::One(normalized)
+            }
+            _ => return Err(to_ffi_err("Modo de consulta de catálogo no válido")),
+        };
+        let report = if include_official {
+            self.core.plugins.discover_plugin_catalogue(refresh)
+        } else {
+            self.core.plugins.fetch_marketplace_catalogue(refresh)
+        }
+        .map_err(to_ffi_err)?;
+        to_json(&report)
+    }
+
+    pub fn install_catalogue_entry_json(&self, entry_json: String) -> Result<String, FfiError> {
+        let entry: RegistryEntry = serde_json::from_str(&entry_json)
+            .map_err(|_| to_ffi_err("No se pudo verificar la ficha del catálogo"))?;
+        let info = self
+            .core
+            .plugins
+            .install_catalogue_entry(&entry)
+            .map_err(to_ffi_err)?;
+        to_json(&info)
+    }
+
+    pub fn normalize_plugin_registry(&self, address: String) -> Result<String, FfiError> {
+        ciacco_core::plugins::normalize_registry_address(&address).map_err(to_ffi_err)
+    }
+
+    pub fn connect_plugin_json(&self, plugin_id: String) -> Result<String, FfiError> {
+        let plugin_id = plugin_id.trim();
+        ciacco_core::plugins::validate_plugin_id(plugin_id).map_err(to_ffi_err)?;
+        let info = self
+            .core
+            .plugins
+            .connect_plugin(plugin_id)
+            .map_err(to_ffi_err)?;
+        to_json(&info)
+    }
+
+    pub fn disconnect_plugin_json(&self, plugin_id: String) -> Result<String, FfiError> {
+        let plugin_id = plugin_id.trim();
+        ciacco_core::plugins::validate_plugin_id(plugin_id).map_err(to_ffi_err)?;
+        let info = self
+            .core
+            .plugins
+            .disconnect_plugin(plugin_id)
+            .map_err(to_ffi_err)?;
+        to_json(&info)
+    }
+
+    pub fn plugin_home_json(&self, plugin_id: String) -> Result<String, FfiError> {
+        let plugin_id = plugin_id.trim();
+        self.core
+            .plugins
+            .check_capability(plugin_id, PluginCapability::Home)
+            .map_err(to_ffi_err)?;
+        let feed = self.core.plugins.get_home(plugin_id).map_err(to_ffi_err)?;
+        to_json(&feed)
+    }
+
+    pub fn plugin_health_json(&self, plugin_id: String) -> Result<String, FfiError> {
+        let plugin_id = plugin_id.trim();
+        self.core
+            .plugins
+            .check_capability(plugin_id, PluginCapability::Health)
+            .map_err(to_ffi_err)?;
+        let health = self
+            .core
+            .plugins
+            .get_health(plugin_id)
+            .map_err(to_ffi_err)?;
+        to_json(&health)
+    }
+
+    pub fn plugin_auth_status_json(&self, plugin_id: String) -> Result<String, FfiError> {
+        let plugin_id = plugin_id.trim();
+        self.core
+            .plugins
+            .check_capability(plugin_id, PluginCapability::Auth)
+            .map_err(to_ffi_err)?;
+        let status = self
+            .core
+            .plugins
+            .get_auth_status(plugin_id)
+            .map_err(to_ffi_err)?;
+        to_json(&status)
+    }
+
+    pub fn plugin_auth_start_json(&self, plugin_id: String) -> Result<String, FfiError> {
+        let plugin_id = plugin_id.trim();
+        self.core
+            .plugins
+            .check_capability(plugin_id, PluginCapability::Auth)
+            .map_err(to_ffi_err)?;
+        let status = self
+            .core
+            .plugins
+            .begin_auth(plugin_id)
+            .map_err(to_ffi_err)?;
+        to_json(&status)
+    }
+
+    pub fn plugin_auth_logout_json(&self, plugin_id: String) -> Result<String, FfiError> {
+        let plugin_id = plugin_id.trim();
+        self.core
+            .plugins
+            .check_capability(plugin_id, PluginCapability::Auth)
+            .map_err(to_ffi_err)?;
+        let status = self
+            .core
+            .plugins
+            .logout_auth(plugin_id)
+            .map_err(to_ffi_err)?;
+        to_json(&status)
+    }
+
+    pub fn plugin_user_library_json(
+        &self,
+        plugin_id: String,
+        collection_kind: String,
+        page: u32,
+    ) -> Result<String, FfiError> {
+        let kind = match collection_kind.trim() {
+            "playlists" => PluginUserLibraryKind::Playlists,
+            "likes" => PluginUserLibraryKind::Likes,
+            _ => return Err(to_ffi_err("Tipo de biblioteca de fuente no válido.")),
+        };
+        let result = self
+            .core
+            .plugins
+            .get_user_library_page(plugin_id.trim(), kind, page)
+            .map_err(to_ffi_err)?;
+        to_json(&result)
+    }
+
+    pub fn plugin_lyrics_json(
+        &self,
+        plugin_id: String,
+        remote_id: String,
+    ) -> Result<String, FfiError> {
+        let plugin_id = plugin_id.trim();
+        self.core
+            .plugins
+            .check_capability(plugin_id, PluginCapability::Lyrics)
+            .map_err(to_ffi_err)?;
+        let lyric = self
+            .core
+            .plugins
+            .get_lyrics(plugin_id, remote_id.trim())
+            .map_err(to_ffi_err)?;
+        to_json(&lyric)
+    }
+
+    pub fn plugin_artist_json(
+        &self,
+        plugin_id: String,
+        remote_id: String,
+    ) -> Result<String, FfiError> {
+        let plugin_id = plugin_id.trim();
+        let remote_id = remote_id.trim();
+        self.core
+            .plugins
+            .check_capability(plugin_id, PluginCapability::Search)
+            .map_err(to_ffi_err)?;
+        if remote_id.is_empty() {
+            return Err(to_ffi_err("remoteId de artista vacío"));
+        }
+        let detail = self
+            .core
+            .block_on(self.core.plugins.browse_artist(
+                plugin_id.to_string(),
+                remote_id.to_string(),
+                || true,
+            ))
+            .map_err(to_ffi_err)?
+            .map_err(to_ffi_err)?;
+        to_json(&detail)
+    }
+
+    pub fn plugin_artist_tracks_json(
+        &self,
+        plugin_id: String,
+        remote_id: String,
+        page: u32,
+    ) -> Result<String, FfiError> {
+        let result = self
+            .core
+            .block_on(self.core.plugins.browse_artist_tracks(
+                plugin_id.trim().to_string(),
+                remote_id.trim().to_string(),
+                page,
+                || true,
+            ))
+            .map_err(to_ffi_err)?
+            .map_err(to_ffi_err)?;
+        to_json(&result)
+    }
+
+    pub fn plugin_detail_json(
+        &self,
+        plugin_id: String,
+        detail_kind: String,
+        remote_id: String,
+    ) -> Result<String, FfiError> {
+        let plugin_id = plugin_id.trim();
+        let detail_kind = detail_kind.trim().to_ascii_lowercase();
+        let remote_id = remote_id.trim();
+        self.core
+            .plugins
+            .check_capability(plugin_id, PluginCapability::Search)
+            .map_err(to_ffi_err)?;
+        if remote_id.is_empty() {
+            return Err(to_ffi_err("identificador remoto vacío"));
+        }
+        match detail_kind.as_str() {
+            "album" => {
+                let detail = self
+                    .core
+                    .plugins
+                    .get_album(plugin_id, remote_id)
+                    .map_err(to_ffi_err)?;
+                to_json(&detail)
+            }
+            "playlist" => {
+                let detail = self
+                    .core
+                    .plugins
+                    .get_playlist(plugin_id, remote_id)
+                    .map_err(to_ffi_err)?;
+                to_json(&detail)
+            }
+            "artist" => self.plugin_artist_json(plugin_id.to_string(), remote_id.to_string()),
+            "related" => {
+                let related = self
+                    .core
+                    .plugins
+                    .get_related(plugin_id, remote_id)
+                    .map_err(to_ffi_err)?;
+                to_json(&related)
+            }
+            "radio-track" | "radio-artist" | "radio-playlist" => {
+                let page = self
+                    .core
+                    .plugins
+                    .get_radio(
+                        plugin_id,
+                        detail_kind.trim_start_matches("radio-"),
+                        remote_id,
+                        0,
+                    )
+                    .map_err(to_ffi_err)?;
+                to_json(&page)
+            }
+            _ => Err(to_ffi_err(format!(
+                "tipo de detalle no soportado: {detail_kind}"
+            ))),
+        }
     }
 
     pub fn install_plugin_from_url_json(
@@ -873,24 +1960,56 @@ impl CoreHandle {
             duration_ms,
             artwork_url.as_deref(),
         );
-        let uri = ciacco_core::plugins::format_plugin_uri(plugin_id, &meta.remote_id);
-        let track = Track {
-            id: 0,
-            path: uri,
-            file_name: meta.remote_id,
-            title: meta.title,
-            artists: meta.artists,
-            album_title: meta.album,
-            duration_ms: meta.duration_ms,
-            ..Track::default()
-        };
+        let track = plugin_track_to_model(&self.core, plugin_id, meta)?;
         let _edit = self.lock_queue_changes();
-        let snapshot = self
+        let request = self
             .core
             .player
-            .play_queue(vec![track], 0)
+            .begin_plugin_play(track)
             .map_err(to_ffi_err)?;
-        to_json(&snapshot)
+        request.finish().map_err(to_ffi_err)?;
+        to_json(&self.core.snapshot())
+    }
+
+    pub fn play_plugin_queue(
+        &self,
+        plugin_id: String,
+        rows_json: String,
+        start_index: u32,
+        preserve_queue: bool,
+    ) -> Result<String, FfiError> {
+        let plugin_id = plugin_id.trim();
+        ciacco_core::plugins::validate_plugin_id(plugin_id).map_err(to_ffi_err)?;
+        if rows_json.len() > 4 * 1024 * 1024 {
+            return Err(to_ffi_err("La lista remota supera el tamaño admitido"));
+        }
+        let rows: Vec<ciacco_core::plugins::PluginTrack> = serde_json::from_str(&rows_json)
+            .map_err(|_| to_ffi_err("La fuente no entregó una lista de pistas válida"))?;
+        let start = start_index as usize;
+        if rows.len() > ciacco_core::player::queue::MAX_STORED_QUEUE || start >= rows.len() {
+            return Err(to_ffi_err("No se puede iniciar esa posición de la lista"));
+        }
+        let tracks = rows
+            .into_iter()
+            .map(|row| plugin_track_to_model(&self.core, plugin_id, row))
+            .collect::<Result<Vec<_>, _>>()?;
+        let _edit = self.lock_queue_changes();
+        let request = if preserve_queue {
+            let [track]: [Track; 1] = tracks
+                .try_into()
+                .map_err(|_| to_ffi_err("Solo se puede insertar una pista de búsqueda"))?;
+            self.core
+                .player
+                .begin_plugin_play_now(track)
+                .map_err(to_ffi_err)?
+        } else {
+            self.core
+                .player
+                .begin_plugin_queue(tracks, start)
+                .map_err(to_ffi_err)?
+        };
+        request.finish().map_err(to_ffi_err)?;
+        to_json(&self.core.snapshot())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -905,18 +2024,34 @@ impl CoreHandle {
         artwork_url: Option<String>,
     ) -> Result<String, FfiError> {
         let plugin_id = plugin_id.trim();
+        let sanitized_artwork =
+            sanitize_plugin_artwork(&self.core, plugin_id, artwork_url.as_deref());
         let meta = build_plugin_track_model(
             &remote_id,
             &title,
             &artist,
             &album,
             duration_ms,
-            artwork_url.as_deref(),
+            sanitized_artwork.as_deref(),
         );
         let outcome = self
             .core
             .download_plugin_track(plugin_id, &meta, None)
             .map_err(to_ffi_err)?;
+        self.core.sink.emit(CoreEvent::LibraryUpdated);
+        to_json(&outcome)
+    }
+
+    pub fn download_plugin_album_json(
+        &self,
+        plugin_id: String,
+        remote_id: String,
+    ) -> Result<String, FfiError> {
+        let outcome = self
+            .core
+            .download_plugin_album(plugin_id.trim(), remote_id.trim(), None)
+            .map_err(to_ffi_err)?;
+        self.core.sink.emit(CoreEvent::LibraryUpdated);
         to_json(&outcome)
     }
 
@@ -929,6 +2064,7 @@ impl CoreHandle {
             .core
             .import_plugin_playlist(plugin_id.trim(), remote_id.trim(), None)
             .map_err(to_ffi_err)?;
+        self.core.sink.emit(CoreEvent::LibraryUpdated);
         to_json(&report)
     }
 
@@ -937,6 +2073,16 @@ impl CoreHandle {
             .core
             .import_plugin_likes_all(plugin_id.trim())
             .map_err(to_ffi_err)?;
+        self.core.sink.emit(CoreEvent::LibraryUpdated);
+        to_json(&report)
+    }
+
+    pub fn import_plugin_subscriptions_json(&self, plugin_id: String) -> Result<String, FfiError> {
+        let report = self
+            .core
+            .import_plugin_subscriptions_all(plugin_id.trim())
+            .map_err(to_ffi_err)?;
+        self.core.sink.emit(CoreEvent::LibraryUpdated);
         to_json(&report)
     }
 }

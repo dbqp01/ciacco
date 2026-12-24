@@ -27,7 +27,7 @@ if (-not $env:CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS) {
 }
 
 cargo ndk -t arm64-v8a -t x86_64 -P 26 --link-libcxx-shared `
-    -o devices/app/src/main/jniLibs build -p android-ffi $CargoProfile
+    -o devices/app/src/main/jniLibs build --locked -p android-ffi $CargoProfile
 if ($LASTEXITCODE -ne 0) { throw "cargo ndk failed." }
 
 foreach ($Abi in @("arm64-v8a", "x86_64")) {

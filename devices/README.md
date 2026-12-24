@@ -71,3 +71,60 @@ Para una release firmada, el flujo equivalente es
 `ANDROID_KEY_PASSWORD`; sin esas variables el APK sale sin firmar. Comprobar que
 el APK incluye `lib/arm64-v8a/libciacco_android_ffi.so` y
 `lib/arm64-v8a/libc++_shared.so`.
+
+
+## Puente de streaming Android opcional
+
+El APK con el puente comunitario incorpora dos ejecutables PIE de Android,
+construidos localmente en el repositorio GPL-3.0-or-later
+[ciacco-ytm-bridge](https://github.com/dbqp01/ciacco-ytm-bridge). No se enlazan
+al núcleo MIT ni se cargan mediante JNI. Las copias exactas, ya construidas
+con el NDK y alineadas a 16 KiB, deben estar en:
+
+- `app/src/main/jniLibs/arm64-v8a/libciacco_ytm_bridge.so`
+- `app/src/main/jniLibs/x86_64/libciacco_ytm_bridge.so`
+
+El nombre `lib*.so` permite instalar el ejecutable en `nativeLibraryDir`,
+de solo lectura; el empaquetado legacy de AGP hace que Android extraiga las
+bibliotecas. No se ejecuta código copiado a directorios de datos escribibles
+(Android 10+). El ejecutable escucha en loopback y se comunica por HTTP
+con el host, sin descargas de binarios de PC. Si no se incluye ningún puente,
+el APK de núcleo mantiene su empaquetado habitual.
+
+Tras compilar ambos PIE desde el mismo commit limpio del puente y copiarlos,
+genera el descriptor HTTP (sin instalador de escritorio), licencia, NOTICE y
+huellas del código/binaries antes de ensamblar:
+
+```powershell
+$bridge = 'ruta/al/repositorio/ciacco-ytm-bridge'
+$revision = git -C $bridge rev-parse HEAD
+python -I devices/tools/prepare-ytm-bridge.py $bridge --revision $revision
+$env:CIACCO_REQUIRE_YTM_BRIDGE = '1'
+.\devices\gradlew.bat -p devices :app:assembleGithubDebug
+python -I scripts/check-apk.py devices/app/build/outputs/apk/github/debug/app-github-debug.apk `
+  --require-ytm-bridge `
+  --readelf "$env:ANDROID_NDK_HOME\toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-readelf.exe" `
+  --zipalign "$env:ANDROID_HOME\build-tools\36.0.0\zipalign.exe" `
+  --aapt2 "$env:ANDROID_HOME\build-tools\36.0.0\aapt2.exe"
+```
+
+El comprobador exige ambos ABI, ZIP comprimido, flag de extracción en el
+manifiesto **ensamblado**, ELF PIE para el ABI correcto, intérprete Bionic,
+segmentos LOAD de 16 KiB y SHA-256 exacto de los ejecutables; conserva la
+comprobación existente de todas las bibliotecas JNI y sus símbolos. Su fixture
+sintético se ejecuta con `python -I devices/tools/test-check-apk.py`.
+Para un build local excepcional desde el árbol de trabajo, usa
+`--working-tree --patch-sha256 <SHA-256>` además de `--revision`. El hash
+debe coincidir con los bytes exactos de `git diff --binary --full-index
+--no-ext-diff --no-textconv --no-color HEAD --` registrados al construir
+ambos ejecutables, sin conversiones de codificación ni finales de línea.
+Se rechazan archivos no rastreados y cambios fuera de fuentes Rust bajo
+`src/`; el APK incluye el parche y su SHA-256 junto al commit base,
+sin atribuir los binarios a un commit limpio inexistente.
+
+Los metadatos generados y los binarios quedan ignorados por Git. La huella
+de un commit local no supone que su código ya sea público: antes de distribuir
+el APK se debe proporcionar el código fuente correspondiente exacto, las
+dependencias y los avisos de licencia aplicables de GPL (no basta un enlace
+genérico al repositorio). El build y la comprobación del APK no demuestran
+por sí solos el arranque físico en un teléfono o Android TV.

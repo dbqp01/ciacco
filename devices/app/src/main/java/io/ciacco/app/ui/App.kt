@@ -8,7 +8,17 @@ import android.os.Environment
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +30,6 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -29,23 +38,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -59,6 +70,8 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -78,17 +91,40 @@ import io.ciacco.app.AppContainer
 import io.ciacco.app.R
 import io.ciacco.app.core.BootState
 import io.ciacco.app.core.CoreRepository
-import io.ciacco.app.core.PlayerSnapshot
 import io.ciacco.app.core.Track
+import io.ciacco.app.ui.components.CiaccoBrandMark
+import io.ciacco.app.ui.components.LibraryAccess
+import io.ciacco.app.ui.components.ProvideAppLocals
+import io.ciacco.app.ui.player.MiniPlayerBar
+import io.ciacco.app.ui.player.NowPlayingSheet
+import io.ciacco.app.ui.screens.AddToPlaylistSheet
+import io.ciacco.app.ui.screens.AlbumDetailScreen
+import io.ciacco.app.ui.screens.ArtistDetailScreen
+import io.ciacco.app.ui.screens.CustomPlaylistScreen
+import io.ciacco.app.ui.screens.EqualizerSheet
+import io.ciacco.app.ui.screens.GenreDetailScreen
+import io.ciacco.app.ui.screens.HomeScreen
+import io.ciacco.app.ui.screens.LibraryScreen
+import io.ciacco.app.ui.screens.LyricsScreen
+import io.ciacco.app.ui.screens.LyricsStudioScreen
+import io.ciacco.app.ui.screens.M3uPlaylistScreen
+import io.ciacco.app.ui.screens.OnboardingScreen
+import io.ciacco.app.ui.screens.QrScannerScreen
+import io.ciacco.app.ui.screens.QueueSheet
+import io.ciacco.app.ui.screens.SearchScreen
+import io.ciacco.app.ui.screens.SettingsScreen
+import io.ciacco.app.ui.screens.SleepTimerSheet
+import io.ciacco.app.ui.theme.CiaccoMotion
 import io.ciacco.app.ui.theme.CiaccoTheme
+import io.ciacco.app.ui.theme.pressScale
 import java.util.Base64
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 const val ROUTE_HOME = "home"
 const val ROUTE_LIBRARY = "library"
 const val ROUTE_SEARCH = "search"
 const val ROUTE_SETTINGS = "settings"
-const val ROUTE_NOW_PLAYING = "now"
 const val ROUTE_LYRICS = "lyrics"
 const val ROUTE_LYRICS_STUDIO = "lyrics-studio"
 const val ROUTE_QR = "qr"
@@ -111,17 +147,20 @@ fun genreRoute(name: String) = ROUTE_GENRE + encodeArg(name)
 fun customPlaylistRoute(id: String) = ROUTE_CUSTOM_PLAYLIST + encodeArg(id)
 fun m3uPlaylistRoute(path: String) = ROUTE_M3U_PLAYLIST + encodeArg(path)
 
+/** Root entry point called by [io.ciacco.app.MainActivity]. */
 @Composable
 fun CiaccoRoot(container: AppContainer) {
     val repository = container.repository
     val context = LocalContext.current
     val settings by repository.settings.collectAsStateWithLifecycle()
-    val coverAccent by repository.coverAccent.collectAsStateWithLifecycle()
-    CiaccoTheme(settings = settings, coverAccent = coverAccent) {
+    val coverPalette by repository.coverPalette.collectAsStateWithLifecycle()
+
+    CiaccoTheme(settings = settings, coverPalette = coverPalette) {
+        val tokens = CiaccoTheme.tokens
         val boot by repository.boot.collectAsStateWithLifecycle()
         val snackbar = remember { SnackbarHostState() }
         var completedOnboarding by rememberSaveable { mutableStateOf(false) }
-        var playlistTrack by remember { mutableStateOf<Track?>(null) }
+        var playlistTracks by remember { mutableStateOf<List<Track>?>(null) }
         val scope = rememberCoroutineScope()
 
         val mediaAccess = rememberMediaAccess()
@@ -159,6 +198,16 @@ fun CiaccoRoot(container: AppContainer) {
                 snackbar.showSnackbar(message, withDismissAction = true)
             }
         }
+
+        // Re-open Onboarding reactively whenever Settings resets onboardingVersion below current.
+        var prevOnboardingVersion by remember { mutableStateOf(settings.onboardingVersion) }
+        LaunchedEffect(settings.onboardingVersion) {
+            if (prevOnboardingVersion >= ONBOARDING_VERSION && settings.onboardingVersion < ONBOARDING_VERSION) {
+                completedOnboarding = false
+            }
+            prevOnboardingVersion = settings.onboardingVersion
+        }
+
         LaunchedEffect(boot) {
             if (boot !is BootState.Ready) return@LaunchedEffect
             val prefs = repository.prefs
@@ -178,11 +227,12 @@ fun CiaccoRoot(container: AppContainer) {
         ProvideAppLocals(
             repository = repository,
             libraryAccess = LibraryAccess(mediaAccess.granted, requestAndScan),
-            addToPlaylist = { playlistTrack = it },
+            addToPlaylist = { track -> playlistTracks = listOf(track) },
         ) {
             Box(
-                Modifier.fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background)
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(tokens.bg)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
             ) {
                 when (val state = boot) {
@@ -190,7 +240,7 @@ fun CiaccoRoot(container: AppContainer) {
                     is BootState.Failed -> BootFailurePane(state.message)
                     BootState.Ready -> {
                         if (!completedOnboarding &&
-                            repository.settings.value.onboardingVersion < ONBOARDING_VERSION
+                            settings.onboardingVersion < ONBOARDING_VERSION
                         ) {
                             OnboardingScreen(
                                 repository = repository,
@@ -206,21 +256,32 @@ fun CiaccoRoot(container: AppContainer) {
                                 },
                             )
                         } else {
-                            CiaccoNavigation(repository = repository)
+                            CiaccoAppShell(repository = repository)
                         }
                     }
                 }
+
                 SnackbarHost(
                     hostState = snackbar,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 92.dp),
-                )
-                playlistTrack?.let { track ->
+                        .padding(start = 16.dp, end = 16.dp, bottom = 138.dp),
+                ) { data ->
+                    Snackbar(
+                        snackbarData = data,
+                        containerColor = tokens.surface2,
+                        contentColor = tokens.ink,
+                        actionColor = CiaccoTheme.bloom.accent,
+                        dismissActionContentColor = tokens.inkSecondary,
+                        shape = RoundedCornerShape(tokens.radii.md),
+                    )
+                }
+
+                playlistTracks?.let { tracks ->
                     AddToPlaylistSheet(
-                        tracks = listOf(track),
-                        onDismiss = { playlistTrack = null },
+                        tracks = tracks,
+                        onDismiss = { playlistTracks = null },
                     )
                 }
             }
@@ -229,77 +290,163 @@ fun CiaccoRoot(container: AppContainer) {
 }
 
 @Composable
-private fun CiaccoNavigation(repository: CoreRepository) {
+private fun CiaccoAppShell(repository: CoreRepository) {
     var backStack by rememberSaveable { mutableStateOf(listOf(ROUTE_HOME)) }
     val screenState = rememberSaveableStateHolder()
     val current = backStack.last()
     val rootTab = backStack.first()
-    // An album can be reached again through its artist. Each stack entry needs its own scroll state.
+
+    var nowPlayingOpen by rememberSaveable { mutableStateOf(false) }
+    var queueSheetOpen by remember { mutableStateOf(false) }
+    var eqSheetOpen by remember { mutableStateOf(false) }
+    var sleepSheetOpen by remember { mutableStateOf(false) }
+
     fun entryKey(index: Int) = "$index:${backStack[index]}"
+
+    val pendingStateRemovals = remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(pendingStateRemovals.value) {
+        val toRemove = pendingStateRemovals.value
+        if (toRemove.isEmpty()) return@LaunchedEffect
+        delay(200L)
+        toRemove.forEach { key ->
+            val stillActive = backStack.indices.any { entryKey(it) == key }
+            if (!stillActive) screenState.removeState(key)
+        }
+        pendingStateRemovals.value = emptyList()
+    }
+
     val push: (String) -> Unit = { route ->
         if (route != backStack.last()) backStack = backStack + route
     }
     val pop: () -> Unit = {
         if (backStack.size > 1) {
-            screenState.removeState(entryKey(backStack.lastIndex))
+            pendingStateRemovals.value = pendingStateRemovals.value + entryKey(backStack.lastIndex)
             backStack = backStack.dropLast(1)
         }
     }
     val goRoot: (String) -> Unit = { route ->
-        // Keep the four tabs, not every detail screen the user has ever visited.
-        for (index in 1..backStack.lastIndex) screenState.removeState(entryKey(index))
+        val dropped = (1..backStack.lastIndex).map { entryKey(it) }
+        if (dropped.isNotEmpty()) pendingStateRemovals.value = pendingStateRemovals.value + dropped
         backStack = listOf(route)
     }
-    BackHandler(enabled = backStack.size > 1) { pop() }
 
-    // Keep one high-rate sampler across the player and lyrics, never behind another app.
-    if (current == ROUTE_NOW_PLAYING || current == ROUTE_LYRICS || current == ROUTE_LYRICS_STUDIO) {
+    // Predictive back: collapse NowPlayingSheet first, then pop navigation stack.
+    BackHandler(enabled = nowPlayingOpen || backStack.size > 1) {
+        if (nowPlayingOpen) {
+            nowPlayingOpen = false
+        } else {
+            pop()
+        }
+    }
+
+    // Audio meters run strictly while Now Playing or Lyrics is visible & resumed (0% work otherwise).
+    val meterRoute = nowPlayingOpen || current == ROUTE_LYRICS || current == ROUTE_LYRICS_STUDIO
+    if (meterRoute) {
         LifecycleResumeEffect(repository) {
             repository.setNowPlayingVisible(true)
             onPauseOrDispose { repository.setNowPlayingVisible(false) }
         }
     }
-    screenState.SaveableStateProvider(entryKey(backStack.lastIndex)) {
-        when {
-            current == ROUTE_NOW_PLAYING -> NowPlayingScreen(
-                onBack = pop,
-                onOpenLyrics = { push(ROUTE_LYRICS) },
-                onOpenLyricsStudio = { push(ROUTE_LYRICS_STUDIO) },
-            )
-            current == ROUTE_LYRICS -> LyricsScreen(onBack = pop)
-            current == ROUTE_LYRICS_STUDIO -> LyricsScreen(onBack = pop, startInStudio = true)
-            current == ROUTE_QR -> QrScannerScreen(
-                onBack = pop,
-                onPaired = {
-                    pop()
-                    repository.notify("PC emparejado")
+
+    Box(Modifier.fillMaxSize()) {
+        val currentEntry = entryKey(backStack.lastIndex) to current
+        Crossfade(
+            targetState = currentEntry,
+            animationSpec = tween(durationMillis = 150, easing = CiaccoMotion.EaseOutQuint),
+            label = "routeCrossfade",
+        ) { (key, route) ->
+            screenState.SaveableStateProvider(key) {
+                when (route) {
+                    ROUTE_LYRICS -> LyricsScreen(
+                        onBack = pop,
+                        onOpenStudio = { push(ROUTE_LYRICS_STUDIO) },
+                    )
+
+                    ROUTE_LYRICS_STUDIO -> LyricsStudioScreen(onBack = pop)
+
+                    ROUTE_QR -> QrScannerScreen(
+                        onBack = pop,
+                        onPaired = {
+                            pop()
+                            repository.notify("PC emparejado")
+                        },
+                    )
+
+                    else -> MainScaffold(
+                        route = route,
+                        rootTab = rootTab,
+                        nowPlayingOpen = nowPlayingOpen,
+                        repository = repository,
+                        onNavigateRoot = goRoot,
+                        onOpenSettings = { push(ROUTE_SETTINGS) },
+                        onOpenNowPlaying = { nowPlayingOpen = true },
+                        onOpenAlbum = { push(albumRoute(it)) },
+                        onOpenArtist = { push(artistRoute(it)) },
+                        onOpenGenre = { push(genreRoute(it)) },
+                        onOpenCustomPlaylist = { push(customPlaylistRoute(it)) },
+                        onOpenM3uPlaylist = { push(m3uPlaylistRoute(it)) },
+                        onOpenQr = { push(ROUTE_QR) },
+                        onBack = pop,
+                    )
+                }
+            }
+        }
+
+        // Opaque full-screen slide overlay (zero fadeIn/fadeOut; NowPlayingSheet owns its opaque bg
+        // so vertical drag-down reveals HomeScreen instead of a fixed black void).
+        val sheetOffsetSpec = remember {
+            spring<IntOffset>(dampingRatio = 0.88f, stiffness = 320f)
+        }
+        AnimatedVisibility(
+            visible = nowPlayingOpen,
+            enter = slideInVertically(
+                animationSpec = sheetOffsetSpec,
+                initialOffsetY = { it },
+            ),
+            exit = slideOutVertically(
+                animationSpec = sheetOffsetSpec,
+                targetOffsetY = { it },
+            ),
+        ) {
+            NowPlayingSheet(
+                onDismiss = { nowPlayingOpen = false },
+                onOpenLyrics = {
+                    nowPlayingOpen = false
+                    push(ROUTE_LYRICS)
                 },
+                onOpenLyricsStudio = {
+                    nowPlayingOpen = false
+                    push(ROUTE_LYRICS_STUDIO)
+                },
+                onOpenQueue = { queueSheetOpen = true },
+                onOpenEqualizer = { eqSheetOpen = true },
+                onOpenSleepTimer = { sleepSheetOpen = true },
+                onOpenArtist = { name -> push(artistRoute(name)) },
+                onOpenAlbum = { key -> push(albumRoute(key)) },
             )
-            else -> MainShell(
-                route = current,
-                rootTab = rootTab,
-                repository = repository,
-                onNavigateRoot = goRoot,
-                onOpenNowPlaying = { push(ROUTE_NOW_PLAYING) },
-                onOpenAlbum = { push(albumRoute(it)) },
-                onOpenArtist = { push(artistRoute(it)) },
-                onOpenGenre = { push(genreRoute(it)) },
-                onOpenCustomPlaylist = { push(customPlaylistRoute(it)) },
-                onOpenM3uPlaylist = { push(m3uPlaylistRoute(it)) },
-                onOpenQr = { push(ROUTE_QR) },
-                onBack = pop,
-            )
+        }
+
+        if (queueSheetOpen) {
+            QueueSheet(onDismiss = { queueSheetOpen = false })
+        }
+        if (eqSheetOpen) {
+            EqualizerSheet(onDismiss = { eqSheetOpen = false })
+        }
+        if (sleepSheetOpen) {
+            SleepTimerSheet(onDismiss = { sleepSheetOpen = false })
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MainShell(
+private fun MainScaffold(
     route: String,
     rootTab: String,
+    nowPlayingOpen: Boolean,
     repository: CoreRepository,
     onNavigateRoot: (String) -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenNowPlaying: () -> Unit,
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
@@ -309,141 +456,219 @@ private fun MainShell(
     onOpenQr: () -> Unit,
     onBack: () -> Unit,
 ) {
+    val tokens = CiaccoTheme.tokens
     val keyboardOpen = WindowInsets.isImeVisible
+    val player by repository.player.collectAsStateWithLifecycle()
+    val showChrome = !keyboardOpen && route != ROUTE_SETTINGS
+
     Scaffold(
         modifier = Modifier.imePadding(),
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = tokens.bg,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        bottomBar = {
-            // Let the keyboard replace the dock; never squeeze both above the results.
-            if (!keyboardOpen) Column {
-                val player by repository.player.collectAsStateWithLifecycle()
-                if (player.hasTrack) {
-                    MiniPlayerBar(
-                        player = player,
-                        onOpen = onOpenNowPlaying,
-                        onToggle = repository::toggle,
-                        onNext = repository::next,
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            // Content fills edge-to-edge behind the sleek bottom chrome.
+            Box(modifier = Modifier.fillMaxSize()) {
+                when {
+                    route == ROUTE_HOME -> HomeScreen(
+                        onOpenSettings = onOpenSettings,
+                        onOpenAlbum = onOpenAlbum,
+                        onOpenArtist = onOpenArtist,
+                        onOpenCustomPlaylist = onOpenCustomPlaylist,
+                        onOpenM3uPlaylist = onOpenM3uPlaylist,
+                        onNavigateLibrary = { onNavigateRoot(ROUTE_LIBRARY) },
+                        onOpenNowPlaying = onOpenNowPlaying,
+                        allowBrandMotion = !nowPlayingOpen,
+                    )
+
+                    route == ROUTE_LIBRARY -> LibraryScreen(
+                        onOpenSettings = onOpenSettings,
+                        onOpenAlbum = onOpenAlbum,
+                        onOpenArtist = onOpenArtist,
+                        onOpenGenre = onOpenGenre,
+                        onOpenCustomPlaylist = onOpenCustomPlaylist,
+                        onOpenM3uPlaylist = onOpenM3uPlaylist,
+                    )
+
+                    route == ROUTE_SEARCH -> SearchScreen(
+                        onOpenSettings = onOpenSettings,
+                        onOpenAlbum = onOpenAlbum,
+                        onOpenArtist = onOpenArtist,
+                        onOpenGenre = onOpenGenre,
+                        onNavigateRoot = onNavigateRoot,
+                    )
+
+                    route == ROUTE_SETTINGS -> SettingsScreen(
+                        onBack = onBack,
+                        onOpenQr = onOpenQr,
+                        onOpenSearch = { onNavigateRoot(ROUTE_SEARCH) },
+                    )
+
+                    route.startsWith(ROUTE_ALBUM) -> AlbumDetailScreen(
+                        albumKey = decodeArg(route.removePrefix(ROUTE_ALBUM)),
+                        onBack = onBack,
+                        onOpenArtist = onOpenArtist,
+                    )
+
+                    route.startsWith(ROUTE_ARTIST) -> ArtistDetailScreen(
+                        name = decodeArg(route.removePrefix(ROUTE_ARTIST)),
+                        onBack = onBack,
+                        onOpenAlbum = onOpenAlbum,
+                        onOpenArtist = onOpenArtist,
+                    )
+
+                    route.startsWith(ROUTE_GENRE) -> GenreDetailScreen(
+                        name = decodeArg(route.removePrefix(ROUTE_GENRE)),
+                        onBack = onBack,
+                        onOpenAlbum = onOpenAlbum,
+                        onOpenArtist = onOpenArtist,
+                    )
+
+                    route.startsWith(ROUTE_CUSTOM_PLAYLIST) -> CustomPlaylistScreen(
+                        playlistId = decodeArg(route.removePrefix(ROUTE_CUSTOM_PLAYLIST)),
+                        onBack = onBack,
+                    )
+
+                    route.startsWith(ROUTE_M3U_PLAYLIST) -> M3uPlaylistScreen(
+                        path = decodeArg(route.removePrefix(ROUTE_M3U_PLAYLIST)),
+                        onBack = onBack,
                     )
                 }
-                CiaccoBottomBar(
-                    selected = rootTab,
-                    onSelect = onNavigateRoot,
-                )
             }
-        },
-    ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding).arrive(route)) {
-            when {
-                route == ROUTE_HOME -> HomeScreen(
-                    onOpenAlbum = onOpenAlbum,
-                    onOpenArtist = onOpenArtist,
-                    onOpenCustomPlaylist = onOpenCustomPlaylist,
-                    onOpenM3uPlaylist = onOpenM3uPlaylist,
-                    onNavigateLibrary = { onNavigateRoot(ROUTE_LIBRARY) },
-                    onOpenNowPlaying = onOpenNowPlaying,
-                )
-                route == ROUTE_LIBRARY -> LibraryScreen(
-                    onOpenAlbum = onOpenAlbum,
-                    onOpenArtist = onOpenArtist,
-                    onOpenGenre = onOpenGenre,
-                    onOpenCustomPlaylist = onOpenCustomPlaylist,
-                    onOpenM3uPlaylist = onOpenM3uPlaylist,
-                )
-                route == ROUTE_SEARCH -> SearchScreen(
-                    onOpenAlbum = onOpenAlbum,
-                    onOpenArtist = onOpenArtist,
-                    onOpenGenre = onOpenGenre,
-                    onNavigateRoot = onNavigateRoot,
-                )
-                route == ROUTE_SETTINGS -> SettingsScreen(onOpenQr = onOpenQr, onOpenSearch = { onNavigateRoot(ROUTE_SEARCH) })
-                route.startsWith(ROUTE_ALBUM) -> AlbumDetailScreen(
-                    albumKey = decodeArg(route.removePrefix(ROUTE_ALBUM)),
-                    onBack = onBack,
-                    onOpenArtist = onOpenArtist,
-                )
-                route.startsWith(ROUTE_ARTIST) -> ArtistDetailScreen(
-                    name = decodeArg(route.removePrefix(ROUTE_ARTIST)),
-                    onBack = onBack,
-                    onOpenAlbum = onOpenAlbum,
-                    onOpenArtist = onOpenArtist,
-                )
-                route.startsWith(ROUTE_GENRE) -> GenreDetailScreen(
-                    name = decodeArg(route.removePrefix(ROUTE_GENRE)),
-                    onBack = onBack,
-                    onOpenAlbum = onOpenAlbum,
-                    onOpenArtist = onOpenArtist,
-                )
-                route.startsWith(ROUTE_CUSTOM_PLAYLIST) -> CustomPlaylistScreen(
-                    playlistId = decodeArg(route.removePrefix(ROUTE_CUSTOM_PLAYLIST)),
-                    onBack = onBack,
-                )
-                route.startsWith(ROUTE_M3U_PLAYLIST) -> M3uPlaylistScreen(
-                    path = decodeArg(route.removePrefix(ROUTE_M3U_PLAYLIST)),
-                    onBack = onBack,
-                )
-                else -> HomeScreen(
-                    onOpenAlbum = onOpenAlbum,
-                    onOpenArtist = onOpenArtist,
-                    onOpenCustomPlaylist = onOpenCustomPlaylist,
-                    onOpenM3uPlaylist = onOpenM3uPlaylist,
-                    onNavigateLibrary = { onNavigateRoot(ROUTE_LIBRARY) },
-                    onOpenNowPlaying = onOpenNowPlaying,
-                )
+
+            // Floating compact MiniPlayerBar over a clean edge-to-edge bottom navigation bar.
+            if (showChrome) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth(),
+                ) {
+                    if (player.hasTrack) {
+                        // Opaque backdrop strictly behind the 8.dp gap & 10.dp side margins so
+                        // scrolled text never slices through between MiniPlayerBar and nav bar.
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(tokens.bg)
+                                .padding(top = 4.dp, bottom = 8.dp),
+                        ) {
+                            MiniPlayerBar(
+                                player = player,
+                                onOpen = onOpenNowPlaying,
+                                onToggle = repository::toggle,
+                                onNext = repository::next,
+                                onPrevious = repository::previous,
+                                repository = repository,
+                            )
+                        }
+                    }
+                    CiaccoBottomNavBar(
+                        selected = rootTab,
+                        onSelect = onNavigateRoot,
+                    )
+                }
             }
         }
     }
 }
 
-private data class BottomItem(val route: String, val label: Int, val icon: ImageVector)
+private data class DockDestination(
+    val route: String,
+    val labelRes: Int,
+    val activeIcon: ImageVector,
+    val inactiveIcon: ImageVector,
+)
 
+private val DOCK_DESTINATIONS = listOf(
+    DockDestination(ROUTE_HOME, R.string.nav_home, Icons.Rounded.Home, Icons.Outlined.Home),
+    DockDestination(ROUTE_LIBRARY, R.string.nav_library, Icons.Rounded.LibraryMusic, Icons.Outlined.LibraryMusic),
+    DockDestination(ROUTE_SEARCH, R.string.nav_search, Icons.Rounded.Search, Icons.Outlined.Search),
+)
+
+/**
+ * Clean edge-to-edge bottom navigation bar (`Inicio · Biblioteca · Buscar`).
+ * Apple Music / YouTube Music proportions: solid opaque surface + subtle top hairline,
+ * vertical icon + label destinations, zero stacked capsules or text bleed-through.
+ */
 @Composable
-private fun CiaccoBottomBar(selected: String, onSelect: (String) -> Unit) {
-    val items = listOf(
-        BottomItem(ROUTE_HOME, R.string.nav_home, Icons.Outlined.Home),
-        BottomItem(ROUTE_LIBRARY, R.string.nav_library, Icons.Outlined.LibraryMusic),
-        BottomItem(ROUTE_SEARCH, R.string.nav_search, Icons.Outlined.Search),
-        BottomItem(ROUTE_SETTINGS, R.string.nav_settings, Icons.Outlined.Settings),
-    )
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
-        Column(Modifier.navigationBarsPadding()) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Row(Modifier.fillMaxWidth().selectableGroup().heightIn(min = 64.dp)) {
-                for (item in items) {
-                    val active = item.route == selected
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 56.dp)
-                            .selectable(
-                                selected = active,
-                                role = Role.Tab,
-                                onClick = { onSelect(item.route) },
-                            )
-                            .padding(top = 7.dp, bottom = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        SelectionLine(active, 24.dp)
-                        Spacer(Modifier.height(5.dp))
-                        Icon(
-                            imageVector = item.icon,
-                            contentDescription = null,
-                            tint = if (active) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(24.dp).playbackScale(active),
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = stringResource(item.label),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            overflow = TextOverflow.Ellipsis,
-                            color = if (active) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
+private fun CiaccoBottomNavBar(
+    selected: String,
+    onSelect: (String) -> Unit,
+) {
+    val tokens = CiaccoTheme.tokens
+    val barBg = if (tokens.dark) Color(0xFF0B0B0D) else Color(0xFFF7F7F8)
+    val hairline = if (tokens.dark) Color.White.copy(alpha = 0.08f)
+    else Color.Black.copy(alpha = 0.08f)
+    val activeTint = tokens.ink
+    val inactiveTint = if (tokens.dark) Color.White.copy(alpha = 0.50f)
+    else Color.Black.copy(alpha = 0.48f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(barBg)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
+            .navigationBarsPadding(),
+    ) {
+        HorizontalDivider(thickness = 0.5.dp, color = hairline)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .selectableGroup(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DOCK_DESTINATIONS.forEach { dest ->
+                val active = dest.route == selected
+                val tint by animateColorAsState(
+                    targetValue = if (active) activeTint else inactiveTint,
+                    animationSpec = CiaccoMotion.FadeColorSpec,
+                    label = "navTint",
+                )
+                val interaction = remember { MutableInteractionSource() }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(56.dp)
+                        .pressScale(interaction, pressedScale = 0.92f)
+                        .selectable(
+                            selected = active,
+                            interactionSource = interaction,
+                            indication = null,
+                            role = Role.Tab,
+                            onClick = { onSelect(dest.route) },
+                        ),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        imageVector = if (active) dest.activeIcon else dest.inactiveIcon,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = stringResource(dest.labelRes),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            lineHeight = 12.sp,
+                            letterSpacing = 0.1.sp,
+                        ),
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = tint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -452,33 +677,31 @@ private fun CiaccoBottomBar(selected: String, onSelect: (String) -> Unit) {
 
 @Composable
 private fun SplashPane() {
+    val tokens = CiaccoTheme.tokens
     Column(
-        modifier = Modifier.fillMaxSize().statusBarsPadding(),
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Text(
-            text = "Ciacco",
-            style = MaterialTheme.typography.displayLarge,
-            letterSpacing = (-1).sp,
+        CiaccoBrandMark(
+            markSize = 44.dp,
+            live = false,
+            wordmarkColor = tokens.ink,
         )
-        Spacer(Modifier.height(10.dp))
-        Text(
-            text = stringResource(R.string.loading),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(18.dp))
         CircularProgressIndicator(
             strokeWidth = 2.dp,
-            modifier = Modifier.size(24.dp),
-            color = MaterialTheme.colorScheme.primary,
+            color = tokens.inkMuted,
+            modifier = Modifier.size(22.dp),
         )
     }
 }
 
 @Composable
 private fun BootFailurePane(message: String) {
+    val tokens = CiaccoTheme.tokens
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -488,22 +711,23 @@ private fun BootFailurePane(message: String) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Text(
-            text = "Ciacco",
-            style = MaterialTheme.typography.displaySmall,
+        CiaccoBrandMark(
+            markSize = 38.dp,
+            live = false,
+            wordmarkColor = tokens.ink,
         )
         Spacer(Modifier.height(18.dp))
         Text(
             text = stringResource(R.string.error_core_boot, message),
             style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = tokens.inkSecondary,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(12.dp))
         Text(
-            text = "Comprueba que el APK incluye la librería arm64 y vuelve a instalarlo.",
+            text = "Comprueba que el APK incluye la librería nativa y vuelve a instalarlo.",
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = tokens.inkMuted,
             textAlign = TextAlign.Center,
         )
     }
