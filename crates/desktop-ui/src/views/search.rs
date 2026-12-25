@@ -145,98 +145,12 @@ fn normalized_artist(value: &str) -> String {
     }
 }
 
-fn score_part(value: &str, needle: &str) -> u8 {
-    let value = value.trim().to_lowercase();
-    let needle = needle.trim().to_lowercase();
-    if value.is_empty() {
-        0
-    } else if value == needle {
-        4
-    } else if value.starts_with(&needle) {
-        3
-    } else if value.contains(&needle) {
-        2
-    } else {
-        0
-    }
-}
-
-fn match_score(title: &str, artist: &str, album: &str, needle: &str) -> u8 {
-    let title = score_part(title, needle);
-    let artist = score_part(artist, needle);
-    let album = score_part(album, needle);
-    let primary = (title * 3).max(artist * 2).max(album * 2);
-    let secondary = title.max(artist).max(album);
-    primary.saturating_add(secondary)
-}
-
-fn ranked_results(model: &ViewModel<'_>, needle: &str) -> Vec<usize> {
-    let mut scored: Vec<(usize, u8)> = model
-        .library
-        .search(needle)
-        .into_iter()
-        .map(|index| {
-            let score = model.library.tracks.get(index).map_or(0, |row| {
-                match_score(
-                    &row.track.title,
-                    &row.artist_label,
-                    &row.track.album_title,
-                    needle,
-                )
-            });
-            (index, score)
-        })
-        .collect();
-    scored.sort_by_key(|entry| std::cmp::Reverse(entry.1));
-    scored.into_iter().map(|(index, _)| index).collect()
-}
-
-fn matches_text(value: &str, needle: &str) -> bool {
-    value.to_lowercase().contains(needle)
-}
-
-fn matching_albums(model: &ViewModel<'_>, needle: &str) -> Vec<usize> {
-    model
-        .library
-        .albums
-        .iter()
-        .enumerate()
-        .filter_map(|(index, album)| {
-            (matches_text(&album.title, needle) || matches_text(&album.artist, needle))
-                .then_some(index)
-        })
-        .collect()
-}
-
-fn matching_artists(model: &ViewModel<'_>, needle: &str) -> Vec<usize> {
-    model
-        .library
-        .artists
-        .iter()
-        .enumerate()
-        .filter_map(|(index, artist)| matches_text(&artist.name, needle).then_some(index))
-        .collect()
-}
-
-fn matching_playlists(model: &ViewModel<'_>, needle: &str) -> Vec<usize> {
-    model
-        .library
-        .playlists
-        .iter()
-        .enumerate()
-        .filter_map(|(index, playlist)| {
-            (matches_text(&playlist.name, needle) || matches_text(&playlist.folder_name, needle))
-                .then_some(index)
-        })
-        .collect()
-}
-
 fn control_for_row(row: SearchRow) -> Option<ControlId> {
     match row {
         SearchRow::Track(index, _) => Some(ControlId::ContentTrack(index)),
-        SearchRow::Album(index) => Some(ControlId::CollectionAlbum(index)),
+        SearchRow::Album(index) => Some(ControlId::SearchOpenAlbum(index)),
         SearchRow::Artist(index) => Some(ControlId::CollectionArtist(index)),
-        SearchRow::Playlist(_) => None,
+        SearchRow::Playlist(index) => Some(ControlId::SearchOpenPlaylist(index)),
     }
 }
 
@@ -274,8 +188,6 @@ fn geometry(model: &ViewModel<'_>) -> SearchGeometry {
     } else {
         stage.y + HEADER_TOP
     };
-    let needle = query.to_lowercase();
-
     let title = Rect {
         x: left,
         y: top,
@@ -318,26 +230,23 @@ fn geometry(model: &ViewModel<'_>) -> SearchGeometry {
     let scroll = model.scroll.stage;
     let content_top = results_top - scroll;
 
-    let tracks = if has_query {
-        ranked_results(model, &needle)
-    } else {
-        Vec::new()
-    };
-    let albums = if has_query {
-        matching_albums(model, &needle)
-    } else {
-        Vec::new()
-    };
-    let artists = if has_query {
-        matching_artists(model, &needle)
-    } else {
-        Vec::new()
-    };
-    let playlists = if has_query {
-        matching_playlists(model, &needle)
-    } else {
-        Vec::new()
-    };
+    let search = has_query.then(|| model.library.search_results(query));
+    let tracks = search
+        .as_ref()
+        .map(|results| results.track_indices())
+        .unwrap_or_default();
+    let albums = search
+        .as_ref()
+        .map(|results| results.albums.clone())
+        .unwrap_or_default();
+    let artists = search
+        .as_ref()
+        .map(|results| results.artists.clone())
+        .unwrap_or_default();
+    let playlists = search
+        .as_ref()
+        .map(|results| results.playlists.clone())
+        .unwrap_or_default();
     let mut hero = None;
     let mut headings = Vec::new();
     let mut rows = Vec::new();
@@ -1008,7 +917,7 @@ fn draw_collection_row(
             let Some(album) = model.library.albums.get(index) else {
                 return;
             };
-            let hovered = model.hover == Some(ControlId::CollectionAlbum(index));
+            let hovered = model.hover == Some(ControlId::SearchOpenAlbum(index));
             (
                 album.title.as_str(),
                 format!(
@@ -1042,14 +951,15 @@ fn draw_collection_row(
             let Some(playlist) = model.library.playlists.get(index) else {
                 return;
             };
+            let hovered = model.hover == Some(ControlId::SearchOpenPlaylist(index));
             (
                 playlist.name.as_str(),
                 format!("{} pistas · Local", playlist.track_count),
                 None,
                 RADIUS_COVER,
                 icons::LIST,
-                false,
-                false,
+                true,
+                hovered,
             )
         }
     };
@@ -1679,9 +1589,11 @@ fn draw_track_row(
 
 #[cfg(test)]
 mod tests {
+    use ciacco_core::library::search_match_score as match_score;
+
     use crate::layout::Rect;
 
-    use super::{control_for_row, match_score, shortcut_columns, tab_rects, tab_width, SearchRow};
+    use super::{control_for_row, shortcut_columns, tab_rects, tab_width, SearchRow};
     use crate::views::ControlId;
 
     #[test]
@@ -1718,7 +1630,7 @@ mod tests {
     }
 
     #[test]
-    fn local_tabs_fit_and_playlists_are_not_fake_controls() {
+    fn local_tabs_fit_and_collection_rows_use_open_controls() {
         let tabs = tab_rects(Rect {
             x: 20.0,
             y: 40.0,
@@ -1727,7 +1639,14 @@ mod tests {
         });
         assert_eq!(tabs.len(), 5);
         assert!(tabs.iter().all(|(_, rect)| rect.right() <= 340.0));
-        assert_eq!(control_for_row(SearchRow::Playlist(0)), None);
+        assert_eq!(
+            control_for_row(SearchRow::Album(3)),
+            Some(ControlId::SearchOpenAlbum(3))
+        );
+        assert_eq!(
+            control_for_row(SearchRow::Playlist(0)),
+            Some(ControlId::SearchOpenPlaylist(0))
+        );
         assert_eq!(
             control_for_row(SearchRow::Track(7, 1)),
             Some(ControlId::ContentTrack(7))

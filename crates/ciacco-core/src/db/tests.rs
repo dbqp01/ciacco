@@ -1291,6 +1291,176 @@ fn custom_playlist_removal_serializes_with_append_and_rejects_external_lists() {
 }
 
 #[test]
+fn custom_playlist_occurrence_edits_preserve_duplicates_annotations_and_reopen() {
+    use crate::db::playlists::PlaylistMoveDirection;
+
+    let tmp = unique_temp_dir("playlist-occurrence-edits");
+    let playlists = tmp.join("Playlists");
+    let db = Database::open_in_memory(tmp.clone(), playlists.clone()).unwrap();
+    let list = db.create_custom_playlist("Mix", &[], None).unwrap();
+    let initial = concat!(
+        "\u{feff}#EXTM3U\r\n#PLAYLIST:Mix\r\n",
+        "#EXTINF:5,Primera\r\nA.wav\r\n",
+        "#EXTINF:8,Be\r\nB.wav\r\n",
+        "#EXTINF:7,Segunda\r\nA.wav\r\n",
+        "#EXTINF:9,Ce\r\nC.wav\r\n",
+    );
+    fs::write(&list.path, initial.as_bytes()).unwrap();
+
+    assert!(db
+        .move_custom_playlist_occurrence(&list.path, 2, PlaylistMoveDirection::Up)
+        .unwrap());
+    let after_up = concat!(
+        "\u{feff}#EXTM3U\r\n#PLAYLIST:Mix\r\n",
+        "#EXTINF:5,Primera\r\nA.wav\r\n",
+        "#EXTINF:7,Segunda\r\nA.wav\r\n",
+        "#EXTINF:8,Be\r\nB.wav\r\n",
+        "#EXTINF:9,Ce\r\nC.wav\r\n",
+    );
+    assert_eq!(fs::read_to_string(&list.path).unwrap(), after_up);
+
+    assert!(db
+        .move_custom_playlist_occurrence(&list.path, 0, PlaylistMoveDirection::Down)
+        .unwrap());
+    let after_down = concat!(
+        "\u{feff}#EXTM3U\r\n#PLAYLIST:Mix\r\n",
+        "#EXTINF:7,Segunda\r\nA.wav\r\n",
+        "#EXTINF:5,Primera\r\nA.wav\r\n",
+        "#EXTINF:8,Be\r\nB.wav\r\n",
+        "#EXTINF:9,Ce\r\nC.wav\r\n",
+    );
+    assert_eq!(fs::read_to_string(&list.path).unwrap(), after_down);
+
+    assert!(!db
+        .move_custom_playlist_occurrence(&list.path, 0, PlaylistMoveDirection::Up)
+        .unwrap());
+    assert!(!db
+        .move_custom_playlist_occurrence(&list.path, 3, PlaylistMoveDirection::Down)
+        .unwrap());
+    assert_eq!(fs::read_to_string(&list.path).unwrap(), after_down);
+
+    db.remove_custom_playlist_occurrence(&list.path, 1).unwrap();
+    let after_remove = concat!(
+        "\u{feff}#EXTM3U\r\n#PLAYLIST:Mix\r\n",
+        "#EXTINF:7,Segunda\r\nA.wav\r\n",
+        "#EXTINF:8,Be\r\nB.wav\r\n",
+        "#EXTINF:9,Ce\r\nC.wav\r\n",
+    );
+    assert_eq!(fs::read_to_string(&list.path).unwrap(), after_remove);
+    assert!(db.remove_custom_playlist_occurrence(&list.path, 3).is_err());
+    assert!(db
+        .move_custom_playlist_occurrence(&list.path, 3, PlaylistMoveDirection::Up)
+        .is_err());
+    assert_eq!(fs::read_to_string(&list.path).unwrap(), after_remove);
+
+    drop(db);
+    let reopened = Database::open_with_paths(&AppPaths::from_root(tmp.clone(), playlists)).unwrap();
+    let custom = reopened.get_custom_playlists().unwrap();
+    assert_eq!(custom.len(), 1);
+    let names: Vec<String> = reopened
+        .get_playlist_entries(&custom[0].path)
+        .unwrap()
+        .into_iter()
+        .map(|path| {
+            Path::new(&path)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(names, vec!["A.wav", "B.wav", "C.wav"]);
+    assert_eq!(fs::read_to_string(&custom[0].path).unwrap(), after_remove);
+    drop(reopened);
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn custom_playlist_add_keeps_qt_dedup_and_preserves_existing_copies() {
+    let tmp = unique_temp_dir("playlist-add-dedup");
+    let db = Database::open_in_memory(tmp.clone(), tmp.join("Playlists")).unwrap();
+    let list = db.create_custom_playlist("Mix", &[], None).unwrap();
+    let initial = concat!(
+        "\u{feff}#EXTM3U\r\n",
+        "#EXTINF:5,Uno\r\nA.wav\r\n",
+        "#EXTINF:7,Dos\r\nA.wav\r\n",
+    );
+    fs::write(&list.path, initial).unwrap();
+
+    assert!(!db.add_custom_playlist_track(&list.path, "A.wav").unwrap());
+    assert!(!db.add_custom_playlist_track(&list.path, "./A.wav").unwrap());
+    assert_eq!(fs::read_to_string(&list.path).unwrap(), initial);
+
+    assert!(db.add_custom_playlist_track(&list.path, "B.wav").unwrap());
+    assert_eq!(
+        fs::read_to_string(&list.path).unwrap(),
+        format!("{initial}B.wav\r\n")
+    );
+    let entries = db.get_playlist_entries(&list.path).unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|path| path.ends_with("A.wav"))
+            .count(),
+        2
+    );
+    assert!(entries.last().unwrap().ends_with("B.wav"));
+
+    db.remove_custom_playlist_occurrence(&list.path, 0).unwrap();
+    let saved = fs::read_to_string(&list.path).unwrap();
+    assert!(!saved.contains("#EXTINF:5,Uno"));
+    assert!(saved.contains("#EXTINF:7,Dos\r\nA.wav\r\nB.wav\r\n"));
+    drop(db);
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn custom_playlist_occurrence_edits_reject_external_and_stale_requests() {
+    use crate::db::playlists::PlaylistMoveDirection;
+
+    let tmp = unique_temp_dir("playlist-occurrence-reject");
+    let playlists = tmp.join("Playlists");
+    let db = Database::open_in_memory(tmp.clone(), playlists.clone()).unwrap();
+    let list = db
+        .create_custom_playlist("Mix", &["A.wav".into(), "B.wav".into()], None)
+        .unwrap();
+    let initial = fs::read(&list.path).unwrap();
+    let external = playlists.join("External.m3u8");
+    fs::write(&external, &initial).unwrap();
+
+    assert!(db
+        .remove_custom_playlist_occurrence(external.to_str().unwrap(), 0)
+        .is_err());
+    assert!(db
+        .move_custom_playlist_occurrence(external.to_str().unwrap(), 0, PlaylistMoveDirection::Down)
+        .is_err());
+    assert_eq!(fs::read(&external).unwrap(), initial);
+
+    let not_file = db.custom_playlists_dir().join("Directory.m3u8");
+    fs::create_dir(&not_file).unwrap();
+    assert!(db
+        .remove_custom_playlist_occurrence(not_file.to_str().unwrap(), 0)
+        .is_err());
+    assert!(db
+        .move_custom_playlist_occurrence(not_file.to_str().unwrap(), 0, PlaylistMoveDirection::Up)
+        .is_err());
+
+    assert!(db.remove_custom_playlist_occurrence(&list.path, 2).is_err());
+    assert!(db
+        .move_custom_playlist_occurrence(&list.path, 2, PlaylistMoveDirection::Up)
+        .is_err());
+    assert_eq!(fs::read(&list.path).unwrap(), initial);
+    let leftovers: Vec<_> = fs::read_dir(db.custom_playlists_dir())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty());
+    drop(db);
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn rewriting_a_custom_playlist_preserves_extinf_and_header_comments() {
     let tmp = unique_temp_dir("custom_playlist_rewrite");
     let playlists_dir = tmp.join("Playlists");

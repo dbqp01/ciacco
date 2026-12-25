@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.ciacco.app.core.CoreRepository
 import io.ciacco.app.core.PlayerSnapshot
+import io.ciacco.app.core.progressMatchesPlayer
 import io.ciacco.app.ui.components.ArtworkImage
 import io.ciacco.app.ui.components.LocalRepository
 import io.ciacco.app.ui.theme.CiaccoMotion
@@ -85,16 +86,16 @@ fun MiniPlayerBar(
     val reduced = CiaccoTheme.reducedMotion
     val shape = RoundedCornerShape(14.dp)
 
-    var positionMs by remember(player.trackId, player.positionMs) {
+    var positionMs by remember(player.trackId, player.queueEntryId, player.positionMs) {
         mutableLongStateOf(player.positionMs)
     }
 
-    LaunchedEffect(player.trackId, player.playing) {
+    LaunchedEffect(player.trackId, player.queueEntryId, player.playing) {
         if (!player.playing) return@LaunchedEffect
         while (isActive) {
             delay(350L)
             val snap = repository.readProgress()
-            if (snap != null && snap.trackId == player.trackId) {
+            if (snap != null && progressMatchesPlayer(snap, player)) {
                 positionMs = snap.positionMs
             }
         }
@@ -144,7 +145,7 @@ fun MiniPlayerBar(
                 indication = null,
                 onClick = onOpen,
             )
-            .pointerInput(player.trackId) {
+            .pointerInput(player.trackId, player.queueEntryId) {
                 detectHorizontalDragGestures(
                     onHorizontalDrag = { _, delta -> dragX += delta },
                     onDragEnd = {
@@ -205,7 +206,7 @@ fun MiniPlayerBar(
                 Spacer(Modifier.width(11.dp))
 
                 AnimatedContent(
-                    targetState = Triple(player.trackId, player.title, player.artist),
+                    targetState = Triple(player.queueEntryId ?: player.trackId?.toString(), player.title, player.artist),
                     transitionSpec = {
                         if (reduced) {
                             fadeIn(CiaccoMotion.FadeSpec) togetherWith fadeOut(CiaccoMotion.FadeSpec)

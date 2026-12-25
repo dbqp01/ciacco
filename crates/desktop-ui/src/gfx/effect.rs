@@ -7,8 +7,8 @@ use windows::core::{s, Interface, BOOL, PCSTR};
 use windows::Win32::Graphics::{
     Direct2D::{
         Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT, D2D_RECT_F},
-        ID2D1Bitmap1, ID2D1DeviceContext, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1,
-        D2D1_INTERPOLATION_MODE_LINEAR,
+        ID2D1Bitmap1, ID2D1BitmapBrush1, ID2D1DeviceContext, D2D1_BITMAP_OPTIONS_NONE,
+        D2D1_BITMAP_PROPERTIES1, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_ROUNDED_RECT,
     },
     Direct3D::Fxc::{D3DCompile, D3DCOMPILE_ENABLE_STRICTNESS, D3DCOMPILE_OPTIMIZATION_LEVEL3},
     Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
@@ -26,6 +26,7 @@ use windows::Win32::Graphics::{
         IDXGISurface,
     },
 };
+use windows_numerics::Matrix3x2;
 
 pub const MAX_ORBS: usize = 28;
 pub const MAX_LENSES: usize = 7;
@@ -112,6 +113,7 @@ struct EffectPass {
     _texture: ID3D11Texture2D,
     rtv: ID3D11RenderTargetView,
     bitmap: ID2D1Bitmap1,
+    brush: ID2D1BitmapBrush1,
 }
 
 pub struct EffectGpu {
@@ -287,6 +289,45 @@ impl EffectGpu {
         }
     }
 
+    pub fn draw_rounded(&self, kind: EffectKind, rect: D2D_RECT_F, radius: f32, opacity: f32) {
+        let Some(pass) = self.passes.get(&kind) else {
+            return;
+        };
+        if !opacity.is_finite() || opacity <= 0.0 {
+            return;
+        }
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        let radius = if radius.is_finite() {
+            radius.clamp(0.0, width.min(height) * 0.5)
+        } else {
+            0.0
+        };
+        let shape = D2D1_ROUNDED_RECT {
+            rect,
+            radiusX: radius,
+            radiusY: radius,
+        };
+        // SAFETY: pass.bitmap belongs to the same context and outlives the
+        // draw; the brush transform/opacity are reset for every call.
+        unsafe {
+            let size = pass.bitmap.GetSize();
+            pass.brush.SetTransform(&Matrix3x2 {
+                M11: width / size.width.max(1.0),
+                M12: 0.0,
+                M21: 0.0,
+                M22: height / size.height.max(1.0),
+                M31: rect.left,
+                M32: rect.top,
+            });
+            pass.brush.SetOpacity(opacity.clamp(0.0, 1.0));
+            self.d2d_context.FillRoundedRectangle(&shape, &pass.brush);
+        }
+    }
+
     pub fn pass_size(&self, kind: EffectKind) -> Option<(u32, u32)> {
         self.passes.get(&kind).map(|pass| (pass.width, pass.height))
     }
@@ -349,6 +390,10 @@ impl EffectGpu {
                 .CreateBitmapFromDxgiSurface(&surface, Some(&properties))
         }
         .map_err(|err| format!("CreateBitmapFromDxgiSurface: {err}"))?;
+        // SAFETY: bitmap is live and owned by this context; the brush keeps
+        // its own COM reference for rounded previews.
+        let brush = unsafe { self.d2d_context.CreateBitmapBrush(&bitmap, None, None) }
+            .map_err(|err| format!("CreateBitmapBrush: {err}"))?;
         self.passes.insert(
             kind,
             EffectPass {
@@ -357,6 +402,7 @@ impl EffectGpu {
                 _texture: texture,
                 rtv,
                 bitmap,
+                brush,
             },
         );
         Ok(())

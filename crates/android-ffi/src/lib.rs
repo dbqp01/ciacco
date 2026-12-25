@@ -28,6 +28,30 @@ mod android_context;
 
 uniffi::setup_scaffolding!();
 
+#[cfg(target_os = "android")]
+fn playback_log(stage: &'static str, elapsed_ms: u64) {
+    use std::ffi::{c_char, c_int, CString};
+    #[link(name = "log")]
+    extern "C" {
+        fn __android_log_write(priority: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+    }
+    // Only fixed core stage names and a numeric duration are passed to logcat.
+    if let Ok(text) = CString::new(format!("stage={stage} elapsed_ms={elapsed_ms}")) {
+        // SAFETY: both strings are NUL-terminated and live for the call.
+        unsafe { __android_log_write(4, c"CiaccoPlayTiming".as_ptr(), text.as_ptr()) };
+    }
+}
+
+fn finish_remote_request(
+    request: ciacco_core::player::PluginPlayRequest,
+    started: Option<std::time::Instant>,
+) -> ciacco_core::CoreResult<ciacco_core::PlayerSnapshot> {
+    ciacco_core::playback_timing::mark(started, "ffi_remote_open_begin");
+    let result = request.finish();
+    ciacco_core::playback_timing::mark(started, "ffi_remote_open_returned");
+    result
+}
+
 #[uniffi::export]
 pub fn core_version() -> String {
     ciacco_core::core_version().to_string()
@@ -435,8 +459,87 @@ enum AndroidCommand {
         index: usize,
         entry_id: String,
     },
+    MoveQueueIndex {
+        from: usize,
+        to: usize,
+        entry_id: String,
+        target_entry_id: String,
+    },
+    RemoveQueueIndex {
+        index: usize,
+        entry_id: String,
+    },
     #[serde(untagged)]
     Transport(PlayerCommand),
+}
+
+#[derive(uniffi::Object)]
+pub struct FederatedSearchHandle {
+    search: ciacco_core::plugins::federated_search::FederatedSearch,
+}
+
+#[uniffi::export]
+impl FederatedSearchHandle {
+    pub fn snapshot_json(&self) -> Result<String, FfiError> {
+        to_json(&self.search.snapshot())
+    }
+
+    pub fn cancel(&self) {
+        self.search.cancel();
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct HybridArtistHandle {
+    browse: Arc<ciacco_core::plugins::hybrid_detail::HybridArtistBrowse>,
+}
+
+#[uniffi::export]
+impl HybridArtistHandle {
+    pub fn snapshot_json(&self, revision: u64) -> Result<Option<String>, FfiError> {
+        self.browse
+            .snapshot_after(revision)
+            .map_err(to_ffi_err)?
+            .map(|snapshot| to_json(&snapshot))
+            .transpose()
+    }
+    pub fn load_more(&self, provider_id: String) -> Result<(), FfiError> {
+        self.browse.load_more(&provider_id).map_err(to_ffi_err)
+    }
+    pub fn cancel(&self) {
+        self.browse.cancel();
+    }
+}
+
+impl Drop for HybridArtistHandle {
+    fn drop(&mut self) {
+        self.browse.cancel();
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct HybridAlbumHandle {
+    browse: Arc<ciacco_core::plugins::hybrid_detail::HybridAlbumBrowse>,
+}
+
+#[uniffi::export]
+impl HybridAlbumHandle {
+    pub fn snapshot_json(&self) -> Result<Option<String>, FfiError> {
+        self.browse
+            .snapshot()
+            .map_err(to_ffi_err)?
+            .map(|detail| to_json(detail.as_ref()))
+            .transpose()
+    }
+    pub fn cancel(&self) {
+        self.browse.cancel();
+    }
+}
+
+impl Drop for HybridAlbumHandle {
+    fn drop(&mut self) {
+        self.browse.cancel();
+    }
 }
 
 #[derive(uniffi::Object)]
@@ -468,6 +571,9 @@ impl CoreHandle {
         if enable_audio && !android_context::ready() {
             return Err(to_ffi_err("Android audio context was not initialized"));
         }
+
+        #[cfg(target_os = "android")]
+        ciacco_core::playback_timing::install_sink(playback_log);
 
         let paths = AppPaths {
             app_data: PathBuf::from(app_data),
@@ -501,10 +607,27 @@ impl CoreHandle {
     // --- Player / transport -------------------------------------------------
 
     pub fn dispatch_command_json(&self, command_json: String) -> Result<String, FfiError> {
+        let started = ciacco_core::playback_timing::start();
         let cmd: AndroidCommand = serde_json::from_str(&command_json).map_err(to_ffi_err)?;
-        let _edit = self.lock_queue_changes();
+        let edit = self.lock_queue_changes();
         let snapshot = match cmd {
-            AndroidCommand::Transport(cmd) => self.core.dispatch(cmd),
+            AndroidCommand::Transport(cmd) => {
+                let request = match &cmd {
+                    PlayerCommand::Next => self.core.player.begin_plugin_next(),
+                    PlayerCommand::Previous => self.core.player.begin_plugin_previous(),
+                    _ => Ok(None),
+                }
+                .map_err(to_ffi_err)?;
+                if let Some(request) = request {
+                    // The core captures generation + occurrence at begin and
+                    // revalidates at commit. Do not serialize every Android
+                    // transport command behind provider/network I/O.
+                    drop(edit);
+                    finish_remote_request(request, started)
+                } else {
+                    self.core.dispatch(cmd)
+                }
+            }
             AndroidCommand::PlayQueueIndex { index, entry_id } => {
                 let queue = self.core.player.queue();
                 let Some(row) = queue.get(index) else {
@@ -519,11 +642,24 @@ impl CoreHandle {
                         .player
                         .begin_plugin_queue_index(index, &entry_id)
                         .map_err(to_ffi_err)?;
-                    request.finish().map_err(to_ffi_err)?;
+                    drop(edit);
+                    finish_remote_request(request, started).map_err(to_ffi_err)?;
                     Ok(self.core.snapshot())
                 } else {
-                    self.core.player.play_queue_index(index)
+                    self.core.player.play_queue_entry(index, &entry_id)
                 }
+            }
+            AndroidCommand::MoveQueueIndex {
+                from,
+                to,
+                entry_id,
+                target_entry_id,
+            } => self
+                .core
+                .player
+                .move_queue_entries(from, &entry_id, to, &target_entry_id),
+            AndroidCommand::RemoveQueueIndex { index, entry_id } => {
+                self.core.player.remove_queue_entry(index, &entry_id)
             }
         }
         .map_err(to_ffi_err)?;
@@ -535,8 +671,23 @@ impl CoreHandle {
     }
 
     pub fn progress_json(&self) -> Result<String, FfiError> {
-        let progress = self.core.audio.get_progress().map_err(to_ffi_err)?;
-        to_json(&progress)
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct AndroidProgress {
+            #[serde(flatten)]
+            progress: ciacco_core::models::PlaybackProgress,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            queue_entry_id: Option<String>,
+        }
+        let (progress, queue_entry_id) = self
+            .core
+            .player
+            .progress_with_queue_entry()
+            .map_err(to_ffi_err)?;
+        to_json(&AndroidProgress {
+            progress,
+            queue_entry_id,
+        })
     }
 
     /// Replaces the queue with the given library tracks and starts at `start_index`.
@@ -737,19 +888,21 @@ impl CoreHandle {
         rows_json: String,
         start_index: u32,
     ) -> Result<String, FfiError> {
+        let started = ciacco_core::playback_timing::start();
         let (tracks, remote_flags) = unified_queue_tracks(&self.core, &rows_json)?;
         let start = start_index as usize;
         if start >= tracks.len() {
             return Err(to_ffi_err("No se puede iniciar esa posición de la lista"));
         }
-        let _edit = self.lock_queue_changes();
+        let edit = self.lock_queue_changes();
         let snapshot = if remote_flags[start] {
             let request = self
                 .core
                 .player
                 .begin_plugin_queue(tracks, start)
                 .map_err(to_ffi_err)?;
-            request.finish().map_err(to_ffi_err)?;
+            drop(edit);
+            finish_remote_request(request, started).map_err(to_ffi_err)?;
             self.core.snapshot()
         } else {
             self.core
@@ -762,8 +915,9 @@ impl CoreHandle {
 
     /// Appends a mixed list of local and plugin rows to the queue.
     pub fn unified_enqueue(&self, rows_json: String) -> Result<String, FfiError> {
+        let started = ciacco_core::playback_timing::start();
         let (tracks, remote_flags) = unified_queue_tracks(&self.core, &rows_json)?;
-        let _edit = self.lock_queue_changes();
+        let edit = self.lock_queue_changes();
         let queue_empty = self.core.player.snapshot().queue_len == 0;
         let snapshot = if queue_empty && remote_flags.first().copied().unwrap_or(false) {
             let request = self
@@ -771,7 +925,8 @@ impl CoreHandle {
                 .player
                 .begin_plugin_queue(tracks, 0)
                 .map_err(to_ffi_err)?;
-            request.finish().map_err(to_ffi_err)?;
+            drop(edit);
+            finish_remote_request(request, started).map_err(to_ffi_err)?;
             self.core.snapshot()
         } else {
             self.core.player.enqueue(tracks).map_err(to_ffi_err)?
@@ -1079,6 +1234,15 @@ impl CoreHandle {
         self.core.db.resolve_cover_art_path(Some(&artwork_id))
     }
 
+    /// Resolves an opaque remote artwork source through the bounded native cache.
+    /// The UI receives a local file path, never a rewritten network endpoint.
+    pub fn remote_artwork_path(&self, artwork_url: String) -> Option<String> {
+        self.core
+            .remote_artwork_path(&artwork_url)
+            .ok()
+            .and_then(|path| path.into_os_string().into_string().ok())
+    }
+
     pub fn accent_palette_json(&self, artwork_path: String) -> Result<String, FfiError> {
         let palette = self
             .core
@@ -1110,6 +1274,72 @@ impl CoreHandle {
     /// WCAG-AA OKLCH `ThemeRamp` derived from any hex accent color.
     pub fn theme_ramp_json(&self, accent_hex: String, dark: bool) -> Result<String, FfiError> {
         to_json(&generate_theme_ramp(&accent_hex, dark))
+    }
+
+    pub fn local_album_presentation_json(&self, album_key: String) -> Result<String, FfiError> {
+        to_json(
+            &self
+                .core
+                .local_album_presentation(&album_key)
+                .map_err(to_ffi_err)?,
+        )
+    }
+
+    pub fn certified_album_copies_json(
+        &self,
+        provider_id: String,
+        remote_ids_json: String,
+    ) -> Result<String, FfiError> {
+        if remote_ids_json.len() > 4 * 1024 * 1024 {
+            return Err(to_ffi_err("Album copy selection is too large"));
+        }
+        let ids: Vec<String> = serde_json::from_str(&remote_ids_json).map_err(to_ffi_err)?;
+        to_json(
+            &self
+                .core
+                .certified_album_copies(&provider_id, &ids)
+                .map_err(to_ffi_err)?,
+        )
+    }
+
+    pub fn begin_hybrid_artist(
+        &self,
+        name: String,
+        provider_id: Option<String>,
+        remote_id: Option<String>,
+        force_refresh: bool,
+    ) -> Result<Arc<HybridArtistHandle>, FfiError> {
+        use ciacco_core::plugins::hybrid_detail::ArtistTarget;
+        let target = match (provider_id, remote_id) {
+            (None, None) => ArtistTarget::Local { name },
+            (Some(provider_id), Some(remote_id)) => ArtistTarget::Remote {
+                name,
+                provider_id,
+                remote_id,
+            },
+            _ => {
+                return Err(to_ffi_err(
+                    "Artist provider and remote id must be supplied together",
+                ))
+            }
+        };
+        let browse = self
+            .core
+            .begin_hybrid_artist(target, force_refresh)
+            .map_err(to_ffi_err)?;
+        Ok(Arc::new(HybridArtistHandle { browse }))
+    }
+
+    pub fn begin_hybrid_remote_album(
+        &self,
+        provider_id: String,
+        remote_id: String,
+    ) -> Result<Arc<HybridAlbumHandle>, FfiError> {
+        let browse = self
+            .core
+            .begin_hybrid_remote_album(provider_id, remote_id)
+            .map_err(to_ffi_err)?;
+        Ok(Arc::new(HybridAlbumHandle { browse }))
     }
 
     pub fn artist_info_json(
@@ -1914,6 +2144,31 @@ impl CoreHandle {
         to_json(&info)
     }
 
+    pub fn federated_local_search_json(&self, query: String) -> Result<String, FfiError> {
+        to_json(
+            &self
+                .core
+                .federated_local_search(&query)
+                .map_err(to_ffi_err)?,
+        )
+    }
+
+    pub fn begin_federated_search(
+        &self,
+        query: String,
+        filter: String,
+        kind: String,
+        page: u32,
+        visible_providers: Vec<String>,
+    ) -> Result<Arc<FederatedSearchHandle>, FfiError> {
+        let search = self
+            .core
+            .plugins
+            .begin_federated_search(&query, &filter, &kind, page, Some(&visible_providers))
+            .map_err(to_ffi_err)?;
+        Ok(Arc::new(FederatedSearchHandle { search }))
+    }
+
     pub fn search_plugin_json(
         &self,
         plugin_id: String,
@@ -1921,6 +2176,8 @@ impl CoreHandle {
         kind: String,
         page: u32,
     ) -> Result<String, FfiError> {
+        let started = ciacco_core::playback_timing::start();
+        ciacco_core::playback_timing::mark(started, "ffi_search_begin");
         let trimmed_kind = kind.trim();
         let kind_arg = if trimmed_kind.is_empty() {
             "track"
@@ -1930,9 +2187,9 @@ impl CoreHandle {
         let res = self
             .core
             .plugins
-            .search(plugin_id.trim(), query.trim(), kind_arg, page)
-            .map_err(to_ffi_err)?;
-        to_json(&res)
+            .search(plugin_id.trim(), query.trim(), kind_arg, page);
+        ciacco_core::playback_timing::mark(started, "ffi_search_returned");
+        to_json(&res.map_err(to_ffi_err)?)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1946,6 +2203,7 @@ impl CoreHandle {
         duration_ms: i64,
         artwork_url: Option<String>,
     ) -> Result<String, FfiError> {
+        let started = ciacco_core::playback_timing::start();
         let plugin_id = plugin_id.trim();
         ciacco_core::plugins::validate_plugin_id(plugin_id).map_err(to_ffi_err)?;
         let remote = remote_id.trim();
@@ -1961,13 +2219,14 @@ impl CoreHandle {
             artwork_url.as_deref(),
         );
         let track = plugin_track_to_model(&self.core, plugin_id, meta)?;
-        let _edit = self.lock_queue_changes();
-        let request = self
-            .core
-            .player
-            .begin_plugin_play(track)
-            .map_err(to_ffi_err)?;
-        request.finish().map_err(to_ffi_err)?;
+        let request = {
+            let _edit = self.lock_queue_changes();
+            self.core
+                .player
+                .begin_plugin_play(track)
+                .map_err(to_ffi_err)?
+        };
+        finish_remote_request(request, started).map_err(to_ffi_err)?;
         to_json(&self.core.snapshot())
     }
 
@@ -1978,6 +2237,7 @@ impl CoreHandle {
         start_index: u32,
         preserve_queue: bool,
     ) -> Result<String, FfiError> {
+        let started = ciacco_core::playback_timing::start();
         let plugin_id = plugin_id.trim();
         ciacco_core::plugins::validate_plugin_id(plugin_id).map_err(to_ffi_err)?;
         if rows_json.len() > 4 * 1024 * 1024 {
@@ -1993,7 +2253,7 @@ impl CoreHandle {
             .into_iter()
             .map(|row| plugin_track_to_model(&self.core, plugin_id, row))
             .collect::<Result<Vec<_>, _>>()?;
-        let _edit = self.lock_queue_changes();
+        let edit = self.lock_queue_changes();
         let request = if preserve_queue {
             let [track]: [Track; 1] = tracks
                 .try_into()
@@ -2008,8 +2268,61 @@ impl CoreHandle {
                 .begin_plugin_queue(tracks, start)
                 .map_err(to_ffi_err)?
         };
-        request.finish().map_err(to_ffi_err)?;
+        drop(edit);
+        finish_remote_request(request, started).map_err(to_ffi_err)?;
         to_json(&self.core.snapshot())
+    }
+
+    /// Start an exact provider album without materializing all tracks in the shell.
+    pub fn play_plugin_album(
+        &self,
+        plugin_id: String,
+        remote_id: String,
+        start_index: u32,
+        expected_track_id: Option<String>,
+    ) -> Result<String, FfiError> {
+        let started = ciacco_core::playback_timing::start();
+        let request = {
+            let _edit = self.lock_queue_changes();
+            self.core
+                .player
+                .begin_plugin_album_with_expected_track(
+                    plugin_id.trim(),
+                    remote_id.trim(),
+                    start_index as usize,
+                    expected_track_id.as_deref(),
+                )
+                .map_err(to_ffi_err)?
+        };
+        ciacco_core::playback_timing::mark(started, "ffi_remote_open_begin");
+        let result = request.finish();
+        ciacco_core::playback_timing::mark(started, "ffi_remote_open_returned");
+        result.map_err(to_ffi_err)?;
+        to_json(&self.core.snapshot())
+    }
+
+    /// Reserve a background album warmup token before dispatching its work.
+    pub fn begin_plugin_album_warmup(
+        &self,
+        plugin_id: String,
+        remote_id: String,
+    ) -> Result<u64, FfiError> {
+        self.core
+            .plugins
+            .begin_album_warmup(plugin_id.trim(), remote_id.trim())
+            .map_err(to_ffi_err)
+    }
+
+    pub fn finish_plugin_album_warmup(&self, token: u64) -> Result<(), FfiError> {
+        self.core
+            .plugins
+            .finish_album_warmup(token)
+            .map(|_| ())
+            .map_err(to_ffi_err)
+    }
+
+    pub fn cancel_plugin_album_warmup(&self, token: u64) {
+        self.core.plugins.cancel_album_warmup(token);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2285,7 +2598,14 @@ mod tests {
         let library: Value =
             serde_json::from_str(&handle.library_snapshot_json().unwrap()).unwrap();
         let id = library["tracks"][0]["id"].as_i64().unwrap();
-        handle.play_tracks(vec![id, id, id], 0).unwrap();
+        let first: Value =
+            serde_json::from_str(&handle.play_tracks(vec![id, id, id], 0).unwrap()).unwrap();
+        assert_eq!(first["activePlayback"]["entryId"], first["queueEntryId"]);
+        assert_eq!(first["activePlayback"]["recording"]["kind"], "local");
+        assert_eq!(
+            first["activePlayback"]["lyricsTarget"]["recording"]["trackId"],
+            id
+        );
         handle
             .dispatch_command_json(r#"{"kind":"set_shuffle","enabled":true}"#.into())
             .unwrap();
@@ -2302,6 +2622,14 @@ mod tests {
         assert_ne!(rows[0]["entryId"], rows[1]["entryId"]);
         let result: Value = serde_json::from_str(&pick(1, &rows[1]["entryId"]).unwrap()).unwrap();
         assert_eq!(result["queueIndex"], 1);
+        assert_eq!(result["queueEntryId"], rows[1]["entryId"]);
+        assert_eq!(result["activePlayback"]["entryId"], rows[1]["entryId"]);
+        assert_ne!(
+            result["activePlayback"]["lyricsTarget"]["key"],
+            first["activePlayback"]["lyricsTarget"]["key"]
+        );
+        let fresh: Value = serde_json::from_str(&handle.player_snapshot_json().unwrap()).unwrap();
+        assert_eq!(fresh["activePlayback"], result["activePlayback"]);
         assert_eq!(result["shuffle"], true);
         assert_eq!(handle.queue_json().unwrap(), before);
         assert!(pick(-1, &rows[0]["entryId"]).is_err());
@@ -2309,7 +2637,34 @@ mod tests {
         assert!(pick(0, &rows[1]["entryId"]).is_err());
         assert!(pick(0, &Value::String(String::new())).is_err());
         assert_eq!(handle.core.snapshot().queue_index, 1);
-        handle.remove_from_queue(0).unwrap();
+        let move_row = |source: &Value, target: &Value| {
+            handle.dispatch_command_json(
+                serde_json::json!({"kind":"move_queue_index", "from":0, "to":2,
+                "entry_id":source, "target_entry_id":target})
+                .to_string(),
+            )
+        };
+        assert!(move_row(&rows[0]["entryId"], &rows[1]["entryId"]).is_err());
+        assert_eq!(handle.queue_json().unwrap(), before);
+        move_row(&rows[0]["entryId"], &rows[2]["entryId"]).unwrap();
+        let moved: Value = serde_json::from_str(&handle.queue_json().unwrap()).unwrap();
+        assert_eq!(moved[2]["entryId"], rows[0]["entryId"]);
+        assert!(handle
+            .dispatch_command_json(
+                serde_json::json!({
+                    "kind":"remove_queue_index", "index":0, "entry_id":rows[0]["entryId"]
+                })
+                .to_string()
+            )
+            .is_err());
+        handle
+            .dispatch_command_json(
+                serde_json::json!({
+                    "kind":"remove_queue_index", "index":2, "entry_id":rows[0]["entryId"]
+                })
+                .to_string(),
+            )
+            .unwrap();
         let after = handle.queue_json().unwrap();
         assert!(pick(0, &rows[0]["entryId"]).is_err());
         assert_eq!(handle.queue_json().unwrap(), after);
@@ -2557,6 +2912,119 @@ mod tests {
         assert_eq!(saved["token"], "tok-new");
         assert_eq!(saved["pendingSync"], false);
 
+        handle.shutdown();
+    }
+
+    #[test]
+    fn remote_preparation_does_not_hold_android_queue_lock() {
+        // Test both row and collection entrypoints. The resolver deliberately
+        // cannot finish until the concurrent Stop has returned; no real media
+        // or provider is involved.
+        for collection in [false, true] {
+            let dir = TempDir::new("android-ffi-remote-queue-unblocked");
+            let handle = boot_handle(&dir, Arc::new(Mutex::new(Vec::new())));
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0; 2048];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut chunk).unwrap();
+                    assert_ne!(n, 0);
+                    request.extend_from_slice(&chunk[..n]);
+                }
+                assert!(request.starts_with(b"POST /v1/streams/resolve "));
+                entered_tx.send(()).unwrap();
+                let _ = release_rx.recv_timeout(Duration::from_secs(6));
+                let body = serde_json::json!({
+                    "url": format!("http://{addr}/never-opened.wav"),
+                    "mime": "audio/wav",
+                })
+                .to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            });
+            let fixture = dir.path.join("fixture");
+            fs::create_dir_all(&fixture).unwrap();
+            fs::write(
+                fixture.join("manifest.json"),
+                serde_json::json!({
+                    "id": "queue-lock-fixture", "name": "Queue lock fixture",
+                    "version": "1.0.0", "apiVersion": 1,
+                    "runtime": "http", "endpoint": format!("http://{addr}"),
+                    "allowLocalhost": true, "capabilities": ["stream"],
+                })
+                .to_string(),
+            )
+            .unwrap();
+            handle.core.plugins.install_from_dir(&fixture).unwrap();
+            handle
+                .core
+                .plugins
+                .set_enabled("queue-lock-fixture", true)
+                .unwrap();
+            let playing = Arc::clone(&handle);
+            let play = std::thread::spawn(move || {
+                if collection {
+                    playing.play_plugin_queue(
+                        "queue-lock-fixture".into(),
+                        r#"[{"remoteId":"fixture","title":"Fixture"}]"#.into(),
+                        0,
+                        false,
+                    )
+                } else {
+                    playing.play_plugin_track(
+                        "queue-lock-fixture".into(),
+                        "fixture".into(),
+                        "Fixture".into(),
+                        String::new(),
+                        String::new(),
+                        0,
+                        None,
+                    )
+                }
+            });
+            entered_rx
+                .recv_timeout(Duration::from_secs(3))
+                .expect("resolver entered");
+            let stop = Arc::clone(&handle);
+            let (stopped_tx, stopped_rx) = std::sync::mpsc::channel();
+            let stop_thread = std::thread::spawn(move || {
+                let _ = stopped_tx.send(stop.dispatch_command_json(r#"{"kind":"stop"}"#.into()));
+            });
+            let stopped = stopped_rx.recv_timeout(Duration::from_secs(2));
+            release_tx.send(()).unwrap();
+            server.join().unwrap();
+            stop_thread.join().unwrap();
+            let result = play.join().unwrap();
+            stopped
+                .expect("Stop must not wait for the network resolver")
+                .unwrap();
+            assert!(result.unwrap_err().to_string().contains("cambió"));
+            assert!(!handle.core.snapshot().playing);
+            assert_eq!(handle.core.snapshot().queue_len, 0);
+            handle.shutdown();
+        }
+    }
+
+    #[test]
+    fn remote_artwork_ffi_never_returns_arbitrary_local_paths() {
+        let dir = TempDir::new("android-ffi-remote-artwork");
+        let handle = boot_handle(&dir, Arc::new(Mutex::new(Vec::new())));
+        for source in [
+            "file:///private/artwork.png",
+            "../artwork.png",
+            "http://127.0.0.1:41033/v1/audio/private",
+            "http://user@127.0.0.1:41033/v1/artwork/a1234567890abcdef",
+            "http://127.0.0.1:41033/v1/artwork/a1234567890abcdef?token=secret",
+        ] {
+            assert!(handle.remote_artwork_path(source.into()).is_none());
+        }
         handle.shutdown();
     }
 

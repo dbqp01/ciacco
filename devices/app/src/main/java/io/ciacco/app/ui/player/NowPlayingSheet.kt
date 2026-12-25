@@ -89,6 +89,9 @@ import androidx.compose.foundation.border
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.ciacco.app.core.CoreRepository
 import io.ciacco.app.core.LoopMode
+import io.ciacco.app.core.PlayerSnapshot
+import io.ciacco.app.core.VoteHintPayload
+import io.ciacco.app.core.progressMatchesPlayer
 import io.ciacco.app.core.SleepTimer
 import io.ciacco.app.core.Track
 import io.ciacco.app.core.TrackAnalysis
@@ -157,14 +160,47 @@ fun NowPlayingSheet(
     val settings by repository.settings.collectAsStateWithLifecycle()
     val exclusions by repository.exclusions.collectAsStateWithLifecycle()
 
-    val currentTrack = remember(player.trackId, library.tracks) {
-        player.trackId?.let { id -> library.tracks.firstOrNull { it.id == id } }
+    val localTrackId = (player.activePlayback?.lyricsTarget?.recording as? io.ciacco.app.core.PlaybackRecording.Local)?.trackId
+    val currentTrack = remember(localTrackId, library.tracks) {
+        localTrackId?.let { id -> library.tracks.firstOrNull { it.id == id } }
     }
     val trackDisliked = isDisliked ?: (currentTrack != null && currentTrack.path in exclusions.tracks)
+    val remote = player.activePlayback?.remoteSource
+    val remoteReactionState = remember(remote, player.queueEntryId) { mutableStateOf<String?>(null) }
+    val remoteReactionBusy = remember(remote, player.queueEntryId) { mutableStateOf(false) }
+    LaunchedEffect(remote, player.queueEntryId) {
+        if (remote != null) {
+            repository.pluginTrackReaction(remote.first, remote.second)
+                .onSuccess { remoteReactionState.value = it }
+        }
+    }
+    fun reactToRemote(reaction: String) {
+        val identity = remote ?: return
+        val previous = remoteReactionState.value ?: return
+        if (remoteReactionBusy.value) return
+        // Ignore an input from an obsolete composition after transport changed.
+        val latest = repository.player.value
+        if (latest.activePlayback?.entryId != player.activePlayback?.entryId ||
+            latest.activePlayback?.remoteSource != identity
+        ) return
+        val next = if (previous == reaction) "none" else reaction
+        remoteReactionBusy.value = true
+        scope.launch {
+            try {
+                repository.setPluginTrackReaction(
+                    identity.first, identity.second, next,
+                    VoteHintPayload(player.title, player.artist.split(", ").filter(String::isNotBlank), player.album, player.durationMs),
+                ).onSuccess { remoteReactionState.value = next }
+                    .onFailure { repository.notify(it.message ?: "No se pudo actualizar la preferencia") }
+            } finally {
+                remoteReactionBusy.value = false
+            }
+        }
+    }
 
-    var analysis by remember(player.trackId) { mutableStateOf<TrackAnalysis?>(null) }
-    LaunchedEffect(player.trackId) {
-        val id = player.trackId ?: return@LaunchedEffect
+    var analysis by remember(localTrackId) { mutableStateOf<TrackAnalysis?>(null) }
+    LaunchedEffect(localTrackId) {
+        val id = localTrackId ?: return@LaunchedEffect
         analysis = repository.trackAnalysis(id)
     }
 
@@ -630,16 +666,19 @@ fun NowPlayingSheet(
                                     },
                                 )
                             }
-                            DropdownMenuItem(
-                                text = { Text("Estudio de letras", color = tokens.ink) },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.Tune, null, tint = tokens.inkSecondary)
-                                },
-                                onClick = {
-                                    menuOpen = false
-                                    onOpenLyricsStudio()
-                                },
-                            )
+                            // Studio edits a local file; remote playback uses the read-only Lyrics view.
+                            if (player.trackId != 0L) {
+                                DropdownMenuItem(
+                                    text = { Text("Estudio de letras", color = tokens.ink) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Tune, null, tint = tokens.inkSecondary)
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        onOpenLyricsStudio()
+                                    },
+                                )
+                            }
 
                             HorizontalDivider(
                                 color = tokens.ink.copy(alpha = 0.08f),
@@ -811,6 +850,14 @@ fun NowPlayingSheet(
                         },
                         buttonSize = 44.dp,
                     )
+                } else if (remote != null && remoteReactionState.value != null) {
+                    ReactionPairButtons(
+                        loved = remoteReactionState.value == "like",
+                        disliked = remoteReactionState.value == "dislike",
+                        onLove = { reactToRemote("like") },
+                        onDislike = { reactToRemote("dislike") },
+                        buttonSize = 44.dp,
+                    )
                 }
             }
 
@@ -848,10 +895,7 @@ fun NowPlayingSheet(
             // --- Isolated Wavy Progress Slot (0 parent recompositions) -----
             PlayerProgressSlot(
                 repository = repository,
-                trackId = player.trackId,
-                fallbackPositionMs = player.positionMs,
-                fallbackDurationMs = player.durationMs,
-                playing = player.playing,
+                player = player,
                 activeColor = tokens.ink,
             )
 
@@ -1062,27 +1106,15 @@ private fun AmbientBackdropSlot(
 @Composable
 private fun PlayerProgressSlot(
     repository: CoreRepository,
-    trackId: Long?,
-    fallbackPositionMs: Long,
-    fallbackDurationMs: Long,
-    playing: Boolean,
+    player: PlayerSnapshot,
     activeColor: Color,
 ) {
     val progress by repository.progress.collectAsStateWithLifecycle()
-    val displayPositionMs = if (progress.trackId == trackId && progress.durationMs > 0L) {
-        progress.positionMs
-    } else {
-        fallbackPositionMs
-    }
-    val displayDurationMs = if (progress.trackId == trackId && progress.durationMs > 0L) {
-        progress.durationMs
-    } else {
-        fallbackDurationMs
-    }
+    val matching = progressMatchesPlayer(progress, player) && progress.durationMs > 0L
     WavyProgressBar(
-        positionMs = displayPositionMs,
-        durationMs = displayDurationMs,
-        playing = playing,
+        positionMs = if (matching) progress.positionMs else player.positionMs,
+        durationMs = if (matching) progress.durationMs else player.durationMs,
+        playing = player.playing,
         onSeek = repository::seek,
         activeColor = activeColor,
     )

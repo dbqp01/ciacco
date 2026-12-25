@@ -2,6 +2,7 @@
 //! automatic EOF queue advancement, session persistence, and `PlaybackChanged` events.
 
 mod dislike;
+mod identity;
 pub mod preferences;
 pub mod queue;
 mod recommender;
@@ -13,7 +14,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, TryLockError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +27,7 @@ use crate::contracts::{
     QueueItem, SettingsPatch, SleepTimerMode,
 };
 use crate::db::{Database, PluginTrackReaction};
-use crate::models::{EqSettings, SyncNowPlaying, Track};
+use crate::models::{CustomPlaylist, EqSettings, SyncNowPlaying, Track};
 use crate::player::queue::{
     entropy_seed, move_queue_index, plan_next, plan_prev, preload_index, queue_path_key,
     queue_window, remove_queue_index, resolve_queue_advance, same_queue_item,
@@ -104,7 +105,7 @@ fn remaining_queue_is_from_source(remaining: &[QueueItem], plugin_id: &str) -> b
         .all(|item| parse_plugin_uri(&item.path).is_some_and(|(id, _)| id == plugin_id))
 }
 
-fn plugin_queue_item(plugin_id: &str, meta: crate::plugins::PluginTrack) -> Option<QueueItem> {
+fn plugin_track_model(plugin_id: &str, meta: crate::plugins::PluginTrack) -> Option<Track> {
     let remote_id = meta.remote_id.trim();
     if remote_id.is_empty() || remote_id.len() > 512 || remote_id.chars().any(char::is_control) {
         return None;
@@ -135,7 +136,11 @@ fn plugin_queue_item(plugin_id: &str, meta: crate::plugins::PluginTrack) -> Opti
         lossless: meta.lossless.unwrap_or(false),
         ..Track::default()
     };
-    Some(queue_item(&track))
+    Some(track)
+}
+
+fn plugin_queue_item(plugin_id: &str, meta: crate::plugins::PluginTrack) -> Option<QueueItem> {
+    plugin_track_model(plugin_id, meta).map(|track| queue_item(&track))
 }
 
 #[derive(Debug, Clone)]
@@ -543,6 +548,12 @@ impl PlayerState {
         };
         PlayerSnapshot {
             track_id: current.map(|item| item.track_id),
+            queue_entry_id: selected
+                .map(|item| item.entry_id.clone())
+                .filter(|id| !id.is_empty()),
+            active_playback: selected
+                .zip(current)
+                .and_then(|(row, physical)| identity::project(row, physical).map(Box::new)),
             title: current.map(|item| item.title.clone()).unwrap_or_default(),
             artist: current.map(|item| item.artist.clone()).unwrap_or_default(),
             album: current.map(|item| item.album.clone()).unwrap_or_default(),
@@ -582,6 +593,142 @@ struct PersistedSession {
     shuffle: bool,
     loop_mode: LoopMode,
     position_ms: u64,
+    #[serde(default)]
+    sleep_timer_mode: SleepTimerMode,
+    #[serde(default)]
+    sleep_timer_deadline_unix_ms: Option<u64>,
+}
+
+struct SessionWriteView<'a> {
+    queue: &'a [QueueItem],
+    original_queue: &'a [QueueItem],
+    queue_index: Option<usize>,
+    shuffle: bool,
+    loop_mode: LoopMode,
+    playing: bool,
+    paused: bool,
+    position_ms: u64,
+    sleep_timer_mode: SleepTimerMode,
+    sleep_timer_deadline_unix_ms: Option<u64>,
+}
+
+enum SessionPayload {
+    Unchanged,
+    Remove,
+    Write(PersistedSession),
+}
+
+fn unix_time_ms() -> Option<u64> {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    u64::try_from(elapsed.as_millis()).ok()
+}
+
+fn persisted_sleep_deadline(deadline: Option<Instant>) -> Option<u64> {
+    let deadline = deadline?;
+    let remaining_ms = deadline
+        .saturating_duration_since(Instant::now())
+        .as_millis();
+    let remaining_ms = u64::try_from(remaining_ms).unwrap_or(u64::MAX);
+    unix_time_ms()?.checked_add(remaining_ms)
+}
+
+fn restore_sleep_schedule(
+    mode: SleepTimerMode,
+    deadline_unix_ms: Option<u64>,
+) -> (SleepTimerMode, Option<Instant>) {
+    match mode {
+        SleepTimerMode::Off | SleepTimerMode::Minutes(0) => (SleepTimerMode::Off, None),
+        SleepTimerMode::EndOfTrack => (SleepTimerMode::EndOfTrack, None),
+        SleepTimerMode::Minutes(minutes) => {
+            let Some(deadline_unix_ms) = deadline_unix_ms else {
+                return (SleepTimerMode::Off, None);
+            };
+            let Some(now_ms) = unix_time_ms() else {
+                return (SleepTimerMode::Off, None);
+            };
+            let remaining_ms = deadline_unix_ms.saturating_sub(now_ms);
+            if remaining_ms == 0 {
+                return (SleepTimerMode::Off, None);
+            }
+            match Instant::now().checked_add(Duration::from_millis(remaining_ms)) {
+                Some(deadline) => (SleepTimerMode::Minutes(minutes), Some(deadline)),
+                None => (SleepTimerMode::Off, None),
+            }
+        }
+    }
+}
+
+fn build_session_payload(
+    view: SessionWriteView<'_>,
+    live_pos: Option<u64>,
+    only_current: bool,
+    session_only: &HashSet<String>,
+) -> SessionPayload {
+    let Some(idx) = view.queue_index else {
+        return SessionPayload::Unchanged;
+    };
+    let Some(current) = view.queue.get(idx) else {
+        return SessionPayload::Unchanged;
+    };
+    let (rows, selected, same_selection) = if only_current {
+        if is_session_only_uri(&current.path, session_only) {
+            return SessionPayload::Remove;
+        }
+        (vec![current.clone()], 0, true)
+    } else if session_only.is_empty() {
+        let win = queue_window(view.queue, idx, MAX_STORED_QUEUE);
+        (win.items, win.index, true)
+    } else {
+        // First project away ephemeral rows; cloning remains bounded
+        // to the persisted window, even for large queues.
+        let durable: Vec<_> = view
+            .queue
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| !is_session_only_uri(&row.path, session_only))
+            .collect();
+        if durable.is_empty() {
+            return SessionPayload::Unchanged;
+        }
+        let chosen = durable
+            .partition_point(|(raw, _)| *raw < idx)
+            .min(durable.len() - 1);
+        let win = queue_window(&durable, chosen, MAX_STORED_QUEUE);
+        let same = win.items[win.index].0 == idx;
+        (
+            win.items.into_iter().map(|(_, row)| row.clone()).collect(),
+            win.index,
+            same,
+        )
+    };
+    let original_queue = if view.shuffle {
+        original_order_for(&rows, view.original_queue)
+    } else {
+        Vec::new()
+    };
+    let position_ms = if !same_selection {
+        0
+    } else if view.playing && !view.paused {
+        live_pos.unwrap_or(view.position_ms)
+    } else {
+        view.position_ms
+    };
+    let current_path = if same_selection {
+        current.path.clone()
+    } else {
+        rows[selected].path.clone()
+    };
+    SessionPayload::Write(PersistedSession {
+        queue: rows,
+        original_queue,
+        queue_index: selected,
+        current_path,
+        shuffle: view.shuffle,
+        loop_mode: view.loop_mode,
+        position_ms,
+        sleep_timer_mode: view.sleep_timer_mode,
+        sleep_timer_deadline_unix_ms: view.sleep_timer_deadline_unix_ms,
+    })
 }
 
 struct PlayerInner {
@@ -825,6 +972,123 @@ pub struct PluginPlayRequest {
     cancellation: PluginPlayCancellation,
 }
 
+/// An album selection reserves transport at the tap, before resolving its
+/// catalogue. The worker resolves/opens only the selected track; unplayed
+/// rows are lightweight metadata and resolve lazily as playback advances.
+pub struct PluginAlbumPlayRequest {
+    player: Player,
+    plugin_id: String,
+    remote_id: String,
+    index: usize,
+    expected_track: Option<String>,
+    generation: u64,
+    epoch: u64,
+    terminal_at_begin: bool,
+    cancellation: PluginPlayCancellation,
+    foreground: Option<crate::plugins::ForegroundPlayback>,
+    warmup_handoff: Option<crate::plugins::AlbumWarmupHandoff>,
+}
+
+impl PluginAlbumPlayRequest {
+    pub fn cancellation(&self) -> PluginPlayCancellation {
+        self.cancellation.clone()
+    }
+
+    /// Call outside the UI and queue locks. A newer transport action wins
+    /// over catalogue loading, HTTP resolution and decoder preparation.
+    pub fn finish(self) -> CoreResult<PlayerSnapshot> {
+        let Self {
+            player,
+            plugin_id,
+            remote_id,
+            index,
+            expected_track,
+            generation,
+            epoch,
+            terminal_at_begin,
+            cancellation,
+            foreground: _foreground,
+            warmup_handoff: _warmup_handoff,
+        } = self;
+        cancellation.check()?;
+        player.check_plugin_play(generation)?;
+        let plugins = player
+            .inner
+            .plugins
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+            .ok_or_else(|| CoreError::Internal("No se puede consultar la fuente".into()))?;
+        let worker = player.clone();
+        let cancelled = cancellation.clone();
+        let current: crate::plugins::PluginWarmupCurrent = Arc::new(move || {
+            cancelled.check().is_ok()
+                && match worker.inner.transport.try_lock() {
+                    Ok(active) => *active == generation,
+                    Err(TryLockError::Poisoned(err)) => *err.into_inner() == generation,
+                    // Never block an HTTP worker on a transient transport lock:
+                    // the final generation check prevents obsolete commit.
+                    Err(TryLockError::WouldBlock) => true,
+                }
+        });
+        let timing = crate::playback_timing::start();
+        // A truly cold album may still need catalogue I/O before the first
+        // track is known. The output format depends on the device, not the
+        // catalogue, so allow preparation to overlap even this step.
+        player.inner.audio.prepare_remote_output(
+            epoch,
+            timing,
+            player.remote_output_prime_current(generation, cancellation.clone()),
+        );
+        let detail = plugins.album_detail(&plugin_id, &remote_id, current)?;
+        crate::playback_timing::mark(timing, "album_catalogue_ready");
+        cancellation.check()?;
+        player.check_plugin_play(generation)?;
+        if detail.tracks.len() > MAX_STORED_QUEUE || index >= detail.tracks.len() {
+            return Err(CoreError::InvalidArgument(
+                "No se puede iniciar esa posición del álbum".into(),
+            ));
+        }
+        if expected_track
+            .as_deref()
+            .is_some_and(|id| detail.tracks[index].remote_id != id)
+        {
+            return Err(CoreError::Conflict(
+                "El orden del álbum cambió; vuelve a abrirlo.".into(),
+            ));
+        }
+        let track = plugin_track_model(&plugin_id, detail.tracks[index].clone())
+            .ok_or_else(|| CoreError::InvalidArgument("Pista del álbum no válida".into()))?;
+        let queue = detail
+            .tracks
+            .iter()
+            .cloned()
+            .map(|row| {
+                plugin_queue_item(&plugin_id, row)
+                    .ok_or_else(|| CoreError::InvalidArgument("Pista del álbum no válida".into()))
+            })
+            .collect::<CoreResult<Vec<_>>>()?;
+        // Avoid serializing the entire catalogue across FFI and creating a
+        // second transport generation. Publish an ordered full queue only
+        // when the selected track has prepared successfully.
+        PluginPlayRequest {
+            player,
+            source_uri: track.path.clone(),
+            track,
+            plan: PluginPlayPlan::New {
+                queue,
+                index,
+                solo: false,
+            },
+            generation,
+            epoch,
+            terminal_at_begin,
+            cancellation,
+        }
+        .finish()
+    }
+}
+
 enum PluginPlayPlan {
     New {
         queue: Vec<QueueItem>,
@@ -944,6 +1208,25 @@ impl PluginPlayRequest {
         } = self;
         cancellation.check()?;
         player.check_plugin_play(generation)?;
+        // Explicit Play owns foreground provider capacity through the actual
+        // media preparation, not just through catalog resolution.
+        let _foreground = {
+            let guard = player.transport_guard();
+            if *guard != generation {
+                return Err(plugin_play_conflict());
+            }
+            cancellation.check()?;
+            let manager = player
+                .inner
+                .plugins
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            manager.map(|manager| {
+                manager.cancel_unrelated_album_warmup(generation);
+                manager.foreground_playback()
+            })
+        };
         if let PluginPlayPlan::Existing {
             index,
             entry_id,
@@ -971,18 +1254,17 @@ impl PluginPlayRequest {
                     "La fuente todavía está preparando una pista. Vuelve a intentarlo.".into(),
                 )
             })?;
-        let timing = std::env::var_os("CIACCO_QA_PLAY_TIMING")
-            .is_some_and(|value| value == "1")
-            .then(std::time::Instant::now);
-        let mark = |stage| {
-            if let Some(start) = timing {
-                eprintln!(
-                    "CIACCO_PLAY_TIMING stage={stage} elapsed_ms={}",
-                    start.elapsed().as_millis()
-                );
-            }
-        };
+        let timing = crate::playback_timing::start();
+        let mark = |stage| crate::playback_timing::mark(timing, stage);
         mark("prepare_begin");
+        // Android output preparation runs on the audio worker while the
+        // caller resolves and reads media. Input format is not needed yet:
+        // the existing resampler adapts the decoder to the opened device.
+        player.inner.audio.prepare_remote_output(
+            epoch,
+            timing,
+            player.remote_output_prime_current(generation, cancellation.clone()),
+        );
         let resolve = (|| {
             let resolved = player.resolve_playback_input(track, false);
             mark("source_resolved");
@@ -1033,6 +1315,46 @@ fn plugin_play_conflict() -> CoreError {
     CoreError::Conflict(
         "La reproducción cambió mientras se preparaba la pista. Vuelve a intentarlo.".into(),
     )
+}
+
+fn validate_queue_entry_id(entry_id: &str) -> CoreResult<()> {
+    if entry_id.is_empty() || entry_id.trim() != entry_id || entry_id.chars().any(char::is_control)
+    {
+        return Err(CoreError::InvalidArgument(
+            "El identificador de la fila de cola no es válido".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_queue_playlist_path(path: &str, session_only: &HashSet<String>) -> CoreResult<()> {
+    if path.trim().is_empty()
+        || path != path.trim()
+        || path.starts_with('#')
+        || path.starts_with("plugin://")
+        || path.contains(['\n', '\r', '\0'])
+        || is_session_only_uri(path, session_only)
+    {
+        return Err(CoreError::InvalidArgument(
+            "La cola contiene una ruta que no se puede guardar en una lista editable".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn stale_queue_entry_error() -> CoreError {
+    CoreError::Conflict(
+        "La cola cambió; la fila seleccionada ya no está disponible. Actualiza la vista e inténtalo de nuevo."
+            .into(),
+    )
+}
+
+fn require_queue_entry(queue: &[QueueItem], index: usize, entry_id: &str) -> CoreResult<()> {
+    queue
+        .get(index)
+        .filter(|item| item.entry_id == entry_id)
+        .map(|_| ())
+        .ok_or_else(stale_queue_entry_error)
 }
 
 impl Player {
@@ -1241,6 +1563,38 @@ impl Player {
         guard.snapshot_with_position(pos)
     }
 
+    /// Android progress must not associate a previous remote recording's
+    /// clock with a newly selected row (all such tracks have id zero).
+    /// Try the transport guard without waiting on network or decoder work;
+    /// omit the identity while a transition is committing or the audio and
+    /// player states disagree. The ordinary progress values remain available.
+    pub fn progress_with_queue_entry(
+        &self,
+    ) -> crate::audio::AudioResult<(crate::models::PlaybackProgress, Option<String>)> {
+        let transport = self.inner.transport.try_lock().ok();
+        let progress = self.inner.audio.get_progress()?;
+        let entry_id = if transport.is_some() {
+            let state = self.lock_state();
+            if state.playing == progress.is_playing && state.paused == progress.is_paused {
+                let selected = state.current_item();
+                let current = state
+                    .physical_copy
+                    .as_ref()
+                    .filter(|copy| selected.is_some_and(|row| row.entry_id == copy.entry_id))
+                    .or(selected);
+                selected
+                    .filter(|row| !row.entry_id.is_empty())
+                    .filter(|_| current.map(|row| row.track_id) == progress.track_id)
+                    .map(|row| row.entry_id.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        Ok((progress, entry_id))
+    }
+
     /// Public recording metadata for the *current* remote occurrence only.
     /// Its path is an internal guard, never part of the returned metadata.
     pub fn current_remote_recording_metadata(&self, expected_path: &str) -> Option<Track> {
@@ -1304,6 +1658,37 @@ impl Player {
 
     pub fn queue_radio_entries(&self) -> HashSet<String> {
         self.lock_state().radio.entries.clone()
+    }
+
+    /// Saves the live queue as an editable app-managed playlist without
+    /// changing playback or the persisted playback session. Exact duplicate
+    /// paths keep their first occurrence. Stream/session-only rows, M3U
+    /// directives and malformed paths are rejected before touching disk.
+    pub fn save_queue_as_playlist(&self, name: &str) -> CoreResult<CustomPlaylist> {
+        let items = self.queue();
+        if items.is_empty() {
+            return Err(CoreError::InvalidArgument(
+                "La cola está vacía; no hay pistas para guardar".into(),
+            ));
+        }
+        let session_only = self.session_only_sources();
+        let mut seen = HashSet::new();
+        let mut paths = Vec::new();
+        for item in &items {
+            validate_queue_playlist_path(&item.path, &session_only)?;
+            if seen.insert(item.path.clone()) {
+                paths.push(item.path.clone());
+            }
+        }
+        let requested = name.trim();
+        let name = if requested.is_empty() {
+            "Cola guardada"
+        } else {
+            requested
+        };
+        let playlist = self.inner.db.create_custom_playlist(name, &paths, None)?;
+        self.inner.sink.emit(CoreEvent::LibraryUpdated);
+        Ok(playlist)
     }
 
     pub fn dispatch(&self, cmd: PlayerCommand) -> CoreResult<PlayerSnapshot> {
@@ -1452,6 +1837,85 @@ impl Player {
             state.reset_selection(false);
         }
         self.start_track(track, 0)
+    }
+
+    /// Reserve a remote album selection before any catalogue/network work.
+    pub fn begin_plugin_album(
+        &self,
+        plugin_id: &str,
+        remote_id: &str,
+        start_index: usize,
+    ) -> CoreResult<PluginAlbumPlayRequest> {
+        self.begin_plugin_album_with_expected_track(plugin_id, remote_id, start_index, None)
+    }
+
+    /// Verify the exact track at a displayed occurrence index after cache refresh.
+    pub fn begin_plugin_album_with_expected_track(
+        &self,
+        plugin_id: &str,
+        remote_id: &str,
+        start_index: usize,
+        expected_track: Option<&str>,
+    ) -> CoreResult<PluginAlbumPlayRequest> {
+        crate::plugins::validate_plugin_id(plugin_id)?;
+        if remote_id.is_empty()
+            || remote_id.trim() != remote_id
+            || remote_id.len() > 1024
+            || remote_id.chars().any(char::is_control)
+            || start_index >= MAX_STORED_QUEUE
+            || expected_track.is_some_and(|id| {
+                id.is_empty()
+                    || id.trim() != id
+                    || id.len() > 512
+                    || id.chars().any(char::is_control)
+            })
+        {
+            return Err(CoreError::InvalidArgument(
+                "Identidad de álbum no válida".into(),
+            ));
+        }
+        let plugins = self
+            .inner
+            .plugins
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone());
+        let mut transport = self.try_plugin_transport()?;
+        *transport = transport.wrapping_add(1);
+        let generation = *transport;
+        let epoch = self.inner.audio.transport_epoch();
+        let cancellation = PluginPlayCancellation::default();
+        let foreground = plugins
+            .as_ref()
+            .map(|manager| manager.foreground_playback());
+        let warmup_handoff = plugins.as_ref().and_then(|manager| {
+            let worker = Arc::downgrade(&self.inner);
+            let cancelled = cancellation.clone();
+            let current: crate::plugins::PluginWarmupCurrent = Arc::new(move || {
+                cancelled.check().is_ok()
+                    && worker
+                        .upgrade()
+                        .is_some_and(|inner| match inner.transport.try_lock() {
+                            Ok(active) => *active == generation,
+                            Err(TryLockError::Poisoned(err)) => *err.into_inner() == generation,
+                            Err(TryLockError::WouldBlock) => true,
+                        })
+            });
+            manager.handoff_album_warmup(plugin_id, remote_id, start_index, generation, current)
+        });
+        Ok(PluginAlbumPlayRequest {
+            player: self.clone(),
+            plugin_id: plugin_id.to_owned(),
+            remote_id: remote_id.to_owned(),
+            index: start_index,
+            expected_track: expected_track.map(str::to_owned),
+            generation,
+            epoch,
+            terminal_at_begin: self.inner.audio.is_terminal_epoch(epoch),
+            cancellation,
+            foreground,
+            warmup_handoff,
+        })
     }
 
     pub fn begin_plugin_play(&self, track: Track) -> CoreResult<PluginPlayRequest> {
@@ -1744,6 +2208,26 @@ impl Player {
             .check_capability(plugin_id, crate::plugins::PluginCapability::Stream)
     }
 
+    /// The idle audio worker must never block on the transport mutex: a
+    /// commit or Stop may already own it while waiting on an engine reply.
+    /// Speculative output is optional, so fail closed while it is contended.
+    fn remote_output_prime_current(
+        &self,
+        generation: u64,
+        cancellation: PluginPlayCancellation,
+    ) -> crate::plugins::PluginWarmupCurrent {
+        let weak = Arc::downgrade(&self.inner);
+        Arc::new(move || {
+            cancellation.check().is_ok()
+                && weak.upgrade().is_some_and(|inner| {
+                    inner
+                        .transport
+                        .try_lock()
+                        .is_ok_and(|active| *active == generation)
+                })
+        })
+    }
+
     fn check_plugin_play(&self, generation: u64) -> CoreResult<()> {
         let transport = self
             .inner
@@ -1979,6 +2463,18 @@ impl Player {
         self.play_index(index)
     }
 
+    /// Starts a live queue occurrence only if both its current row and unique
+    /// `entry_id` still match. A stale click cannot select a shifted duplicate.
+    pub fn play_queue_entry(&self, index: usize, entry_id: &str) -> CoreResult<PlayerSnapshot> {
+        validate_queue_entry_id(entry_id)?;
+        let _transport = self.lock_transport();
+        {
+            let guard = self.lock_state();
+            require_queue_entry(&guard.queue, index, entry_id)?;
+        }
+        self.play_index_with_skip(index, None)
+    }
+
     fn play_index(&self, index: usize) -> CoreResult<PlayerSnapshot> {
         self.play_index_with_skip(index, None)
     }
@@ -2056,60 +2552,139 @@ impl Player {
     }
 
     pub fn remove_from_queue(&self, index: usize) -> CoreResult<PlayerSnapshot> {
+        self.remove_queue_row(index, None)
+    }
+
+    /// Removes one occurrence only if the live row at `index` still carries
+    /// the expected `entry_id`. The queue and session remain unchanged on a
+    /// stale selection or persistence failure.
+    pub fn remove_queue_entry(&self, index: usize, entry_id: &str) -> CoreResult<PlayerSnapshot> {
+        validate_queue_entry_id(entry_id)?;
+        self.remove_queue_row(index, Some(entry_id))
+    }
+
+    fn remove_queue_row(
+        &self,
+        index: usize,
+        expected_entry_id: Option<&str>,
+    ) -> CoreResult<PlayerSnapshot> {
         let _transport = self.lock_queue_edit();
+        let (missing_legacy, single_row) = {
+            let guard = self.lock_state();
+            match guard.queue.get(index) {
+                None => {
+                    if expected_entry_id.is_some() {
+                        return Err(stale_queue_entry_error());
+                    }
+                    (true, false)
+                }
+                Some(item) => {
+                    if expected_entry_id.is_some_and(|entry_id| item.entry_id != entry_id) {
+                        return Err(stale_queue_entry_error());
+                    }
+                    (false, guard.queue.len() == 1)
+                }
+            }
+        };
+        if missing_legacy {
+            return Ok(self.snapshot());
+        }
+        if single_row {
+            return self.clear_queue_locked();
+        }
+
+        let live_pos = self.live_audio_position();
+        let candidate = {
+            let guard = self.lock_state();
+            let removed = guard.queue[index].clone();
+            let res = remove_queue_index(guard.queue.clone(), guard.queue_index, index);
+            let mut original_queue = guard.original_queue.clone();
+            if !original_queue.is_empty() {
+                if let Some(pos) = original_queue
+                    .iter()
+                    .position(|item| same_queue_item(item, &removed))
+                {
+                    original_queue.remove(pos);
+                }
+            }
+            let mut radio_entries = guard.radio.entries.clone();
+            radio_entries.remove(&removed.entry_id);
+            (
+                res.queue,
+                original_queue,
+                res.queue_index,
+                radio_entries,
+                res.removed_current,
+                res.play_index,
+                guard.playing,
+                guard.paused,
+                guard.position_ms,
+                guard.shuffle,
+                guard.loop_mode,
+                guard.sleep_timer_mode,
+                guard.sleep_timer_deadline,
+            )
+        };
+        let (
+            queue,
+            original_queue,
+            queue_index,
+            radio_entries,
+            removed_current,
+            play_index,
+            was_playing,
+            paused,
+            position_ms,
+            shuffle,
+            loop_mode,
+            sleep_timer_mode,
+            sleep_timer_deadline,
+        ) = candidate;
+        let has_current = queue_index.is_some_and(|idx| queue.get(idx).is_some());
+        let payload = self.candidate_session_payload(
+            SessionWriteView {
+                queue: &queue,
+                original_queue: &original_queue,
+                queue_index,
+                shuffle,
+                loop_mode,
+                playing: if removed_current { false } else { was_playing },
+                paused: if removed_current {
+                    paused && has_current
+                } else {
+                    paused
+                },
+                position_ms: if removed_current { 0 } else { position_ms },
+                sleep_timer_mode,
+                sleep_timer_deadline_unix_ms: persisted_sleep_deadline(sleep_timer_deadline),
+            },
+            if removed_current { None } else { live_pos },
+        );
+        self.apply_session_payload(payload)?;
+
         enum Action {
-            Unchanged,
-            Clear,
             PlayNext(Box<QueueItem>),
             Stopped,
             Updated,
         }
-
         let action = {
             let mut guard = self.lock_state();
-            if index >= guard.queue.len() {
-                Action::Unchanged
-            } else if guard.queue.len() == 1 {
-                Action::Clear
-            } else {
-                let removed = guard.queue[index].clone();
-                let res =
-                    remove_queue_index(std::mem::take(&mut guard.queue), guard.queue_index, index);
-                guard.queue = res.queue;
-                guard.queue_index = res.queue_index;
-                guard.radio.entries.remove(&removed.entry_id);
-
-                if !guard.original_queue.is_empty() {
-                    if let Some(pos) = guard
-                        .original_queue
-                        .iter()
-                        .position(|item| same_queue_item(item, &removed))
-                    {
-                        guard.original_queue.remove(pos);
-                    }
-                }
-
-                if res.removed_current {
-                    let was_playing = guard.playing && !guard.paused;
-                    let paused = guard.paused;
-                    guard.reset_selection(paused);
-                    if let Some(play_idx) = res.play_index.filter(|_| was_playing) {
-                        Action::PlayNext(Box::new(guard.queue[play_idx].clone()))
-                    } else {
-                        Action::Stopped
-                    }
+            guard.queue = queue;
+            guard.original_queue = original_queue;
+            guard.queue_index = queue_index;
+            guard.radio.entries = radio_entries;
+            if removed_current {
+                guard.reset_selection(paused);
+                if let Some(play_idx) = play_index.filter(|_| was_playing && !paused) {
+                    Action::PlayNext(Box::new(guard.queue[play_idx].clone()))
                 } else {
-                    Action::Updated
+                    Action::Stopped
                 }
+            } else {
+                Action::Updated
             }
         };
-
-        if !matches!(&action, Action::Unchanged | Action::Clear) {
-            self.clear_saved_session_if_only_live()?;
-        }
         match action {
-            Action::Unchanged => Ok(self.snapshot()),
-            Action::Clear => self.clear_queue_locked(),
             Action::PlayNext(item) => {
                 let track = self.resolve_track(&item);
                 self.start_track(track, 0)
@@ -2117,62 +2692,175 @@ impl Player {
             Action::Stopped => self.finish_stop(),
             Action::Updated => {
                 self.refresh_preload();
-                self.persist_session();
                 Ok(self.emit_snapshot())
             }
         }
     }
 
     pub fn move_in_queue(&self, from: usize, to: usize) -> CoreResult<PlayerSnapshot> {
+        self.move_queue_row(from, to, None, None)
+    }
+
+    /// Moves one occurrence only if the live row still matches `entry_id`.
+    /// The persisted queue is confirmed before memory is updated.
+    pub fn move_queue_entry(
+        &self,
+        from: usize,
+        entry_id: &str,
+        to: usize,
+    ) -> CoreResult<PlayerSnapshot> {
+        validate_queue_entry_id(entry_id)?;
+        self.move_queue_row(from, to, Some(entry_id), None)
+    }
+
+    /// Guard both ends of an explicitly selected queue move. They must still
+    /// refer to the rendered occurrences when the transport lock is acquired.
+    pub fn move_queue_entries(
+        &self,
+        from: usize,
+        entry_id: &str,
+        to: usize,
+        target_entry_id: &str,
+    ) -> CoreResult<PlayerSnapshot> {
+        validate_queue_entry_id(entry_id)?;
+        validate_queue_entry_id(target_entry_id)?;
+        self.move_queue_row(from, to, Some(entry_id), Some(target_entry_id))
+    }
+
+    fn move_queue_row(
+        &self,
+        from: usize,
+        to: usize,
+        expected_entry_id: Option<&str>,
+        target_entry_id: Option<&str>,
+    ) -> CoreResult<PlayerSnapshot> {
         let _transport = self.lock_queue_edit();
-        let changed = {
-            let mut guard = self.lock_state();
-            let res = move_queue_index(
-                std::mem::take(&mut guard.queue),
-                guard.queue_index,
-                from,
-                to,
-            );
-            guard.queue = res.queue;
-            guard.queue_index = res.queue_index;
-            if !res.changed {
-                false
-            } else {
-                let moved_id = guard.queue[to].entry_id.clone();
-                guard.radio.entries.remove(&moved_id);
-                if !guard.original_queue.is_empty() {
-                    let moved = guard.queue[to].clone();
+        let proceed = {
+            let guard = self.lock_state();
+            if target_entry_id.is_some_and(|expected| {
+                guard
+                    .queue
+                    .get(to)
+                    .is_none_or(|item| item.entry_id != expected)
+            }) {
+                return Err(stale_queue_entry_error());
+            }
+            match guard.queue.get(from) {
+                None => {
+                    if expected_entry_id.is_some() {
+                        return Err(stale_queue_entry_error());
+                    }
+                    false
+                }
+                Some(item) => {
+                    if expected_entry_id.is_some_and(|entry_id| item.entry_id != entry_id) {
+                        return Err(stale_queue_entry_error());
+                    }
+                    if to >= guard.queue.len() {
+                        if expected_entry_id.is_some() {
+                            return Err(CoreError::Conflict(
+                                "La cola cambió; el destino de la fila ya no está disponible"
+                                    .into(),
+                            ));
+                        }
+                        false
+                    } else {
+                        from != to
+                    }
+                }
+            }
+        };
+        if !proceed {
+            return Ok(self.snapshot());
+        }
+
+        let live_pos = self.live_audio_position();
+        let candidate = {
+            let guard = self.lock_state();
+            let res = move_queue_index(guard.queue.clone(), guard.queue_index, from, to);
+            let mut original_queue = guard.original_queue.clone();
+            let mut radio_entries = guard.radio.entries.clone();
+            if res.changed {
+                let moved = res.queue[to].clone();
+                radio_entries.remove(&moved.entry_id);
+                if !original_queue.is_empty() {
                     let neighbor = to
                         .checked_sub(1)
-                        .and_then(|idx| guard.queue.get(idx))
+                        .and_then(|idx| res.queue.get(idx))
                         .cloned();
-                    if let Some(old_pos) = guard
-                        .original_queue
+                    if let Some(old_pos) = original_queue
                         .iter()
                         .position(|item| same_queue_item(item, &moved))
                     {
-                        guard.original_queue.remove(old_pos);
+                        original_queue.remove(old_pos);
                     }
                     let insert_at = neighbor
-                        .and_then(|ref n| {
-                            guard
-                                .original_queue
+                        .and_then(|neighbor| {
+                            original_queue
                                 .iter()
-                                .position(|item| same_queue_item(item, n))
+                                .position(|item| same_queue_item(item, &neighbor))
                                 .map(|idx| idx + 1)
                         })
                         .unwrap_or(0);
-                    guard.original_queue.insert(insert_at, moved);
+                    original_queue.insert(insert_at, moved);
                 }
-                true
             }
+            (
+                res.changed,
+                res.queue,
+                original_queue,
+                res.queue_index,
+                radio_entries,
+                guard.shuffle,
+                guard.loop_mode,
+                guard.playing,
+                guard.paused,
+                guard.position_ms,
+                guard.sleep_timer_mode,
+                guard.sleep_timer_deadline,
+            )
         };
-
+        let (
+            changed,
+            queue,
+            original_queue,
+            queue_index,
+            radio_entries,
+            shuffle,
+            loop_mode,
+            playing,
+            paused,
+            position_ms,
+            sleep_timer_mode,
+            sleep_timer_deadline,
+        ) = candidate;
         if !changed {
             return Ok(self.snapshot());
         }
+        let payload = self.candidate_session_payload(
+            SessionWriteView {
+                queue: &queue,
+                original_queue: &original_queue,
+                queue_index,
+                shuffle,
+                loop_mode,
+                playing,
+                paused,
+                position_ms,
+                sleep_timer_mode,
+                sleep_timer_deadline_unix_ms: persisted_sleep_deadline(sleep_timer_deadline),
+            },
+            live_pos,
+        );
+        self.apply_session_payload(payload)?;
+        {
+            let mut guard = self.lock_state();
+            guard.queue = queue;
+            guard.original_queue = original_queue;
+            guard.queue_index = queue_index;
+            guard.radio.entries = radio_entries;
+        }
         self.refresh_preload();
-        self.persist_session();
         Ok(self.emit_snapshot())
     }
 
@@ -2184,6 +2872,24 @@ impl Player {
     /// Keeps the selected occurrence without seeking, stopping, or restarting
     /// its audio. The queue and snapshot in the reply describe the same edit.
     pub fn clear_queue_except_current(&self) -> CoreResult<(PlayerSnapshot, Vec<QueueItem>)> {
+        self.clear_queue_except_current_checked(None)
+    }
+
+    /// Keeps the selected occurrence only when it still matches `entry_id`.
+    /// A stale duplicate or changed selection leaves audio, queue and session
+    /// untouched.
+    pub fn clear_queue_except_entry(
+        &self,
+        entry_id: &str,
+    ) -> CoreResult<(PlayerSnapshot, Vec<QueueItem>)> {
+        validate_queue_entry_id(entry_id)?;
+        self.clear_queue_except_current_checked(Some(entry_id))
+    }
+
+    fn clear_queue_except_current_checked(
+        &self,
+        expected_entry_id: Option<&str>,
+    ) -> CoreResult<(PlayerSnapshot, Vec<QueueItem>)> {
         let _transport = self.lock_queue_edit();
         let (current, unchanged) = {
             let state = self.lock_state();
@@ -2197,6 +2903,14 @@ impl Player {
                 && state.original_queue.as_slice() == expected_original;
             (current, unchanged)
         };
+        if let Some(expected_entry_id) = expected_entry_id {
+            let Some(current) = current.as_ref() else {
+                return Err(stale_queue_entry_error());
+            };
+            if current.entry_id != expected_entry_id {
+                return Err(stale_queue_entry_error());
+            }
+        }
         if unchanged {
             if let Some(row) = &current {
                 self.persist_session_with_prune(true)?;
@@ -2276,25 +2990,6 @@ impl Player {
         }
     }
 
-    fn clear_saved_session_if_only_live(&self) -> CoreResult<()> {
-        let sources = self.session_only_sources();
-        if sources.is_empty() {
-            return Ok(());
-        }
-        let only_live = {
-            let state = self.lock_state();
-            !state.queue.is_empty()
-                && state
-                    .queue
-                    .iter()
-                    .all(|row| is_session_only_uri(&row.path, &sources))
-        };
-        if only_live {
-            self.remove_saved_session()?;
-        }
-        Ok(())
-    }
-
     pub fn restore_session(&self) -> CoreResult<PlayerSnapshot> {
         let _transport = self.lock_transport();
         let path = self.inner.paths.session_path();
@@ -2311,6 +3006,8 @@ impl Player {
             );
             return Ok(self.snapshot());
         };
+        let restored_sleep =
+            restore_sleep_schedule(stored.sleep_timer_mode, stored.sleep_timer_deadline_unix_ms);
 
         if stored.current_path.trim().is_empty() || !session_item_restorable(&stored.current_path) {
             return Ok(self.snapshot());
@@ -2386,6 +3083,11 @@ impl Player {
             guard.position_ms = clamped_pos;
             guard.duration_ms = current_item.duration_ms;
             guard.restored_pending_seek_ms = Some((current_item.path.clone(), clamped_pos));
+            if let Err(error) =
+                self.apply_sleep_timer(&mut guard, restored_sleep.0, restored_sleep.1)
+            {
+                log::warn!("[Player] Could not restore sleep timer: {error}");
+            }
         }
 
         let track = self.resolve_track(&current_item);
@@ -3010,46 +3712,55 @@ impl Player {
     fn set_sleep_timer(&self, mode: SleepTimerMode) -> CoreResult<PlayerSnapshot> {
         {
             let mut guard = self.lock_state();
-            guard.cancel_sleep_watcher();
-            match mode {
-                SleepTimerMode::Off => {
-                    guard.sleep_timer_mode = SleepTimerMode::Off;
-                }
-                SleepTimerMode::EndOfTrack => {
-                    guard.sleep_timer_mode = SleepTimerMode::EndOfTrack;
-                }
-                SleepTimerMode::Minutes(0) => {
-                    guard.sleep_timer_mode = SleepTimerMode::Off;
-                }
-                SleepTimerMode::Minutes(minutes) => {
-                    let generation = guard.sleep_generation;
-                    let duration = Duration::from_secs(u64::from(minutes) * 60);
-                    guard.sleep_timer_mode = SleepTimerMode::Minutes(minutes);
-                    guard.sleep_timer_deadline = Some(Instant::now() + duration);
-                    let (cancel_tx, cancel_rx) = mpsc::channel();
-                    guard.sleep_cancel_tx = Some(cancel_tx);
-                    let weak = Arc::downgrade(&self.inner);
-                    let watcher = std::thread::Builder::new()
-                        .name("ciacco-sleep-timer".into())
-                        .spawn(move || {
-                            if cancel_rx.recv_timeout(duration)
-                                == Err(mpsc::RecvTimeoutError::Timeout)
-                            {
-                                if let Some(inner) = weak.upgrade() {
-                                    Self { inner }.expire_sleep_timer(generation);
-                                }
+            self.apply_sleep_timer(&mut guard, mode, None)?;
+        }
+        self.refresh_preload();
+        self.persist_session();
+        Ok(self.emit_snapshot())
+    }
+
+    fn apply_sleep_timer(
+        &self,
+        guard: &mut PlayerState,
+        mode: SleepTimerMode,
+        restored_deadline: Option<Instant>,
+    ) -> CoreResult<()> {
+        guard.cancel_sleep_watcher();
+        match mode {
+            SleepTimerMode::Off | SleepTimerMode::Minutes(0) => {
+                guard.sleep_timer_mode = SleepTimerMode::Off;
+            }
+            SleepTimerMode::EndOfTrack => {
+                guard.sleep_timer_mode = SleepTimerMode::EndOfTrack;
+            }
+            SleepTimerMode::Minutes(minutes) => {
+                let duration = Duration::from_secs(u64::from(minutes) * 60);
+                let deadline = restored_deadline.unwrap_or_else(|| Instant::now() + duration);
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let generation = guard.sleep_generation;
+                guard.sleep_timer_mode = SleepTimerMode::Minutes(minutes);
+                guard.sleep_timer_deadline = Some(deadline);
+                let (cancel_tx, cancel_rx) = mpsc::channel();
+                guard.sleep_cancel_tx = Some(cancel_tx);
+                let weak = Arc::downgrade(&self.inner);
+                let watcher = std::thread::Builder::new()
+                    .name("ciacco-sleep-timer".into())
+                    .spawn(move || {
+                        if cancel_rx.recv_timeout(remaining) == Err(mpsc::RecvTimeoutError::Timeout)
+                        {
+                            if let Some(inner) = weak.upgrade() {
+                                Self { inner }.expire_sleep_timer(generation);
                             }
-                        });
-                    if let Err(err) = watcher {
-                        guard.cancel_sleep_watcher();
-                        guard.sleep_timer_mode = SleepTimerMode::Off;
-                        return Err(CoreError::Internal(format!("Sleep timer failed: {err}")));
-                    }
+                        }
+                    });
+                if let Err(err) = watcher {
+                    guard.cancel_sleep_watcher();
+                    guard.sleep_timer_mode = SleepTimerMode::Off;
+                    return Err(CoreError::Internal(format!("Sleep timer failed: {err}")));
                 }
             }
         }
-        self.refresh_preload();
-        Ok(self.emit_snapshot())
+        Ok(())
     }
 
     fn expire_sleep_timer(&self, generation: u64) {
@@ -3063,6 +3774,7 @@ impl Player {
             guard.sleep_timer_mode = SleepTimerMode::Off;
             guard.playing
         };
+        self.persist_session();
         if playing {
             let _ = self.pause();
         } else {
@@ -3787,6 +4499,9 @@ impl Player {
             return;
         }
         let preferred = preferred_plugin_stream_quality(plugins.as_ref(), &job.uri);
+        let Some(preview_epoch) = plugins.available_album_preview_epoch() else {
+            return;
+        };
         // Only this existing background worker negotiates optional provider
         // warmup. Ordinary resolve (including lyrics) stays side-effect free.
         let epoch = plugins.artist_source_epoch();
@@ -3801,6 +4516,7 @@ impl Player {
             worker.plugin_prefetch_current(&current_job)
                 && current_internet.check().is_ok()
                 && current_plugins.artist_source_epoch_current(epoch)
+                && current_plugins.album_preview_epoch_current(preview_epoch)
         });
         use crate::plugins::PluginWarmupOutcome;
         match plugins.warmup_uri(&job.uri, preferred, Arc::clone(&current)) {
@@ -4514,7 +5230,7 @@ impl Player {
         let snap = self.snapshot();
         self.inner
             .sink
-            .emit(CoreEvent::PlaybackChanged(snap.clone()));
+            .emit(CoreEvent::PlaybackChanged(Box::new(snap.clone())));
         snap
     }
 
@@ -4547,72 +5263,53 @@ impl Player {
         let session_only = self.session_only_sources();
         let payload = {
             let guard = self.lock_state();
-            let Some(idx) = guard.queue_index else {
-                return Ok(());
-            };
-            let Some(current) = guard.queue.get(idx) else {
-                return Ok(());
-            };
-            let (rows, selected, same_selection) = if only_current {
-                if is_session_only_uri(&current.path, &session_only) {
-                    drop(guard);
-                    return self.remove_saved_session();
-                }
-                (vec![current.clone()], 0, true)
-            } else if session_only.is_empty() {
-                let win = queue_window(&guard.queue, idx, MAX_STORED_QUEUE);
-                (win.items, win.index, true)
-            } else {
-                // First project away ephemeral rows; cloning remains bounded
-                // to the persisted window, even for large queues.
-                let durable: Vec<_> = guard
+            build_session_payload(
+                SessionWriteView {
+                    queue: &guard.queue,
+                    original_queue: &guard.original_queue,
+                    queue_index: guard.queue_index,
+                    shuffle: guard.shuffle,
+                    loop_mode: guard.loop_mode,
+                    playing: guard.playing,
+                    paused: guard.paused,
+                    position_ms: guard.position_ms,
+                    sleep_timer_mode: guard.sleep_timer_mode,
+                    sleep_timer_deadline_unix_ms: persisted_sleep_deadline(
+                        guard.sleep_timer_deadline,
+                    ),
+                },
+                live_pos,
+                only_current,
+                &session_only,
+            )
+        };
+        self.apply_session_payload(payload)
+    }
+
+    fn candidate_session_payload(
+        &self,
+        view: SessionWriteView<'_>,
+        live_pos: Option<u64>,
+    ) -> SessionPayload {
+        let session_only = self.session_only_sources();
+        if view.queue.is_empty()
+            || (!session_only.is_empty()
+                && view
                     .queue
                     .iter()
-                    .enumerate()
-                    .filter(|(_, row)| !is_session_only_uri(&row.path, &session_only))
-                    .collect();
-                if durable.is_empty() {
-                    return Ok(());
-                }
-                let chosen = durable
-                    .partition_point(|(raw, _)| *raw < idx)
-                    .min(durable.len() - 1);
-                let win = queue_window(&durable, chosen, MAX_STORED_QUEUE);
-                let same = win.items[win.index].0 == idx;
-                (
-                    win.items.into_iter().map(|(_, row)| row.clone()).collect(),
-                    win.index,
-                    same,
-                )
-            };
-            let original_queue = if guard.shuffle {
-                original_order_for(&rows, &guard.original_queue)
-            } else {
-                Vec::new()
-            };
-            let position_ms = if !same_selection {
-                0
-            } else if guard.playing && !guard.paused {
-                live_pos.unwrap_or(guard.position_ms)
-            } else {
-                guard.position_ms
-            };
-            let current_path = if same_selection {
-                current.path.clone()
-            } else {
-                rows[selected].path.clone()
-            };
-            PersistedSession {
-                queue: rows,
-                original_queue,
-                queue_index: selected,
-                current_path,
-                shuffle: guard.shuffle,
-                loop_mode: guard.loop_mode,
-                position_ms,
-            }
-        };
+                    .all(|row| is_session_only_uri(&row.path, &session_only)))
+        {
+            return SessionPayload::Remove;
+        }
+        build_session_payload(view, live_pos, false, &session_only)
+    }
 
+    fn apply_session_payload(&self, payload: SessionPayload) -> CoreResult<()> {
+        let payload = match payload {
+            SessionPayload::Unchanged => return Ok(()),
+            SessionPayload::Remove => return self.remove_saved_session(),
+            SessionPayload::Write(payload) => payload,
+        };
         let path = self.inner.paths.session_path();
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -4651,6 +5348,15 @@ impl Player {
     fn lock_transport(&self) -> MutexGuard<'_, u64> {
         let mut guard = self.transport_guard();
         *guard = guard.wrapping_add(1);
+        if let Some(manager) = self
+            .inner
+            .plugins
+            .lock()
+            .ok()
+            .and_then(|plugins| plugins.clone())
+        {
+            manager.cancel_unrelated_album_warmup(*guard);
+        }
         guard
     }
 
@@ -4680,6 +5386,8 @@ fn clamp_restored_position(position_ms: u64, duration_ms: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     mod local_copy;
+    mod occurrence;
+    mod playlist_session;
     mod radio_session;
     mod streaming;
     use super::*;
@@ -4722,7 +5430,7 @@ mod tests {
                 .unwrap()
                 .iter()
                 .filter_map(|e| match e {
-                    CoreEvent::PlaybackChanged(snap) => Some(snap.clone()),
+                    CoreEvent::PlaybackChanged(snap) => Some(snap.as_ref().clone()),
                     _ => None,
                 })
                 .collect()
@@ -4805,6 +5513,38 @@ mod tests {
             sink,
             player,
         }
+    }
+
+    #[test]
+    fn snapshot_identifies_duplicate_remote_occurrences_and_progress_fails_closed() {
+        let env = setup_env("remote-occurrence-snapshot");
+        let track = Track {
+            path: "plugin://fixture/identical".into(),
+            title: "Identical".into(),
+            ..Default::default()
+        };
+        let one = queue_item(&track);
+        let two = queue_item(&track);
+        {
+            let mut state = env.player.lock_state();
+            state.queue = vec![one.clone(), two.clone()];
+            state.queue_index = Some(0);
+        }
+        assert_eq!(
+            env.player.snapshot().queue_entry_id.as_deref(),
+            Some(one.entry_id.as_str())
+        );
+        env.player.lock_state().queue_index = Some(1);
+        assert_eq!(
+            env.player.snapshot().queue_entry_id.as_deref(),
+            Some(two.entry_id.as_str())
+        );
+        assert_eq!(env.player.snapshot().track_id, Some(0));
+        // No decoder exists in this headless setup, so no progress can claim
+        // the selected remote occurrence. A held transport also omits identity.
+        assert_eq!(env.player.progress_with_queue_entry().unwrap().1, None);
+        let _transport = env.player.transport_guard();
+        assert_eq!(env.player.progress_with_queue_entry().unwrap().1, None);
     }
 
     #[test]

@@ -44,4 +44,25 @@ class YtmSidecarCredentialTest {
             fail("oversized publication accepted")
         } catch (_: IllegalStateException) { }
     }
+
+    @Test fun timingPipeForwardsOnlyAllowlistedNumericLines() {
+        val accepted = listOf(
+            "CIACCO_TIMING stage=visitor ms=815 outcome=ok",
+            "CIACCO_TIMING stage=album_enrich ms=750 outcome=error",
+            "CIACCO_TIMING stage=resolve ms=50 outcome=ok",
+        )
+        val input = listOf(
+            "token=secret",
+            accepted[0],
+            "CIACCO_TIMING stage=resolve ms=123 outcome=ok token=secret",
+            "CIACCO_TIMING stage=unknown ms=12 outcome=ok",
+            "CIACCO_TIMING stage=first_chunk ms=-1 outcome=ok",
+            "a".repeat(4000) + accepted[0],
+            accepted[1],
+            accepted[2],
+        ).joinToString("\r\n", postfix = "\r\n")
+        val forwarded = mutableListOf<String>()
+        YtmSidecarManager.drainTimingLines(ByteArrayInputStream(input.toByteArray())) { forwarded.add(it) }
+        assertEquals(accepted, forwarded)
+    }
 }

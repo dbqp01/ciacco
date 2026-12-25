@@ -4,6 +4,11 @@
 
 mod identity;
 
+/// Existing public portrait allowlist, shared with the core artwork cache.
+pub(crate) fn public_portrait_url(raw: &str) -> bool {
+    identity::portrait_allowed(raw)
+}
+
 use std::collections::HashMap;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};

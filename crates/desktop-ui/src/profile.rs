@@ -25,7 +25,9 @@ pub const QUEUE_DRAWER: usize = 16;
 pub const SHELL: usize = 17;
 pub const END_FRAME: usize = 18;
 pub const POLL_PROGRESS: usize = 19;
-const N: usize = 20;
+pub const END_DRAW: usize = 20;
+pub const PRESENT: usize = 21;
+const N: usize = 22;
 
 const NAMES: [&str; N] = [
     "total",
@@ -48,6 +50,8 @@ const NAMES: [&str; N] = [
     "shell",
     "end_frame",
     "poll_progress",
+    "end_draw",
+    "present",
 ];
 
 #[allow(clippy::declare_interior_mutable_const)]

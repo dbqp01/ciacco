@@ -1,8 +1,34 @@
 //! Synced lyrics lookup: local sidecars, embedded tags and LRCLIB.
 
+mod local_job;
+mod resolution;
+mod sidecar;
 mod timed;
 #[cfg(test)]
 mod timed_tests;
+mod versions;
+
+pub use local_job::{
+    cancel_local_lyrics_alignment, local_lyrics_alignment_job, queue_local_lyrics_alignment,
+    run_local_lyrics_alignment, run_local_lyrics_generation_proposal, LocalLyricsAlignRequest,
+    LocalLyricsAlignTicket,
+};
+pub use resolution::{
+    resolve_integrations_lyrics, resolve_lyrics, resolve_lyrics_with_backend, LyricsBackend,
+    LyricsBackendError, LyricsBackendFuture, LyricsBackendRequest, LyricsBackendResponse,
+    LyricsIntent, LyricsPolicy, LyricsRequestToken, LyricsRequestTracker, LyricsResolution,
+    LyricsRestriction, LyricsTrackIdentity,
+};
+pub use versions::{
+    apply_lyrics_version, ensure_audio_hash_for_track, previous_lyrics_available,
+    restore_lyrics_sidecar_needs_confirmation, restore_lyrics_sidecar_preflight,
+    restore_lyrics_version, restore_lyrics_version_confirmed, restore_lyrics_version_explicit,
+    save_lyrics_version, save_remote_lyrics_version, LyricsVersionError, LyricsVersionSource,
+    RestoreLyricsConsentError, RestoreLyricsOptions, RestoreLyricsSidecarAction,
+    RestoreLyricsSidecarConsent, RestoreLyricsSidecarOrigin, RestoreLyricsSidecarPreflight,
+    RestoreLyricsSidecarRelation, RestoreLyricsSidecarReport, RestoreLyricsSidecarRequirement,
+    RestoredLyricsVersion, SavedLyricsVersion,
+};
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -358,6 +384,7 @@ pub fn lyrics_result_from_content(lrc: &str, source: &str) -> Option<LyricsResul
             alignment_quality: None,
             created_lyrics: source == "ciacco",
             used_plan: None,
+            raw_lrc: Some(lrc.to_string()),
         });
     }
     let text = lines
@@ -375,6 +402,7 @@ pub fn lyrics_result_from_content(lrc: &str, source: &str) -> Option<LyricsResul
         alignment_quality: None,
         created_lyrics: source == "ciacco",
         used_plan: None,
+        raw_lrc: Some(lrc.to_string()),
     })
 }
 
@@ -431,6 +459,13 @@ fn format_lrc_time(ms: u64) -> String {
 /// Serialize aligned lyrics back to the interchange format so generated remote
 /// lyrics keep their line and word timing without needing a local sidecar.
 pub fn lyrics_result_to_lrc(result: &LyricsResult) -> Option<String> {
+    if let Some(raw) = result
+        .raw_lrc
+        .as_deref()
+        .filter(|raw| !raw.trim().is_empty())
+    {
+        return Some(raw.to_string());
+    }
     if result.lines.is_empty() {
         let text = result.text.trim();
         return (!text.is_empty()).then(|| text.to_string());
@@ -661,45 +696,7 @@ fn read_app_lyrics(db: Option<&Database>, track: &Track) -> Option<LyricsResult>
     let db = db?;
     let hash = db.get_audio_hash(track.id).ok().flatten()?;
     let stored = db.get_app_lyrics(&hash).ok().flatten()?;
-    let source = if stored.source == "lrclib" {
-        LyricsSource::Lrclib
-    } else {
-        LyricsSource::Lrc
-    };
-    let lines = parse_lrc(&stored.lrc);
-    if lines.is_empty() {
-        let text = stored.lrc.trim();
-        if text.is_empty() {
-            return None;
-        }
-        return Some(LyricsResult {
-            source,
-            text: text.to_string(),
-            is_synced: false,
-            lines: Vec::new(),
-            saved_lrc_path: None,
-            has_word_timing: false,
-            alignment_quality: None,
-            created_lyrics: false,
-            used_plan: None,
-        });
-    }
-    let text = lines
-        .iter()
-        .map(|line| line.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    Some(LyricsResult {
-        source,
-        text,
-        is_synced: true,
-        lines,
-        saved_lrc_path: None,
-        has_word_timing: lrc_has_word_timings(&stored.lrc),
-        alignment_quality: None,
-        created_lyrics: false,
-        used_plan: None,
-    })
+    lyrics_result_from_content(&stored.lrc, &stored.source)
 }
 
 fn store_app_lyrics(db: Option<&Database>, track: &Track, lrc: &str, source: &str) -> bool {
@@ -946,6 +943,7 @@ fn read_sidecar(path: &Path, title: &str, artist: &str) -> Option<LyricsResult> 
                 alignment_quality: None,
                 created_lyrics: false,
                 used_plan: None,
+                raw_lrc: Some(content.clone()),
             });
         }
         return Some(LyricsResult {
@@ -958,6 +956,7 @@ fn read_sidecar(path: &Path, title: &str, artist: &str) -> Option<LyricsResult> 
             alignment_quality: None,
             created_lyrics: false,
             used_plan: None,
+            raw_lrc: Some(content.clone()),
         });
     }
 
@@ -975,6 +974,7 @@ fn read_sidecar(path: &Path, title: &str, artist: &str) -> Option<LyricsResult> 
         alignment_quality: None,
         created_lyrics: false,
         used_plan: None,
+        raw_lrc: Some(content.clone()),
     })
 }
 
@@ -997,10 +997,12 @@ fn read_embedded_result(track_path: &str) -> Option<LyricsResult> {
                 alignment_quality: None,
                 created_lyrics: false,
                 used_plan: None,
+                raw_lrc: Some(embedded.clone()),
             });
         }
         return Some(LyricsResult {
             source: LyricsSource::Embedded,
+            raw_lrc: Some(embedded.clone()),
             text: embedded,
             is_synced: false,
             lines: Vec::new(),
@@ -1186,6 +1188,7 @@ pub async fn get_lyrics(
             alignment_quality: None,
             created_lyrics: false,
             used_plan: None,
+            raw_lrc: Some(synced.to_string()),
         });
     }
 
@@ -1211,6 +1214,7 @@ pub async fn get_lyrics(
             alignment_quality: None,
             created_lyrics: false,
             used_plan: None,
+            raw_lrc: Some(plain.to_string()),
         });
     }
 
@@ -2049,6 +2053,24 @@ mod tests {
         }
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stored_manual_lrc_preserves_untimed_lines_for_the_editor() {
+        let raw = "[00:01.00]Hola\n\nmarca uno\n";
+        let parsed = lyrics_result_from_content(raw, "manual").expect("timed lyric");
+        assert!(parsed.is_synced);
+        assert_eq!(parsed.lines.len(), 1);
+        assert_eq!(parsed.raw_lrc.as_deref(), Some(raw));
+        assert_eq!(lyrics_result_to_lrc(&parsed).as_deref(), Some(raw));
+
+        let mut legacy = parsed;
+        legacy.raw_lrc = None;
+        assert_eq!(
+            lyrics_result_to_lrc(&legacy).as_deref(),
+            Some("[00:01.00]Hola\n")
+        );
+        assert!(lyrics_result_from_content("   \n", "manual").is_none());
     }
 
     #[test]

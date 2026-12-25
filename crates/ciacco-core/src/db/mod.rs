@@ -872,6 +872,7 @@ impl Database {
                  UpdatedAt = excluded.UpdatedAt",
             params![audio_hash, safe_path(track_path), lrc, source, now_millis()],
         )?;
+        Self::bump_lyrics_version_epoch(&tx, audio_hash)?;
         tx.commit()?;
         Ok(())
     }
@@ -964,8 +965,44 @@ impl Database {
                 now_millis()
             ],
         )?;
+        Self::bump_lyrics_version_epoch(&tx, audio_hash)?;
         tx.commit()?;
         Ok(Some(previous))
+    }
+
+    fn bump_lyrics_version_epoch(tx: &rusqlite::Transaction<'_>, audio_hash: &str) -> DbResult<()> {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS LyricsVersionEpoch (
+                AudioHash TEXT PRIMARY KEY, Epoch INTEGER NOT NULL
+            );",
+        )?;
+        tx.execute(
+            "INSERT INTO LyricsVersionEpoch (AudioHash, Epoch) VALUES (?1, 1)
+             ON CONFLICT(AudioHash) DO UPDATE SET Epoch = Epoch + 1",
+            params![audio_hash],
+        )?;
+        Ok(())
+    }
+
+    /// Monotonic counter of lyric writes/swaps per audio identity. Opaque
+    /// restoration consents are bound to it so an old confirmation cannot be
+    /// replayed after versions returned to a previously seen arrangement.
+    pub fn lyrics_version_epoch(&self, audio_hash: &str) -> DbResult<u64> {
+        let conn = self.lock_conn()?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS LyricsVersionEpoch (
+                AudioHash TEXT PRIMARY KEY, Epoch INTEGER NOT NULL
+            );",
+        )?;
+        let epoch: i64 = conn
+            .query_row(
+                "SELECT Epoch FROM LyricsVersionEpoch WHERE AudioHash = ?1",
+                params![audio_hash],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        Ok(epoch.max(0) as u64)
     }
 
     pub fn delete_app_lyrics(&self, audio_hash: &str) -> DbResult<()> {
@@ -2369,6 +2406,23 @@ impl Database {
         Ok(tracks)
     }
 
+    /// One local track scan for search; do not read folders, remote maps, playlist
+    /// tables or analysis counts for each keystroke.
+    pub(crate) fn get_local_search_snapshot(&self) -> DbResult<LibrarySnapshot> {
+        let tracks = self.get_tracks(None)?;
+        let albums = Self::albums_from_tracks(&tracks);
+        let artist_artwork_map = self.load_artist_artwork_map()?;
+        let artists = Self::artists_from_tracks(&tracks, &artist_artwork_map);
+        let genres = Self::genres_from_tracks(&tracks);
+        Ok(LibrarySnapshot {
+            tracks,
+            albums,
+            artists,
+            genres,
+            ..Default::default()
+        })
+    }
+
     /// One Track read feeds every collection view, so a library refresh is a single scan.
     pub fn get_library_snapshot(&self) -> DbResult<LibrarySnapshot> {
         let tracks = self.get_tracks(None)?;
@@ -2668,6 +2722,30 @@ impl Database {
         playlists::existing_custom_playlist_for_removal(&self.paths.playlists, path)?;
         let _guard = self.lock_playlist_writes()?;
         playlists::remove_custom_playlist_track(&self.paths.playlists, path, track)
+    }
+
+    /// Removes one occurrence by its 0-based index, preserving every other copy.
+    pub fn remove_custom_playlist_occurrence(&self, path: &str, occurrence: usize) -> DbResult<()> {
+        playlists::existing_custom_playlist_for_removal(&self.paths.playlists, path)?;
+        let _guard = self.lock_playlist_writes()?;
+        playlists::remove_custom_playlist_occurrence(&self.paths.playlists, path, occurrence)
+    }
+
+    /// Moves one occurrence one step; returns false without rewriting at an edge.
+    pub fn move_custom_playlist_occurrence(
+        &self,
+        path: &str,
+        occurrence: usize,
+        direction: playlists::PlaylistMoveDirection,
+    ) -> DbResult<bool> {
+        playlists::existing_custom_playlist_for_removal(&self.paths.playlists, path)?;
+        let _guard = self.lock_playlist_writes()?;
+        playlists::move_custom_playlist_occurrence(
+            &self.paths.playlists,
+            path,
+            occurrence,
+            direction,
+        )
     }
 
     pub fn add_remote_playlist_reference(&self, path: &str, uri: &str) -> DbResult<bool> {

@@ -18,6 +18,9 @@ use super::registry::{sha256_hex, RegistryEntry};
 use super::run_plugin_async;
 
 pub(super) const CIACCO_REGISTRY: &str = "https://github.com/dbqp01/ciacco-plugin-catalog";
+/// Keep aligned with `settings::MAX_PLUGIN_REGISTRIES`; settings persists the
+/// normalized list returned by these helpers.
+pub const MAX_CONFIGURED_REPOSITORIES: usize = 16;
 const MAX_REGISTRY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_META_BYTES: usize = 4096;
 const OPEN_TTL_SECS: u64 = 20 * 60;
@@ -38,6 +41,53 @@ struct RegistryAddress {
 /// This function only parses the user's input; it never contacts a host.
 pub fn normalize_registry_address(input: &str) -> CoreResult<String> {
     Ok(RegistryAddress::parse(input)?.canonical)
+}
+
+/// Adds one validated repository to an already configured list and returns
+/// the canonical result. The caller persists the returned list.
+pub fn add_registry_address(configured: &[String], input: &str) -> CoreResult<Vec<String>> {
+    let mut out = Vec::with_capacity(configured.len() + 1);
+    for raw in configured {
+        let canonical = normalize_registry_address(raw)?;
+        if !out.contains(&canonical) {
+            out.push(canonical);
+        }
+    }
+    let candidate = normalize_registry_address(input)?;
+    if out.contains(&candidate) {
+        return Err(CoreError::Conflict(
+            "Ese repositorio ya está en la lista de catálogos".into(),
+        ));
+    }
+    if out.len() >= MAX_CONFIGURED_REPOSITORIES {
+        return Err(CoreError::Conflict(format!(
+            "La lista admite como máximo {MAX_CONFIGURED_REPOSITORIES} repositorios de plugins"
+        )));
+    }
+    out.push(candidate);
+    Ok(out)
+}
+
+/// Removes one configured repository (accepting any canonicalizable alias) and
+/// returns the canonical remaining list.
+pub fn remove_registry_address(configured: &[String], input: &str) -> CoreResult<Vec<String>> {
+    let target = normalize_registry_address(input)?;
+    let mut out = Vec::with_capacity(configured.len());
+    let mut removed = false;
+    for raw in configured {
+        let canonical = normalize_registry_address(raw)?;
+        if canonical == target {
+            removed = true;
+        } else if !out.contains(&canonical) {
+            out.push(canonical);
+        }
+    }
+    if !removed {
+        return Err(CoreError::NotFound(
+            "El repositorio no está en la lista de catálogos".into(),
+        ));
+    }
+    Ok(out)
 }
 
 impl RegistryAddress {
@@ -491,10 +541,11 @@ fn parse_entries(bytes: &[u8]) -> Result<Vec<RegistryEntry>, RegistryIssue> {
                         continue;
                     };
                     if candidate.validate_pinned_download().is_ok()
-                        && matches!(
-                            (stable_version(&candidate.version), stable_version(&current.version)),
-                            (Some(new), Some(old)) if new > old
+                        && crate::update_check::is_newer_version(
+                            &current.version,
+                            &candidate.version,
                         )
+                        .is_ok_and(|newer| newer)
                     {
                         *current = candidate;
                     }
@@ -503,22 +554,6 @@ fn parse_entries(bytes: &[u8]) -> Result<Vec<RegistryEntry>, RegistryIssue> {
             plugins
         }
     })
-}
-
-fn stable_version(version: &str) -> Option<[u64; 3]> {
-    let mut parts = version.split('.');
-    let mut numbers = [0; 3];
-    for number in &mut numbers {
-        let part = parts.next()?;
-        if part.is_empty()
-            || !part.bytes().all(|b| b.is_ascii_digit())
-            || (part.len() > 1 && part.starts_with('0'))
-        {
-            return None;
-        }
-        *number = part.parse().ok()?;
-    }
-    parts.next().is_none().then_some(numbers)
 }
 
 fn read_small(path: &Path, limit: usize) -> Option<Vec<u8>> {
@@ -582,6 +617,8 @@ mod tests {
                 entry("bridge", "0.5.5", &["search", "artist_tracks"]),
                 entry("bridge", "0.5.3", &["search"]),
                 entry("bridge", "0.6.0-preview", &["search"]),
+                entry("bridge", "1.2.3.4", &["search", "artist_tracks"]),
+                entry("bridge", "not-a-version", &["search"]),
                 entry("unknown", "9.0.0", &["search"])
             ]
         }))
@@ -596,7 +633,7 @@ mod tests {
         assert_eq!(old.plugins[0].capabilities.len(), 1);
         let resolved = parse_entries(&bytes).unwrap();
         assert_eq!(resolved.len(), 2);
-        assert_eq!(resolved[0].version, "0.5.5");
+        assert_eq!(resolved[0].version, "1.2.3.4");
         assert_eq!(resolved[0].capabilities.len(), 2);
         assert_eq!(resolved[1], old.plugins[1]);
 
@@ -609,6 +646,92 @@ mod tests {
             parse_entries(&malformed_overlay).unwrap()[0].version,
             "0.5.4"
         );
+    }
+
+    #[test]
+    fn plugins_v2_accepts_prerelease_and_variable_segment_versions() {
+        let entry = |version: &str| {
+            serde_json::json!({
+                "id": "bridge", "name": "Bridge", "version": version, "runtime": "http",
+                "capabilities": ["search"],
+                "downloadUrl": "https://example.org/plugin.zip",
+                "sha256": "a".repeat(64)
+            })
+        };
+        let cases = [
+            ("0.5.4", "0.6.0-preview", "0.6.0-preview"),
+            ("0.5.4", "0.5.5.1", "0.5.5.1"),
+            ("0.5.4", "0.5.4.0", "0.5.4"),
+            ("0.6.0", "0.6.0-rc.1", "0.6.0"),
+            ("0.5.4", "v0.5.5", "v0.5.5"),
+        ];
+        for (legacy, candidate, expected) in cases {
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "plugins": [entry(legacy)],
+                "pluginsV2": [entry(candidate)]
+            }))
+            .unwrap();
+            let resolved = parse_entries(&bytes).unwrap();
+            assert_eq!(resolved[0].version, expected, "{legacy} vs {candidate}");
+        }
+    }
+
+    #[test]
+    fn registry_list_operations_validate_normalize_and_bound_sources() {
+        let canonical = "https://github.com/owner/repo";
+        let added = add_registry_address(&[], " HTTPS://GitHub.COM/Owner/Repo.git/ ").unwrap();
+        assert_eq!(added, vec![canonical.to_string()]);
+
+        let duplicate = add_registry_address(&added, canonical).unwrap_err();
+        assert!(matches!(duplicate, CoreError::Conflict(_)));
+        assert!(matches!(
+            add_registry_address(&added, "https://github.com/OWNER/REPO").unwrap_err(),
+            CoreError::Conflict(_)
+        ));
+
+        let embedded_password = ["synthetic", "pass", "fixture"].concat();
+        let embedded_url =
+            format!("https://demo-user:{embedded_password}@example.org/registry.json");
+        for invalid in [
+            "file:///tmp/registry.json".to_string(),
+            "http://github.com/owner/repo".to_string(),
+            embedded_url,
+            "https://example.org/registry.json?token=secret".to_string(),
+            "https://example.org/../registry.json".to_string(),
+            "not a url".to_string(),
+        ] {
+            let err = add_registry_address(&[], &invalid).unwrap_err();
+            assert!(matches!(err, CoreError::InvalidArgument(_)));
+            let message = err.to_string();
+            assert!(
+                !message.contains(&embedded_password) && !message.contains("secret"),
+                "{message}"
+            );
+        }
+
+        let full: Vec<String> = (0..MAX_CONFIGURED_REPOSITORIES)
+            .map(|index| format!("https://catalog{index}.example.org/registry.json"))
+            .collect();
+        let limit =
+            add_registry_address(&full, "https://catalog-overflow.example.org/registry.json")
+                .unwrap_err();
+        assert!(matches!(limit, CoreError::Conflict(_)));
+
+        let remaining = remove_registry_address(
+            &full,
+            &format!("  https://catalog0.example.org/registry.json  "),
+        )
+        .unwrap();
+        assert_eq!(remaining.len(), MAX_CONFIGURED_REPOSITORIES - 1);
+        assert!(!remaining.contains(&full[0]));
+        assert!(matches!(
+            remove_registry_address(&remaining, &full[0]).unwrap_err(),
+            CoreError::NotFound(_)
+        ));
+        assert!(matches!(
+            remove_registry_address(&remaining, "file:///tmp/registry.json").unwrap_err(),
+            CoreError::InvalidArgument(_)
+        ));
     }
 
     #[test]

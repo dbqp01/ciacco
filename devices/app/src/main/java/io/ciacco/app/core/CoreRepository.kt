@@ -3,6 +3,7 @@ package io.ciacco.app.core
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import android.util.Log
 import io.ciacco.app.ffi.AndroidAudioContext
 import io.ciacco.app.ffi.AndroidEventSink
@@ -15,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,6 +24,10 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -31,8 +37,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
@@ -80,6 +84,14 @@ class CoreRepository(context: Context) : AndroidEventSink {
     val bundledYtmEnabled: StateFlow<Boolean> = _bundledYtmEnabled.asStateFlow()
     private val _ytmSidecarStatus = MutableStateFlow(YtmSidecarStatus.Idle)
     val ytmSidecarStatus: StateFlow<YtmSidecarStatus> = _ytmSidecarStatus.asStateFlow()
+    private val _ytmReadyOrigin = MutableStateFlow<String?>(null)
+    private val _artworkRevision = MutableStateFlow(0L)
+    /** Renderers may retry missed artwork when connectivity or service readiness changes. */
+    val artworkRevision: StateFlow<Long> = _artworkRevision.asStateFlow()
+    private val artworkDispatcher = Dispatchers.IO.limitedParallelism(4)
+    private val pluginRequestSequence = AtomicLong()
+    private val albumWarmupReservations = AlbumWarmupReservations()
+    private val explicitPlaybackIntent = AtomicLong()
     private val ready = CompletableDeferred<CoreHandle>()
 
     private val _boot = MutableStateFlow<BootState>(BootState.Loading)
@@ -146,9 +158,16 @@ class CoreRepository(context: Context) : AndroidEventSink {
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     @Volatile private var core: CoreHandle? = null
-    @Volatile private var accentPath: String? = null
-    @Volatile private var lastArtworkId: String? = null
-    @Volatile private var lastArtworkDark: Boolean? = null
+    private val accentLock = Any()
+    private var accentRequest: CoverPaletteRequest? = null
+    private var accentGeneration = 0L
+    private var accentCompleted = false
+    private var accentAttempted = false
+    private val firstRemoteProgress = RemoteFirstProgress()
+    private val playerStateLock = Any()
+    private var playerStateGeneration = 0L
+    private var forceQueueReconcile = false
+    private val playerWakeups = Channel<Unit>(Channel.CONFLATED)
     @Volatile private var nowPlayingVisible = false
     @Volatile private var visualizerActive = false
 
@@ -160,6 +179,16 @@ class CoreRepository(context: Context) : AndroidEventSink {
     @Volatile private var metersEnabled = false
 
     init {
+        scope.launch {
+            combine(
+                _ytmReadyOrigin,
+                _settings.map { it.internetEnabled }.distinctUntilChanged(),
+            ) { origin, enabled -> origin to enabled }.distinctUntilChanged().collect {
+                _artworkRevision.update { revision -> revision + 1 }
+                refreshAccent(retrySource = true)
+            }
+        }
+        scope.launch { reconcilePlayerWakeups() }
         scope.launch { bootCore() }
     }
 
@@ -216,8 +245,15 @@ class CoreRepository(context: Context) : AndroidEventSink {
     override fun onEvent(eventJson: String) {
         when (val event = parseCoreEvent(eventJson)) {
             is CoreEvent.Playback -> {
-                _player.value = event.snapshot
-                refreshAccent()
+                if (event.snapshot.queueEntryId.isNullOrBlank()) {
+                    // Raw audio-engine events can precede Player's canonical
+                    // commit and have no occurrence identity. Never overwrite
+                    // the selected remote row with an ambiguous id=0 event.
+                    beginPlayerCommand()
+                    requestPlayerReconcile()
+                } else {
+                    publishPlayerSnapshot(event.snapshot)
+                }
             }
             CoreEvent.SettingsChanged -> reloadSettings()
             CoreEvent.LibraryUpdated -> reloadLibrary()
@@ -300,6 +336,7 @@ class CoreRepository(context: Context) : AndroidEventSink {
     private fun publishSettings(updated: AppUiSettings) {
         val internetChanged = _settings.value.internetEnabled != updated.internetEnabled
         _settings.value = updated
+        if (!updated.internetEnabled) _ytmReadyOrigin.value = null
         if (internetChanged && _boot.value == BootState.Ready && ownsBundledYtm()) {
             scheduleYtmReconcile()
         }
@@ -364,12 +401,80 @@ class CoreRepository(context: Context) : AndroidEventSink {
     }
 
     private fun refreshPlayerNow(h: CoreHandle) {
-        _player.value = parsePlayerSnapshot(h.playerSnapshotJson())
-        refreshAccent()
+        val generation = currentPlayerGeneration()
+        publishPlayerSnapshot(parsePlayerSnapshot(h.playerSnapshotJson()), generation)
     }
 
     private fun refreshQueueNow(h: CoreHandle) {
-        _queue.value = parseQueue(h.queueJson())
+        val generation = currentPlayerGeneration()
+        val rows = parseQueue(h.queueJson())
+        val accepted = synchronized(playerStateLock) {
+            if (playerStateGeneration != generation) false else {
+                _queue.value = rows
+                true
+            }
+        }
+        if (!accepted) requestPlayerReconcile(forceRows = true)
+    }
+
+    private fun currentPlayerGeneration(): Long = synchronized(playerStateLock) { playerStateGeneration }
+
+    private fun beginPlayerCommand(): Long = synchronized(playerStateLock) { ++playerStateGeneration }
+
+    // Unlike playerStateGeneration, this is never incremented by audio events
+    // or snapshot reconciliation. It identifies a new user transport intent.
+    private fun beginExplicitPlayerCommand(): Long {
+        explicitPlaybackIntent.incrementAndGet()
+        return beginPlayerCommand()
+    }
+
+    private fun publishPlayerSnapshot(snapshot: PlayerSnapshot, expectedGeneration: Long? = null) {
+        val accepted = synchronized(playerStateLock) {
+            if (expectedGeneration != null && playerStateGeneration != expectedGeneration) false else {
+                ++playerStateGeneration
+                _player.value = snapshot
+                firstRemoteProgress.observePlayer(snapshot)
+                true
+            }
+        }
+        if (!accepted) {
+            requestPlayerReconcile()
+        } else {
+            refreshAccent()
+            if (queueNeedsRefresh(snapshot, _queue.value)) requestPlayerReconcile()
+        }
+    }
+
+    private fun requestPlayerReconcile(forceRows: Boolean = false) {
+        if (forceRows) synchronized(playerStateLock) { forceQueueReconcile = true }
+        playerWakeups.trySend(Unit)
+    }
+
+    /** One asynchronous authoritative reconciliation per burst, never FFI on an engine callback. */
+    private suspend fun reconcilePlayerWakeups() {
+        for (wakeup in playerWakeups) {
+            delay(100L)
+            // Include other wakeups from this window in the same authoritative read.
+            playerWakeups.tryReceive()
+            val (generation, forceRows) = synchronized(playerStateLock) {
+                (playerStateGeneration to forceQueueReconcile).also { forceQueueReconcile = false }
+            }
+            val read = runCore { h ->
+                val snapshot = parsePlayerSnapshot(h.playerSnapshotJson())
+                val rows = if (forceRows || queueNeedsRefresh(snapshot, _queue.value)) parseQueue(h.queueJson()) else null
+                snapshot to rows
+            }.getOrNull() ?: continue
+            val accepted = synchronized(playerStateLock) {
+                if (playerStateGeneration != generation) false else {
+                    _player.value = read.first
+                    firstRemoteProgress.observePlayer(read.first)
+                    read.second?.let { _queue.value = it }
+                    ++playerStateGeneration
+                    true
+                }
+            }
+            if (accepted) refreshAccent() else requestPlayerReconcile(forceRows)
+        }
     }
 
     private fun refreshPairingNow(h: CoreHandle) {
@@ -384,32 +489,55 @@ class CoreRepository(context: Context) : AndroidEventSink {
         _plugins.value = parsePluginList(h.listPluginsJson())
     }
 
-    private fun refreshAccent() {
-        val artworkId = _player.value.artworkId
-        val follow = _settings.value.followAlbumCoverColor
-        val dark = _settings.value.theme != "light"
-        if (!follow || artworkId == null) {
-            lastArtworkId = null
-            lastArtworkDark = null
-            accentPath = null
+    private fun desiredAccent(): CoverPaletteRequest? {
+        val player = _player.value
+        val settings = _settings.value
+        return CoverPaletteRequest.from(player, settings.theme != "light", settings.followAlbumCoverColor)
+    }
+
+    private fun refreshAccent(retrySource: Boolean = false) = synchronized(accentLock) {
+        if (ytmShuttingDown) return@synchronized
+        val request = desiredAccent()
+        if (request != accentRequest || (retrySource && request?.remoteSource != null && !accentCompleted)) {
+            accentRequest = request
+            accentGeneration++
+            accentJob?.cancel()
+            accentJob = null
+            accentCompleted = false
+            accentAttempted = false
             _coverAccent.value = null
             _coverPalette.value = null
-            return
         }
-        // Avoid redundant FFI `artworkPath` calls on play/pause/seek/volume events.
-        if (artworkId == lastArtworkId && dark == lastArtworkDark && accentPath != null) return
-        val resolved = runCatching { core?.artworkPath(artworkId) }.getOrNull() ?: return
-        val cacheKey = "$resolved|$dark"
-        lastArtworkId = artworkId
-        lastArtworkDark = dark
-        if (cacheKey == accentPath) return
-        accentPath = cacheKey
-        accentJob?.cancel()
+        if (request == null || accentAttempted || accentJob != null) return@synchronized
+        // A missed file must not trigger another FFI fetch on every playback wakeup.
+        // Retry on a new artwork/theming request or an explicit source revision.
+        accentAttempted = true
+        val generation = accentGeneration
         accentJob = scope.launch {
-            runCore { it.coverThemeJson(resolved, dark) }.onSuccess { raw ->
-                val palette = parseCoverPalette(raw)
-                _coverPalette.value = palette
-                _coverAccent.value = palette?.accent
+            var completed = false
+            var palette: CoverPalette? = null
+            try {
+                // The same native file serves cards, notifications and palette extraction.
+                val path = if (request.artworkId != null) artworkFile(request.artworkId)
+                else remoteArtworkFile(request.remoteSource, retryMissing = true)
+                val result = path?.let { coverTheme(it, request.dark) }
+                completed = result?.isSuccess == true
+                palette = result?.getOrNull()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep the neutral palette; never log a private filename.
+            } finally {
+                synchronized(accentLock) {
+                    if (generation == accentGeneration) {
+                        accentJob = null
+                        if (desiredAccent() == request) {
+                            accentCompleted = completed
+                            _coverPalette.value = palette
+                            _coverAccent.value = palette?.accent
+                        }
+                    }
+                }
             }
         }
     }
@@ -417,10 +545,14 @@ class CoreRepository(context: Context) : AndroidEventSink {
     // --- Playback ----------------------------------------------------------
 
     private fun dispatch(json: JSONObject, refreshRows: Boolean = false) {
+        val generation = when (json.optString("kind")) {
+            "set_volume", "set_shuffle", "set_loop", "set_sleep_timer" -> beginPlayerCommand()
+            else -> beginExplicitPlayerCommand()
+        }
         scope.launch {
             runCore { parsePlayerSnapshot(it.dispatchCommandJson(json.toString())) }
-                .onSuccess { _player.value = it }
-                .onFailure { notify(it.message ?: "No se pudo reproducir") }
+                .onSuccess { publishPlayerSnapshot(it, generation) }
+                .onFailure { requestPlayerReconcile(); notify(it.message ?: "No se pudo reproducir") }
             if (refreshRows) refreshQueue()
         }
     }
@@ -458,65 +590,97 @@ class CoreRepository(context: Context) : AndroidEventSink {
     }
 
     fun playTracks(trackIds: List<Long>, startIndex: Int = 0) {
+        val generation = beginExplicitPlayerCommand()
         scope.launch {
             runCore { parsePlayerSnapshot(it.playTracks(trackIds, startIndex.coerceAtLeast(0).toUInt())) }
-                .onSuccess { _player.value = it; refreshQueue() }
+                .onSuccess { publishPlayerSnapshot(it, generation); refreshQueue() }
                 .onFailure { notify(it.message ?: "No se pudo reproducir") }
         }
     }
 
     fun playPlaylist(path: String) {
+        val generation = beginExplicitPlayerCommand()
         scope.launch {
             runCore { parsePlayerSnapshot(it.playPlaylist(path)) }
-                .onSuccess { _player.value = it; refreshQueue() }
+                .onSuccess { publishPlayerSnapshot(it, generation); refreshQueue() }
                 .onFailure { notify(it.message ?: "La lista no tiene canciones disponibles") }
         }
     }
 
     fun enqueue(trackIds: List<Long>) {
+        val generation = beginPlayerCommand()
         scope.launch {
             runCore { parsePlayerSnapshot(it.enqueueTracks(trackIds)) }
                 .onSuccess {
-                    _player.value = it
+                    publishPlayerSnapshot(it, generation)
                     refreshQueue()
                 }
                 .onFailure { notify(it.message ?: "No se pudo añadir a la cola") }
         }
     }
 
+    fun moveQueueEntry(from: Int, to: Int, entryId: String?, targetEntryId: String?) {
+        val rows = queue.value
+        if (entryId.isNullOrBlank() || targetEntryId.isNullOrBlank() ||
+            rows.getOrNull(from)?.entryId != entryId || rows.getOrNull(to)?.entryId != targetEntryId
+        ) {
+            refreshQueue()
+            notify("La cola cambió. Vuelve a elegir la pista.")
+            return
+        }
+        dispatch(JSONObject().put("kind", "move_queue_index")
+            .put("from", from).put("to", to)
+            .put("entry_id", entryId).put("target_entry_id", targetEntryId), refreshRows = true)
+    }
+
+    fun removeQueueEntry(index: Int, entryId: String?) {
+        if (entryId.isNullOrBlank() || queue.value.getOrNull(index)?.entryId != entryId) {
+            refreshQueue()
+            notify("La cola cambió. Vuelve a elegir la pista.")
+            return
+        }
+        dispatch(JSONObject().put("kind", "remove_queue_index")
+            .put("index", index).put("entry_id", entryId), refreshRows = true)
+    }
+
     fun moveInQueue(from: Int, to: Int) {
+        val generation = beginPlayerCommand()
         scope.launch {
             runCore { parsePlayerSnapshot(it.moveInQueue(from.toUInt(), to.toUInt())) }
-                .onSuccess { _player.value = it; refreshQueue() }
+                .onSuccess { publishPlayerSnapshot(it, generation); refreshQueue() }
         }
     }
 
     fun removeFromQueue(index: Int) {
+        val generation = beginPlayerCommand()
         scope.launch {
             runCore { parsePlayerSnapshot(it.removeFromQueue(index.toUInt())) }
-                .onSuccess { _player.value = it; refreshQueue() }
+                .onSuccess { publishPlayerSnapshot(it, generation); refreshQueue() }
         }
     }
 
     fun clearQueue() {
+        val generation = beginExplicitPlayerCommand()
         scope.launch {
             runCore { parsePlayerSnapshot(it.clearQueue()) }
-                .onSuccess { _player.value = it; refreshQueue() }
+                .onSuccess { publishPlayerSnapshot(it, generation); refreshQueue() }
         }
     }
 
     fun clearQueueExceptCurrent() {
+        val generation = beginPlayerCommand()
         scope.launch {
             runCore { parsePlayerSnapshot(it.clearQueueExceptCurrent()) }
-                .onSuccess { _player.value = it; refreshQueue() }
+                .onSuccess { publishPlayerSnapshot(it, generation); refreshQueue() }
                 .onFailure { notify(it.message ?: "No se pudo limpiar la cola") }
         }
     }
 
     fun playLocalStation(trackId: Long, candidateIds: List<Long> = emptyList()) {
+        val generation = beginExplicitPlayerCommand()
         scope.launch {
             runCore { parsePlayerSnapshot(it.playLocalStation(trackId, candidateIds)) }
-                .onSuccess { _player.value = it; refreshQueue() }
+                .onSuccess { publishPlayerSnapshot(it, generation); refreshQueue() }
                 .onFailure { notify(it.message ?: "No se pudo reproducir") }
         }
     }
@@ -526,13 +690,14 @@ class CoreRepository(context: Context) : AndroidEventSink {
         startIndex: Int = 0,
         candidateIds: List<Long> = emptyList(),
     ) {
+        val generation = beginExplicitPlayerCommand()
         scope.launch {
             runCore {
                 parsePlayerSnapshot(
                     it.playLocalContext(trackIds, startIndex.coerceAtLeast(0).toUInt(), candidateIds),
                 )
             }
-                .onSuccess { _player.value = it; refreshQueue() }
+                .onSuccess { publishPlayerSnapshot(it, generation); refreshQueue() }
                 .onFailure { notify(it.message ?: "No se pudo reproducir") }
         }
     }
@@ -546,37 +711,95 @@ class CoreRepository(context: Context) : AndroidEventSink {
         items: List<PluginSearchItemUi>,
         startIndex: Int = 0,
         preserveQueue: Boolean = false,
-    ): Result<PlayerSnapshot> = runCore { h ->
-        val rows = JSONArray(items.map { it.toPluginTrackJsonObject() })
-        val snap = parsePlayerSnapshot(
-            h.playPluginQueue(pluginId, rows.toString(), startIndex.coerceAtLeast(0).toUInt(), preserveQueue),
-        )
-        _player.value = snap
-        refreshQueueNow(h)
-        snap
+        tapStartedAtMs: Long = SystemClock.elapsedRealtime(),
+    ): Result<PlayerSnapshot> {
+        val generation = beginExplicitPlayerCommand()
+        return timedPluginRequest("playPluginQueue", tapStartedAtMs) { h, mark ->
+            val rows = JSONArray(items.map { it.toPluginTrackJsonObject() }).toString()
+            mark("ffi_begin")
+            val raw = h.playPluginQueue(pluginId, rows, startIndex.coerceAtLeast(0).toUInt(), preserveQueue)
+            mark("ffi_end")
+            val snap = parsePlayerSnapshot(raw)
+            publishPlayerSnapshot(snap, generation)
+            mark("queue_begin")
+            refreshQueueNow(h)
+            mark("queue_end")
+            snap
+        }.onFailure { requestPlayerReconcile() }
     }
+
+    /** Capture the album tap on the UI thread, before dispatching its worker. */
+    fun reserveAlbumPlayIntent(): Long = explicitPlaybackIntent.incrementAndGet()
+
+    /** Exact album identity; catalogue loading and queue construction stay in the core. */
+    suspend fun playPluginAlbum(
+        pluginId: String,
+        remoteId: String,
+        startIndex: Int = 0,
+        tapStartedAtMs: Long = SystemClock.elapsedRealtime(),
+        expectedTrackId: String? = null,
+        playbackIntent: Long = reserveAlbumPlayIntent(),
+    ): Result<PlayerSnapshot> {
+        if (playbackIntent != explicitPlaybackIntent.get()) throw CancellationException("Album play superseded")
+        val generation = beginPlayerCommand()
+        return timedPluginRequest("playPluginAlbum", tapStartedAtMs) { h, mark ->
+            // Do not let a stale IO worker begin a new native transport after
+            // a later Stop/Play was already requested. Native generation
+            // handles supersession once the FFI request has started.
+            mark("ffi_begin")
+            if (playbackIntent != explicitPlaybackIntent.get()) throw CancellationException("Album play superseded")
+            val raw = h.playPluginAlbum(pluginId, remoteId, startIndex.coerceAtLeast(0).toUInt(), expectedTrackId)
+            mark("ffi_end")
+            val snap = parsePlayerSnapshot(raw)
+            publishPlayerSnapshot(snap, generation)
+            mark("queue_begin")
+            refreshQueueNow(h)
+            mark("queue_end")
+            snap
+        }.onFailure { requestPlayerReconcile() }
+    }
+
+    /**
+     * A cancellable shell lifecycle around the native warmup. Cancellation is sent on
+     * a separate IO job; waiting for the blocking FFI call to return would be too late.
+     * The native token prevents cancellation of a newer screen's warmup.
+     */
+    suspend fun warmupPluginAlbum(pluginId: String, remoteId: String): Unit =
+        runAlbumWarmup(scope, albumWarmupReservations) {
+            val h = handle()
+            val token = h.beginPluginAlbumWarmup(pluginId, remoteId)
+            AlbumWarmupWork(
+                finish = { h.finishPluginAlbumWarmup(token) },
+                cancel = { h.cancelPluginAlbumWarmup(token) },
+            )
+        }
 
     suspend fun unifiedPlayQueue(
         rows: List<UnifiedQueueRowInput>,
         startIndex: Int = 0,
-    ): Result<PlayerSnapshot> = runCore { h ->
-        val array = JSONArray(rows.map { it.toJsonObject() })
-        val snap = parsePlayerSnapshot(
-            h.unifiedPlayQueue(array.toString(), startIndex.coerceAtLeast(0).toUInt()),
-        )
-        _player.value = snap
-        refreshQueueNow(h)
-        snap
-    }
-
-    suspend fun unifiedEnqueue(rows: List<UnifiedQueueRowInput>): Result<PlayerSnapshot> =
-        runCore { h ->
+    ): Result<PlayerSnapshot> {
+        val generation = beginExplicitPlayerCommand()
+        return runCore { h ->
             val array = JSONArray(rows.map { it.toJsonObject() })
-            val snap = parsePlayerSnapshot(h.unifiedEnqueue(array.toString()))
-            _player.value = snap
+            val snap = parsePlayerSnapshot(
+                h.unifiedPlayQueue(array.toString(), startIndex.coerceAtLeast(0).toUInt()),
+            )
+            publishPlayerSnapshot(snap, generation)
             refreshQueueNow(h)
             snap
-        }
+        }.onFailure { requestPlayerReconcile() }
+    }
+
+    suspend fun unifiedEnqueue(rows: List<UnifiedQueueRowInput>): Result<PlayerSnapshot> {
+        val generation = beginPlayerCommand()
+        return runCore { h ->
+            val array = JSONArray(rows.map { it.toJsonObject() })
+            val snap = parsePlayerSnapshot(h.unifiedEnqueue(array.toString()))
+            publishPlayerSnapshot(snap, generation)
+            refreshQueueNow(h)
+            snap
+        }.onFailure { requestPlayerReconcile() }
+    }
 
     suspend fun similarTracks(trackId: Long, limit: Int = 20): Result<List<SimilarTrackUi>> =
         runCore { parseSimilarTracks(it.similarTracksJson(trackId, limit.coerceIn(1, 50).toUInt())) }
@@ -729,6 +952,42 @@ class CoreRepository(context: Context) : AndroidEventSink {
     suspend fun artistInfo(name: String, refreshDays: Int? = null): Result<ArtistInfo> =
         runCore { parseArtistInfo(it.artistInfoJson(name, refreshDays?.toUInt())) }
 
+    suspend fun localAlbumPresentation(albumKey: String): Result<LocalAlbumPresentationUi> =
+        runCore { parseLocalAlbumPresentation(it.localAlbumPresentationJson(albumKey)) }
+
+    suspend fun certifiedAlbumCopies(providerId: String, remoteIds: List<String>): Result<List<Track>> =
+        runCore { parseCertifiedAlbumCopies(it.certifiedAlbumCopiesJson(providerId, JSONArray(remoteIds).toString())) }
+
+    suspend fun beginHybridArtist(
+        name: String,
+        providerId: String?,
+        remoteId: String?,
+        forceRefresh: Boolean,
+    ): Result<io.ciacco.app.ffi.HybridArtistHandle> =
+        runCore { it.beginHybridArtist(name, providerId, remoteId, forceRefresh) }
+
+    suspend fun hybridArtistSnapshot(
+        browse: io.ciacco.app.ffi.HybridArtistHandle,
+        revision: ULong,
+    ): Result<HybridArtistSnapshotUi?> =
+        runCore { browse.snapshotJson(revision)?.let(::parseHybridArtistSnapshot) }
+
+    suspend fun loadMoreHybridArtist(
+        browse: io.ciacco.app.ffi.HybridArtistHandle,
+        providerId: String,
+    ): Result<Unit> = runCore { browse.loadMore(providerId) }
+
+    suspend fun beginHybridRemoteAlbum(
+        providerId: String,
+        remoteId: String,
+    ): Result<io.ciacco.app.ffi.HybridAlbumHandle> =
+        runCore { it.beginHybridRemoteAlbum(providerId, remoteId) }
+
+    suspend fun hybridRemoteAlbumSnapshot(
+        browse: io.ciacco.app.ffi.HybridAlbumHandle,
+    ): Result<HybridRemoteAlbumUi?> =
+        runCore { browse.snapshotJson()?.let(::parseHybridRemoteAlbum) }
+
     suspend fun resolveArtistCatalog(
         artistName: String,
         localAlbums: List<String> = emptyList(),
@@ -806,37 +1065,68 @@ class CoreRepository(context: Context) : AndroidEventSink {
         if (artworkId == null) null
         else runCore { it.artworkPath(artworkId) }.getOrNull()
 
+    /** The native core owns remote source validation, cache identity and disk/network I/O. */
+    suspend fun remoteArtworkFile(source: String?, retryMissing: Boolean = false): String? {
+        val url = source?.takeIf { it.isNotBlank() } ?: return null
+        suspend fun resolveOnce(): String? = withContext(artworkDispatcher) {
+            val started = SystemClock.elapsedRealtime()
+            val path = try {
+                handle().remoteArtworkPath(url)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            if (path != null) {
+                // Numeric telemetry only; never log URLs, account data or local paths.
+                Log.i(TAG, "CIACCO_ARTWORK source=native_cache outcome=ok ms=${SystemClock.elapsedRealtime() - started}")
+            }
+            path
+        }
+        // Only active consumers opt into a single delayed retry, outside the IO
+        // worker pool, to recover a brief miss after the native cooldown expires.
+        return if (retryMissing) retryMissingArtwork(::resolveOnce) else resolveOnce()
+    }
+
+    private suspend fun decodeRemoteArtworkScaled(source: String?, maxSizePx: Int): Bitmap? {
+        val path = remoteArtworkFile(source, retryMissing = true) ?: return null
+        val decoded = decodeScaledFile(path, maxSizePx)
+        if (decoded != null || File(path).isFile) return decoded
+        // A concurrent LRU write may have evicted the file after path lookup.
+        return remoteArtworkFile(source)?.let { decodeScaledFile(it, maxSizePx) }
+    }
+
     /**
-     * Decodes and compresses album artwork (local cached file or remote URL)
-     * into a JPEG capped at [maxSizePx] for Media3 `MediaMetadata.artworkData`.
+     * Decodes a local library/native cache file into a bounded JPEG for
+     * Media3 `MediaMetadata.artworkData`. Never performs a network fetch in Kotlin.
      */
     suspend fun artworkBytes(
         artworkId: String?,
         artworkUrl: String? = null,
         maxSizePx: Int = 512,
     ): ByteArray? = withContext(Dispatchers.IO) {
-        val localPath = if (!artworkId.isNullOrBlank()) {
-            runCore { it.artworkPath(artworkId) }.getOrNull()
-        } else {
-            null
-        }
-        val decoded = when {
-            !localPath.isNullOrBlank() -> decodeScaledFile(localPath, maxSizePx)
-            !artworkUrl.isNullOrBlank() &&
-                (artworkUrl.startsWith("https://") || artworkUrl.startsWith("http://")) ->
-                decodeScaledUrl(artworkUrl, maxSizePx)
-            else -> null
-        } ?: return@withContext null
+        val localPath = artworkFile(artworkId?.takeIf { it.isNotBlank() })
+        val local = localPath?.let { decodeScaledFile(it, maxSizePx) }
+        val decoded = local ?: decodeRemoteArtworkScaled(artworkUrl, maxSizePx)
+            ?: return@withContext null
         try {
             val scaled = scaleBitmapIfNeeded(decoded, maxSizePx)
-            val result = compressJpegBounded(scaled, MEDIA_ARTWORK_MAX_BYTES)
-            if (scaled !== decoded) scaled.recycle()
-            decoded.recycle()
-            result
-        } catch (t: Throwable) {
-            runCatching { decoded.recycle() }
-            Log.w(TAG, "artworkBytes compression failed (id=$artworkId)", t)
+            try {
+                compressJpegBounded(scaled, MEDIA_ARTWORK_MAX_BYTES).also { bytes ->
+                    if (bytes != null && local == null) {
+                        Log.i(TAG, "CIACCO_ARTWORK source=notification_native outcome=ok bytes=${bytes.size}")
+                    }
+                }
+            } finally {
+                if (scaled !== decoded) scaled.recycle()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            Log.w(TAG, "artworkBytes compression failed")
             null
+        } finally {
+            decoded.recycle()
         }
     }
 
@@ -852,44 +1142,7 @@ class CoreRepository(context: Context) : AndroidEventSink {
         }
         BitmapFactory.decodeFile(path, opts)
     }.onFailure { err ->
-        Log.w(TAG, "decodeScaledFile failed for $path", err)
-    }.getOrNull()
-
-    private fun decodeScaledUrl(url: String, maxSizePx: Int): Bitmap? = runCatching {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 3_000
-            readTimeout = 5_000
-            instanceFollowRedirects = true
-        }
-        try {
-            if (conn.responseCode !in 200..299) return null
-            val raw = conn.inputStream.use { input ->
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(8 * 1024)
-                var total = 0
-                while (true) {
-                    val read = input.read(buf)
-                    if (read <= 0) break
-                    total += read
-                    if (total > REMOTE_ARTWORK_MAX_BYTES) return null
-                    out.write(buf, 0, read)
-                }
-                out.toByteArray()
-            }
-            if (raw.isEmpty()) return null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxSizePx)
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            BitmapFactory.decodeByteArray(raw, 0, raw.size, opts)
-        } finally {
-            conn.disconnect()
-        }
-    }.onFailure { err ->
-        Log.w(TAG, "decodeScaledUrl failed for $url", err)
+        Log.w(TAG, "decodeScaledFile failed (${err.javaClass.simpleName})")
     }.getOrNull()
 
     private fun computeInSampleSize(width: Int, height: Int, maxSizePx: Int): Int {
@@ -1114,6 +1367,7 @@ class CoreRepository(context: Context) : AndroidEventSink {
             if (ytmShuttingDown || !ytmPrefs.edit().putBoolean(YTM_INTENT, enabled).commit()) null
             else {
                 _bundledYtmEnabled.value = enabled
+                if (!enabled) _ytmReadyOrigin.value = null
                 ytmGeneration.incrementAndGet()
             }
         } ?: return@withContext Result.failure(IllegalStateException("No se pudo guardar el estado de YouTube Music."))
@@ -1138,6 +1392,7 @@ class CoreRepository(context: Context) : AndroidEventSink {
     }
 
     private fun stopBundledYtm(h: CoreHandle) {
+        _ytmReadyOrigin.value = null
         ytmMonitorJob?.cancel()
         ytmMonitorJob = null
         try {
@@ -1158,6 +1413,7 @@ class CoreRepository(context: Context) : AndroidEventSink {
             if (!ytmCurrent(epoch)) return@launch
             ytmOperation.withLock {
                 if (ytmCurrent(epoch) && !ytmSidecar.isAlive()) {
+                    _ytmReadyOrigin.value = null
                     // No unbounded restart loop. The saved intent remains on;
                     // an explicit retry or the next app start can reconnect.
                     val h = handle()
@@ -1185,7 +1441,9 @@ class CoreRepository(context: Context) : AndroidEventSink {
                 }
                 return@withLock Result.success(Unit)
             }
-            if (_ytmSidecarStatus.value == YtmSidecarStatus.Ready && ytmSidecar.isAlive()) {
+            if (_ytmSidecarStatus.value == YtmSidecarStatus.Ready &&
+                _ytmReadyOrigin.value != null && ytmSidecar.isAlive()
+            ) {
                 monitorBundledYtm(epoch)
                 return@withLock Result.success(Unit)
             }
@@ -1211,7 +1469,11 @@ class CoreRepository(context: Context) : AndroidEventSink {
             check(auth.opt("authenticated") is Boolean)
             if (!ytmCurrent(epoch) || !ytmSidecar.isAlive()) throw CancellationException("Sidecar startup cancelled")
             refreshPluginsNow(h)
-            _ytmSidecarStatus.value = YtmSidecarStatus.Ready
+            synchronized(ytmIntentLock) {
+                if (!ytmCurrent(epoch) || !ytmSidecar.isAlive()) throw CancellationException("Sidecar startup cancelled")
+                _ytmReadyOrigin.value = credential.origin
+                _ytmSidecarStatus.value = YtmSidecarStatus.Ready
+            }
             monitorBundledYtm(epoch)
             Result.success(Unit)
         } catch (cancelled: CancellationException) {
@@ -1278,32 +1540,107 @@ class CoreRepository(context: Context) : AndroidEventSink {
     }
     }
 
+    suspend fun federatedLocalSearch(query: String): Result<LibrarySnapshot> =
+        runCore { parseLibrarySnapshot(it.federatedLocalSearchJson(query)) }
+
+    /** Core owns provider selection, fan-out, deadline and the request generation. */
+    suspend fun observeFederatedSearch(
+        query: String,
+        filter: String,
+        visibleProviders: List<String>,
+        onSnapshot: (FederatedSearchUi) -> Unit,
+    ): Result<Unit> {
+        var search: io.ciacco.app.ffi.FederatedSearchHandle? = null
+        try {
+            val h = handle()
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                // Assign inside the block, so cancellation during dispatcher return
+                // cannot lose ownership of a live native request.
+                search = h.beginFederatedSearch(query, filter, "track", 0u, visibleProviders)
+            }
+            val active = checkNotNull(search)
+            while (true) {
+                val snapshot = withContext(Dispatchers.IO) {
+                    parseFederatedSearch(active.snapshotJson())
+                }
+                onSnapshot(snapshot)
+                if (snapshot.done) return Result.success(Unit)
+                delay(75)
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            return Result.failure(e)
+        } finally {
+            search?.let { active ->
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    try { active.cancel() } finally { active.destroy() }
+                }
+            }
+        }
+    }
+
     suspend fun searchPlugin(
         pluginId: String,
         query: String,
         kind: String = "track",
         page: Int = 0,
-    ): Result<List<PluginSearchItemUi>> = runCore { h ->
-        parsePluginSearchItems(h.searchPluginJson(pluginId, query, kind, page.coerceAtLeast(0).toUInt()))
+    ): Result<List<PluginSearchItemUi>> = timedPluginRequest("searchPlugin") { h, mark ->
+        mark("ffi_begin")
+        val raw = h.searchPluginJson(pluginId, query, kind, page.coerceAtLeast(0).toUInt())
+        mark("ffi_end")
+        parsePluginSearchItems(raw)
     }
 
-    suspend fun playPluginTrack(pluginId: String, item: PluginSearchItemUi): Result<PlayerSnapshot> =
-        runCore { h ->
-            val snap = parsePlayerSnapshot(
-                h.playPluginTrack(
-                    pluginId = pluginId,
-                    remoteId = item.remoteId,
-                    title = item.title,
-                    artist = item.artistLine,
-                    album = item.album,
-                    durationMs = item.durationMs.coerceAtLeast(0L),
-                    artworkUrl = item.artworkUrl,
-                ),
+    suspend fun playPluginTrack(
+        pluginId: String,
+        item: PluginSearchItemUi,
+        tapStartedAtMs: Long = SystemClock.elapsedRealtime(),
+    ): Result<PlayerSnapshot> {
+        val generation = beginExplicitPlayerCommand()
+        return timedPluginRequest("playPluginTrack", tapStartedAtMs) { h, mark ->
+            mark("ffi_begin")
+            val raw = h.playPluginTrack(
+                pluginId = pluginId,
+                remoteId = item.remoteId,
+                title = item.title,
+                artist = item.artistLine,
+                album = item.album,
+                durationMs = item.durationMs.coerceAtLeast(0L),
+                artworkUrl = item.artworkUrl,
             )
-            _player.value = snap
+            mark("ffi_end")
+            val snap = parsePlayerSnapshot(raw)
+            publishPlayerSnapshot(snap, generation)
+            mark("queue_begin")
             refreshQueueNow(h)
+            mark("queue_end")
             snap
+        }.onFailure { requestPlayerReconcile() }
+    }
+
+    /** Monotonic timings for dispatcher/FFI/post-processing, without IDs, URLs or search text. */
+    private suspend fun <T> timedPluginRequest(
+        operation: String,
+        startedAtMs: Long = SystemClock.elapsedRealtime(),
+        block: (CoreHandle, (String) -> Unit) -> T,
+    ): Result<T> {
+        val id = pluginRequestSequence.incrementAndGet()
+        val mark: (String) -> Unit = { phase ->
+            val now = SystemClock.elapsedRealtime()
+            Log.i(TAG, "CIACCO_REQUEST op=$operation id=$id phase=$phase elapsed_ms=${(now - startedAtMs).coerceAtLeast(0L)} at_ms=$now")
         }
+        mark("begin")
+        return try {
+            runCore { h ->
+                mark("handle_ready")
+                block(h, mark)
+            }.also { mark(if (it.isSuccess) "ok" else "error") }
+        } catch (cancelled: CancellationException) {
+            mark("cancelled")
+            throw cancelled
+        }
+    }
 
     suspend fun downloadPluginTrack(pluginId: String, item: PluginSearchItemUi): Result<Boolean> =
         runCore { h ->
@@ -1452,8 +1789,16 @@ class CoreRepository(context: Context) : AndroidEventSink {
         parsePluginArtistTracksPage(it.pluginArtistTracksJson(pluginId, remoteId, page.coerceAtLeast(0).toUInt()))
     }
 
-    suspend fun pluginAlbumDetail(pluginId: String, remoteId: String): Result<PluginAlbumDetailUi> =
-        runCore { parsePluginAlbumDetail(it.pluginDetailJson(pluginId, "album", remoteId)) }
+    suspend fun pluginAlbumDetail(
+        pluginId: String,
+        remoteId: String,
+        tapStartedAtMs: Long = SystemClock.elapsedRealtime(),
+    ): Result<PluginAlbumDetailUi> = timedPluginRequest("pluginAlbumDetail", tapStartedAtMs) { h, mark ->
+        mark("ffi_begin")
+        val raw = h.pluginDetailJson(pluginId, "album", remoteId)
+        mark("ffi_end")
+        parsePluginAlbumDetail(raw)
+    }
 
     suspend fun pluginPlaylistDetail(pluginId: String, remoteId: String): Result<PluginPlaylistDetailUi> =
         runCore { parsePluginPlaylistDetail(it.pluginDetailJson(pluginId, "playlist", remoteId)) }
@@ -1521,7 +1866,12 @@ class CoreRepository(context: Context) : AndroidEventSink {
 
     /** A single cancellable read, also used by the dock without activating audio meters. */
     internal suspend fun readProgress(): ProgressSnapshot? =
-        runCore { parseProgress(it.progressJson()) }.getOrNull()
+        runCore { parseProgress(it.progressJson()) }.getOrNull()?.also { progress ->
+            val first = synchronized(playerStateLock) { firstRemoteProgress.shouldEmit(progress, _player.value) }
+            if (first) {
+                Log.i(TAG, "CIACCO_AUDIO_CLOCK phase=first_progress at_ms=${SystemClock.elapsedRealtime()} position_ms=${progress.positionMs}")
+            }
+        }
 
     fun setNowPlayingVisible(visible: Boolean) {
         nowPlayingVisible = visible
@@ -1573,9 +1923,16 @@ class CoreRepository(context: Context) : AndroidEventSink {
     fun shutdown() {
         progressJob?.cancel()
         artistWarmJob?.cancel()
+        playerWakeups.close()
         synchronized(ytmIntentLock) {
             ytmShuttingDown = true
+            _ytmReadyOrigin.value = null
             ytmGeneration.incrementAndGet()
+        }
+        synchronized(accentLock) {
+            accentGeneration++
+            accentJob?.cancel()
+            accentJob = null
         }
         ytmMonitorJob?.cancel()
         scope.launch {
@@ -1593,6 +1950,5 @@ class CoreRepository(context: Context) : AndroidEventSink {
         const val YTM_INTENT = "enabled"
         const val ARTIST_WARM_BATCH_LIMIT = 24
         const val MEDIA_ARTWORK_MAX_BYTES = 280 * 1024
-        const val REMOTE_ARTWORK_MAX_BYTES = 2 * 1024 * 1024
     }
 }

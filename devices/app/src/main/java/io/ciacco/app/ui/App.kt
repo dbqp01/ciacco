@@ -99,6 +99,7 @@ import io.ciacco.app.ui.player.MiniPlayerBar
 import io.ciacco.app.ui.player.NowPlayingSheet
 import io.ciacco.app.ui.screens.AddToPlaylistSheet
 import io.ciacco.app.ui.screens.AlbumDetailScreen
+import io.ciacco.app.ui.screens.RemoteAlbumDetailScreen
 import io.ciacco.app.ui.screens.ArtistDetailScreen
 import io.ciacco.app.ui.screens.CustomPlaylistScreen
 import io.ciacco.app.ui.screens.EqualizerSheet
@@ -129,7 +130,9 @@ const val ROUTE_LYRICS = "lyrics"
 const val ROUTE_LYRICS_STUDIO = "lyrics-studio"
 const val ROUTE_QR = "qr"
 private const val ROUTE_ALBUM = "album:"
+private const val ROUTE_REMOTE_ALBUM = "remote-album:"
 private const val ROUTE_ARTIST = "artist:"
+private const val ROUTE_REMOTE_ARTIST = "remote-artist:"
 private const val ROUTE_GENRE = "genre:"
 private const val ROUTE_CUSTOM_PLAYLIST = "custom:"
 private const val ROUTE_M3U_PLAYLIST = "m3u:"
@@ -142,7 +145,11 @@ private fun decodeArg(value: String): String =
     String(Base64.getUrlDecoder().decode(value))
 
 fun albumRoute(key: String) = ROUTE_ALBUM + encodeArg(key)
+private fun remoteAlbumRoute(pluginId: String, remoteId: String) =
+    ROUTE_REMOTE_ALBUM + encodeArg(pluginId) + ":" + encodeArg(remoteId)
 fun artistRoute(name: String) = ROUTE_ARTIST + encodeArg(name)
+private fun remoteArtistRoute(providerId: String, remoteId: String, name: String) =
+    ROUTE_REMOTE_ARTIST + encodeArg(providerId) + ":" + encodeArg(remoteId) + ":" + encodeArg(name)
 fun genreRoute(name: String) = ROUTE_GENRE + encodeArg(name)
 fun customPlaylistRoute(id: String) = ROUTE_CUSTOM_PLAYLIST + encodeArg(id)
 fun m3uPlaylistRoute(path: String) = ROUTE_M3U_PLAYLIST + encodeArg(path)
@@ -381,6 +388,8 @@ private fun CiaccoAppShell(repository: CoreRepository) {
                         onOpenSettings = { push(ROUTE_SETTINGS) },
                         onOpenNowPlaying = { nowPlayingOpen = true },
                         onOpenAlbum = { push(albumRoute(it)) },
+                        onOpenRemoteAlbum = { pluginId, remoteId -> push(remoteAlbumRoute(pluginId, remoteId)) },
+                        onOpenRemoteArtist = { providerId, remoteId, name -> push(remoteArtistRoute(providerId, remoteId, name)) },
                         onOpenArtist = { push(artistRoute(it)) },
                         onOpenGenre = { push(genreRoute(it)) },
                         onOpenCustomPlaylist = { push(customPlaylistRoute(it)) },
@@ -449,6 +458,8 @@ private fun MainScaffold(
     onOpenSettings: () -> Unit,
     onOpenNowPlaying: () -> Unit,
     onOpenAlbum: (String) -> Unit,
+    onOpenRemoteAlbum: (String, String) -> Unit,
+    onOpenRemoteArtist: (String, String, String) -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenGenre: (String) -> Unit,
     onOpenCustomPlaylist: (String) -> Unit,
@@ -514,11 +525,42 @@ private fun MainScaffold(
                         onOpenArtist = onOpenArtist,
                     )
 
+                    route.startsWith(ROUTE_REMOTE_ALBUM) -> {
+                        val parts = route.removePrefix(ROUTE_REMOTE_ALBUM).split(':', limit = 2)
+                        val identity = runCatching {
+                            decodeArg(parts[0]) to decodeArg(parts[1])
+                        }.getOrNull()
+                        if (identity != null) RemoteAlbumDetailScreen(
+                            pluginId = identity.first,
+                            remoteId = identity.second,
+                            onBack = onBack,
+                        )
+                    }
+
+                    route.startsWith(ROUTE_REMOTE_ARTIST) -> {
+                        val parts = route.removePrefix(ROUTE_REMOTE_ARTIST).split(':', limit = 3)
+                        val identity = runCatching {
+                            Triple(decodeArg(parts[0]), decodeArg(parts[1]), decodeArg(parts[2]))
+                        }.getOrNull()
+                        if (identity != null) ArtistDetailScreen(
+                            name = identity.third,
+                            providerId = identity.first,
+                            remoteId = identity.second,
+                            onBack = onBack,
+                            onOpenAlbum = onOpenAlbum,
+                            onOpenArtist = onOpenArtist,
+                            onOpenRemoteAlbum = onOpenRemoteAlbum,
+                            onOpenRemoteArtist = onOpenRemoteArtist,
+                        )
+                    }
+
                     route.startsWith(ROUTE_ARTIST) -> ArtistDetailScreen(
                         name = decodeArg(route.removePrefix(ROUTE_ARTIST)),
                         onBack = onBack,
                         onOpenAlbum = onOpenAlbum,
                         onOpenArtist = onOpenArtist,
+                        onOpenRemoteAlbum = onOpenRemoteAlbum,
+                        onOpenRemoteArtist = onOpenRemoteArtist,
                     )
 
                     route.startsWith(ROUTE_GENRE) -> GenreDetailScreen(

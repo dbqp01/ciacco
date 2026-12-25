@@ -348,6 +348,10 @@ pub struct LyricsResult {
     pub created_lyrics: bool,
     #[serde(default)]
     pub used_plan: Option<LocalSyncPlan>,
+    /// Texto LRC original cuando la fuente era un archivo editable, para no
+    /// perder líneas sin marca de tiempo al reabrir el editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_lrc: Option<String>,
 }
 
 /// A provider recording candidate. Looking it up never changes the active lyric.

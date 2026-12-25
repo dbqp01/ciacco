@@ -1,11 +1,10 @@
 # Shell nativo Rust de Ciacco
 
-**Experimental y parcial.** `ciacco-desktop-ui` construye una interfaz de
+**Shell Windows vigente en desarrollo.** `ciacco-desktop-ui` construye una interfaz de
 escritorio Windows sin QML ni Qt sobre
 [`ciacco-core`](../ciacco-core/src/lib.rs).
 Usa `winit` para la ventana, Direct3D 11 con DXGI `FLIP_DISCARD` para presentar
-y Direct2D/DirectWrite para dibujar y componer texto. No es todavía el
-escritorio predeterminado ni un reemplazo publicado de la aplicación Qt.
+y Direct2D/DirectWrite para dibujar y componer texto. Es el único shell Windows del árbol actual; no es todavía una release publicada ni implica paridad completa con la aplicación Qt histórica.
 
 ## Qué integra
 
@@ -42,8 +41,18 @@ escritorio predeterminado ni un reemplazo publicado de la aplicación Qt.
   acento y respaldo, valida, aplica y persiste el cambio en el núcleo. Sus
   pruebas de interfaz y estado están automatizadas; el smoke visual todavía no
   opera el editor.
+- **Paridad funcional en curso (24 de diciembre).** El núcleo resuelve la
+  intención de letras (normal, local estricta, actualización y comparación),
+  conserva el LRC original al reeditar, versiona con respaldo/rollback y
+  restaura el intercambio en SQLite. La UI incorpora origen y estados de
+  letra, editor LRC con Ctrl+Enter, alineado local cancelable, parches
+  parciales de ajustes validados y atómicos, listas nativas crear/renombrar/
+  borrar, selector de carpeta y escaneo cancelable, cola por ocurrencia con
+  quitar/mover/guardar/limpiar y plugins activables. Instalar plugins, cuentas,
+  LAN/actualizador activos, edición de pistas de listas y accesibilidad
+  completa siguen fuera de este corte.
 
-## Paridad visual
+## Paridad visual histórica (referencia Qt)
 
 La pasada del 24 de diciembre de 2026 comparó capturas Release con la
 referencia Qt real sobre el mismo perfil sintético: 416 pistas, 104 portadas
@@ -86,10 +95,7 @@ cargo build --release -p ciacco-desktop-ui --locked
 ```
 
 `clippy` solo muestra dos avisos del `cpal` vendorizado, fuera del crate.
-Para regenerar los iconos tras modificar `CiaccoGlyphs.js`, ejecuta
-`node crates/desktop-ui/export-glyphs.mjs` desde la raíz. Direct2D carga las
-rutas de `src/gfx/glyphs.tsv` al iniciar y conserva el recurso tipográfico
-alternativo si el sistema carece de soporte SVG.
+Direct2D carga las rutas de `src/gfx/glyphs.tsv` al iniciar y conserva el recurso tipográfico alternativo si el sistema carece de soporte SVG. Los recursos se mantienen en el shell Rust.
 
 El smoke visual usa una copia temporal del perfil y no modifica el original:
 
@@ -101,11 +107,7 @@ El smoke visual usa una copia temporal del perfil y no modifica el original:
   -Width 1280 -Height 800 -Theme dark -VariedCovers
 ```
 
-Para obtener la referencia Qt, repite el comando con `-QtReference`, la
-ruta al ejecutable `ciacco_desktop.exe` y otra carpeta de salida. Incluye
-Qt y MinGW en el PATH de la sesión. Usa el mismo perfil sintético, DPI,
-tema y tamaño en cada pareja. Compara 1280 × 800 y 960 × 620 con
-`-Theme dark` y `-Theme light`.
+Para un A/B actual, conserva dos binarios Rust y repite con el mismo perfil sintético, DPI, tema y tamaño. La antigua comparación Qt corresponde a una revisión anterior.
 
 El recorrido común captura Inicio, Álbumes, Artistas, Ajustes, Búsqueda,
 Canciones, reproducción, Letra, Cola, temporizador y panel lateral. Rust
@@ -130,7 +132,7 @@ copia al terminar. La salida agrupa Inicio, Canciones, scroll, Inicio
 reproduciendo, «En reproducción», Cola, pausa y regreso a Inicio. Nunca se
 deben versionar perfiles reales ni datos de usuario.
 
-## Medición de referencia
+## Medición histórica de referencia (corte anterior)
 
 La tabla siguiente es del corte final del 24 de diciembre de 2026, con el
 Release que ya incluye las capas Direct2D y los ajustes de esta pasada.
@@ -173,25 +175,112 @@ pero su captura ETW devolvió acceso denegado sin privilegios administrativos o
 pertenencia a `Performance Log Users`. La CPU medida corresponde a un proceso
 que sigue solicitando cuadros al refresco del monitor mientras reproduce.
 
+## Cierre integrado — CPU bajo demanda (24 de diciembre)
+
+El Release integrado de este cierre mide 28 804 608 bytes, SHA-256
+`C4FB0B118C34994F218D34C283F405A0821133FECA915A0C0CDCBE52A4E96D01`.
+Se midió con el mismo perfil sintético, 1280 × 800, oscuro, volumen 0, tres
+rondas y `crates/desktop-ui/measure.ps1` (que ahora registra CPU total,
+minimizado y usa Espacio para pausar tras Letra, evitando la carrera con la
+barra oculta en reposo). La mediana de CPU de un núcleo pasa de 51,59 % en
+Inicio reproduciendo a 11,80 %, de 24,76 % a 12,14 % en Letra, de 29,74 % a
+9,21 % en Cola y de 34,43 % a 0,00 % minimizado. En porcentaje total de 12 CPU
+lógicos: 4,30→0,98, 2,06→1,01, 2,48→0,77 y 2,87→0,00.
+
+El coste es memoria: Inicio reproduciendo queda en 85,21 MiB privados,
+77,41 residentes y 31,03 de VRAM dedicada; Letra 96,09 / 81,11 / 33,95; Cola
+93,38 / 81,16 / 34,36; pausa en Letra 90,56 / 79,83 / 34,36. En dos de tres
+rondas el pico privado fue 95,15–96,41 MiB; una ronda tuvo un pico transitorio
+de 106,77 MiB al abrir Letra (residente máximo 92,35 y VRAM 34,42 MiB; base
+90,49 / 81,31 / 31,18). Sigue muy por debajo de la referencia Qt del 24 de
+diciembre (~288–304 MiB privados, ~63–71 MiB de VRAM), aunque la capa de Inicio
+añade ~5 MiB mientras reproduce.
+
+El perfil `CIACCO_UI_PROFILE=1` atribuye la mejora a cachear la región estática
+de Inicio sólo mientras reproduce (invalidada por revisión visual, tema,
+biblioteca, portadas, scroll, hover, pista, DPR y tamaño), cachear pinceles de
+gradiente con opacidad normalizada, componer/restaurar transformaciones de
+iconos dentro de capas y despertar por demanda: 60 Hz para la barra del shell,
+45 Hz inmersivo, frames de monitor durante fundidos/arrastre y 250 ms con
+movimiento reducido. `effect_next_tick` se incluye como cota para no perder
+ticks de Sinestesia (30 Hz shell, 45 Hz inmersivo); los eventos siguen
+pidiendo cuadro inmediato y no hay límite global de FPS. La ronda final de
+perfil muestra `end_draw` 590–779 µs y `present` 169–180 µs por cuadro; antes
+el trabajo estaba repartido en main/barra/lateral (~2 ms/cuadro).
+
+Evidencia: `target/bench-native-ui/integrated-final5-1280x800-r3/`,
+`integrated-final5-profile-r1/`, `target/ui-captures/core-ui/estado.md`,
+`target/ui-captures/core-ui/verificacion/recorridos-reales-final/`
+(83 comprobaciones reales, tres ejecuciones, Ctrl+Enter real, relectura de
+ajustes/listas/letras/cola y hashes originales intactos), los cuatro
+`smoke-cierre-*` y las capturas `home-playing-cierre/*`. El editor LRC
+conserva las líneas sin marca de tiempo gracias a `raw_lrc`; el renderer
+compone la transformación del glifo sobre la capa en vez de sustituirla.
+
+## Estabilización y caché de letras (25 de diciembre)
+
+La Release final de esta ronda mide 29 172 224 bytes, SHA-256
+`A52647273F13BC4B5951170329A5D1610C1FE75C486CD3C5FE6D7196AEAE3EB8`.
+Los recorridos reales en copia temporal pasan 56/56 comprobaciones en tres
+arranques: detalle de artistas con homónimos, filtro, álbum y regreso;
+biblioteca con fallo recuperable y reintento que conserva los datos previos;
+listas nativas con altas deduplicadas, quitar/reordenar ocurrencias duplicadas
+y relectura tras reiniciar; y restauración de letras solo en la base de datos
+con `.lrc` externo divergente y copias de seguridad intactos. Un aviso
+persistente explica qué se restauró y qué ocurrió con el archivo externo.
+
+La letra activa revela letras progresivamente según el tiempo de la línea o
+de las palabras anotadas. Los versos inactivos se dibujan con un blur
+gaussiano Direct2D cacheado a media resolución y efecto reutilizado, sin la
+trama de puntos de la rejilla anterior. Se añadió una caché acotada de anchuras
+de texto y el evento `CoreEvent::PlaybackChanged` usa una caja para no agrandar
+todo el enum, conservando su contrato JSON.
+
+Tres rondas a 1280×800, tema oscuro, volumen 0 y perfil sintético aislado
+dejan la CPU mediana de un núcleo (antes → final) en 15,61 → 9,65 % en Inicio
+reproduciendo, 17,40 → 8,75 % en Letra, 13,73 → 9,83 % en Cola, 4,55 → 0,00 %
+en Letra en pausa, 0,00 % en Inicio en pausa y 1,29 → 0,00 % minimizado.
+La memoria privada de Letra baja de 104,42 a 97,66 MiB, la VRAM dedicada de
+39,90 a 35,77 MiB y el pico privado de 105,59 a 99,43 MiB. Inicio reproduciendo
+retiene 3,04 MiB privados más que la base por su capa estática cacheada.
+El perfil confirma `main_view=1 µs` con Inicio cacheado, `now_total` 132–154 µs
+y `end_frame` 618–748 µs; una sonda de 6 s en pausa y minimizado registra
+`frames=0`. No hay tope global de FPS ni cambios en Sinestesia o audio.
+
+Evidencia: `target/bench-native-ui/estabilizacion-final-1280x800-r3/`,
+`estabilizacion-final-profile-r1/`, `target/ui-captures/core-ui/estado.md`,
+`target/ui-captures/core-ui/verificacion/estabilizacion/recorridos-r9/`,
+`probe-paused-final.log` y `final-{dark,light}-{1280x800,960x620}/`.
+
+`measure.ps1` elimina la copia temporal aislada al terminar cada ronda, no solo
+la última, validando que la ruta resuelta siga bajo `%TEMP%` con prefijo
+`ciacco-ui-measure-*`. Una ronda de comprobación
+(`target/bench-native-ui/measure-cleanup-check-r1/summary.json`, 10 fases, SHA
+final) no dejó restos; también se retiraron 41 copias huérfanas de rondas
+anteriores.
+
 ## Límites pendientes
 
-- Todavía no sustituye al escritorio Qt: faltan plugins y cuentas completas,
+- Pendientes de paridad en la interfaz actual: faltan plugins y cuentas completas,
   catálogo remoto, ecualizador por dispositivo, gestión de audio avanzada,
   onboarding, empaquetado, bandeja, actualizador y recuperación de dispositivo
   gráfico.
-- No están probados lector de pantalla/Narrator, recorrido completo con `Tab`,
-  IME, teclas multimedia físicas, arrastrar y soltar, múltiples monitores, DPI
-  mixto ni recuperación tras minimizar y reconstruir la superficie.
+- Continúan sin validez lector de pantalla/Narrator, recorrido completo con
+  `Tab`, IME, teclas multimedia físicas, arrastrar y soltar, múltiples monitores,
+  DPI mixto ni recuperación tras pérdida de dispositivo. Sí se comprobó
+  suspensión/reanudación al minimizar con la ventana y el PID propios.
 - La Sinestesia existe dentro de la ventana. No hay todavía letras superpuestas
   en una ventana independiente, iluminación RGB sincronizada con hardware,
   audio espacial ni integración Android.
 - Faltan medición de FPS/p95, latencia de entrada, audio físico subjetivo y
   pruebas de ejecución prolongada o de memoria tras horas de uso.
 - La pestaña Letra no tiene la animación de desplazamiento suave entre versos.
-  Tampoco están implementados el Reproductor flotante, el Asistente de letras,
-  el panel de origen de la letra ni las acciones por fila de la cola; no se
-  dibujan como controles inertes.
-- Las capas reducen la CPU medida de Letra a 20,92 % de un núcleo, pero suman
-  unos 4,1 MiB de VRAM dedicada y no eliminan el coste de la Sinestesia ni de
-  la cola animada (23,84 %). El pico de CPU de Inicio reproduciendo sigue en
-  50,29 %. Sin medición de FPS/p95, no se puede afirmar fluidez a 144 Hz.
+  El Reproductor flotante, el Asistente de letras y la edición de pistas de
+  listas siguen pendientes; la cola ya tiene acciones por fila, que se
+  verificaron en la tira y en la pestaña Cola. El editor LRC aún no implementa
+  selección/portapapeles completo.
+- Sin medición de FPS/p95, la CPU no acredita fluidez. Las mejoras de este
+  cierre reducen el coste por cuadro y despiertan según la animación visible;
+  cualquier requisito de refresco exacto a 144 Hz para la barra deberá
+  contrastarse con una captura de presentación (PresentMon requiere permisos
+  ETW de los que esta sesión carece).

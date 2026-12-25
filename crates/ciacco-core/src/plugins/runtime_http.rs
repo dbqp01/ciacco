@@ -161,7 +161,7 @@ impl HttpPluginAdapter {
         self
     }
 
-    fn check_bundled_credential(&self) -> CoreResult<()> {
+    pub(super) fn check_bundled_credential(&self) -> CoreResult<()> {
         if !self.bundled_local_only {
             return Ok(());
         }
@@ -340,7 +340,11 @@ impl HttpPluginAdapter {
         if fresh {
             args["forceRefresh"] = true.into();
         }
-        let resolved: ResolvedStream = self.send_json(reqwest::Method::POST, url, Some(args))?;
+        let timing = crate::playback_timing::start();
+        crate::playback_timing::mark(timing, "http_resolve_begin");
+        let result = self.send_json(reqwest::Method::POST, url, Some(args));
+        crate::playback_timing::mark(timing, "http_resolve_returned");
+        let resolved: ResolvedStream = result?;
         if !is_safe_stream_url(&resolved.url, self.manifest.allow_localhost) {
             return Err(CoreError::InvalidArgument(format!(
                 "HTTP plugin '{}' resolved disallowed stream URL",

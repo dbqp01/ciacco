@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::models::{EqSettings, ReplayGainMode, Track};
+use crate::models::{
+    BloomIntensity, EqSettings, LocalSyncPlan, ReplayGainMode, SyncProfile, Track,
+};
 
 pub type CoreResult<T> = Result<T, CoreError>;
 
@@ -199,10 +201,56 @@ pub enum PlayerCommand {
     SetSleepTimer { mode: SleepTimerMode },
 }
 
+/// Logical recording identity, independent of transient audio URLs and numeric
+/// zero IDs used by providers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum PlaybackRecording {
+    Local {
+        track_id: i64,
+    },
+    Remote {
+        provider_id: String,
+        remote_id: String,
+    },
+}
+
+/// Exact lyrics target and occurrence-scoped key. A verified local copy of a
+/// remote recording uses the local lyrics target, not a remote request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsTarget {
+    pub key: String,
+    pub recording: PlaybackRecording,
+}
+
+/// Authoritative active selection, projected within the player's state lock.
+/// Engine-only wakeups deliberately omit it: a renderer must not infer a
+/// remote recording by combining independent queue and playback snapshots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivePlayback {
+    pub entry_id: String,
+    pub recording: PlaybackRecording,
+    pub lyrics_target: LyricsTarget,
+    /// Local cover identity or exact remote disk-cache content hash.
+    pub artwork_key: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayerSnapshot {
     pub track_id: Option<i64>,
+    /// Opaque identity of the selected queue occurrence, including duplicate
+    /// remote recordings whose library track id is always zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_entry_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_playback: Option<Box<ActivePlayback>>,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -259,6 +307,8 @@ pub struct SettingsPatch {
     pub replaygain_mode: Option<ReplayGainMode>,
     pub loudness_compensation: Option<bool>,
     pub sync_enabled: Option<bool>,
+    pub sync_port: Option<u16>,
+    pub sync_profile: Option<SyncProfile>,
     pub internet_enabled: Option<bool>,
     pub eq_enabled: Option<bool>,
     /// Replaces the default EQ profile shared by devices without their own.
@@ -269,6 +319,20 @@ pub struct SettingsPatch {
     pub controls_layout: Option<Vec<String>>,
     pub theme: Option<String>,
     pub accent_color: Option<String>,
+    pub fallback_accent_color: Option<String>,
+    pub follow_album_cover_color: Option<bool>,
+    pub lite_mode: Option<bool>,
+    pub bloom_style: Option<String>,
+    pub bloom_intensity: Option<BloomIntensity>,
+    pub download_lyrics_online: Option<bool>,
+    pub save_lyrics_to_lrc: Option<bool>,
+    pub local_lyrics_repair: Option<bool>,
+    pub karaoke_heuristic: Option<bool>,
+    pub local_sync_plan: Option<LocalSyncPlan>,
+    pub whisper_model_id: Option<String>,
+    pub auto_check_updates: Option<bool>,
+    pub floating_player_enabled: Option<bool>,
+    pub plugin_catalogue_online: Option<bool>,
     pub reduced_motion: Option<bool>,
     pub discord_rpc: Option<bool>,
     pub plugin_registries: Option<Vec<String>>,
@@ -287,7 +351,7 @@ where
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum CoreEvent {
-    PlaybackChanged(PlayerSnapshot),
+    PlaybackChanged(Box<PlayerSnapshot>),
     SettingsChanged,
     LibraryUpdated,
     /// Invalidate one row's listening history, not the library structure.
@@ -390,5 +454,29 @@ mod tests {
             patch.controls_layout,
             Some(vec!["shuffle".into(), "play".into(), "next".into()])
         );
+    }
+
+    #[test]
+    fn playback_changed_event_keeps_tagged_json_contract_when_boxed() {
+        let snapshot = PlayerSnapshot {
+            track_id: Some(7),
+            title: "Tema".into(),
+            playing: true,
+            ..Default::default()
+        };
+        let value = serde_json::to_value(CoreEvent::PlaybackChanged(Box::new(snapshot))).unwrap();
+        assert_eq!(value["event"], "playback_changed");
+        assert_eq!(value["trackId"], 7);
+        assert_eq!(value["title"], "Tema");
+        assert_eq!(value["playing"], true);
+
+        match serde_json::from_value::<CoreEvent>(value).unwrap() {
+            CoreEvent::PlaybackChanged(snapshot) => {
+                assert_eq!(snapshot.track_id, Some(7));
+                assert_eq!(snapshot.title, "Tema");
+                assert!(snapshot.playing);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
     }
 }

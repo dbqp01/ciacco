@@ -105,6 +105,8 @@ import io.ciacco.app.core.LyricsLine
 import io.ciacco.app.core.LyricsResult
 import io.ciacco.app.core.LyricWord
 import io.ciacco.app.core.formatDuration
+import io.ciacco.app.core.progressMatchesPlayer
+import io.ciacco.app.core.PlaybackRecording
 import io.ciacco.app.sync.SyncForegroundService
 import io.ciacco.app.ui.components.CiaccoEmptyState
 import io.ciacco.app.ui.components.CiaccoLoadingState
@@ -150,63 +152,96 @@ fun LyricsScreen(
     val density = LocalDensity.current
 
     val settings by repository.settings.collectAsStateWithLifecycle()
-    val library by repository.library.collectAsStateWithLifecycle()
     val player by repository.player.collectAsStateWithLifecycle()
     val progressState = repository.progress.collectAsStateWithLifecycle()
     val pairing by repository.pairing.collectAsStateWithLifecycle()
 
-    val displayedId = player.trackId
-    val track = remember(library.tracks, displayedId) {
-        library.tracks.firstOrNull { it.id == displayedId }
-    }
+    val target = player.activePlayback?.lyricsTarget
+    val displayedKey = target?.key ?: if (player.hasTrack) "unresolved:${player.queueEntryId ?: player.queueIndex}" else "idle"
+    val localTarget = target?.recording as? PlaybackRecording.Local
+    val remoteTarget = target?.recording as? PlaybackRecording.Remote
+    val remoteOnline = isEffectiveOnline(settings) && settings.downloadLyricsOnline
+    val remotePolicy = if (remoteTarget != null) remoteOnline else null
 
-    var lyrics by remember(track?.id) { mutableStateOf(LyricsResult.EMPTY) }
-    var loading by remember(track?.id) { mutableStateOf(track != null) }
-    var error by remember(track?.id) { mutableStateOf<String?>(null) }
-    var reloadToken by remember { mutableIntStateOf(0) }
-    var forceNext by remember { mutableStateOf(false) }
-    var following by rememberSaveable(displayedId) { mutableStateOf(true) }
+    var lyrics by remember(displayedKey) { mutableStateOf(LyricsResult.EMPTY) }
+    var footer by remember(displayedKey) { mutableStateOf("") }
+    var loading by remember(displayedKey) { mutableStateOf(target != null) }
+    var unresolved by remember(displayedKey) { mutableStateOf(false) }
+    var error by remember(displayedKey) { mutableStateOf<String?>(null) }
+    var reloadToken by remember(displayedKey) { mutableIntStateOf(0) }
+    var forceNext by remember(displayedKey) { mutableStateOf(false) }
+    var following by rememberSaveable(displayedKey) { mutableStateOf(true) }
     var fontSp by remember { mutableIntStateOf(prefs.lyricsFontSp.coerceIn(MIN_LYRICS_FONT_SP, MAX_LYRICS_FONT_SP)) }
     var highContrast by remember { mutableStateOf(prefs.lyricsHighContrast) }
     var menuOpen by remember { mutableStateOf(false) }
 
-    val listState = key(displayedId) { rememberLazyListState() }
+    val listState = key(displayedKey) { rememberLazyListState() }
     val dragged by listState.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(dragged) { if (dragged) following = false }
 
-    LaunchedEffect(track?.id, reloadToken) {
-        val current = track
+    LaunchedEffect(target, displayedKey, reloadToken, remotePolicy) {
+        val current = target
         if (current == null) {
             loading = false
+            // Authoritative projection and transport arrive in the same snapshot.
+            // No independently loaded queue can repair a missing target.
+            unresolved = player.hasTrack
             return@LaunchedEffect
         }
         loading = true
         error = null
+        footer = ""
         val force = forceNext
         forceNext = false
-        repository.lyrics(current.id, force)
-            .onSuccess { lyrics = it }
-            .onFailure {
-                lyrics = LyricsResult.EMPTY
-                error = it.message ?: "No se pudieron cargar las letras"
+        // Composition may lag the StateFlow update. Never publish lyrics from
+        // an obsolete occurrence, even if the coroutine has not yet cancelled.
+        fun isCurrent() = repository.player.value.activePlayback?.lyricsTarget == current
+        when (val recording = current.recording) {
+            is PlaybackRecording.Local -> repository.lyrics(recording.trackId, force)
+                .onSuccess { if (isCurrent()) lyrics = it }
+                .onFailure {
+                    if (isCurrent()) {
+                        lyrics = LyricsResult.EMPTY
+                        error = it.message ?: "No se pudieron cargar las letras"
+                    }
+                }
+            is PlaybackRecording.Remote -> {
+                if (!remoteOnline) {
+                    lyrics = LyricsResult.EMPTY
+                } else {
+                    repository.pluginLyrics(recording.providerId, recording.remoteId)
+                        .onSuccess {
+                            if (isCurrent()) {
+                                lyrics = it.asLyricsResult()
+                                footer = it.footer
+                            }
+                        }
+                        .onFailure {
+                            if (isCurrent()) {
+                                lyrics = LyricsResult.EMPTY
+                                error = "La fuente no pudo proporcionar la letra de esta pista."
+                            }
+                        }
+                }
             }
-        loading = false
+        }
+        if (isCurrent()) loading = false
     }
 
-    val rawLivePos by remember(progressState, displayedId, player.positionMs) {
+    val rawLivePos by remember(progressState, displayedKey, player.positionMs, player.trackId, player.queueEntryId) {
         derivedStateOf {
             val live = progressState.value
-            if (live.trackId != null && live.trackId == displayedId) live.positionMs else player.positionMs
+            if (progressMatchesPlayer(live, player)) live.positionMs else player.positionMs
         }
     }
 
     // Continuous vsync-locked clock (no delay()!) with soft error correction modeled on SyncedLyrics.qml.
-    val smoothClockMs = remember(displayedId) { mutableLongStateOf(rawLivePos) }
-    var anchorPosMs by remember(displayedId) { mutableLongStateOf(rawLivePos) }
-    var anchorFrameNs by remember(displayedId) { mutableLongStateOf(0L) }
-    var ceilingPosMs by remember(displayedId) { mutableLongStateOf(rawLivePos + 320L) }
+    val smoothClockMs = remember(displayedKey) { mutableLongStateOf(rawLivePos) }
+    var anchorPosMs by remember(displayedKey) { mutableLongStateOf(rawLivePos) }
+    var anchorFrameNs by remember(displayedKey) { mutableLongStateOf(0L) }
+    var ceilingPosMs by remember(displayedKey) { mutableLongStateOf(rawLivePos + 320L) }
 
-    LaunchedEffect(rawLivePos, player.playing, displayedId) {
+    LaunchedEffect(rawLivePos, player.playing, displayedKey) {
         val nowNs = withFrameNanos { it }
         val elapsedMs = if (anchorFrameNs > 0L) ((nowNs - anchorFrameNs) / 1_000_000L).coerceAtLeast(0L) else 0L
         val predicted = (anchorPosMs + elapsedMs).coerceAtMost(ceilingPosMs)
@@ -226,7 +261,7 @@ fun LyricsScreen(
     }
 
     val animateSweep = player.playing && lyrics.isSynced && !reducedMotion
-    LaunchedEffect(animateSweep, displayedId) {
+    LaunchedEffect(animateSweep, displayedKey) {
         if (!animateSweep) {
             smoothClockMs.longValue = rawLivePos
             return@LaunchedEffect
@@ -244,7 +279,7 @@ fun LyricsScreen(
     }
 
     val timeline = remember(lyrics) { LyricTimeline(lyrics.lines) }
-    val activeIndex by remember(timeline, lyrics.isSynced, displayedId) {
+    val activeIndex by remember(timeline, lyrics.isSynced, displayedKey) {
         derivedStateOf {
             if (!lyrics.isSynced) -1 else timeline.activeAt(smoothClockMs.longValue)
         }
@@ -357,7 +392,7 @@ fun LyricsScreen(
                 ),
         ) {
             when {
-                track == null -> Box(
+                !player.hasTrack -> Box(
                     modifier = Modifier.fillMaxSize().padding(top = headerClearanceDp, bottom = bottomControlsClearanceDp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -368,6 +403,23 @@ fun LyricsScreen(
                         actionLabel = stringResource(R.string.action_back),
                         onAction = onBack,
                     )
+                }
+
+                target == null -> Box(
+                    modifier = Modifier.fillMaxSize().padding(top = headerClearanceDp, bottom = bottomControlsClearanceDp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (unresolved) {
+                        CiaccoEmptyState(
+                            icon = Icons.Rounded.Lyrics,
+                            title = "La pista aún no está identificada",
+                            body = "No se ha podido confirmar la canción activa.",
+                            actionLabel = stringResource(R.string.action_retry),
+                            onAction = { reloadToken++ },
+                        )
+                    } else {
+                        CiaccoLoadingState(label = "Identificando la pista actual.")
+                    }
                 }
 
                 loading -> Box(
@@ -397,13 +449,15 @@ fun LyricsScreen(
                     CiaccoEmptyState(
                         icon = Icons.Rounded.Lyrics,
                         title = stringResource(R.string.empty_lyrics),
-                        body = if (pairing != null) {
-                            "Puedes escribirla en Studio o delegar el alineado al PC."
-                        } else {
-                            "Abre Lyrics Studio para pegar o escribir la letra LRC."
+                        body = when {
+                            remoteTarget != null && !remoteOnline -> "Activa internet y la búsqueda de letras en Ajustes."
+                            remoteTarget != null -> "La fuente no ofrece letra para esta pista."
+                            pairing != null -> "Puedes escribirla en Studio o delegar el alineado al PC."
+                            else -> "Abre Lyrics Studio para pegar o escribir la letra LRC."
                         },
-                        actionLabel = stringResource(R.string.action_lyrics_studio),
-                        onAction = onOpenStudio,
+                        actionLabel = if (remoteTarget != null) stringResource(R.string.action_retry)
+                        else stringResource(R.string.action_lyrics_studio),
+                        onAction = if (remoteTarget != null) ({ reloadToken++; Unit }) else onOpenStudio,
                     )
                 }
 
@@ -495,14 +549,14 @@ fun LyricsScreen(
             Spacer(Modifier.width(6.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = track?.title ?: stringResource(R.string.action_lyrics),
+                    text = player.title.takeIf { player.hasTrack && it.isNotBlank() } ?: stringResource(R.string.action_lyrics),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = lyricInk.copy(alpha = 0.92f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                track?.artistLine?.takeIf { it.isNotBlank() }?.let { artist ->
+                player.artist.takeIf { player.hasTrack && it.isNotBlank() }?.let { artist ->
                     Text(
                         text = artist,
                         style = CiaccoType.trackMeta,
@@ -543,6 +597,14 @@ fun LyricsScreen(
                         )
                         HorizontalDivider(color = tokens.hairline)
                     }
+                    if (footer.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = { Text(footer, color = tokens.inkSecondary) },
+                            enabled = false,
+                            onClick = {},
+                        )
+                        HorizontalDivider(color = tokens.hairline)
+                    }
                     DropdownMenuItem(
                         text = { Text("${stringResource(R.string.lyrics_size_increase)} (${fontSp} sp)") },
                         leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
@@ -565,7 +627,7 @@ fun LyricsScreen(
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_lyrics_studio)) },
                         leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
-                        enabled = track != null,
+                        enabled = localTarget != null,
                         onClick = {
                             menuOpen = false
                             onOpenStudio()
@@ -574,14 +636,14 @@ fun LyricsScreen(
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_search_lyrics_online)) },
                         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                        enabled = track != null,
+                        enabled = localTarget != null || (remoteTarget != null && remoteOnline),
                         onClick = {
                             menuOpen = false
                             forceNext = true
                             reloadToken++
                         },
                     )
-                    if (pairing != null && track != null) {
+                    if (pairing != null && localTarget != null) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.action_align_on_pc)) },
                             leadingIcon = { Icon(Icons.Rounded.Sync, contentDescription = null) },
@@ -590,8 +652,8 @@ fun LyricsScreen(
                                 SyncForegroundService.delegate(
                                     context,
                                     "align",
-                                    track.id,
-                                    track.title,
+                                    localTarget.trackId,
+                                    player.title,
                                 )
                             },
                         )
@@ -651,7 +713,7 @@ fun LyricsScreen(
                 }
             }
 
-            if (track != null) {
+            if (player.hasTrack) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),

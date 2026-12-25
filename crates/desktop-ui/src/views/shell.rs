@@ -9,7 +9,15 @@ const ACTION_WIDTH: f32 = 46.0;
 
 pub fn show_back(model: &ViewModel<'_>) -> bool {
     model.ui.now_playing_open
-        || (!model.ui.queue_open && (model.ui.search_open || model.ui.route == Route::Settings))
+        || (!model.ui.queue_open
+            && (model.ui.search_open
+                || model.ui.route == Route::Settings
+                || (model.ui.route == Route::Playlists
+                    && model.ui.selected_playlist_path.is_some())
+                || (model.ui.route == Route::Artists && model.ui.selected_artist.is_some())
+                || (model.ui.route == Route::Albums
+                    && model.ui.previous_route == Route::Artists
+                    && model.ui.selected_artist.is_some())))
 }
 
 pub fn back_rect(layout: ShellLayout) -> Rect {

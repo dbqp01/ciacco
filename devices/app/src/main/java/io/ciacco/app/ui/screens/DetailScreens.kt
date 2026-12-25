@@ -1,6 +1,7 @@
 package io.ciacco.app.ui.screens
 
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -52,6 +54,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -81,9 +84,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.ciacco.app.R
-import io.ciacco.app.core.ArtistInfo
-import io.ciacco.app.core.PluginSearchItemUi
-import io.ciacco.app.core.ResolvedArtistCatalogUi
+import io.ciacco.app.core.HybridArtistSnapshotUi
+import io.ciacco.app.core.HybridRemoteAlbumUi
+import io.ciacco.app.core.LocalAlbumPresentationUi
+import io.ciacco.app.ffi.HybridArtistHandle
+import io.ciacco.app.ffi.HybridAlbumHandle
 import io.ciacco.app.core.Track
 import io.ciacco.app.ui.components.AlbumCard
 import io.ciacco.app.ui.components.ArtistCard
@@ -109,6 +114,11 @@ import io.ciacco.app.ui.theme.LocalBloomPalette
 import io.ciacco.app.ui.theme.deriveBloomPalette
 import io.ciacco.app.ui.theme.pressScale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -203,7 +213,8 @@ private fun AtmosphericDetailHero(
     badge: String? = null,
     onSubtitleClick: (() -> Unit)? = null,
     onPlayAll: () -> Unit,
-    onShuffleAll: () -> Unit,
+    onShuffleAll: (() -> Unit)?,
+    playEnabled: Boolean = true,
     extraAction: (@Composable () -> Unit)? = null,
 ) {
     val tokens = CiaccoTheme.tokens
@@ -328,6 +339,7 @@ private fun AtmosphericDetailHero(
                             interactionSource = playInteraction,
                             indication = null,
                             role = Role.Button,
+                            enabled = playEnabled,
                             onClick = onPlayAll,
                         )
                         .padding(horizontal = 24.dp),
@@ -350,7 +362,7 @@ private fun AtmosphericDetailHero(
                     )
                 }
                 // Floating glyph shuffle button (no grey circle box)
-                Box(
+                if (onShuffleAll != null) Box(
                     modifier = Modifier
                         .size(48.dp)
                         .pressScale(shuffleInteraction, pressedScale = 0.9f)
@@ -388,18 +400,26 @@ fun AlbumDetailScreen(
     val repository = LocalRepository.current
     val library by repository.library.collectAsStateWithLifecycle()
     val player by repository.player.collectAsStateWithLifecycle()
-    val album = remember(library.albums, albumKey) { library.albums.firstOrNull { it.albumKey == albumKey } }
-    val tracks = remember(library.tracks, albumKey) {
-        library.tracks
-            .filter { it.albumKey == albumKey }
-            .sortedWith(compareBy<Track> { it.discNumber }.thenBy { it.trackNumber }.thenBy { it.title })
+    var local by remember(albumKey) { mutableStateOf<LocalAlbumPresentationUi?>(null) }
+    var loaded by remember(albumKey) { mutableStateOf(false) }
+    LaunchedEffect(albumKey, library.tracks, library.albums) {
+        repository.localAlbumPresentation(albumKey).onSuccess { local = it }
+        loaded = true
     }
+    val album = local?.album
+    val tracks = local?.tracks.orEmpty()
     val trackIds = remember(tracks) { tracks.map(Track::id) }
     var contextTrack by remember { mutableStateOf<Track?>(null) }
     var selected by remember(albumKey) { mutableStateOf(emptySet<Long>()) }
     var addBatch by remember { mutableStateOf<List<Track>?>(null) }
     BackHandler(enabled = selected.isNotEmpty()) { selected = emptySet() }
 
+    if (!loaded) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        return
+    }
     if (album == null) {
         MissingCollectionPane(title = "Álbum no encontrado", onBack = onBack)
         return
@@ -531,12 +551,238 @@ fun AlbumDetailScreen(
     }
 }
 
+/**
+ * Remote album view is a renderer over the exact core catalogue. Opening the
+ * screen warms the first track; transport commands refer to the album and index,
+ * never round-trip the catalogue JSON back into Rust.
+ */
+@Composable
+fun RemoteAlbumDetailScreen(
+    pluginId: String,
+    remoteId: String,
+    onBack: () -> Unit,
+) {
+    val repository = LocalRepository.current
+    val tokens = CiaccoTheme.tokens
+    val bloom = CiaccoTheme.bloom
+    val scope = rememberCoroutineScope()
+    val settings by repository.settings.collectAsStateWithLifecycle()
+    val player by repository.player.collectAsStateWithLifecycle()
+    val plugins by repository.plugins.collectAsStateWithLifecycle()
+    val activeRemote = player.activePlayback?.remoteRecording
+    val online = isEffectiveOnline(settings)
+    var albumProjection by remember(pluginId, remoteId, online, plugins) { mutableStateOf<HybridRemoteAlbumUi?>(null) }
+    // Only local library values from native certificates survive a network
+    // transition. The provider catalogue/portrait is scoped to its live
+    // generation and never shown after the source changes.
+    var certifiedIds by remember(pluginId, remoteId) { mutableStateOf<List<String>>(emptyList()) }
+    var localCopies by remember(pluginId, remoteId, online) { mutableStateOf<List<Track>>(emptyList()) }
+    val library by repository.library.collectAsStateWithLifecycle()
+    val detail = albumProjection?.detail
+    var loading by remember(pluginId, remoteId) { mutableStateOf(true) }
+    var failed by remember(pluginId, remoteId) { mutableStateOf(false) }
+    var revision by remember(pluginId, remoteId) { mutableIntStateOf(0) }
+    var playGeneration by remember(pluginId, remoteId) { mutableIntStateOf(0) }
+    var playJob by remember(pluginId, remoteId) { mutableStateOf<Job?>(null) }
+    var pendingIndex by remember(pluginId, remoteId) { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(pluginId, remoteId, online, plugins, revision) {
+        loading = online
+        failed = false
+        if (!online) return@LaunchedEffect
+        var browse: HybridAlbumHandle? = null
+        try {
+            withContext(NonCancellable + Dispatchers.IO) {
+                browse = repository.beginHybridRemoteAlbum(pluginId, remoteId).getOrThrow()
+            }
+            val handle = browse ?: return@LaunchedEffect
+            while (isActive) {
+                val result = repository.hybridRemoteAlbumSnapshot(handle).getOrThrow()
+                if (result != null) {
+                    albumProjection = result
+                    certifiedIds = result.detail.tracks.indices.mapNotNull { i ->
+                        result.detail.tracks[i].remoteId.takeIf { result.localTracks[i] != null }
+                    }
+                    break
+                }
+                delay(100)
+            }
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            failed = true
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) {
+                browse?.let { runCatching { it.cancel() }; it.destroy() }
+            }
+            loading = false
+        }
+    }
+    LaunchedEffect(pluginId, remoteId, online, plugins, certifiedIds, library.tracks) {
+        if (!online) {
+            repository.certifiedAlbumCopies(pluginId, certifiedIds)
+                .onSuccess { localCopies = it }
+                .onFailure { localCopies = emptyList() }
+        }
+    }
+
+    // Start as soon as the user opens this exact album, in parallel with
+    // the hybrid presentation query. Native album_detail single-flights the
+    // catalogue; waiting for the complete projection would lose the lead
+    // time before a quick Play tap. Card shelves never prewarm all albums.
+    // A matching first-row Play takes ownership of an in-flight native token
+    // so disposal does not abort the provider's shared resolve/prefix work.
+    LaunchedEffect(pluginId, remoteId, online, plugins, revision) {
+        if (online) repository.warmupPluginAlbum(pluginId, remoteId)
+    }
+    DisposableEffect(pluginId, remoteId) {
+        onDispose {
+            playGeneration += 1
+            playJob?.cancel()
+        }
+    }
+
+    fun play(index: Int, expectedTrackId: String? = null) {
+        if (!online || pendingIndex == index) return
+        val tap = SystemClock.elapsedRealtime()
+        val intent = repository.reserveAlbumPlayIntent()
+        val generation = ++playGeneration
+        pendingIndex = index
+        playJob?.cancel()
+        playJob = scope.launch {
+            try {
+                repository.playPluginAlbum(pluginId, remoteId, index, tap, expectedTrackId, intent)
+                    .onFailure {
+                        if (generation == playGeneration) repository.notify(it.message ?: "No se pudo reproducir")
+                    }
+            } finally {
+                if (generation == playGeneration) pendingIndex = null
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(tokens.bg)) {
+        CiaccoHeader(
+            title = "",
+            onBack = onBack,
+            actions = {
+                if (online) CiaccoGlassIconButton(
+                    icon = Icons.Rounded.Refresh,
+                    contentDescription = stringResource(R.string.action_refresh),
+                    onClick = { revision += 1 },
+                )
+            },
+        )
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 196.dp),
+        ) {
+            val albumDetail = detail
+            if (!online && localCopies.isNotEmpty()) {
+                item(key = "remote_album:offline_copies") {
+                    AtmosphericDetailHero(
+                        title = "Copias locales",
+                        subtitle = pluralLocalTracks(localCopies.size),
+                        artworkId = localCopies.firstOrNull()?.artworkId,
+                        badge = "SIN CONEXIÓN · PARCIAL",
+                        onPlayAll = { repository.playLocalContext(localCopies.map(Track::id), 0) },
+                        onShuffleAll = null,
+                    )
+                }
+                itemsIndexed(localCopies, key = { i, track -> "remote_album:local:${track.id}:$i" }) { index, track ->
+                    TrackRow(
+                        track = track,
+                        trackNumber = index + 1,
+                        active = player.trackId == track.id,
+                        playing = player.trackId == track.id && player.playing,
+                        badge = "Local",
+                        onClick = { repository.playLocalContext(localCopies.map(Track::id), index) },
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                    )
+                }
+            } else if (albumDetail == null) {
+                item(key = "remote_album:state") {
+                    Box(
+                        Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (loading) {
+                            CircularProgressIndicator(color = bloom.accent, strokeWidth = 2.dp)
+                        } else {
+                            Text(
+                                if (!online) "Sin conexión" else if (failed) "No se pudo abrir el álbum" else "Álbum no disponible",
+                                style = CiaccoType.trackMeta,
+                                color = tokens.inkSecondary,
+                            )
+                        }
+                    }
+                }
+            } else {
+                val album = albumDetail.album
+                item(key = "remote_album:hero") {
+                    AtmosphericDetailHero(
+                        title = album.title,
+                        subtitle = listOfNotNull(
+                            album.artistLine.takeIf { it.isNotBlank() },
+                            album.year?.toString(),
+                            pluralTracks(albumDetail.tracks.size),
+                        ).joinToString(" · "),
+                        artworkId = null,
+                        artworkUrl = album.artworkUrl,
+                        badge = if (albumDetail.incomplete || albumDetail.nextPage != null) "CATÁLOGO PARCIAL" else "PLUGIN",
+                        onPlayAll = { if (albumDetail.tracks.isNotEmpty()) play(0) },
+                        onShuffleAll = null,
+                        playEnabled = online && albumDetail.tracks.isNotEmpty() && pendingIndex != 0,
+                    )
+                }
+                if (pendingIndex != null) {
+                    item(key = "remote_album:pending") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(color = bloom.accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                            Text("Preparando reproducción.", style = CiaccoType.trackMeta, color = tokens.inkSecondary)
+                        }
+                    }
+                }
+                itemsIndexed(albumDetail.tracks, key = { i, item -> "remote_album:${item.remoteId}:$i" }) { index, item ->
+                    val local = albumProjection?.localTracks?.getOrNull(index)
+                    val active = activeRemote == (pluginId to item.remoteId) ||
+                        (local != null && player.trackId == local.id)
+                    TrackRow(
+                        title = item.title,
+                        subtitle = item.artistLine.ifBlank { album.artistLine },
+                        artworkId = local?.artworkId,
+                        artworkUrl = item.artworkUrl ?: album.artworkUrl,
+                        durationMs = item.durationMs,
+                        trackNumber = index + 1,
+                        active = active || pendingIndex == index,
+                        playing = active && player.playing,
+                        badge = if (local != null) "Local" else "Net",
+                        onClick = {
+                            if (!online && local != null) repository.playLocalContext(listOf(local.id), 0)
+                            else play(index, item.remoteId)
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun ArtistDetailScreen(
     name: String,
     onBack: () -> Unit,
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
+    onOpenRemoteAlbum: (String, String) -> Unit,
+    onOpenRemoteArtist: (String, String, String) -> Unit,
+    providerId: String? = null,
+    remoteId: String? = null,
 ) {
     val repository = LocalRepository.current
     val tokens = CiaccoTheme.tokens
@@ -546,89 +792,186 @@ fun ArtistDetailScreen(
     val library by repository.library.collectAsStateWithLifecycle()
     val player by repository.player.collectAsStateWithLifecycle()
     val settings by repository.settings.collectAsStateWithLifecycle()
-    val artistPhotos by repository.artistPhotos.collectAsStateWithLifecycle()
+    val plugins by repository.plugins.collectAsStateWithLifecycle()
+    val activeRemote = player.activePlayback?.remoteRecording
     val online = isEffectiveOnline(settings)
-
-    val key = remember(name) { foldKey(name) }
-    val localTracks = remember(library.tracks, key) {
-        library.tracks.filter { track ->
-            track.artists.any { foldKey(it) == key } || track.albumArtists.any { foldKey(it) == key }
-        }.sortedWith(compareByDescending<Track> { it.playCount }.thenBy { it.title })
-    }
-    val localAlbums = remember(library.albums, key) {
-        library.albums.filter { album ->
-            album.albumArtists.any { foldKey(it) == key } || album.artists.any { foldKey(it) == key }
-        }.sortedByDescending { it.year }
-    }
-    val localArtist = remember(library.artists, key) {
-        library.artists.firstOrNull { foldKey(it.name) == key }
-    }
-    val isSaved = remember(settings.savedArtists, key) {
-        settings.savedArtists.any { foldKey(it.name) == key }
-    }
-
-    var catalog by remember(name) { mutableStateOf<ResolvedArtistCatalogUi?>(null) }
-    var artistInfo by remember(name) { mutableStateOf<ArtistInfo?>(null) }
-    var catalogLoading by remember(name) { mutableStateOf(false) }
-    var infoLoading by remember(name) { mutableStateOf(false) }
-    var remoteTracks by remember(name) { mutableStateOf<List<PluginSearchItemUi>>(emptyList()) }
-    var tracksNextPage by remember(name) { mutableStateOf<Int?>(null) }
-    var loadingMoreTracks by remember(name) { mutableStateOf(false) }
-    var bioExpanded by remember(name) { mutableStateOf(false) }
-    var tabIndex by rememberSaveable(name) { mutableIntStateOf(0) }
+    var projection by remember(name, providerId, remoteId, online, plugins) { mutableStateOf<HybridArtistSnapshotUi?>(null) }
+    var activeBrowse by remember(name, providerId, remoteId, online, plugins) { mutableStateOf<HybridArtistHandle?>(null) }
+    val wake = remember(name, providerId, remoteId, online, plugins) { Channel<Unit>(Channel.CONFLATED) }
+    val localTracks = projection?.local?.tracks.orEmpty()
+    val localAlbums = projection?.local?.albums.orEmpty()
+    val sources = projection?.sources.orEmpty()
+    val featured = sources.firstOrNull { it.detail != null }
+    val catalog = featured?.detail
+    val artistInfo = projection?.info
+    var browseFailed by remember(name, providerId, remoteId, online, plugins) { mutableStateOf(false) }
+    val catalogLoading = (projection == null && !browseFailed) || sources.any { it.status == "loading" }
+    val infoLoading = projection?.infoLoading == true
+    val isSaved = projection?.saved == true
+    val localArtId = projection?.local?.artist?.artworkId
+    val heroPhotoUrl = catalog?.artist?.artworkUrl?.takeIf { it.isNotBlank() }
+        ?: artistInfo?.imageUrl?.takeIf { it.isNotBlank() }
+    val localGenres = projection?.local?.genres.orEmpty()
+    val hasRemoteData = sources.any { it.detail != null }
+    val bioText = catalog?.description?.takeIf { it.isNotBlank() } ?: artistInfo?.biography.orEmpty()
+    var catalogRevision by remember(name, providerId, remoteId) { mutableIntStateOf(0) }
+    var consumedRefresh by remember(name, providerId, remoteId) { mutableIntStateOf(0) }
+    var albumGeneration by remember(name, providerId, remoteId) { mutableIntStateOf(0) }
+    var albumJob by remember(name, providerId, remoteId) { mutableStateOf<Job?>(null) }
+    var loadingAlbumId by remember(name, providerId, remoteId) { mutableStateOf<String?>(null) }
+    var bioExpanded by remember(name, providerId, remoteId) { mutableStateOf(false) }
+    var tabIndex by rememberSaveable(name, providerId, remoteId) { mutableIntStateOf(0) }
     var contextTrack by remember { mutableStateOf<Track?>(null) }
 
-    fun loadCatalog(force: Boolean = false) {
-        if (!online) return
-        catalogLoading = true
-        infoLoading = true
-        // Launch artistInfo independently in parallel so photo/bio/similar load fast
-        // even when no streaming plugin is installed or plugin resolution is slow.
-        scope.launch {
-            repository.artistInfo(name, if (force) 0 else null)
-                .onSuccess { artistInfo = it }
-            infoLoading = false
+    DisposableEffect(name, providerId, remoteId, online, plugins) {
+        onDispose {
+            albumGeneration += 1
+            albumJob?.cancel()
+            wake.close()
         }
-        scope.launch {
-            repository.resolveArtistCatalog(
-                artistName = name,
-                localAlbums = localAlbums.map { it.title },
-                forceRefresh = force,
-            ).onSuccess { resolved ->
-                catalog = resolved
-                remoteTracks = resolved.tracks
+    }
+    // The native surface publishes its local projection before dispatching
+    // remote work. The shell polls only while work is pending; page cursors,
+    // source selection, identity checks and merging remain in Rust.
+    LaunchedEffect(name, providerId, remoteId, online, plugins, catalogRevision, library.tracks, library.albums) {
+        // A refresh click grants exactly one bounded native corroboration.
+        // Library/plugin snapshots and reconnects must not repeat that grant.
+        val forceRefresh = catalogRevision != consumedRefresh
+        consumedRefresh = catalogRevision
+        var browse: HybridArtistHandle? = null
+        browseFailed = false
+        try {
+            withContext(NonCancellable + Dispatchers.IO) {
+                browse = repository.beginHybridArtist(name, providerId, remoteId, forceRefresh).getOrThrow()
             }
-            catalogLoading = false
+            val handle = browse ?: return@LaunchedEffect
+            activeBrowse = handle
+            var revision = 0UL
+            var finished = false
+            while (isActive) {
+                repository.hybridArtistSnapshot(handle, revision).getOrThrow()?.let { snapshot ->
+                    projection = snapshot
+                    revision = snapshot.revision
+                    finished = snapshot.finished
+                }
+                if (finished) wake.receive() else delay(100)
+            }
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            browseFailed = true
+            projection = projection?.copy(sources = emptyList(), info = null, infoLoading = false, finished = true)
+        } finally {
+            val handle = browse
+            if (activeBrowse === handle) activeBrowse = null
+            withContext(NonCancellable + Dispatchers.IO) {
+                handle?.let { runCatching { it.cancel() }; it.destroy() }
+            }
         }
     }
 
-    LaunchedEffect(name, online) {
-        if (online) loadCatalog(force = false)
-    }
-
-    val (localArtId, cachedPhotoUrl) = resolveArtistAvatar(name, localArtist?.artworkId, artistPhotos)
-    val heroPhotoUrl = catalog?.artworkUrl?.takeIf { it.isNotBlank() }
-        ?: artistInfo?.imageUrl?.takeIf { it.isNotBlank() }
-        ?: cachedPhotoUrl
-
-    val localGenres = remember(localTracks) {
-        localTracks.flatMap { it.genres }.map(String::trim).filter(String::isNotBlank).distinct().take(6)
-    }
-    val hasRemoteData = catalog != null && (
-        catalog!!.albums.isNotEmpty() || remoteTracks.isNotEmpty() || catalog!!.description.isNotBlank() || catalog!!.similarArtists.isNotEmpty()
-        )
-    val bioText = catalog?.description?.takeIf { it.isNotBlank() } ?: artistInfo?.biography.orEmpty()
-
-    val tabs = remember(hasRemoteData, bioText, online) {
+    val tabs = remember(hasRemoteData, bioText, online, catalogLoading) {
         buildList {
             add("Música")
-            if (hasRemoteData || (online && catalogLoading)) add("Discografía")
+            if (online && (hasRemoteData || catalogLoading)) add("Discografía")
             if (bioText.isNotBlank()) add("Biografía")
         }
     }
     val safeTab = tabIndex.coerceIn(0, tabs.lastIndex)
 
     val localTrackIds = remember(localTracks) { localTracks.map(Track::id) }
+
+    fun LazyListScope.remoteTrackSection() {
+        if (!online) return
+        if (catalogLoading && sources.none { it.detail != null }) {
+            item(key = "artist:remote_loading", contentType = "loading") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(color = bloom.accent, strokeWidth = 1.8.dp, modifier = Modifier.size(16.dp))
+                    Text("Cargando catálogo remoto.", style = CiaccoType.trackMeta, color = tokens.inkSecondary)
+                }
+            }
+        }
+        for (source in sources) {
+            val pid = source.providerId
+            val tracks = source.detail?.tracks.orEmpty()
+            if (source.status == "timedOut" || source.status == "unavailable" || source.status == "deferred") {
+                item(key = "artist:remote_status:$pid", contentType = "status") {
+                    Text(
+                        if (source.status == "deferred") "${source.providerName}: comprobación aplazada. Actualiza para verificar el catálogo."
+                        else "${source.providerName}: catálogo no disponible. Puedes reintentar.",
+                        style = CiaccoType.trackMeta,
+                        color = tokens.inkSecondary,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                }
+            }
+            if (tracks.isNotEmpty()) {
+                item(key = "artist:remote_tracks_header:$pid", contentType = "section_header") {
+                    CiaccoSectionHeader(
+                        title = if (source.tracksIncomplete) "Pistas · ${source.providerName} (parcial)" else "Pistas · ${source.providerName}",
+                        count = tracks.size,
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
+                }
+                itemsIndexed(
+                    items = tracks,
+                    key = { i, t -> "remote:$pid:${t.remoteId}:$i" },
+                    contentType = { _, _ -> "remote_track_row" },
+                ) { index, item ->
+                    val localId = source.localTrackIds[item.remoteId]
+                    val active = activeRemote == (pid to item.remoteId) ||
+                        (localId != null && player.trackId == localId)
+                    TrackRow(
+                        title = item.title,
+                        subtitle = item.artistLine.ifBlank { name },
+                        artworkUrl = item.artworkUrl,
+                        durationMs = item.durationMs,
+                        badge = if (localId != null) "Local" else "Net",
+                        active = active,
+                        playing = player.playing && active,
+                        onClick = {
+                            val tapStartedAtMs = SystemClock.elapsedRealtime()
+                            albumGeneration += 1
+                            albumJob?.cancel()
+                            loadingAlbumId = null
+                            scope.launch {
+                                repository.playPluginQueue(pid, tracks, index, tapStartedAtMs = tapStartedAtMs)
+                                    .onFailure { repository.notify(it.message ?: "Error al reproducir") }
+                            }
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                    )
+                }
+            }
+            if (source.tracksNextPage != null) {
+                item(key = "artist:load_more:$pid", contentType = "action") {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CiaccoTonalButton(
+                            label = if (source.loadingPage) "Cargando." else "Cargar más canciones · ${source.providerName}",
+                            enabled = !source.loadingPage && activeBrowse != null,
+                            onClick = {
+                                val handle = activeBrowse
+                                if (handle != null) scope.launch {
+                                    val result = repository.loadMoreHybridArtist(handle, pid)
+                                    if (activeBrowse === handle) {
+                                        result.onFailure { repository.notify(it.message ?: "No hay más canciones") }
+                                        wake.trySend(Unit)
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -643,7 +986,7 @@ fun ArtistDetailScreen(
                     CiaccoGlassIconButton(
                         icon = Icons.Rounded.Refresh,
                         contentDescription = stringResource(R.string.action_refresh),
-                        onClick = { loadCatalog(force = true) },
+                        onClick = { catalogRevision += 1 },
                         size = 40.dp,
                         iconSize = 19.dp,
                     )
@@ -659,7 +1002,7 @@ fun ArtistDetailScreen(
                 val stats = buildList {
                     if (localTracks.isNotEmpty()) add(pluralLocalTracks(localTracks.size))
                     if (localAlbums.isNotEmpty()) add(pluralAlbums(localAlbums.size))
-                    formatSubscriberCount(catalog?.subscriberCount)?.let { add("$it suscriptores") }
+                    formatSubscriberCount(catalog?.artist?.subscriberCount)?.let { add("$it suscriptores") }
                 }.joinToString(" · ")
 
                 AtmosphericDetailHero(
@@ -668,13 +1011,19 @@ fun ArtistDetailScreen(
                     artworkId = localArtId,
                     artworkUrl = heroPhotoUrl,
                     round = true,
-                    badge = if (catalog?.resolved == true) "Híbrido · Local + Plugin" else null,
+                    badge = if (catalog != null && localTracks.isNotEmpty()) "Híbrido · Local + Plugin" else null,
                     onPlayAll = {
                         if (localTrackIds.isNotEmpty()) {
                             repository.playLocalContext(localTrackIds, 0)
-                        } else if (catalog != null && remoteTracks.isNotEmpty()) {
+                        } else if (online && featured != null && catalog?.tracks?.isNotEmpty() == true) {
+                            val tapStartedAtMs = SystemClock.elapsedRealtime()
+                            val pid = featured.providerId
+                            val items = catalog.tracks
+                            albumGeneration += 1
+                            albumJob?.cancel()
+                            loadingAlbumId = null
                             scope.launch {
-                                repository.playPluginQueue(catalog!!.pluginId, remoteTracks, 0)
+                                repository.playPluginQueue(pid, items, 0, tapStartedAtMs = tapStartedAtMs)
                                     .onFailure { repository.notify(it.message ?: "Error al reproducir") }
                             }
                         }
@@ -699,9 +1048,10 @@ fun ArtistDetailScreen(
                                 scope.launch {
                                     repository.toggleSavedArtist(
                                         name = name,
-                                        providerId = catalog?.pluginId.orEmpty(),
-                                        remoteId = catalog?.remoteId.orEmpty(),
+                                        providerId = providerId.orEmpty(),
+                                        remoteId = remoteId.orEmpty(),
                                     )
+                                    wake.trySend(Unit)
                                 }
                             },
                             size = 46.dp,
@@ -822,7 +1172,7 @@ fun ArtistDetailScreen(
                                 modifier = Modifier.padding(horizontal = 10.dp),
                             )
                         }
-                    } else if (!catalogLoading && remoteTracks.isEmpty()) {
+                    } else if (!catalogLoading && (!online || sources.none { it.detail?.tracks?.isNotEmpty() == true })) {
                         item(key = "artist:empty", contentType = "empty") {
                             CiaccoEmptyState(
                                 icon = Icons.Rounded.Person,
@@ -832,7 +1182,8 @@ fun ArtistDetailScreen(
                         }
                     }
 
-                    val similarPlugin = catalog?.similarArtists.orEmpty()
+                    remoteTrackSection()
+                    val similarPlugin = if (online) catalog?.similarArtists.orEmpty() else emptyList()
                     val similarInfo = artistInfo?.similarArtists.orEmpty()
                     if (similarPlugin.isNotEmpty()) {
                         item(key = "artist:similar", contentType = "artist_shelf") {
@@ -854,7 +1205,9 @@ fun ArtistDetailScreen(
                                         name = sim.name,
                                         artworkUrl = sim.artworkUrl,
                                         size = 92.dp,
-                                        onClick = { onOpenArtist(sim.name) },
+                                        onClick = {
+                                            featured?.let { onOpenRemoteArtist(it.providerId, sim.remoteId, sim.name) }
+                                        },
                                     )
                                 }
                             }
@@ -931,11 +1284,23 @@ fun ArtistDetailScreen(
                             }
                         }
                     }
-                    val remoteAlbums = catalog?.albums.orEmpty()
+                    for (source in sources) {
+                    val pid = source.providerId
+                    val remoteAlbums = source.detail?.albums.orEmpty()
+                    if (source.status == "deferred") {
+                        item(key = "artist:remote_albums_deferred:$pid", contentType = "status") {
+                            Text(
+                                "${source.providerName}: comprobación aplazada. Actualiza para verificar el catálogo.",
+                                style = CiaccoType.trackMeta,
+                                color = tokens.inkSecondary,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
                     if (remoteAlbums.isNotEmpty()) {
-                        item(key = "artist:remote_albums", contentType = "album_shelf") {
+                        item(key = "artist:remote_albums:$pid", contentType = "album_shelf") {
                             CiaccoSectionHeader(
-                                title = "Lanzamientos remotos",
+                                title = if (source.albumsIncomplete) "Lanzamientos · ${source.providerName} (parcial)" else "Lanzamientos · ${source.providerName}",
                                 count = remoteAlbums.size,
                                 modifier = Modifier.padding(horizontal = 20.dp),
                             )
@@ -945,7 +1310,7 @@ fun ArtistDetailScreen(
                             ) {
                                 items(
                                     items = remoteAlbums,
-                                    key = { "remote_album:${it.remoteId}" },
+                                    key = { "remote_album:$pid:${it.remoteId}" },
                                     contentType = { "album_card" },
                                 ) { album ->
                                     AlbumCard(
@@ -956,19 +1321,33 @@ fun ArtistDetailScreen(
                                         ).joinToString(" · "),
                                         artworkUrl = album.artworkUrl,
                                         width = 148.dp,
-                                        badge = "PLUGIN",
+                                        badge = if (loadingAlbumId == "$pid:${album.remoteId}") "Cargando…" else "PLUGIN",
                                         onClick = {
-                                            val pid = catalog?.pluginId ?: return@AlbumCard
-                                            scope.launch {
-                                                repository.pluginAlbumDetail(pid, album.remoteId)
-                                                    .onSuccess { detail ->
-                                                        if (detail.tracks.isNotEmpty()) {
-                                                            repository.playPluginQueue(pid, detail.tracks, 0)
-                                                        }
+                                            if (online) onOpenRemoteAlbum(pid, album.remoteId)
+                                        },
+                                        onPlay = {
+                                            if (online && loadingAlbumId != "$pid:${album.remoteId}") {
+                                                val tapStartedAtMs = SystemClock.elapsedRealtime()
+                                                val intent = repository.reserveAlbumPlayIntent()
+                                                val generation = ++albumGeneration
+                                                albumJob?.cancel()
+                                                loadingAlbumId = "$pid:${album.remoteId}"
+                                                albumJob = scope.launch {
+                                                    try {
+                                                        repository.playPluginAlbum(
+                                                            pid, album.remoteId,
+                                                            tapStartedAtMs = tapStartedAtMs,
+                                                            playbackIntent = intent,
+                                                        )
+                                                            .onFailure {
+                                                                if (generation == albumGeneration) {
+                                                                    repository.notify(it.message ?: "No se pudo reproducir")
+                                                                }
+                                                            }
+                                                    } finally {
+                                                        if (generation == albumGeneration) loadingAlbumId = null
                                                     }
-                                                    .onFailure {
-                                                        repository.notify(it.message ?: "No se pudo abrir el álbum")
-                                                    }
+                                                }
                                             }
                                         },
                                     )
@@ -978,67 +1357,8 @@ fun ArtistDetailScreen(
                         }
                     }
 
-                    if (remoteTracks.isNotEmpty()) {
-                        item(key = "artist:remote_tracks_header", contentType = "section_header") {
-                            CiaccoSectionHeader(
-                                title = "Pistas del catálogo",
-                                count = remoteTracks.size,
-                                modifier = Modifier.padding(horizontal = 20.dp),
-                            )
-                        }
-                        itemsIndexed(
-                            items = remoteTracks,
-                            key = { i, t -> "remote:${t.remoteId}:$i" },
-                            contentType = { _, _ -> "remote_track_row" },
-                        ) { index, item ->
-                            TrackRow(
-                                title = item.title,
-                                subtitle = item.artistLine.ifBlank { name },
-                                artworkUrl = item.artworkUrl,
-                                durationMs = item.durationMs,
-                                badge = "Net",
-                                onClick = {
-                                    val pid = catalog?.pluginId ?: return@TrackRow
-                                    scope.launch {
-                                        repository.playPluginQueue(pid, remoteTracks, index)
-                                            .onFailure { repository.notify(it.message ?: "Error al reproducir") }
-                                    }
-                                },
-                                modifier = Modifier.padding(horizontal = 10.dp),
-                            )
-                        }
-                        if (catalog != null && catalog!!.remoteId.isNotBlank()) {
-                            item(key = "artist:load_more", contentType = "action") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 14.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    CiaccoTonalButton(
-                                        label = if (loadingMoreTracks) "Cargando…" else "Cargar más canciones",
-                                        enabled = !loadingMoreTracks,
-                                        onClick = {
-                                            loadingMoreTracks = true
-                                            val nextPage = tracksNextPage ?: 0
-                                            scope.launch {
-                                                repository.pluginArtistTracks(catalog!!.pluginId, catalog!!.remoteId, nextPage)
-                                                    .onSuccess { page ->
-                                                        val existing = remoteTracks.map { it.remoteId }.toSet()
-                                                        remoteTracks = remoteTracks + page.tracks.filterNot { it.remoteId in existing }
-                                                        tracksNextPage = page.nextPage
-                                                    }
-                                                    .onFailure {
-                                                        repository.notify(it.message ?: "No hay más canciones")
-                                                    }
-                                                loadingMoreTracks = false
-                                            }
-                                        },
-                                    )
-                                }
-                            }
-                        }
                     }
+                    remoteTrackSection()
                 }
 
                 "Biografía" -> {

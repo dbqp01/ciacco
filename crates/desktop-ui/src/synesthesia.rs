@@ -818,6 +818,35 @@ impl MeterInput {
     }
 }
 
+/// Silent three-and-a-half second phrase used by settings previews, ported
+/// from `Synesthesia.js::demoMeters`. It never touches the player's meters.
+pub fn demo_meters(part: f32) -> MeterInput {
+    let t = if part.is_finite() {
+        part.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let fade = (48.0 * t).min(16.0 * (1.0 - t)).min(1.0);
+    let beat = t * 6.0;
+    let offset = beat % 1.0;
+    let pulse = (-offset * 7.5).exp();
+    let opening = ((t - 0.29) * 12.0).clamp(0.0, 1.0);
+    let spread = ((t - 0.61) * 8.0).clamp(0.0, 1.0);
+    let low =
+        fade * (0.012 + 0.128 * (-offset * 3.6).exp()) * (1.0 - 0.85 * opening + 0.54 * spread);
+    let mid = fade * (0.009 + opening * (0.065 + 0.022 * (beat * std::f32::consts::TAU).sin()));
+    let high = fade * (0.002 + spread * (0.013 + 0.051 * (-((beat * 2.0) % 1.0) * 5.0).exp()));
+    let kick = fade * pulse * (0.81 - 0.72 * opening + 0.44 * spread);
+    let pan = spread * ((t - 0.62) * 21.0).sin() * 0.74;
+    let mid_level = (low * low + mid * mid + high * high).sqrt();
+    let side_level = spread * mid * 0.96;
+    let transient = fade * (0.48 * pulse).max(spread * 0.78 * (-((beat * 2.0) % 1.0) * 8.0).exp());
+    let centroid = (0.08 * low + 0.50 * mid + high) / (low + mid + high).max(0.0001);
+    MeterInput::new(
+        low, mid, high, kick, pan, mid_level, side_level, transient, centroid,
+    )
+}
+
 /// Visual mode matching Ciacco's three sinesthesia styles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EffectMode {
@@ -3425,6 +3454,41 @@ mod tests {
             assert_color_valid(orb.color);
         }
         assert!(frame.orb_count() <= MAX_ORBS);
+    }
+
+    #[test]
+    fn demo_phrase_stays_bounded_and_fades_at_both_ends() {
+        for edge in [demo_meters(0.0), demo_meters(1.0), demo_meters(f32::NAN)] {
+            assert_eq!(edge.low, 0.0);
+            assert_eq!(edge.mid, 0.0);
+            assert_eq!(edge.high, 0.0);
+            assert_eq!(edge.kick, 0.0);
+            assert_eq!(edge.transient, 0.0);
+            assert!(!edge.audible());
+        }
+        let mut peak = 0.0_f32;
+        for step in 0..=120 {
+            let packet = demo_meters(step as f32 / 120.0);
+            for value in [
+                packet.low,
+                packet.mid,
+                packet.high,
+                packet.kick,
+                packet.mid_level,
+                packet.side_level,
+                packet.transient,
+                packet.centroid,
+            ] {
+                assert_finite_range(value, 0.0, 1.0);
+            }
+            assert_finite_range(packet.pan, -1.0, 1.0);
+            peak = peak.max(packet.kick);
+        }
+        assert!(
+            peak > 0.25,
+            "the demo phrase should articulate attacks: {peak}"
+        );
+        assert!(demo_meters(0.85).pan.abs() > 0.0);
     }
 
     #[test]

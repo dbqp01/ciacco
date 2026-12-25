@@ -685,6 +685,8 @@ async fn fetch_initial(
     sanitized_url: String,
     internet: Option<InternetLease>,
 ) -> AudioResult<InitialFetch> {
+    let timing = crate::playback_timing::start();
+    crate::playback_timing::mark(timing, "http_media_begin");
     let client = http_client()?;
     let range_header = format!("bytes=0-{}", chunk_size.saturating_sub(1));
     let mut resp = tokio::time::timeout(
@@ -699,6 +701,7 @@ async fn fetch_initial(
     .map_err(|_| AudioError::Message(format!("HTTP request timed out for '{sanitized_url}'")))?
     .map_err(|_| AudioError::Message(format!("HTTP request failed for '{sanitized_url}'")))?;
 
+    crate::playback_timing::mark(timing, "http_media_headers");
     let status = resp.status();
     let content_type = resp
         .headers()
@@ -726,12 +729,15 @@ async fn fetch_initial(
         }
         let bytes = tokio::time::timeout(
             IO_TIMEOUT,
-            crate::http_util::body_limited(resp, end as usize + 1),
+            crate::http_util::body_limited_observed(resp, end as usize + 1, || {
+                crate::playback_timing::mark(timing, "http_media_first_chunk");
+            }),
         )
         .await
         .map_err(|_| AudioError::Message(format!("Timed out reading body for '{sanitized_url}'")))?
         .filter(|bytes| bytes.len() == end as usize + 1)
         .ok_or_else(|| AudioError::Message(format!("Invalid Range body for '{sanitized_url}'")))?;
+        crate::playback_timing::mark(timing, "http_media_range_buffered");
         return Ok(InitialFetch::Range {
             content_type,
             total_len,
@@ -748,11 +754,15 @@ async fn fetch_initial(
         let finished = Arc::clone(&body_finished);
         rt.handle().spawn(async move {
             let stream = async move {
+                let mut first = true;
                 loop {
                     match tokio::time::timeout(IO_TIMEOUT, resp.chunk()).await {
                         Ok(Ok(Some(chunk))) => {
                             if chunk.is_empty() {
                                 continue;
+                            }
+                            if std::mem::take(&mut first) {
+                                crate::playback_timing::mark(timing, "http_media_first_chunk");
                             }
                             if !send_with_backpressure(&tx, Ok(chunk.to_vec())).await {
                                 break;

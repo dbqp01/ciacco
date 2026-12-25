@@ -14,7 +14,10 @@ import com.google.common.util.concurrent.ListenableFuture
 import io.ciacco.app.core.CoreRepository
 import io.ciacco.app.core.LoopMode
 import io.ciacco.app.core.PlayerSnapshot
+import io.ciacco.app.core.ProgressSnapshot
+import io.ciacco.app.core.progressMatchesPlayer
 import io.ciacco.app.core.QueueItem
+import io.ciacco.app.core.matchingQueueIndex
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -49,11 +52,15 @@ class CiaccoPlayer(
         snapshot = next
         positionAnchorMs = next.positionMs
         positionAnchorElapsedMs = SystemClock.elapsedRealtime()
-        ensureArtworkLoaded(next.artworkId, next.artworkUrl)
+        ensureArtworkLoaded(next)
         invalidateState()
     }
 
-    fun updatePosition(positionMs: Long, durationMs: Long, isPlaying: Boolean) {
+    fun updatePosition(progress: ProgressSnapshot) {
+        if (!progressMatchesPlayer(progress, snapshot)) return
+        val positionMs = progress.positionMs
+        val durationMs = progress.durationMs
+        val isPlaying = progress.isPlaying
         val now = SystemClock.elapsedRealtime()
         val expected = effectivePositionMs(snapshot, now)
         val drift = abs(positionMs - expected)
@@ -73,14 +80,17 @@ class CiaccoPlayer(
         invalidateState()
     }
 
-    private fun artworkKeyFor(artworkId: String?, artworkUrl: String?): String? = when {
-        !artworkId.isNullOrBlank() -> "id:$artworkId"
-        !artworkUrl.isNullOrBlank() -> "url:$artworkUrl"
-        else -> null
+    /** Retry an unresolved local cache path when artwork services become ready. */
+    fun refreshArtwork() {
+        val current = snapshot
+        ensureArtworkLoaded(current, retryMissing = true)
+        invalidateState()
     }
 
-    private fun ensureArtworkLoaded(artworkId: String?, artworkUrl: String?) {
-        val key = artworkKeyFor(artworkId, artworkUrl)
+    private fun ensureArtworkLoaded(player: PlayerSnapshot, retryMissing: Boolean = false) {
+        val key = player.activePlayback?.artworkKey
+        val artworkId = player.artworkId
+        val artworkUrl = player.artworkUrl
         if (key == null) {
             artworkJob?.cancel()
             artworkJob = null
@@ -88,7 +98,7 @@ class CiaccoPlayer(
             activeArtworkBytes = null
             return
         }
-        if (key == activeArtworkKey) return
+        if (key == activeArtworkKey && (!retryMissing || activeArtworkBytes != null)) return
         artworkJob?.cancel()
         activeArtworkKey = key
         val cached = artworkCache[key]
@@ -128,18 +138,14 @@ class CiaccoPlayer(
     override fun getState(): State {
         val current = snapshot
         val queue = repository.queue.value
-        val currentArtworkKey = artworkKeyFor(current.artworkId, current.artworkUrl)
+        val currentArtworkKey = current.activePlayback?.artworkKey
         val currentArtworkBytes = if (currentArtworkKey != null && currentArtworkKey == activeArtworkKey) {
             activeArtworkBytes
         } else {
             null
         }
 
-        val matchingQueueIndex = when {
-            queue.isEmpty() || current.trackId == null -> C.INDEX_UNSET
-            queue.getOrNull(current.queueIndex)?.trackId == current.trackId -> current.queueIndex
-            else -> queue.indexOfFirst { it.trackId == current.trackId }
-        }
+        val matchingQueueIndex = matchingQueueIndex(current, queue)
         val useSingleItem = current.trackId != null && (queue.isEmpty() || matchingQueueIndex == C.INDEX_UNSET)
 
         val playlist: List<MediaItemData>
@@ -161,7 +167,7 @@ class CiaccoPlayer(
                 val art = if (itemIndex == index) currentArtworkBytes else null
                 mediaItem(
                     uid = item.entryId?.let { "queue:$it" } ?: "queue:$itemIndex:${item.trackId}",
-                    trackId = item.trackId,
+                    mediaId = if (item.isRemote) item.entryId?.let { "remote:$it" } ?: "remote-index:$itemIndex" else item.trackId.toString(),
                     title = if (itemIndex == index && current.title.isNotBlank()) current.title else item.title,
                     artist = if (itemIndex == index && current.artist.isNotBlank()) current.artist else item.artist,
                     album = if (itemIndex == index && current.album.isNotBlank()) current.album else item.album,
@@ -213,8 +219,12 @@ class CiaccoPlayer(
 
     private fun singleItem(current: PlayerSnapshot, artworkData: ByteArray?): MediaItemData =
         mediaItem(
-            uid = "single:${current.trackId}",
-            trackId = current.trackId ?: 0L,
+            uid = "single:${current.queueEntryId ?: current.trackId}",
+            mediaId = when (val source = current.activePlayback?.lyricsTarget?.recording) {
+                is io.ciacco.app.core.PlaybackRecording.Local -> source.trackId.toString()
+                is io.ciacco.app.core.PlaybackRecording.Remote -> "remote:${current.activePlayback?.entryId ?: current.queueEntryId}"
+                null -> "single:${current.queueEntryId ?: "unresolved"}"
+            },
             title = current.title,
             artist = current.artist,
             album = current.album,
@@ -224,7 +234,7 @@ class CiaccoPlayer(
 
     private fun mediaItem(
         uid: Any,
-        trackId: Long,
+        mediaId: String,
         title: String,
         artist: String,
         album: String,
@@ -247,7 +257,7 @@ class CiaccoPlayer(
             }
             .build()
         return MediaItemData.Builder(uid)
-            .setMediaItem(MediaItem.Builder().setMediaId(trackId.toString()).build())
+            .setMediaItem(MediaItem.Builder().setMediaId(mediaId).build())
             .setMediaMetadata(metadata)
             .setDurationUs(if (durationMs > 0) durationMs * 1000 else C.TIME_UNSET)
             .setIsSeekable(durationMs > 0)
@@ -305,12 +315,14 @@ class CiaccoPlayer(
             Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM ->
                 repository.previous()
             Player.COMMAND_SEEK_TO_MEDIA_ITEM -> {
-                val current = snapshot.queueIndex
-                if (mediaItemIndex != C.INDEX_UNSET && mediaItemIndex != current &&
-                    mediaItemIndex in queue.indices
+                val requested = queue.getOrNull(mediaItemIndex)
+                val currentIndex = matchingQueueIndex(snapshot, queue)
+                if (requested != null && mediaItemIndex != currentIndex) {
+                    repository.playQueueIndex(mediaItemIndex, requested.entryId)
+                } else if (positionMs != C.TIME_UNSET &&
+                    (mediaItemIndex == C.INDEX_UNSET || mediaItemIndex == currentIndex ||
+                        (queue.isEmpty() && mediaItemIndex == 0))
                 ) {
-                    repository.playQueueIndex(mediaItemIndex, queue[mediaItemIndex].entryId)
-                } else if (positionMs != C.TIME_UNSET) {
                     repository.seek(positionMs)
                 }
             }

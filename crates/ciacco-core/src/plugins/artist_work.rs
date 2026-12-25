@@ -25,6 +25,10 @@ pub(super) fn transport_scope() -> Option<Current> {
     ARTIST.try_with(Arc::clone).ok()
 }
 
+pub(super) fn scope<T>(current: Current, operation: impl FnOnce() -> T) -> T {
+    ARTIST.sync_scope(current, operation)
+}
+
 fn cancelled() -> CoreError {
     CoreError::Conflict("Consulta de artista reemplazada".into())
 }
@@ -51,6 +55,54 @@ struct CallerLifetime(Arc<AtomicBool>);
 impl Drop for CallerLifetime {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Explicit transport preparation takes priority over speculative identity
+/// metadata. A generation invalidates queued and running corroboration, while
+/// the counter denies new speculation only until preparation has completed.
+pub(crate) struct ForegroundPlayback(Arc<PluginManager>);
+impl Drop for ForegroundPlayback {
+    fn drop(&mut self) {
+        self.0
+            .foreground_playback_active
+            .fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl PluginManager {
+    pub(crate) fn foreground_playback(self: &Arc<Self>) -> ForegroundPlayback {
+        self.foreground_playback_active
+            .fetch_add(1, Ordering::SeqCst);
+        self.foreground_playback_epoch
+            .fetch_add(1, Ordering::SeqCst);
+        ForegroundPlayback(self.clone())
+    }
+
+    pub(super) fn foreground_playback_epoch(&self) -> u64 {
+        self.foreground_playback_epoch.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn foreground_preparing(&self) -> bool {
+        self.foreground_playback_active.load(Ordering::SeqCst) != 0
+    }
+
+    pub(super) fn speculative_artist_current(&self, epoch: u64) -> bool {
+        !self.foreground_preparing() && self.foreground_playback_epoch() == epoch
+    }
+
+    pub(super) async fn with_speculative_artist_budget<T: Send + 'static>(
+        self: &Arc<Self>,
+        epoch: u64,
+        navigation_current: impl Fn() -> bool + Send + Sync + 'static,
+        job: impl FnOnce(&Self, &Current) -> CoreResult<T> + Send + 'static,
+    ) -> CoreResult<T> {
+        let owner = self.clone();
+        self.with_artist_budget(
+            move || navigation_current() && owner.speculative_artist_current(epoch),
+            job,
+        )
+        .await
     }
 }
 

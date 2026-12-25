@@ -21,6 +21,8 @@ const PLAYLIST_EXTENSIONS: &[&str] = &["m3u", "m3u8"];
 const CUSTOM_PLAYLIST_DIR: &str = "Ciacco";
 /// The atomic rewrite swaps in a new file, so the creation time must live in the content.
 const CREATED_MARKER: &str = "#CIACCO-CREATED:";
+const STALE_OCCURRENCE: &str =
+    "La canción ya no está en la lista. Vuelve a abrirla antes de editarla.";
 static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Resolves the fallback playlists directory when callers use `Database::open_at`.
@@ -268,6 +270,9 @@ pub fn create_custom_playlist(
 
 /// Append to the actual file, not the subset currently visible in the library.
 /// The caller holds the playlist write lock across this read and replacement.
+/// Matching Qt's picker/add contract, an equivalent existing entry makes this a
+/// no-op (`Ok(false)`); duplicate occurrences already present in a file are
+/// still preserved byte-for-byte and can be edited by occurrence.
 pub(crate) fn add_custom_playlist_track(
     playlists_dir: &Path,
     path: &str,
@@ -296,23 +301,209 @@ pub(super) fn add_track_to_validated_playlist(file: &Path, track: &str) -> DbRes
         return Ok(false);
     }
 
-    // Keep comments, EXTINF blocks, relative paths, duplicates and line endings.
-    let newline = if content.contains("\r\n") {
-        "\r\n"
+    // Append raw bytes so existing comments, encoding, BOM, EXTINF blocks,
+    // relative paths, duplicates and line endings stay byte-for-byte intact.
+    let newline: &[u8] = if bytes.windows(2).any(|pair| pair.starts_with(b"\r\n")) {
+        b"\r\n"
     } else {
-        "\n"
+        b"\n"
     };
-    let mut updated = String::with_capacity(content.len() + track.len() + 8);
-    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        updated.push('\u{feff}');
+    let mut updated = Vec::with_capacity(bytes.len() + track.len() + 8);
+    updated.extend_from_slice(&bytes);
+    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+        updated.extend_from_slice(newline);
     }
-    updated.push_str(&content);
-    if !content.is_empty() && !content.ends_with('\n') {
-        updated.push_str(newline);
+    updated.extend_from_slice(track.as_bytes());
+    updated.extend_from_slice(newline);
+    write_playlist_atomic(file, &updated)?;
+    Ok(true)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaylistMoveDirection {
+    Up,
+    Down,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlaylistLineKind {
+    Empty,
+    Comment,
+    Extinf,
+    Track,
+}
+
+struct PlaylistOccurrenceLines {
+    annotations: Vec<usize>,
+    track: usize,
+}
+
+impl PlaylistOccurrenceLines {
+    fn block_start(&self) -> usize {
+        self.annotations.first().copied().unwrap_or(self.track)
     }
-    updated.push_str(track);
-    updated.push_str(newline);
-    write_playlist_atomic(file, updated.as_bytes())?;
+}
+
+fn playlist_line_body(line: &[u8]) -> &[u8] {
+    let body = line.strip_suffix(b"\n").unwrap_or(line);
+    body.strip_suffix(b"\r").unwrap_or(body)
+}
+
+fn playlist_line_kind(line: &[u8]) -> PlaylistLineKind {
+    let decoded = decode_playlist_content(playlist_line_body(line));
+    let trimmed = decoded.trim().trim_start_matches('\u{feff}');
+    if trimmed.is_empty() {
+        return PlaylistLineKind::Empty;
+    }
+    match trimmed.strip_prefix('#') {
+        Some(comment) if comment.to_ascii_uppercase().starts_with("EXTINF") => {
+            PlaylistLineKind::Extinf
+        }
+        Some(_) => PlaylistLineKind::Comment,
+        None => PlaylistLineKind::Track,
+    }
+}
+
+fn playlist_raw_lines(body: &[u8]) -> Vec<&[u8]> {
+    body.split_inclusive(|byte| *byte == b'\n').collect()
+}
+
+/// Mirrors `read_playlist_structure`: a track occurrence owns every pending
+/// `#EXTINF` line since the previous track, even with unrelated comments or
+/// blank lines in between.
+fn playlist_occurrence_lines(lines: &[&[u8]]) -> Vec<PlaylistOccurrenceLines> {
+    let mut out = Vec::new();
+    let mut pending = Vec::new();
+    for (index, line) in lines.iter().copied().enumerate() {
+        match playlist_line_kind(line) {
+            PlaylistLineKind::Empty | PlaylistLineKind::Comment => {}
+            PlaylistLineKind::Extinf => pending.push(index),
+            PlaylistLineKind::Track => {
+                out.push(PlaylistOccurrenceLines {
+                    annotations: std::mem::take(&mut pending),
+                    track: index,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn without_playlist_occurrence(bytes: &[u8], occurrence: usize) -> Option<Vec<u8>> {
+    const BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+    let body = bytes.strip_prefix(BOM).unwrap_or(bytes);
+    let lines = playlist_raw_lines(body);
+    let occurrences = playlist_occurrence_lines(&lines);
+    let target = occurrences.get(occurrence)?;
+    let mut skip = vec![false; lines.len()];
+    for &line in &target.annotations {
+        skip[line] = true;
+    }
+    skip[target.track] = true;
+
+    let mut updated = Vec::with_capacity(bytes.len());
+    if bytes.starts_with(BOM) {
+        updated.extend_from_slice(BOM);
+    }
+    for (line, skip) in lines.iter().copied().zip(skip) {
+        if !skip {
+            updated.extend_from_slice(line);
+        }
+    }
+    Some(updated)
+}
+
+fn reassemble_playlist_lines(original: &[u8], ordered: &[&[u8]]) -> Vec<u8> {
+    const BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+    let body = original.strip_prefix(BOM).unwrap_or(original);
+    let had_bom = original.starts_with(BOM);
+    let had_final_newline = body.ends_with(b"\n");
+    let newline: &[u8] = if body.windows(2).any(|pair| pair.starts_with(b"\r\n")) {
+        b"\r\n"
+    } else {
+        b"\n"
+    };
+    let mut updated = Vec::with_capacity(original.len());
+    if had_bom {
+        updated.extend_from_slice(BOM);
+    }
+    for (index, line) in ordered.iter().copied().enumerate() {
+        updated.extend_from_slice(line);
+        if index + 1 < ordered.len() && !line.ends_with(b"\n") {
+            updated.extend_from_slice(newline);
+        }
+    }
+    if !had_final_newline {
+        if updated.ends_with(b"\r\n") {
+            updated.truncate(updated.len() - 2);
+        } else if updated.ends_with(b"\n") {
+            updated.pop();
+        }
+    }
+    updated
+}
+
+/// Remove exactly one occurrence (0-based in file order), keeping every other
+/// copy and its annotation. Raw surviving lines, encoding, BOM, comments and
+/// line endings stay untouched. The caller holds the playlist write lock.
+pub(crate) fn remove_custom_playlist_occurrence(
+    playlists_dir: &Path,
+    path: &str,
+    occurrence: usize,
+) -> DbResult<()> {
+    let file = existing_custom_playlist_for_removal(playlists_dir, path)?;
+    let bytes = fs::read(&file)?;
+    let Some(updated) = without_playlist_occurrence(&bytes, occurrence) else {
+        return Err(DbError::Message(STALE_OCCURRENCE.into()));
+    };
+    write_playlist_atomic(&file, &updated)
+}
+
+/// Swap one occurrence with its immediate neighbour while carrying its
+/// `#EXTINF` block. Moving past either edge is a no-op (`Ok(false)`) and does
+/// not rewrite the file. The caller holds the playlist write lock.
+pub(crate) fn move_custom_playlist_occurrence(
+    playlists_dir: &Path,
+    path: &str,
+    occurrence: usize,
+    direction: PlaylistMoveDirection,
+) -> DbResult<bool> {
+    let file = existing_custom_playlist_for_removal(playlists_dir, path)?;
+    let bytes = fs::read(&file)?;
+    const BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+    let body = bytes.strip_prefix(BOM).unwrap_or(bytes.as_slice());
+    let lines = playlist_raw_lines(body);
+    let occurrences = playlist_occurrence_lines(&lines);
+    if occurrence >= occurrences.len() {
+        return Err(DbError::Message(STALE_OCCURRENCE.into()));
+    }
+    let neighbour = match direction {
+        PlaylistMoveDirection::Up if occurrence == 0 => return Ok(false),
+        PlaylistMoveDirection::Up => occurrence - 1,
+        PlaylistMoveDirection::Down if occurrence + 1 >= occurrences.len() => return Ok(false),
+        PlaylistMoveDirection::Down => occurrence + 1,
+    };
+    let (left, right) = if neighbour < occurrence {
+        (neighbour, occurrence)
+    } else {
+        (occurrence, neighbour)
+    };
+    let left_start = occurrences[left].block_start();
+    let left_end = occurrences[left].track;
+    let right_start = occurrences[right].block_start();
+    let right_end = occurrences[right].track;
+    if left_end >= right_start {
+        return Err(DbError::Message("Invalid playlist occurrence order".into()));
+    }
+
+    let mut ordered: Vec<&[u8]> = Vec::with_capacity(lines.len());
+    ordered.extend_from_slice(&lines[..left_start]);
+    ordered.extend_from_slice(&lines[right_start..=right_end]);
+    ordered.extend_from_slice(&lines[left_end + 1..right_start]);
+    ordered.extend_from_slice(&lines[left_start..=left_end]);
+    ordered.extend_from_slice(&lines[right_end + 1..]);
+    let updated = reassemble_playlist_lines(bytes.as_slice(), &ordered);
+    write_playlist_atomic(&file, &updated)?;
     Ok(true)
 }
 
@@ -800,4 +991,34 @@ fn now_ms() -> i64 {
         .ok()
         .map(|age| age.as_millis() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_write_failure_leaves_target_and_cleans_temp_file() {
+        let suffix = TMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "ciacco_playlist_atomic_{}_{}",
+            std::process::id(),
+            suffix
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("Blocked.m3u8");
+        fs::create_dir(&target).unwrap();
+
+        assert!(write_playlist_atomic(&target, b"replacement").is_err());
+        assert!(target.is_dir());
+        let entries: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert!(!entries
+            .iter()
+            .any(|name| name.to_string_lossy().ends_with(".tmp")));
+        let _ = fs::remove_dir_all(&root);
+    }
 }

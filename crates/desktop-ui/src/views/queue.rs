@@ -25,7 +25,9 @@ const ROW_PITCH: f32 = 50.0;
 const ROW_LEFT: f32 = 9.0;
 const ROW_RIGHT: f32 = 8.0;
 const COVER_SIZE: f32 = 36.0;
-const ACTION_GUTTER: f32 = 78.0;
+const ACTION_GUTTER: f32 = 96.0;
+const ROW_ACTION_SIZE: f32 = 24.0;
+const ROW_ACTION_GAP: f32 = 4.0;
 
 fn save_form_visible(model: &ViewModel<'_>) -> bool {
     model.ui.queue_save_open && !model.queue.is_empty()
@@ -131,6 +133,33 @@ fn row_rect(rect: Rect, list_top: f32, index: usize) -> Rect {
     }
 }
 
+fn row_remove_rect(row: Rect) -> Rect {
+    Rect {
+        x: row.right() - ROW_RIGHT - ROW_ACTION_SIZE,
+        y: row.y + (row.h - ROW_ACTION_SIZE) * 0.5,
+        w: ROW_ACTION_SIZE,
+        h: ROW_ACTION_SIZE,
+    }
+}
+
+fn row_move_down_rect(row: Rect) -> Rect {
+    let remove = row_remove_rect(row);
+    Rect {
+        x: remove.x - ROW_ACTION_GAP - ROW_ACTION_SIZE,
+        w: ROW_ACTION_SIZE,
+        ..remove
+    }
+}
+
+fn row_move_up_rect(row: Rect) -> Rect {
+    let down = row_move_down_rect(row);
+    Rect {
+        x: down.x - ROW_ACTION_GAP - ROW_ACTION_SIZE,
+        w: ROW_ACTION_SIZE,
+        ..down
+    }
+}
+
 pub fn hit_test(model: &ViewModel<'_>, x: f32, y: f32) -> Option<ControlId> {
     let rect = model.layout.queue_open?;
     if close_rect(rect).contains(x, y) {
@@ -163,10 +192,70 @@ pub fn hit_test(model: &ViewModel<'_>, x: f32, y: f32) -> Option<ControlId> {
     let visible = (viewport.h / ROW_PITCH).ceil() as usize + 2;
     let last = (first + visible).min(model.queue.len());
     (first..last).find_map(|index| {
-        row_rect(rect, list_top, index)
-            .contains(x, y)
-            .then_some(ControlId::QueueRow(index))
+        let row = row_rect(rect, list_top, index);
+        if !row.contains(x, y) {
+            return None;
+        }
+        if row_remove_rect(row).contains(x, y) {
+            return Some(ControlId::QueueRemove(index));
+        }
+        if row_move_up_rect(row).contains(x, y) {
+            return (index > 0).then_some(ControlId::QueueMoveUp(index));
+        }
+        if row_move_down_rect(row).contains(x, y) {
+            return (index + 1 < model.queue.len()).then_some(ControlId::QueueMoveDown(index));
+        }
+        Some(ControlId::QueueRow(index))
     })
+}
+
+fn draw_row_action(
+    renderer: &mut Renderer,
+    model: &ViewModel<'_>,
+    rect: Rect,
+    control: ControlId,
+    enabled: bool,
+) {
+    let theme = model.theme;
+    let hovered = enabled && model.hover == Some(control);
+    if hovered {
+        renderer.draw_rect(rect.x, rect.y, rect.w, rect.h, 6.0, theme.hover);
+    }
+    let color = if !enabled {
+        theme.muted.with_alpha(0.32)
+    } else if hovered {
+        theme.text
+    } else {
+        theme.text_secondary
+    };
+    match control {
+        ControlId::QueueRemove(_) => {
+            icon_stroked(renderer, icons::DELETE, rect.inset(5.5), 1.65, color);
+        }
+        ControlId::QueueMoveUp(_) => {
+            text_centered(
+                renderer,
+                "↑",
+                rect,
+                14.0,
+                Weight::SemiBold,
+                Align::Center,
+                color,
+            );
+        }
+        ControlId::QueueMoveDown(_) => {
+            text_centered(
+                renderer,
+                "↓",
+                rect,
+                14.0,
+                Weight::SemiBold,
+                Align::Center,
+                color,
+            );
+        }
+        _ => {}
+    }
 }
 
 fn display_title<'a>(title: &'a str, path: &'a str) -> &'a str {
@@ -479,7 +568,15 @@ pub fn draw(renderer: &mut Renderer, model: &ViewModel<'_>, covers: CoverLookup<
             continue;
         }
         let current = index == model.player.queue_index;
-        let hovered = model.hover == Some(ControlId::QueueRow(index));
+        let action_hovered = matches!(
+            model.hover,
+            Some(
+                ControlId::QueueRemove(i)
+                    | ControlId::QueueMoveUp(i)
+                    | ControlId::QueueMoveDown(i)
+            ) if i == index
+        );
+        let hovered = model.hover == Some(ControlId::QueueRow(index)) || action_hovered;
         if current {
             renderer.draw_rect(row.x, row.y, row.w, row.h, 4.0, theme.accent_soft);
         } else if hovered {
@@ -589,6 +686,27 @@ pub fn draw(renderer: &mut Renderer, model: &ViewModel<'_>, covers: CoverLookup<
             Align::Right,
             theme.muted,
         );
+        draw_row_action(
+            renderer,
+            model,
+            row_move_up_rect(row),
+            ControlId::QueueMoveUp(index),
+            index > 0,
+        );
+        draw_row_action(
+            renderer,
+            model,
+            row_move_down_rect(row),
+            ControlId::QueueMoveDown(index),
+            index + 1 < model.queue.len(),
+        );
+        draw_row_action(
+            renderer,
+            model,
+            row_remove_rect(row),
+            ControlId::QueueRemove(index),
+            true,
+        );
     }
     renderer.pop_clip();
 
@@ -691,8 +809,9 @@ fn draw_empty_state(renderer: &mut Renderer, model: &ViewModel<'_>, viewport: Re
 #[cfg(test)]
 mod tests {
     use super::{
-        clear_action_rect, close_rect, display_metadata, display_title, save_action_rect,
-        save_field_rect, save_form_rect, save_submit_rect, visible_list_rect,
+        clear_action_rect, close_rect, display_metadata, display_title, row_move_down_rect,
+        row_move_up_rect, row_rect, row_remove_rect, save_action_rect, save_field_rect,
+        save_form_rect, save_submit_rect, visible_list_rect,
     };
     use crate::layout::Rect;
 
@@ -748,5 +867,26 @@ mod tests {
         let open = visible_list_rect(drawer, true);
         assert!((open.y - closed.y - 46.0).abs() < 0.001);
         assert!((open.h - (closed.h - 46.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn queue_row_actions_stay_inside_the_row_and_clear_duration() {
+        let drawer = Rect {
+            x: 954.0,
+            y: 0.0,
+            w: 326.0,
+            h: 712.0,
+        };
+        let row = row_rect(drawer, 177.0, 0);
+        let up = row_move_up_rect(row);
+        let down = row_move_down_rect(row);
+        let remove = row_remove_rect(row);
+        let duration_right = row.right() - super::ACTION_GUTTER;
+        assert!(row.contains(up.x, up.y) && up.right() <= row.right());
+        assert!(up.right() < down.x);
+        assert!(down.right() < remove.x);
+        assert!(remove.right() <= row.right());
+        assert!(up.x >= duration_right + 2.0);
+        assert!(duration_right > row.x + 100.0);
     }
 }

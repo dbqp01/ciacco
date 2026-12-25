@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -32,12 +33,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.ciacco.app.R
 import io.ciacco.app.ui.theme.CiaccoTheme
 import io.ciacco.app.ui.theme.CiaccoType
 import io.ciacco.app.ui.theme.pressScale
@@ -83,6 +86,7 @@ fun AlbumCard(
     artworkUrl: String? = null,
     width: Dp = 152.dp,
     badge: String? = null,
+    onPlay: (() -> Unit)? = null,
 ) {
     val tokens = CiaccoTheme.tokens
     val interaction = remember { MutableInteractionSource() }
@@ -110,6 +114,19 @@ fun AlbumCard(
                     spotColor = Color.Black.copy(alpha = if (tokens.dark) 0.42f else 0.18f),
                 ),
             )
+            if (onPlay != null) {
+                CiaccoGlassIconButton(
+                    icon = Icons.Rounded.PlayArrow,
+                    contentDescription = "${stringResource(R.string.action_play)} $title",
+                    onClick = onPlay,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp),
+                    size = 42.dp,
+                    iconSize = 24.dp,
+                    tint = Color.White,
+                    showSurface = true,
+                    surfaceColor = Color.Black.copy(alpha = 0.72f),
+                )
+            }
             if (badge != null) {
                 Box(
                     modifier = Modifier

@@ -46,6 +46,9 @@ const PCM_RING_CAPACITY: usize = 524_288;
 const DEFAULT_SAMPLE_RATE: u32 = 48_000;
 const DEFAULT_CHANNELS: usize = 2;
 const DEFAULT_VOLUME: f32 = 0.75;
+/// An uncommitted remote Play may warm the Android output, but never keep
+/// callbacks running indefinitely if the provider fails or the user cancels.
+const REMOTE_OUTPUT_PRIME_TTL: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TransportEnd {
@@ -622,6 +625,11 @@ enum EngineCommand {
         epoch: u64,
         reply: Sender<AudioResult<bool>>,
     },
+    PrepareRemoteOutput {
+        epoch: u64,
+        timing: Option<Instant>,
+        current: Arc<dyn Fn() -> bool + Send + Sync>,
+    },
     PlayPrepared {
         track: Track,
         media: PreparedPlayback,
@@ -739,6 +747,7 @@ impl PreparedPlayback {
 /// Native Rust audio playback engine with dedicated decoder/output worker thread,
 /// lock-free ring buffers, lazy `cpal` opening, and `EventSink` notifications.
 pub struct AudioEngine {
+    enable_audio: bool,
     state: Arc<Mutex<PlaybackState>>,
     shared: Arc<SharedAudio>,
     eq_settings: Mutex<EqSettings>,
@@ -801,6 +810,7 @@ impl AudioEngine {
             .expect("failed to spawn Ciacco audio engine thread");
 
         Self {
+            enable_audio,
             state,
             shared,
             eq_settings: Mutex::new(EqSettings::default()),
@@ -956,6 +966,24 @@ impl AudioEngine {
             radio,
             reply,
         })
+    }
+
+    /// Queue device preparation concurrently with provider/network I/O. CPAL
+    /// streams are worker-owned (!Send); this must not open hardware on the
+    /// caller, mutate transport, or wait for a worker reply. Android only.
+    pub(crate) fn prepare_remote_output(
+        &self,
+        epoch: u64,
+        timing: Option<Instant>,
+        current: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) {
+        if self.enable_audio && cfg!(target_os = "android") {
+            let _ = self.send_command(EngineCommand::PrepareRemoteOutput {
+                epoch,
+                timing,
+                current,
+            });
+        }
     }
 
     pub(crate) fn play_prepared(
@@ -1983,6 +2011,9 @@ struct WorkerContext {
     _stream: Option<Stream>,
     /// Whether the stream is currently started (callbacks running).
     stream_started: bool,
+    /// Silent callbacks reserved by an uncommitted remote Play. The worker
+    /// pauses them at this deadline, even if no later command arrives.
+    remote_output_prime_until: Option<Instant>,
     output_rate: u32,
     output_channels: usize,
     output_device_name: String,
@@ -2050,7 +2081,9 @@ impl WorkerContext {
 
     fn emit_playback_changed(&self, state: &PlaybackState) {
         self.sink
-            .emit(CoreEvent::PlaybackChanged(to_player_snapshot(state)));
+            .emit(CoreEvent::PlaybackChanged(Box::new(to_player_snapshot(
+                state,
+            ))));
     }
 
     #[cfg(test)]
@@ -2121,6 +2154,84 @@ impl WorkerContext {
             self.last_reopen = Some(Instant::now());
         } else {
             self.last_reopen = None;
+        }
+    }
+
+    /// A device's output rate/channels come from CPAL, not the input file.
+    /// Opening it early is safe only when no decoder/PCM transport is live.
+    /// Never re-open a live device or disturb an existing paused decoder.
+    fn can_prepare_remote_output(&self, epoch: u64) -> bool {
+        self.enable_audio
+            && self.shared.transport_epoch.load(Ordering::Acquire) == epoch
+            && !self.shared.is_playing.load(Ordering::Acquire)
+            && self.decoder.is_none()
+            && self.pending_read.is_none()
+            && self.active_crossfade.is_none()
+            && self.pending_gapless_track.is_none()
+    }
+
+    fn handle_prepare_remote_output(
+        &mut self,
+        epoch: u64,
+        timing: Option<Instant>,
+        current: &dyn Fn() -> bool,
+    ) {
+        if !current() || !self.can_prepare_remote_output(epoch) {
+            return;
+        }
+        if self.remote_output_prime_until.is_some() {
+            // A single bounded lease; duplicate commands must not renew it.
+            return;
+        }
+        crate::playback_timing::mark(timing, "remote_output_parallel_begin");
+        // No active, paused or staged decoder here. A failed speculative open
+        // leaves the regular Play path able to attempt output again.
+        if self._stream.is_none()
+            || (self.stream_started && !self.shared.stream_active.load(Ordering::Acquire))
+        {
+            if !self.reopen_output_stream() {
+                self.audio_initialized = false;
+                crate::playback_timing::mark(timing, "remote_output_parallel_open_failed");
+                return;
+            }
+            self.audio_initialized = true;
+            self.ensure_watchdog_started();
+        }
+        crate::playback_timing::mark(timing, "remote_output_parallel_device_ready");
+        // Device opening can take hundreds of milliseconds. Recheck the
+        // cancellation token before starting the otherwise idle stream.
+        if !current() || !self.can_prepare_remote_output(epoch) {
+            return;
+        }
+        // Do not set is_playing, publish metadata, flush the ring or decode.
+        // The callback's idle gate emits only equilibrium samples and cannot
+        // consume PCM or advance the playback clock before actual commit.
+        self.ensure_stream_running();
+        if self.stream_started && self.shared.stream_active.load(Ordering::Acquire) {
+            self.remote_output_prime_until = Some(Instant::now() + REMOTE_OUTPUT_PRIME_TTL);
+            crate::playback_timing::mark(timing, "remote_output_parallel_start_returned");
+        } else {
+            crate::playback_timing::mark(timing, "remote_output_parallel_start_failed");
+        }
+    }
+
+    fn expire_remote_output_prime(&mut self, now: Instant) {
+        if self
+            .remote_output_prime_until
+            .is_some_and(|until| now >= until)
+        {
+            self.remote_output_prime_until = None;
+            if !self.shared.is_playing.load(Ordering::Acquire) {
+                self.pause_output_stream();
+                // If pause itself failed/disconnected, release the idle
+                // speculative stream rather than leave callbacks alive.
+                if self.stream_started && self.decoder.is_none() && self.pending_read.is_none() {
+                    self._stream = None;
+                    self.stream_started = false;
+                    self.audio_initialized = false;
+                    self.shared.stream_active.store(false, Ordering::Release);
+                }
+            }
         }
     }
 
@@ -2292,6 +2403,10 @@ impl WorkerContext {
         prevalidated: bool,
         position_ms: u64,
     ) -> AudioResult<PlaybackState> {
+        let timing = (track.path.starts_with("http://") || track.path.starts_with("https://"))
+            .then(crate::playback_timing::start)
+            .flatten();
+        crate::playback_timing::mark(timing, "remote_output_install_begin");
         if track.duration_ms == 0 {
             track.duration_ms = dec.duration_ms();
         }
@@ -2318,7 +2433,21 @@ impl WorkerContext {
         }
         self.terminal_transport = false;
 
+        // A remote speculative stream is usable only while CPAL has not
+        // declared it disconnected. Ordinary open/recovery remains the
+        // fallback; never discard a live transport to fix a failed prime.
+        if self.remote_output_prime_until.take().is_some()
+            && self.stream_started
+            && !self.shared.stream_active.load(Ordering::Acquire)
+            && self.decoder.is_none()
+            && self.pending_read.is_none()
+        {
+            self._stream = None;
+            self.stream_started = false;
+            self.audio_initialized = false;
+        }
         self.ensure_audio_opened();
+        crate::playback_timing::mark(timing, "remote_output_device_ready");
         let selection = self.radio_start.take();
 
         self.fade_output_out();
@@ -2351,6 +2480,7 @@ impl WorkerContext {
         // the ring is still full waiting for the callback's flush so the first
         // packet sits ready in `pending_samples` for immediate copy.
         self.pump_decoder_step(true);
+        crate::playback_timing::mark(timing, "remote_output_packet_pumped");
 
         if position_ms == 0
             && self._stream.is_some()
@@ -2383,6 +2513,9 @@ impl WorkerContext {
         self.fade_output_in();
         self.shared.is_playing.store(true, Ordering::Release);
         self.ensure_stream_running();
+        // This is the return from requesting hardware output, not a claim
+        // that a physical speaker has already delivered the first sample.
+        crate::playback_timing::mark(timing, "remote_output_start_returned");
         if self.shared.stream_active.load(Ordering::Acquire) && !self.decoder_failed {
             if let Some(row) = skipped {
                 self.emit_radio(row, RadioSignal::QuickSkip);
@@ -2398,6 +2531,7 @@ impl WorkerContext {
     }
 
     fn handle_pause(&mut self) -> AudioResult<PlaybackState> {
+        self.expire_remote_output_prime(Instant::now() + REMOTE_OUTPUT_PRIME_TTL);
         self.fade_output_out();
         self.shared.is_playing.store(false, Ordering::Release);
         self.shared
@@ -2467,6 +2601,7 @@ impl WorkerContext {
     }
 
     fn handle_stop(&mut self) -> AudioResult<PlaybackState> {
+        self.expire_remote_output_prime(Instant::now() + REMOTE_OUTPUT_PRIME_TTL);
         self.fade_output_out();
         self.shared.is_playing.store(false, Ordering::Release);
         self.flush_buffers();
@@ -2743,6 +2878,7 @@ impl WorkerContext {
     /// Replaces the output stream (new device or fresh default) and re-anchors playback
     /// at the new device format.
     fn reopen_output_stream(&mut self) -> bool {
+        self.remote_output_prime_until = None;
         self.radio.invalidate(&self.shared.radio_render);
         if !self.enable_audio {
             return false;
@@ -3422,6 +3558,7 @@ fn run_audio_worker(
         watchdog: None,
         _stream: None,
         stream_started: false,
+        remote_output_prime_until: None,
         output_rate: DEFAULT_SAMPLE_RATE,
         output_channels: DEFAULT_CHANNELS,
         output_device_name: String::new(),
@@ -3459,6 +3596,7 @@ fn run_audio_worker(
     };
 
     loop {
+        ctx.expire_remote_output_prime(Instant::now());
         let is_playing = ctx.shared.is_playing.load(Ordering::Acquire);
         if ctx.enable_audio {
             if is_playing && !ctx.stream_started {
@@ -3502,6 +3640,12 @@ fn run_audio_worker(
                 Duration::from_millis(5)
             };
             match cmd_rx.recv_timeout(timeout) {
+                Ok(cmd) => Some(cmd),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else if let Some(until) = ctx.remote_output_prime_until {
+            match cmd_rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
                 Ok(cmd) => Some(cmd),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -3571,6 +3715,13 @@ fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
                 && ctx.shared.transport_epoch.load(Ordering::Acquire) == epoch
                 && ctx.shared.awaiting_frontend.swap(false, Ordering::AcqRel);
             let _ = reply.send(Ok(owned));
+        }
+        EngineCommand::PrepareRemoteOutput {
+            epoch,
+            timing,
+            current,
+        } => {
+            ctx.handle_prepare_remote_output(epoch, timing, current.as_ref());
         }
         EngineCommand::PlayPrepared {
             track,
@@ -3719,6 +3870,7 @@ mod tests {
             watchdog: None,
             _stream: None,
             stream_started: false,
+            remote_output_prime_until: None,
             output_rate: 48_000,
             output_channels: 2,
             output_device_name: String::new(),
@@ -3847,6 +3999,63 @@ mod tests {
         commands.send(EngineCommand::SimulateEof).unwrap();
         rx.recv_timeout(Duration::from_secs(2))
             .expect("dropping the engine must not wait for its own EOF thread");
+    }
+
+    #[test]
+    fn remote_output_prime_rejects_headless_stale_cancelled_and_audible_transports() {
+        let mut ctx = test_worker_context();
+        let epoch = ctx.shared.transport_epoch.load(Ordering::Acquire);
+        assert!(ctx.can_prepare_remote_output(epoch));
+        ctx.handle_prepare_remote_output(epoch, None, &|| false);
+        assert!(ctx._stream.is_none());
+        assert!(!ctx.audio_initialized);
+        ctx.handle_prepare_remote_output(epoch.wrapping_add(1), None, &|| true);
+        assert!(ctx._stream.is_none());
+        ctx.enable_audio = false;
+        ctx.handle_prepare_remote_output(epoch, None, &|| true);
+        assert!(ctx._stream.is_none());
+        ctx.enable_audio = true;
+        ctx.shared.is_playing.store(true, Ordering::Release);
+        ctx.handle_prepare_remote_output(epoch, None, &|| true);
+        assert!(ctx._stream.is_none());
+        assert!(ctx.shared.is_playing.load(Ordering::Acquire));
+        assert_eq!(ctx.shared.transport_epoch.load(Ordering::Acquire), epoch);
+    }
+
+    #[test]
+    fn remote_output_prime_deadline_is_bounded_and_never_renews_or_mutates_transport() {
+        let mut ctx = test_worker_context();
+        let epoch = ctx.shared.transport_epoch.load(Ordering::Acquire);
+        let now = Instant::now();
+        let deadline = now + REMOTE_OUTPUT_PRIME_TTL;
+        ctx.remote_output_prime_until = Some(deadline);
+        ctx.handle_prepare_remote_output(epoch, None, &|| true);
+        assert_eq!(ctx.remote_output_prime_until, Some(deadline));
+        ctx.shared.played_frames.store(19, Ordering::Release);
+        ctx.shared.pcm_ring.push_slice(&[0.1, -0.1], 2);
+        ctx.expire_remote_output_prime(deadline - Duration::from_millis(1));
+        assert_eq!(ctx.remote_output_prime_until, Some(deadline));
+        ctx.expire_remote_output_prime(deadline);
+        assert_eq!(ctx.remote_output_prime_until, None);
+        assert_eq!(ctx.shared.transport_epoch.load(Ordering::Acquire), epoch);
+        assert_eq!(ctx.shared.played_frames.load(Ordering::Acquire), 19);
+        assert_eq!(ctx.shared.pcm_ring.available_read(), 2);
+        assert!(!ctx.shared.is_playing.load(Ordering::Acquire));
+        assert!(ctx.state.lock().unwrap().current_track.is_none());
+    }
+
+    #[test]
+    fn idle_output_callback_never_consumes_pcm_or_advances_clock_during_prime() {
+        let shared = SharedAudio::new();
+        let mut dsp = CallbackState::new(48_000);
+        shared.pcm_ring.push_slice(&[0.9, -0.9, 0.5, -0.5], 2);
+        shared.played_frames.store(73, Ordering::Release);
+        let mut out = [1.0_f32; 4];
+        fill_audio_callback_with_meter(&mut out, &shared, 2, &mut dsp);
+        assert_eq!(out, [0.0; 4]);
+        assert_eq!(shared.pcm_ring.available_read(), 4);
+        assert_eq!(shared.played_frames.load(Ordering::Acquire), 73);
+        assert!(!shared.is_playing.load(Ordering::Acquire));
     }
 
     #[test]

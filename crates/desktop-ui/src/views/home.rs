@@ -560,6 +560,23 @@ fn draw_empty(renderer: &mut Renderer, model: &ViewModel<'_>) {
         );
         return;
     }
+    if model.ui.library_error.is_some() {
+        text_centered(
+            renderer,
+            "No se pudo cargar la biblioteca.",
+            Rect {
+                x: stage.x,
+                y: stage.y + stage.h * 0.42,
+                w: stage.w,
+                h: 30.0,
+            },
+            15.0,
+            Weight::Normal,
+            Align::Center,
+            theme.text_secondary,
+        );
+        return;
+    }
     icon(
         renderer,
         icons::ALBUM,
@@ -1418,6 +1435,7 @@ mod tests {
                 layout,
                 ui: &self.ui,
                 library: &self.library,
+                plugins: &[],
                 player: &self.player,
                 queue: &self.queue,
                 progress: &self.progress,
@@ -1429,10 +1447,15 @@ mod tests {
                 now_quiet: 0.0,
                 current_disliked: false,
                 lyrics: &self.lyrics,
+                lyrics_resolution: None,
                 current_cover_path: None,
                 effect: None,
                 single_click_play: true,
                 dpr: 1.25,
+                managed_playlist: None,
+                local_align_status: None,
+                bundled_plugins: &[],
+                plugin_catalogue: &[],
             }
         }
     }

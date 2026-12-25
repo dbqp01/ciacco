@@ -1,4 +1,5 @@
 mod effect;
+pub mod glyphs;
 mod render;
 
 pub use crate::theme::Color;

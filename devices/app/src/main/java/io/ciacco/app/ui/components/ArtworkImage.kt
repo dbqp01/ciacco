@@ -2,7 +2,9 @@ package io.ciacco.app.ui.components
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import android.util.LruCache
+import android.util.Log
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -37,14 +39,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.ciacco.app.core.CoreRepository
 import io.ciacco.app.core.Track
 import io.ciacco.app.ui.theme.CiaccoMotion
 import io.ciacco.app.ui.theme.CiaccoTheme
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -91,7 +91,6 @@ fun ProvideAppLocals(
 // --- Memory-bounded local & remote artwork loader --------------------------
 
 private object ArtworkCache {
-    private const val MAX_REMOTE_BYTES = 4 * 1024 * 1024
     private const val MIN_CACHE_BYTES = 16 * 1024 * 1024
     private const val MAX_CACHE_BYTES = 48 * 1024 * 1024
 
@@ -100,6 +99,7 @@ private object ArtworkCache {
         .coerceIn(MIN_CACHE_BYTES, MAX_CACHE_BYTES)
 
     private val paths = LruCache<String, String>(512)
+    private val remotePaths = LruCache<String, String>(512)
     private val bitmaps = object : LruCache<String, ImageBitmap>(cacheBytes) {
         override fun sizeOf(key: String, value: ImageBitmap): Int =
             value.width * value.height * 4
@@ -124,9 +124,9 @@ private object ArtworkCache {
         return bitmaps.get("file:$path@$bucketPx")
     }
 
-    /** O(1) main-thread memory hit for remote URLs. */
-    fun getCachedRemote(urlString: String, bucketPx: Int): ImageBitmap? =
-        bitmaps.get("url:$urlString@$bucketPx")
+    /** Only decoded pixels are shared here; Rust owns artwork identity and storage. */
+    fun getCachedRemote(source: String, bucketPx: Int): ImageBitmap? =
+        remotePaths.get(source)?.let { path -> bitmaps.get("file:$path@$bucketPx") }
 
     suspend fun resolveLocalPath(repository: CoreRepository, artworkId: String): String? {
         paths.get(artworkId)?.let { return it }
@@ -143,17 +143,28 @@ private object ArtworkCache {
         }
     }
 
-    suspend fun decodeRemoteCoalesced(urlString: String, bucketPx: Int): ImageBitmap? {
-        val key = "url:$urlString@$bucketPx"
-        bitmaps.get(key)?.let { return it }
-        return coalesce(key) {
-            decodeRemote(urlString, bucketPx, key)
+    suspend fun decodeRemoteCoalesced(repository: CoreRepository, source: String, bucketPx: Int): ImageBitmap? {
+        getCachedRemote(source, bucketPx)?.let { return it }
+        return coalesce("remote:$source@$bucketPx") {
+            val started = SystemClock.elapsedRealtime()
+            var path = repository.remoteArtworkFile(source, retryMissing = true) ?: return@coalesce null
+            var image = decodeFileCoalesced(path, bucketPx)
+            if (image == null && !File(path).isFile) {
+                // Disk LRU may evict between path lookup and decode. Reacquire once.
+                path = repository.remoteArtworkFile(source) ?: return@coalesce null
+                image = decodeFileCoalesced(path, bucketPx)
+            }
+            if (image != null) {
+                remotePaths.put(source, path)
+                Log.i("ArtworkCache", "CIACCO_ARTWORK source=ui_native outcome=ok ms=${SystemClock.elapsedRealtime() - started}")
+            }
+            image
         }
     }
 
     private suspend fun coalesce(
         key: String,
-        loader: () -> ImageBitmap?,
+        loader: suspend () -> ImageBitmap?,
     ): ImageBitmap? {
         while (true) {
             val existing = inFlight[key]
@@ -198,26 +209,6 @@ private object ArtworkCache {
         return bounded.asImageBitmap().also { bitmaps.put(key, it) }
     }
 
-    private fun decodeRemote(urlString: String, targetPx: Int, key: String): ImageBitmap? {
-        bitmaps.get(key)?.let { return it }
-        if (!urlString.startsWith("https://", ignoreCase = true) &&
-            !urlString.startsWith("http://", ignoreCase = true)
-        ) {
-            return null
-        }
-        val bytes = fetchBytesBounded(urlString) ?: return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        val options = BitmapFactory.Options().apply {
-            inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, targetPx)
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
-        val bounded = downscaleIfOversized(decoded, targetPx)
-        return bounded.asImageBitmap().also { bitmaps.put(key, it) }
-    }
-
     /**
      * `inSampleSize` only steps by powers of two, so a 1500px image targeting 512px
      * stays 750px–1500px. Trim strictly oversized results off the main thread to keep
@@ -240,34 +231,12 @@ private object ArtworkCache {
         while (width / (sample * 2) >= targetPx && height / (sample * 2) >= targetPx) {
             sample *= 2
         }
+        // Preserve the normal crop strategy while capping extreme panoramas.
+        while (maxOf(width, height) / sample > 4096) {
+            sample *= 2
+        }
         return sample
     }
-
-    private fun fetchBytesBounded(urlString: String): ByteArray? = runCatching {
-        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 5000
-            readTimeout = 7000
-            instanceFollowRedirects = true
-        }
-        try {
-            if (conn.responseCode !in 200..299) return@runCatching null
-            conn.inputStream.use { input ->
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(16 * 1024)
-                var total = 0
-                while (true) {
-                    val read = input.read(buf)
-                    if (read <= 0) break
-                    total += read
-                    if (total > MAX_REMOTE_BYTES) return@runCatching null
-                    out.write(buf, 0, read)
-                }
-                out.toByteArray()
-            }
-        } finally {
-            conn.disconnect()
-        }
-    }.getOrNull()
 }
 
 private class ArtworkLoadState(
@@ -309,22 +278,26 @@ private fun rememberArtworkState(artworkId: String?, size: Dp): ArtworkLoadState
 
 @Composable
 private fun rememberRemoteArtworkState(artworkUrl: String?, size: Dp, enabled: Boolean): ArtworkLoadState {
+    val repository = LocalRepository.current
+    val source = artworkUrl?.takeIf { enabled && it.isNotBlank() }
+    // This is only a retry notification, not an origin or a URL-rewriting rule.
+    val revision = if (source != null) repository.artworkRevision.collectAsStateWithLifecycle().value else 0L
     val px = ArtworkCache.bucketPx(with(LocalDensity.current) { size.toPx().toInt() }.coerceIn(96, 1024))
-    val url = if (enabled) artworkUrl?.takeIf { it.isNotBlank() } else null
-    val state = remember(url, px) {
-        val cached = if (url != null) ArtworkCache.getCachedRemote(url, px) else null
+    val state = remember(repository, source, px) {
+        val cached = source?.let { ArtworkCache.getCachedRemote(it, px) }
         ArtworkLoadState(
             initial = cached,
             wasCacheHit = cached != null,
-            initialFinished = url == null || cached != null,
+            initialFinished = source == null || cached != null,
         )
     }
-    LaunchedEffect(url, px) {
-        if (url == null || state.bitmap != null) {
+    LaunchedEffect(repository, source, px, revision) {
+        if (source == null || state.bitmap != null) {
             state.finished = true
             return@LaunchedEffect
         }
-        state.bitmap = ArtworkCache.decodeRemoteCoalesced(url, px)
+        state.finished = false
+        state.bitmap = ArtworkCache.decodeRemoteCoalesced(repository, source, px)
         state.finished = true
     }
     return state

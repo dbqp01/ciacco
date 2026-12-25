@@ -10,15 +10,19 @@ pub(crate) mod http_util;
 pub mod integrations;
 pub mod jobs;
 // In-memory Jam policy is not a shipped transport; keep it in CI only.
+pub mod library;
 #[cfg(any(test, feature = "jam-loopback"))]
 mod listening_room;
 pub mod ml;
 pub mod models;
 pub mod network;
+#[doc(hidden)]
+pub mod playback_timing;
 pub mod player;
 pub mod plugins;
 pub mod settings;
 pub mod sync;
+pub mod update_check;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -44,6 +48,31 @@ use sync::SyncManager;
 
 pub fn core_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
+}
+
+fn map_lyrics_version_error(error: integrations::lyrics::LyricsVersionError) -> CoreError {
+    use integrations::lyrics::LyricsVersionError as Error;
+    match error {
+        Error::TooLarge
+        | Error::InvalidVersion
+        | Error::InvalidSource
+        | Error::InvalidRemotePath => CoreError::InvalidArgument(error.to_string()),
+        Error::TrackNotFound => CoreError::NotFound(error.to_string()),
+        Error::TrackChanged { .. } => CoreError::Conflict(error.to_string()),
+        Error::Storage(_) => CoreError::Internal(error.to_string()),
+    }
+}
+
+fn map_playlist_error(error: db::DbError) -> CoreError {
+    let message = error.to_string();
+    if message.contains("Invalid playlist")
+        || message.contains("Not a custom playlist")
+        || message.contains("Not a playlist")
+    {
+        CoreError::InvalidArgument(message)
+    } else {
+        error.into()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -104,6 +133,7 @@ pub struct CiaccoCore {
     pub integrations: Arc<Integrations>,
     pub ml: Arc<MoodAnalyzer>,
     pub plugins: Arc<PluginManager>,
+    remote_artwork: plugins::artwork::ArtworkCache,
     runtime: OnceLock<tokio::runtime::Runtime>,
     agent_api: Mutex<Option<RunningAgentApi>>,
     running: AtomicBool,
@@ -183,6 +213,7 @@ impl CiaccoCore {
         // The provider persistence policy must be loaded before restoration.
         let _ = player.restore_session();
 
+        let remote_artwork = plugins::artwork::ArtworkCache::new(paths.cache.join("RemoteArtwork"));
         let core = Arc::new(Self {
             paths,
             config,
@@ -197,6 +228,7 @@ impl CiaccoCore {
             integrations,
             ml,
             plugins,
+            remote_artwork,
             runtime: OnceLock::new(),
             agent_api: Mutex::new(None),
             running: AtomicBool::new(false),
@@ -278,6 +310,77 @@ impl CiaccoCore {
 
     pub fn snapshot(&self) -> PlayerSnapshot {
         self.player.snapshot()
+    }
+
+    pub fn list_plugins(&self) -> CoreResult<Vec<plugins::PluginInfo>> {
+        self.plugins.list_plugins()
+    }
+
+    pub fn bundled_plugin_catalog(&self) -> CoreResult<Vec<plugins::PluginManifest>> {
+        plugins::bundled::catalog()
+    }
+
+    pub fn install_bundled_plugin(&self, plugin_id: &str) -> CoreResult<plugins::PluginInfo> {
+        let info = self.plugins.install_bundled(plugin_id)?;
+        self.sink.emit(CoreEvent::LibraryUpdated);
+        Ok(info)
+    }
+
+    pub fn install_plugin_from_path(
+        &self,
+        path: &std::path::Path,
+    ) -> CoreResult<plugins::PluginInfo> {
+        let info = self.plugins.install_from_path(path)?;
+        self.sink.emit(CoreEvent::LibraryUpdated);
+        Ok(info)
+    }
+
+    pub fn install_plugin_from_url(
+        &self,
+        url: &str,
+        expected_sha256: Option<&str>,
+    ) -> CoreResult<plugins::PluginInfo> {
+        let info = self.plugins.install_from_url(url, expected_sha256)?;
+        self.sink.emit(CoreEvent::LibraryUpdated);
+        Ok(info)
+    }
+
+    pub fn uninstall_plugin(&self, plugin_id: &str) -> CoreResult<()> {
+        self.plugins.uninstall(plugin_id)?;
+        self.sink.emit(CoreEvent::LibraryUpdated);
+        Ok(())
+    }
+
+    pub fn discover_plugin_catalogue(
+        &self,
+        refresh: plugins::RegistryRefresh,
+    ) -> CoreResult<plugins::RegistryCatalogue> {
+        self.plugins.discover_plugin_catalogue(refresh)
+    }
+
+    pub fn install_catalogue_plugin(
+        &self,
+        entry: &plugins::RegistryEntry,
+    ) -> CoreResult<plugins::PluginInfo> {
+        let info = self.plugins.install_catalogue_entry(entry)?;
+        self.sink.emit(CoreEvent::LibraryUpdated);
+        Ok(info)
+    }
+
+    pub fn set_plugin_enabled(
+        &self,
+        plugin_id: &str,
+        enabled: bool,
+    ) -> CoreResult<plugins::PluginInfo> {
+        let info = self.plugins.set_enabled(plugin_id, enabled)?;
+        self.sink.emit(CoreEvent::LibraryUpdated);
+        Ok(info)
+    }
+
+    pub fn connect_plugin(&self, plugin_id: &str) -> CoreResult<plugins::PluginInfo> {
+        let info = self.plugins.connect_plugin(plugin_id)?;
+        self.sink.emit(CoreEvent::LibraryUpdated);
+        Ok(info)
     }
 
     pub fn download_plugin_track(
@@ -452,10 +555,499 @@ impl CiaccoCore {
         ))
     }
 
+    pub fn add_library_folder(&self, path: &str) -> CoreResult<models::Folder> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err(CoreError::InvalidArgument(
+                "La carpeta no puede estar vacía".into(),
+            ));
+        }
+        if !std::path::Path::new(trimmed).is_dir() {
+            return Err(CoreError::InvalidArgument(format!(
+                "La carpeta no existe: {trimmed}"
+            )));
+        }
+        let folder = self.db.add_folder(trimmed)?;
+        self.sink.emit(CoreEvent::LibraryUpdated);
+        Ok(folder)
+    }
+
+    pub fn library_folders(&self) -> CoreResult<Vec<models::Folder>> {
+        Ok(self.db.get_folders()?)
+    }
+
+    pub fn remove_library_folder(&self, folder_id: i64) -> CoreResult<()> {
+        self.db.remove_folder(folder_id)?;
+        self.sink.emit(CoreEvent::LibraryUpdated);
+        Ok(())
+    }
+
+    /// Starts the shared indexer in a background worker. Scan progress and
+    /// cancellation are exposed through `jobs` and `CoreEvent::JobProgress`.
+    pub fn start_library_scan(self: &Arc<Self>, full: bool) -> CoreResult<String> {
+        if !self.running.load(Ordering::Acquire) {
+            return Err(CoreError::Conflict("La biblioteca se está cerrando".into()));
+        }
+        if self
+            .jobs
+            .list()
+            .iter()
+            .any(|job| job.kind == "library-scan" && !job.state.is_terminal())
+        {
+            return Err(CoreError::Conflict(
+                "Ya hay un escaneo de biblioteca en curso".into(),
+            ));
+        }
+        let (job_id, token) = self.jobs.create("library-scan", None, None);
+        let inner = Arc::clone(self);
+        let worker_id = job_id.clone();
+        let jobs = Arc::clone(&self.jobs);
+        match std::thread::Builder::new()
+            .name("ciacco-library-scan".into())
+            .spawn(move || {
+                if !inner.running.load(Ordering::Acquire) || !inner.jobs.start(&worker_id) {
+                    return;
+                }
+                let progress =
+                    |fraction, message: &str| inner.jobs.progress(&worker_id, fraction, message);
+                let result = inner
+                    .indexer
+                    .scan_library_sync(&inner.db, full, &token, progress);
+                match result {
+                    Ok(count) => {
+                        inner.sink.emit(CoreEvent::LibraryUpdated);
+                        inner.jobs.progress(
+                            &worker_id,
+                            0.95,
+                            &format!("{count} pistas indexadas o actualizadas"),
+                        );
+                        if !token.is_cancelled() && inner.settings.get().auto_analyze_library {
+                            if let Err(error) = inner.analyze_library(false) {
+                                log::warn!(
+                                    "[Core] no se pudo encolar análisis automático: {error}"
+                                );
+                            }
+                        }
+                        inner.jobs.complete(&worker_id);
+                    }
+                    Err(error) => {
+                        if !token.is_cancelled() {
+                            inner.jobs.fail(&worker_id, &error.to_string());
+                        }
+                    }
+                }
+            }) {
+            Ok(_) => Ok(job_id),
+            Err(error) => {
+                jobs.fail(&job_id, &error.to_string());
+                Err(CoreError::Internal(format!(
+                    "No se pudo iniciar el escaneo: {error}"
+                )))
+            }
+        }
+    }
+
+    pub fn cancel_job(&self, job_id: &str) -> bool {
+        self.jobs.cancel(job_id)
+    }
+
     pub fn patch_settings(&self, patch: SettingsPatch) -> CoreResult<AppSettings> {
         let updated = self.settings.patch(patch)?;
         self.player.sync_settings();
         Ok(updated)
+    }
+
+    /// Applies a strict partial settings update for shells that render the
+    /// confirmed state. Validation and persistence happen before publication;
+    /// playback-affecting changes are re-applied before returning.
+    pub fn apply_settings_patch(
+        &self,
+        patch: SettingsPatch,
+        capabilities: &settings::SettingsCapabilities,
+    ) -> CoreResult<settings::SettingsApplyResult> {
+        let result = self.settings.patch_validated(patch, capabilities)?;
+        if result.player_changed {
+            self.player.sync_settings();
+        }
+        Ok(result)
+    }
+
+    /// Resolves lyrics through the shared provider and integration policy.
+    /// This operation may block the calling worker; callers must keep it off
+    /// the drawing/UI thread.
+    pub fn resolve_lyrics(
+        &self,
+        track: &models::Track,
+        intent: integrations::lyrics::LyricsIntent,
+    ) -> integrations::lyrics::LyricsResolution {
+        use integrations::lyrics::{
+            resolve_integrations_lyrics, LyricsResolution, LyricsTrackIdentity,
+        };
+        let settings = self.settings.get();
+        match self.block_on(resolve_integrations_lyrics(
+            &self.integrations,
+            track,
+            Some(self.db.as_ref()),
+            &settings,
+            intent,
+        )) {
+            Ok(resolution) => resolution,
+            Err(error) => LyricsResolution::Failed {
+                identity: LyricsTrackIdentity::from_track(track),
+                intent,
+                message: error.to_string(),
+                preserved: None,
+            },
+        }
+    }
+
+    pub fn save_lyrics_version(
+        &self,
+        track_id: i64,
+        lrc: &str,
+        source: integrations::lyrics::LyricsVersionSource,
+        save_sidecar: bool,
+    ) -> CoreResult<integrations::lyrics::SavedLyricsVersion> {
+        let saved = integrations::lyrics::save_lyrics_version(
+            self.db.as_ref(),
+            track_id,
+            lrc,
+            source,
+            save_sidecar,
+        )
+        .map_err(map_lyrics_version_error)?;
+        self.sink.emit(CoreEvent::LibraryUpdated);
+        Ok(saved)
+    }
+
+    pub fn apply_lyrics_version(
+        &self,
+        track_id: i64,
+        expected_path: &str,
+        lrc: &str,
+        source: integrations::lyrics::LyricsVersionSource,
+    ) -> CoreResult<models::LyricsResult> {
+        let result = integrations::lyrics::apply_lyrics_version(
+            self.db.as_ref(),
+            track_id,
+            expected_path,
+            lrc,
+            source,
+        )
+        .map_err(map_lyrics_version_error)?;
+        self.sink.emit(CoreEvent::LibraryUpdated);
+        Ok(result)
+    }
+
+    pub fn restore_lyrics_version(
+        &self,
+        track_id: i64,
+        expected_path: &str,
+    ) -> CoreResult<Option<models::LyricsResult>> {
+        let restored =
+            integrations::lyrics::restore_lyrics_version(self.db.as_ref(), track_id, expected_path)
+                .map_err(map_lyrics_version_error)?;
+        if restored.is_some() {
+            self.sink.emit(CoreEvent::LibraryUpdated);
+        }
+        Ok(restored)
+    }
+
+    pub fn restore_lyrics_version_explicit(
+        &self,
+        track_id: i64,
+        expected_path: &str,
+        options: integrations::lyrics::RestoreLyricsOptions,
+    ) -> CoreResult<Option<integrations::lyrics::RestoredLyricsVersion>> {
+        let restored = integrations::lyrics::restore_lyrics_version_explicit(
+            self.db.as_ref(),
+            track_id,
+            expected_path,
+            options,
+        )
+        .map_err(map_lyrics_version_error)?;
+        if restored.is_some() {
+            self.sink.emit(CoreEvent::LibraryUpdated);
+        }
+        Ok(restored)
+    }
+
+    pub fn previous_lyrics_available(
+        &self,
+        track_id: i64,
+        expected_path: &str,
+    ) -> CoreResult<bool> {
+        integrations::lyrics::previous_lyrics_available(self.db.as_ref(), track_id, expected_path)
+            .map_err(map_lyrics_version_error)
+    }
+
+    pub fn restore_lyrics_sidecar_needs_confirmation(
+        &self,
+        track_id: i64,
+        expected_path: &str,
+        save_sidecar: bool,
+    ) -> CoreResult<bool> {
+        integrations::lyrics::restore_lyrics_sidecar_needs_confirmation(
+            self.db.as_ref(),
+            track_id,
+            expected_path,
+            save_sidecar,
+        )
+        .map_err(map_lyrics_version_error)
+    }
+
+    pub fn restore_lyrics_sidecar_preflight(
+        &self,
+        track_id: i64,
+        expected_path: &str,
+        save_sidecar: bool,
+    ) -> CoreResult<integrations::lyrics::RestoreLyricsSidecarPreflight> {
+        integrations::lyrics::restore_lyrics_sidecar_preflight(
+            self.db.as_ref(),
+            track_id,
+            expected_path,
+            save_sidecar,
+        )
+        .map_err(map_lyrics_version_error)
+    }
+
+    pub fn restore_lyrics_version_confirmed(
+        &self,
+        track_id: i64,
+        expected_path: &str,
+        options: integrations::lyrics::RestoreLyricsOptions,
+        consent: Option<&integrations::lyrics::RestoreLyricsSidecarConsent>,
+    ) -> CoreResult<Option<integrations::lyrics::RestoredLyricsVersion>> {
+        let restored = integrations::lyrics::restore_lyrics_version_confirmed(
+            self.db.as_ref(),
+            track_id,
+            expected_path,
+            options,
+            consent,
+        )
+        .map_err(|error| match error {
+            integrations::lyrics::RestoreLyricsConsentError::Version(error) => {
+                map_lyrics_version_error(error)
+            }
+            other => CoreError::Conflict(other.to_string()),
+        })?;
+        if restored.is_some() {
+            self.sink.emit(CoreEvent::LibraryUpdated);
+        }
+        Ok(restored)
+    }
+
+    pub fn queue_local_lyrics_alignment(
+        &self,
+        track_id: i64,
+        audio_hash: Option<String>,
+    ) -> integrations::lyrics::LocalLyricsAlignTicket {
+        integrations::lyrics::queue_local_lyrics_alignment(&self.jobs, track_id, audio_hash)
+    }
+
+    pub fn run_local_lyrics_alignment(
+        &self,
+        ticket: &integrations::lyrics::LocalLyricsAlignTicket,
+        request: integrations::lyrics::LocalLyricsAlignRequest,
+    ) -> Result<models::LyricsResult, String> {
+        let app_data = self.paths.app_data.clone();
+        self.block_on(integrations::lyrics::run_local_lyrics_alignment(
+            &self.jobs,
+            ticket,
+            &app_data,
+            self.db.as_ref(),
+            request,
+        ))
+        .map_err(|error| error.to_string())?
+    }
+
+    pub fn run_local_lyrics_generation_proposal(
+        &self,
+        ticket: &integrations::lyrics::LocalLyricsAlignTicket,
+        track: models::Track,
+        plan: models::LocalSyncPlan,
+        selected_whisper_model: &str,
+    ) -> Result<models::LyricsResult, String> {
+        let app_data = self.paths.app_data.clone();
+        self.block_on(integrations::lyrics::run_local_lyrics_generation_proposal(
+            &self.jobs,
+            ticket,
+            &app_data,
+            track,
+            plan,
+            selected_whisper_model,
+        ))
+        .map_err(|error| error.to_string())?
+    }
+
+    pub fn local_align_status(&self) -> models::LocalAlignStatus {
+        #[cfg(target_os = "windows")]
+        {
+            let settings = self.settings.get();
+            integrations::local_align::status(
+                &self.paths.app_data,
+                settings.local_sync_plan,
+                &settings.whisper_model_id,
+            )
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            models::LocalAlignStatus {
+                supported: false,
+                state: "unavailable".to_string(),
+                ..Default::default()
+            }
+        }
+    }
+
+    pub fn selectable_whisper_models(&self) -> Vec<String> {
+        #[cfg(target_os = "windows")]
+        {
+            let plan = self.settings.get().local_sync_plan;
+            integrations::local_align::selectable_model_ids(plan)
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Vec::new()
+        }
+    }
+
+    pub fn prepare_local_align_runtime(&self) -> Result<models::LocalAlignStatus, String> {
+        #[cfg(target_os = "windows")]
+        {
+            let settings = self.settings.get();
+            let app_data = self.paths.app_data.clone();
+            let plan = settings.local_sync_plan;
+            let selected = settings.whisper_model_id.clone();
+            let internet = self.settings.internet().clone();
+            let result = self
+                .block_on(integrations::with_internet_access(
+                    &internet,
+                    integrations::local_align::prepare_runtime(&app_data, plan, &selected),
+                ))
+                .map_err(|error| error.to_string())?;
+            result
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = self.local_align_status();
+            Err("La generación local de letras solo está disponible en Windows.".to_string())
+        }
+    }
+
+    pub fn cancel_local_align_runtime_download(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            integrations::local_align::request_cancel();
+            true
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    }
+
+    pub fn cancel_local_lyrics_alignment(&self, job_id: &str) -> bool {
+        integrations::lyrics::cancel_local_lyrics_alignment(&self.jobs, job_id)
+    }
+
+    pub fn local_lyrics_alignment_job(&self, job_id: &str) -> Option<jobs::Job> {
+        integrations::lyrics::local_lyrics_alignment_job(&self.jobs, job_id)
+    }
+
+    pub fn custom_playlists(&self) -> CoreResult<Vec<models::CustomPlaylist>> {
+        self.db.get_custom_playlists().map_err(map_playlist_error)
+    }
+
+    pub fn create_custom_playlist(&self, name: &str) -> CoreResult<models::CustomPlaylist> {
+        let playlist = self
+            .db
+            .create_custom_playlist(name, &[], None)
+            .map_err(map_playlist_error)?;
+        self.sink.emit(CoreEvent::LibraryUpdated);
+        Ok(playlist)
+    }
+
+    pub fn create_custom_playlist_with_paths(
+        &self,
+        name: &str,
+        track_paths: &[String],
+    ) -> CoreResult<models::CustomPlaylist> {
+        let playlist = self
+            .db
+            .create_custom_playlist(name, track_paths, None)
+            .map_err(map_playlist_error)?;
+        self.sink.emit(CoreEvent::LibraryUpdated);
+        Ok(playlist)
+    }
+
+    pub fn rename_custom_playlist(
+        &self,
+        path: &str,
+        name: &str,
+    ) -> CoreResult<models::CustomPlaylist> {
+        let playlist = self
+            .db
+            .rename_custom_playlist(path, name)
+            .map_err(map_playlist_error)?;
+        self.sink.emit(CoreEvent::LibraryUpdated);
+        Ok(playlist)
+    }
+
+    pub fn delete_custom_playlist(&self, path: &str) -> CoreResult<()> {
+        self.db
+            .delete_custom_playlist(path)
+            .map_err(map_playlist_error)?;
+        self.sink.emit(CoreEvent::LibraryUpdated);
+        Ok(())
+    }
+
+    pub fn add_custom_playlist_track(&self, path: &str, track_path: &str) -> CoreResult<bool> {
+        let added = self
+            .db
+            .add_custom_playlist_track(path, track_path)
+            .map_err(map_playlist_error)?;
+        if added {
+            self.sink.emit(CoreEvent::LibraryUpdated);
+        }
+        Ok(added)
+    }
+
+    pub fn remove_custom_playlist_occurrence(
+        &self,
+        path: &str,
+        occurrence: usize,
+    ) -> CoreResult<()> {
+        self.db
+            .remove_custom_playlist_occurrence(path, occurrence)
+            .map_err(map_playlist_error)?;
+        self.sink.emit(CoreEvent::LibraryUpdated);
+        Ok(())
+    }
+
+    pub fn move_custom_playlist_occurrence(
+        &self,
+        path: &str,
+        occurrence: usize,
+        direction: db::playlists::PlaylistMoveDirection,
+    ) -> CoreResult<bool> {
+        let moved = self
+            .db
+            .move_custom_playlist_occurrence(path, occurrence, direction)
+            .map_err(map_playlist_error)?;
+        if moved {
+            self.sink.emit(CoreEvent::LibraryUpdated);
+        }
+        Ok(moved)
+    }
+
+    pub fn playlist_entries(&self, path: &str) -> CoreResult<Vec<String>> {
+        self.db
+            .get_playlist_entries(path)
+            .map_err(map_playlist_error)
     }
 
     pub fn agent_api_running(&self) -> bool {
@@ -565,6 +1157,34 @@ impl CiaccoCore {
         if let Some(rt) = self.runtime.get() {
             rt.block_on(self.sync.stop_server());
         }
+    }
+
+    pub fn sync_server_status(&self) -> SyncServerInfo {
+        self.sync
+            .try_server_status()
+            .or_else(|| {
+                self.has_runtime()
+                    .then(|| self.block_on(self.sync.server_status()).ok())
+                    .flatten()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Reads the configured release endpoint without downloading any asset.
+    pub fn check_for_updates(
+        &self,
+        endpoint: &str,
+        current_version: &str,
+    ) -> CoreResult<models::UpdateInfo> {
+        if !self.settings.get().internet_enabled {
+            return Err(CoreError::InvalidArgument(
+                "El acceso a Internet está desactivado.".into(),
+            ));
+        }
+        let runtime = self.ensure_runtime()?;
+        runtime
+            .block_on(update_check::fetch_update_info(endpoint, current_version))
+            .map_err(CoreError::Internal)
     }
 
     fn build_delegate_job_fn(&self) -> DelegateJobFn {
@@ -890,5 +1510,209 @@ mod tests {
         assert!(!agent_path.exists());
         drop(core);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn core_resolve_lyrics_reads_local_sidecar_through_shared_policy() {
+        let paths = isolated_paths("core-lyrics");
+        let music = paths.app_data.join("music");
+        std::fs::create_dir_all(&music).unwrap();
+        let audio_path = music.join("song.flac");
+        std::fs::write(&audio_path, b"fixture").unwrap();
+        std::fs::write(
+            music.join("song.lrc"),
+            "[00:01.00]Primero\n[00:04.00]Segundo\n",
+        )
+        .unwrap();
+        let core =
+            CiaccoCore::boot_desktop(paths.clone(), silent_config(false), Arc::new(NullEventSink))
+                .unwrap();
+        let track = models::Track {
+            id: 7,
+            path: audio_path.to_string_lossy().into_owned(),
+            title: "Canción".into(),
+            artists: vec!["Artista".into()],
+            duration_ms: 8_000,
+            ..models::Track::default()
+        };
+        let resolution = core.resolve_lyrics(&track, integrations::lyrics::LyricsIntent::Playback);
+        match resolution {
+            integrations::lyrics::LyricsResolution::Synced { lyrics, .. } => {
+                assert_eq!(lyrics.source, models::LyricsSource::Lrc);
+                assert_eq!(lyrics.lines.len(), 2);
+                assert_eq!(lyrics.lines[0].time_ms, 1_000);
+                assert_eq!(lyrics.lines[1].time_ms, 4_000);
+            }
+            other => panic!("se esperaba letra local sincronizada, llegó {other:?}"),
+        }
+        core.shutdown();
+        drop(core);
+        let _ = std::fs::remove_dir_all(paths.app_data);
+    }
+
+    #[test]
+    fn core_settings_patch_preserves_absent_fields_rejects_invalid_and_reloads() {
+        let paths = isolated_paths("core-settings-patch");
+        let core =
+            CiaccoCore::boot_desktop(paths.clone(), silent_config(false), Arc::new(NullEventSink))
+                .unwrap();
+        let initial = core.settings.get();
+        let capabilities = settings::SettingsCapabilities::default();
+        let applied = core
+            .apply_settings_patch(
+                SettingsPatch {
+                    theme: Some("light".into()),
+                    ..Default::default()
+                },
+                &capabilities,
+            )
+            .unwrap();
+        assert_eq!(applied.settings.theme, "light");
+        assert_eq!(applied.settings.volume, initial.volume);
+
+        let rejected = core
+            .apply_settings_patch(
+                SettingsPatch {
+                    volume: Some(2.0),
+                    ..Default::default()
+                },
+                &capabilities,
+            )
+            .expect_err("volumen fuera de rango debe rechazarse");
+        assert!(matches!(rejected, CoreError::InvalidArgument(_)));
+        assert_eq!(core.settings.get().theme, "light");
+        assert_eq!(core.settings.get().volume, initial.volume);
+        core.shutdown();
+        drop(core);
+
+        let reopened =
+            CiaccoCore::boot_desktop(paths.clone(), silent_config(false), Arc::new(NullEventSink))
+                .unwrap();
+        assert_eq!(reopened.settings.get().theme, "light");
+        assert_eq!(reopened.settings.get().volume, initial.volume);
+        reopened.shutdown();
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(paths.app_data);
+    }
+
+    #[test]
+    fn core_playlist_management_rejects_invalid_names_and_outside_paths() {
+        let paths = isolated_paths("core-playlists");
+        let core =
+            CiaccoCore::boot_desktop(paths.clone(), silent_config(false), Arc::new(NullEventSink))
+                .unwrap();
+        assert!(matches!(
+            core.create_custom_playlist("   "),
+            Err(CoreError::InvalidArgument(_))
+        ));
+        assert!(core.custom_playlists().unwrap().is_empty());
+
+        let created = core.create_custom_playlist("Mi lista").unwrap();
+        assert_eq!(created.name, "Mi lista");
+        assert_eq!(core.custom_playlists().unwrap().len(), 1);
+        let renamed = core
+            .rename_custom_playlist(&created.path, "Otra lista")
+            .unwrap();
+        assert_eq!(renamed.name, "Otra lista");
+        assert!(core.playlist_entries(&renamed.path).unwrap().is_empty());
+
+        let outside = paths.app_data.join("outside.m3u8");
+        std::fs::write(&outside, "#EXTM3U\nC:\\fuera.mp3\n").unwrap();
+        assert!(matches!(
+            core.playlist_entries(&outside.to_string_lossy()),
+            Err(CoreError::InvalidArgument(_))
+        ));
+        core.delete_custom_playlist(&renamed.path).unwrap();
+        assert!(core.custom_playlists().unwrap().is_empty());
+        core.shutdown();
+        drop(core);
+        let _ = std::fs::remove_dir_all(paths.app_data);
+    }
+
+    #[test]
+    fn core_create_custom_playlist_with_paths_preserves_order_and_duplicates() {
+        struct LibraryEventCounter(std::sync::atomic::AtomicUsize);
+        impl EventSink for LibraryEventCounter {
+            fn emit(&self, event: CoreEvent) {
+                if matches!(event, CoreEvent::LibraryUpdated) {
+                    self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        }
+
+        let paths = isolated_paths("core-playlists-import");
+        let sink = Arc::new(LibraryEventCounter(std::sync::atomic::AtomicUsize::new(0)));
+        let core =
+            CiaccoCore::boot_desktop(paths.clone(), silent_config(false), sink.clone()).unwrap();
+        let events_before = sink.0.load(std::sync::atomic::Ordering::SeqCst);
+        let first = paths
+            .app_data
+            .join("primera.flac")
+            .to_string_lossy()
+            .into_owned();
+        let second = paths
+            .app_data
+            .join("segunda.mp3")
+            .to_string_lossy()
+            .into_owned();
+        let track_paths = vec![first.clone(), second, first];
+
+        let created = core
+            .create_custom_playlist_with_paths("Lista importada", &track_paths)
+            .unwrap();
+        assert_eq!(created.name, "Lista importada");
+        assert_eq!(created.track_paths, track_paths);
+        let listed = core.custom_playlists().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].path, created.path);
+        assert_eq!(listed[0].track_paths, track_paths);
+        assert_eq!(core.playlist_entries(&created.path).unwrap(), track_paths);
+        assert_eq!(
+            sink.0.load(std::sync::atomic::Ordering::SeqCst),
+            events_before + 1
+        );
+
+        assert!(matches!(
+            core.create_custom_playlist_with_paths("", &track_paths),
+            Err(CoreError::InvalidArgument(_))
+        ));
+        let after_error = core.custom_playlists().unwrap();
+        assert_eq!(after_error.len(), 1);
+        assert_eq!(after_error[0].path, created.path);
+        assert_eq!(
+            sink.0.load(std::sync::atomic::Ordering::SeqCst),
+            events_before + 1
+        );
+        core.shutdown();
+        drop(core);
+        let _ = std::fs::remove_dir_all(paths.app_data);
+    }
+
+    #[test]
+    fn core_library_folder_scan_reports_terminal_job_and_removes_folder() {
+        let paths = isolated_paths("core-library-scan");
+        let music = paths.app_data.join("music");
+        std::fs::create_dir_all(&music).unwrap();
+        let core =
+            CiaccoCore::boot_desktop(paths.clone(), silent_config(false), Arc::new(NullEventSink))
+                .unwrap();
+        let folder = core.add_library_folder(&music.to_string_lossy()).unwrap();
+        assert_eq!(core.library_folders().unwrap().len(), 1);
+        let job_id = core.start_library_scan(false).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let state = loop {
+            let job = core.jobs.get(&job_id).expect("scan job");
+            if job.state.is_terminal() {
+                break job.state;
+            }
+            assert!(std::time::Instant::now() < deadline, "scan did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert_eq!(state, jobs::JobState::Done);
+        core.remove_library_folder(folder.id).unwrap();
+        assert!(core.library_folders().unwrap().is_empty());
+        core.shutdown();
+        drop(core);
+        let _ = std::fs::remove_dir_all(paths.app_data);
     }
 }

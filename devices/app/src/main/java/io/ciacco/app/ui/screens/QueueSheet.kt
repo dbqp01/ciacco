@@ -83,6 +83,7 @@ import io.ciacco.app.ui.components.GlassCard
 import io.ciacco.app.ui.components.LocalAddToPlaylist
 import io.ciacco.app.ui.components.LocalRepository
 import io.ciacco.app.ui.components.TrackRow
+import io.ciacco.app.core.matchingQueueIndex
 import io.ciacco.app.ui.theme.CiaccoTheme
 import io.ciacco.app.ui.theme.CiaccoType
 import kotlinx.coroutines.launch
@@ -101,6 +102,9 @@ fun QueueSheet(onDismiss: () -> Unit) {
         summarizeQueueOrigin(queue, settings.infiniteQueue)
     }
 
+    val selectedIndex = remember(player.queueEntryId, player.queueIndex, player.trackId, queue) {
+        matchingQueueIndex(player, queue)
+    }
     var saveDialogOpen by remember { mutableStateOf(false) }
 
     CiaccoBottomSheet(
@@ -203,7 +207,9 @@ fun QueueSheet(onDismiss: () -> Unit) {
                     key = { index, item -> item.entryId ?: "${item.trackId}:$index" },
                     contentType = { _, _ -> "queue_item" },
                 ) { index, item ->
-                    val isCurrent = index == player.queueIndex
+                    val isCurrent = index == selectedIndex
+                    val previousEntryId = queue.getOrNull(index - 1)?.entryId
+                    val nextEntryId = queue.getOrNull(index + 1)?.entryId
                     val badge = when {
                         item.autoAdded && item.isRemote -> "Radio · Net"
                         item.autoAdded -> "Auto"
@@ -214,6 +220,7 @@ fun QueueSheet(onDismiss: () -> Unit) {
                         title = item.title.ifBlank { "Pista" },
                         subtitle = item.artist.ifBlank { item.album },
                         artworkId = item.artworkId,
+                        artworkUrl = item.artworkUrl,
                         durationMs = item.durationMs,
                         active = isCurrent,
                         playing = isCurrent && player.playing,
@@ -225,7 +232,7 @@ fun QueueSheet(onDismiss: () -> Unit) {
                                     CiaccoGlassIconButton(
                                         icon = Icons.Rounded.ArrowUpward,
                                         contentDescription = stringResource(R.string.action_move_up),
-                                        onClick = { repository.moveInQueue(index, index - 1) },
+                                        onClick = { repository.moveQueueEntry(index, index - 1, item.entryId, previousEntryId) },
                                         size = 38.dp,
                                         iconSize = 17.dp,
                                         showSurface = false,
@@ -236,7 +243,7 @@ fun QueueSheet(onDismiss: () -> Unit) {
                                     CiaccoGlassIconButton(
                                         icon = Icons.Rounded.ArrowDownward,
                                         contentDescription = stringResource(R.string.action_move_down),
-                                        onClick = { repository.moveInQueue(index, index + 1) },
+                                        onClick = { repository.moveQueueEntry(index, index + 1, item.entryId, nextEntryId) },
                                         size = 38.dp,
                                         iconSize = 17.dp,
                                         showSurface = false,
@@ -246,7 +253,7 @@ fun QueueSheet(onDismiss: () -> Unit) {
                                 CiaccoGlassIconButton(
                                     icon = Icons.Rounded.Close,
                                     contentDescription = stringResource(R.string.action_remove),
-                                    onClick = { repository.removeFromQueue(index) },
+                                    onClick = { repository.removeQueueEntry(index, item.entryId) },
                                     size = 38.dp,
                                     iconSize = 17.dp,
                                     showSurface = false,

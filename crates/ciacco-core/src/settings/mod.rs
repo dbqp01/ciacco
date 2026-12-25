@@ -11,6 +11,9 @@ use crate::contracts::{AppPaths, CoreError, CoreEvent, CoreResult, EventSink, Se
 use crate::models::{AppSettings, EqSettings, SavedArtist};
 use crate::network::InternetAccess;
 
+mod validation;
+pub use validation::{SettingsApplyResult, SettingsCapabilities};
+
 static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 const MAX_CROSSFADE_SECONDS: u32 = 10;
 const MAX_CONTROLS: usize = 32;
@@ -100,6 +103,7 @@ impl SettingsStore {
     }
 
     pub fn patch(&self, patch: SettingsPatch) -> CoreResult<AppSettings> {
+        validation::validate_sync_settings(&patch)?;
         let active_device = self.active_output_device();
         let (updated, disabled) = {
             let mut guard = self.lock_settings();
@@ -117,6 +121,43 @@ impl SettingsStore {
         }
         self.sink.emit(CoreEvent::SettingsChanged);
         Ok(updated)
+    }
+
+    /// Applies a partial settings update with strict validation, persistence
+    /// before publication and an effective-state result for UI reconciliation.
+    ///
+    /// Omitted fields remain untouched (including concurrent updates), and any
+    /// validation or write failure leaves both memory and `SettingsChanged`
+    /// unchanged. `patch` remains the permissive compatibility path for
+    /// unrelated fields, while sync port/profile validation is shared.
+    pub fn patch_validated(
+        &self,
+        mut patch: SettingsPatch,
+        capabilities: &SettingsCapabilities,
+    ) -> CoreResult<SettingsApplyResult> {
+        let active_device = self.active_output_device();
+        let (updated, disabled, player_changed) = {
+            let mut guard = self.lock_settings();
+            validation::validate_patch(&mut patch, capabilities)?;
+            let previous = guard.clone();
+            let mut next = previous.clone();
+            apply_patch(&mut next, patch, active_device.as_deref());
+            sanitize_app_settings(&mut next);
+            let player_changed = validation::playback_changed(&previous, &next);
+            write_settings_atomic(&self.paths.settings_path(), &next)?;
+            let disabled = previous.internet_enabled && !next.internet_enabled;
+            self.internet.set_enabled(next.internet_enabled);
+            *guard = next.clone();
+            (next, disabled, player_changed)
+        };
+        if disabled {
+            self.notify_internet_disabled();
+        }
+        self.sink.emit(CoreEvent::SettingsChanged);
+        Ok(SettingsApplyResult {
+            settings: updated,
+            player_changed,
+        })
     }
 
     pub fn toggle_saved_artist(&self, bookmark: SavedArtist) -> CoreResult<AppSettings> {
@@ -483,6 +524,12 @@ fn apply_patch(settings: &mut AppSettings, patch: SettingsPatch, active_device: 
     if let Some(sync_enabled) = patch.sync_enabled {
         settings.sync_enabled = sync_enabled;
     }
+    if let Some(sync_port) = patch.sync_port {
+        settings.sync_port = sync_port;
+    }
+    if let Some(sync_profile) = patch.sync_profile {
+        settings.sync_profile = sync_profile;
+    }
     if let Some(enabled) = patch.internet_enabled {
         settings.internet_enabled = enabled;
     }
@@ -509,6 +556,54 @@ fn apply_patch(settings: &mut AppSettings, patch: SettingsPatch, active_device: 
         if !trimmed.is_empty() {
             settings.accent_color = trimmed.to_string();
         }
+    }
+    if let Some(fallback_accent_color) = patch.fallback_accent_color {
+        let trimmed = fallback_accent_color.trim();
+        if !trimmed.is_empty() {
+            settings.fallback_accent_color = trimmed.to_string();
+        }
+    }
+    if let Some(follow_album_cover_color) = patch.follow_album_cover_color {
+        settings.follow_album_cover_color = follow_album_cover_color;
+    }
+    if let Some(lite_mode) = patch.lite_mode {
+        settings.lite_mode = lite_mode;
+    }
+    if let Some(bloom_style) = patch.bloom_style {
+        let trimmed = bloom_style.trim();
+        if !trimmed.is_empty() {
+            settings.bloom_style = trimmed.to_string();
+        }
+    }
+    if let Some(bloom_intensity) = patch.bloom_intensity {
+        settings.bloom_intensity = bloom_intensity;
+    }
+    if let Some(enabled) = patch.download_lyrics_online {
+        settings.download_lyrics_online = enabled;
+    }
+    if let Some(enabled) = patch.save_lyrics_to_lrc {
+        settings.save_lyrics_to_lrc = enabled;
+    }
+    if let Some(enabled) = patch.local_lyrics_repair {
+        settings.local_lyrics_repair = enabled;
+    }
+    if let Some(enabled) = patch.karaoke_heuristic {
+        settings.karaoke_heuristic = enabled;
+    }
+    if let Some(plan) = patch.local_sync_plan {
+        settings.local_sync_plan = plan;
+    }
+    if let Some(model) = patch.whisper_model_id {
+        settings.whisper_model_id = model;
+    }
+    if let Some(enabled) = patch.auto_check_updates {
+        settings.auto_check_updates = enabled;
+    }
+    if let Some(enabled) = patch.floating_player_enabled {
+        settings.floating_player_enabled = enabled;
+    }
+    if let Some(enabled) = patch.plugin_catalogue_online {
+        settings.plugin_catalogue_online = enabled;
     }
     if let Some(reduced_motion) = patch.reduced_motion {
         settings.reduced_motion = reduced_motion;
@@ -1109,3 +1204,6 @@ mod tests {
         assert_eq!(store.get_device_eq(Some("DAC")).bands[9], -12.0);
     }
 }
+
+#[cfg(test)]
+mod validation_tests;

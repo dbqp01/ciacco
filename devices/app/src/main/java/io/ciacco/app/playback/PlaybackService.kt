@@ -139,6 +139,9 @@ class PlaybackService : MediaSessionService() {
         scope.launch {
             repository.queue.collect { player.invalidate() }
         }
+        scope.launch {
+            repository.artworkRevision.collect { player.refreshArtwork() }
+        }
         // Keep the system progress bar synced against real core playback if the
         // extrapolated clock ever drifts during buffering or output stalls.
         scope.launch {
@@ -150,11 +153,7 @@ class PlaybackService : MediaSessionService() {
                     while (isActive) {
                         delay(POSITION_SYNC_INTERVAL_MS)
                         val progress = repository.readProgress() ?: continue
-                        player.updatePosition(
-                            positionMs = progress.positionMs,
-                            durationMs = progress.durationMs,
-                            isPlaying = progress.isPlaying,
-                        )
+                        player.updatePosition(progress)
                     }
                 }
         }

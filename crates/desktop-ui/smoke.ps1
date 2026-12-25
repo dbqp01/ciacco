@@ -5,7 +5,6 @@ param(
     [ValidateRange(960, 1920)][int]$Width = 1280,
     [ValidateRange(620, 1200)][int]$Height = 800,
     [ValidateSet('', 'dark', 'light')][string]$Theme = '',
-    [switch]$QtReference,
     [switch]$VariedCovers
 )
 $ErrorActionPreference = 'Stop'
@@ -89,7 +88,7 @@ function Save-Client([IntPtr]$hwnd, [string]$name) {
     $null = [CiaccoSmokeWin32]::ClientToScreen($hwnd, [ref]$origin)
     $clientWidth = $rect.Right - $rect.Left
     $clientHeight = $rect.Bottom - $rect.Top
-    if ($clientWidth -le 0 -or $clientHeight -le 0) { throw "Cliente vacío para $name" }
+    if ($clientWidth -le 0 -or $clientHeight -le 0) { throw "Cliente vacÃ­o para $name" }
     $bitmap = [Drawing.Bitmap]::new($clientWidth, $clientHeight)
     $graphics = [Drawing.Graphics]::FromImage($bitmap)
     try {
@@ -207,7 +206,7 @@ function New-VariedCovers([string]$profile) {
             $muted = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(190, 215, 215, 222))
             try {
                 $graphics.DrawString('Ciacco', $titleFont, $ink, 34, 488)
-                $graphics.DrawString(("Sesión {0:d2}" -f ($index + 1)), $subFont, $muted, 38, 548)
+                $graphics.DrawString(("SesiÃ³n {0:d2}" -f ($index + 1)), $subFont, $muted, 38, 548)
             } finally {
                 $titleFont.Dispose(); $subFont.Dispose(); $ink.Dispose(); $muted.Dispose()
             }
@@ -266,17 +265,12 @@ try {
     Add-EightLineLyrics $workProfile
     $stdout = Join-Path $output 'stdout.log'
     $stderr = Join-Path $output 'stderr.log'
-    $arguments = if ($QtReference) {
-        Set-Content -LiteralPath (Join-Path $workProfile 'shell.ini') -Value "[bounds]`nmain\x=30`nmain\y=4`nmain\width=$Width`nmain\height=$Height"
-        @('--app-data', "`"$workProfile`"", '--no-sync', '--no-agent-api')
-    } else {
-        @('--profile', "`"$workProfile`"", '--width', "$Width", '--height', "$Height", '--smoke-ms', '90000')
-    }
+    $arguments = @('--profile', "`"$workProfile`"", '--width', "$Width", '--height', "$Height", '--smoke-ms', '90000')
     $process = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     $hwnd = Wait-Window $process 45
     if ($hwnd -eq [intptr]::Zero) {
         if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
-        throw "No apareció la ventana de Ciacco. $(Get-Content -LiteralPath $stderr -Raw -ErrorAction SilentlyContinue)"
+        throw "No apareciÃ³ la ventana de Ciacco. $(Get-Content -LiteralPath $stderr -Raw -ErrorAction SilentlyContinue)"
     }
     $compact = $Width -le 1000
     $sideX = if ($compact) { 32 } else { 100 }
@@ -327,10 +321,6 @@ try {
     $nowSeekY = [int][Math]::Round($controlsY + 74.0)
     $dockCoverX = if ($compact) { 42 } else { 44 }
     $dockCoverY = $Height - 44
-    if ($QtReference) {
-        $scale = [CiaccoSmokeWin32]::GetDpiForWindow($hwnd) / 96.0
-        $null = [CiaccoSmokeWin32]::SetWindowPos($hwnd, [intptr](-1), 0, 0, [int]($Width * $scale), [int]($Height * $scale), 0x40)
-    }
     # Debug builds can still be finishing library/cover startup here. Release
     # settles sooner, but the capture point must be deterministic for both.
     Move-CursorToClient $hwnd 4 4
@@ -347,21 +337,19 @@ try {
     Send-Click $hwnd $sideX $settingsY
     Move-CursorToClient $hwnd 4 4
     Save-Client $hwnd '07-settings.png'
-    if (-not $QtReference) {
-        Send-Click $hwnd ($Width - 163) 70
-        Send-Text $hwnd 'audio'
-        Save-Client $hwnd '07b-settings-search.png'
-        Send-Key $hwnd 0x1B
-        $startLight = $Theme -eq 'light'
-        Send-Click $hwnd $(if ($startLight) { $darkX } else { $lightX }) 220
-        Save-Client $hwnd $(if ($startLight) { '08-settings-dark.png' } else { '08-settings-light.png' })
-        Send-Click $hwnd $(if ($startLight) { $lightX } else { $darkX }) 220
-    }
+    Send-Click $hwnd ($Width - 163) 70
+    Send-Text $hwnd 'audio'
+    Save-Client $hwnd '07b-settings-search.png'
+    Send-Key $hwnd 0x1B
+    $startLight = $Theme -eq 'light'
+    Send-Click $hwnd $(if ($startLight) { $darkX } else { $lightX }) 220
+    Save-Client $hwnd $(if ($startLight) { '08-settings-dark.png' } else { '08-settings-light.png' })
+    Send-Click $hwnd $(if ($startLight) { $lightX } else { $darkX }) 220
     Send-Click $hwnd $searchX $searchY
     Send-Text $hwnd 'pista 001'
     Start-Sleep -Milliseconds 500
     Save-Client $hwnd '09-search.png'
-    if (-not $QtReference -and -not $compact) {
+    if (-not $compact) {
         Send-Click $hwnd 185 $searchY
         Start-Sleep -Milliseconds 200
         Save-Client $hwnd '09b-search-cleared.png'
@@ -370,12 +358,10 @@ try {
     Send-Click $hwnd $sideX $songsY
     Move-CursorToClient $hwnd 4 4
     Save-Client $hwnd '03-songs.png'
-    if (-not $QtReference) {
-        Send-Click $hwnd ($sidebarWidth + 340) 107
-        Send-Text $hwnd 'pista 001'
-        Save-Client $hwnd '03c-filter.png'
-        Send-Key $hwnd 0x1B
-    }
+    Send-Click $hwnd ($sidebarWidth + 340) 107
+    Send-Text $hwnd 'pista 001'
+    Save-Client $hwnd '03c-filter.png'
+    Send-Key $hwnd 0x1B
     Send-Click $hwnd ($sidebarWidth + 94) 208
     Start-Sleep -Milliseconds 1800
     Move-CursorToClient $hwnd 4 4
@@ -385,80 +371,68 @@ try {
     $coverCursorX = [int][Math]::Round($innerX + $innerWidth * 0.5)
     $coverCursorY = [int][Math]::Round($coverY + $coverSize * 0.5)
     Move-CursorToClient $hwnd $coverCursorX $coverCursorY
-    # Qt's reference captures this hover while verse two is still active.
+    # Capture the hover while verse two is still active.
     # Keep the hover settle short so the lyric scene doesn't advance a verse.
     Start-Sleep -Milliseconds 350
     Save-Client $hwnd '05-now-lyrics.png'
-    if (-not $QtReference -and -not $compact) {
+    if (-not $compact) {
         $reactionY = [int][Math]::Round($metaY + 20)
         $dislikeX = [int][Math]::Round($innerX + 187)
         Send-Click $hwnd $dislikeX $reactionY
         Save-Client $hwnd '05g-now-dislike.png'
         Send-Click $hwnd $dislikeX $reactionY
     }
-    if (-not $QtReference) {
-        Send-Key $hwnd 0x1B
-        Send-Key $hwnd 0x46
-        Save-Client $hwnd '04b-now-keyboard.png'
-        Send-Key $hwnd 0x4C
-    }
+    Send-Key $hwnd 0x1B
+    Send-Key $hwnd 0x46
+    Save-Client $hwnd '04b-now-keyboard.png'
+    Send-Key $hwnd 0x4C
     Send-Click $hwnd $colaX 67
-    # The Qt reference waits in NowPlaying's resting state on the queue tab:
+    # Wait for NowPlaying's resting state on the queue tab:
     # park the pointer outside chrome, let the 1600 ms delay + 295 ms cover
     # expansion settle, then capture the same state. The title bar centre is
     # empty; (4, 4) would hover the shell's back button.
     Move-CursorToClient $hwnd ([int]($Width / 2)) 10
     Start-Sleep -Milliseconds 2250
     Save-Client $hwnd '05b-now-queue.png'
-    if (-not $QtReference) {
-        Send-Click $hwnd ($colaX + 50) 67
-        Move-CursorToClient $hwnd $coverCursorX $coverCursorY
-        Start-Sleep -Milliseconds 320
-        Save-Client $hwnd '05f-now-artist.png'
-    }
+    Send-Click $hwnd ($colaX + 50) 67
+    Move-CursorToClient $hwnd $coverCursorX $coverCursorY
+    Start-Sleep -Milliseconds 320
+    Save-Client $hwnd '05f-now-artist.png'
     Send-Click $hwnd $letraX 67
     Move-CursorToClient $hwnd $coverCursorX $coverCursorY
     Start-Sleep -Milliseconds 320
-    if (-not $QtReference) {
-        Send-Click $hwnd $nowVolumeX $nowVolumeY
-        Move-CursorToClient $hwnd $coverCursorX $coverCursorY
-        Save-Client $hwnd '05c-now-volume.png'
-        Send-Click $hwnd $nowVolumeX $nowVolumeY
-        Send-Click $hwnd $nowSeekX $nowSeekY
-        Move-CursorToClient $hwnd $coverCursorX $coverCursorY
-        Save-Client $hwnd '05d-now-seek.png'
-    }
+    Send-Click $hwnd $nowVolumeX $nowVolumeY
+    Move-CursorToClient $hwnd $coverCursorX $coverCursorY
+    Save-Client $hwnd '05c-now-volume.png'
+    Send-Click $hwnd $nowVolumeX $nowVolumeY
+    Send-Click $hwnd $nowSeekX $nowSeekY
+    Move-CursorToClient $hwnd $coverCursorX $coverCursorY
+    Save-Client $hwnd '05d-now-seek.png'
     Send-Key $hwnd 0x1B
     Send-Click $hwnd ($queueX - 84) $queueY
     Save-Client $hwnd '05e-sleep.png'
     Send-Key $hwnd 0x1B
     Send-Click $hwnd $queueX $queueY
     Save-Client $hwnd '06-queue.png'
-    if (-not $QtReference) {
-        $queuePanelX = $Width - 326
-        $playlistsBefore = @(Get-ChildItem -LiteralPath (Join-Path $workProfile 'Playlists') -File -Recurse -ErrorAction SilentlyContinue).Count
-        Send-Click $hwnd ($queuePanelX + 176) 61
-        Start-Sleep -Milliseconds 200
-        Save-Client $hwnd '06b-queue-save.png'
-        Send-Text $hwnd 'Lista smoke'
-        Save-Client $hwnd '06c-queue-save-name.png'
-        Send-Key $hwnd 0x0D
-        Start-Sleep -Milliseconds 250
-        $savedPlaylists = @(Get-ChildItem -LiteralPath (Join-Path $workProfile 'Playlists') -File -Recurse -ErrorAction SilentlyContinue)
-        if ($savedPlaylists.Count -le $playlistsBefore) { throw 'Guardar cola no creó una lista en el perfil temporal' }
-        Save-Client $hwnd '06d-queue-saved.png'
-        Send-Click $hwnd ($queuePanelX + 248) 61
-        Start-Sleep -Milliseconds 300
-        Save-Client $hwnd '06e-queue-cleared.png'
-    }
-    if ($QtReference) {
-        Send-Click $hwnd ($Width - 23) 22
-    } else {
-        $null = [CiaccoSmokeWin32]::PostMessage($hwnd, 0x0010, [intptr]0, [intptr]0)
-    }
+    $queuePanelX = $Width - 326
+    $playlistsBefore = @(Get-ChildItem -LiteralPath (Join-Path $workProfile 'Playlists') -File -Recurse -ErrorAction SilentlyContinue).Count
+    Send-Click $hwnd ($queuePanelX + 176) 61
+    Start-Sleep -Milliseconds 200
+    Save-Client $hwnd '06b-queue-save.png'
+    Send-Text $hwnd 'Lista smoke'
+    Save-Client $hwnd '06c-queue-save-name.png'
+    Send-Key $hwnd 0x0D
+    Start-Sleep -Milliseconds 250
+    $savedPlaylists = @(Get-ChildItem -LiteralPath (Join-Path $workProfile 'Playlists') -File -Recurse -ErrorAction SilentlyContinue)
+    if ($savedPlaylists.Count -le $playlistsBefore) { throw 'Guardar cola no creÃ³ una lista en el perfil temporal' }
+    Save-Client $hwnd '06d-queue-saved.png'
+    Send-Click $hwnd ($queuePanelX + 248) 61
+    Start-Sleep -Milliseconds 300
+    Save-Client $hwnd '06e-queue-cleared.png'
+    $null = [CiaccoSmokeWin32]::PostMessage($hwnd, 0x0010, [intptr]0, [intptr]0)
     if (-not $process.WaitForExit(5000)) {
         Stop-Process -Id $process.Id -Force
-        throw 'La aplicación no cerró tras WM_CLOSE'
+        throw 'La aplicaciÃ³n no cerrÃ³ tras WM_CLOSE'
     }
     $exitCode = $process.ExitCode
     if ($exitCode -ne 0) { throw "Salida $exitCode" }

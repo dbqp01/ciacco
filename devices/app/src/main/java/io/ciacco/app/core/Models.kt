@@ -303,6 +303,56 @@ fun parseSleepTimer(json: JSONObject?): SleepTimer = when (json?.optString("kind
     else -> SleepTimer.Off
 }
 
+/** Wire projection owned by the core; numeric provider track IDs are never identities. */
+@Immutable
+sealed interface PlaybackRecording {
+    data class Local(val trackId: Long) : PlaybackRecording
+    data class Remote(val providerId: String, val remoteId: String) : PlaybackRecording
+}
+
+@Immutable
+data class LyricsTarget(val key: String, val recording: PlaybackRecording)
+
+@Immutable
+data class ActivePlayback(
+    val entryId: String,
+    val recording: PlaybackRecording,
+    val lyricsTarget: LyricsTarget,
+    val artworkKey: String?,
+) {
+    val remoteRecording: Pair<String, String>?
+        get() = (recording as? PlaybackRecording.Remote)?.let { it.providerId to it.remoteId }
+    /** The actual audio source (a verified local copy may be selected). */
+    val remoteSource: Pair<String, String>?
+        get() = (lyricsTarget.recording as? PlaybackRecording.Remote)?.let { it.providerId to it.remoteId }
+}
+
+private fun JSONObject.toPlaybackRecording(): PlaybackRecording? = when (optString("kind")) {
+    "local" -> longOrNull("trackId")?.takeIf { it > 0L }?.let { PlaybackRecording.Local(it) }
+    "remote" -> {
+        val provider = stringOrNull("providerId")?.takeIf(String::isNotBlank)
+        val remote = stringOrNull("remoteId")?.takeIf(String::isNotBlank)
+        if (provider != null && remote != null) PlaybackRecording.Remote(provider, remote) else null
+    }
+    else -> null
+}
+
+private fun JSONObject.toActivePlayback(): ActivePlayback? {
+    val active = optJSONObject("activePlayback") ?: return null
+    val entry = active.stringOrNull("entryId")?.takeIf(String::isNotBlank) ?: return null
+    if (entry != stringOrNull("queueEntryId")) return null
+    val recording = active.optJSONObject("recording")?.toPlaybackRecording() ?: return null
+    val target = active.optJSONObject("lyricsTarget") ?: return null
+    val targetKey = target.stringOrNull("key")?.takeIf(String::isNotBlank) ?: return null
+    val source = target.optJSONObject("recording")?.toPlaybackRecording() ?: return null
+    // Parse wire consistency, do not infer a recording from independently arriving queue rows.
+    if (when (source) {
+        is PlaybackRecording.Local -> longOrNull("trackId") != source.trackId
+        is PlaybackRecording.Remote -> longOrNull("trackId") != 0L
+    }) return null
+    return ActivePlayback(entry, recording, LyricsTarget(targetKey, source), active.stringOrNull("artworkKey"))
+}
+
 @Immutable
 data class PlayerSnapshot(
     val trackId: Long?,
@@ -326,6 +376,8 @@ data class PlayerSnapshot(
     val streamBitrate: Int? = null,
     val streamMime: String? = null,
     val streamSource: String? = null,
+    val queueEntryId: String? = null,
+    val activePlayback: ActivePlayback? = null,
 ) {
     val hasTrack: Boolean get() = trackId != null
     val progress: Float
@@ -378,6 +430,8 @@ fun JSONObject.toPlayerSnapshot(): PlayerSnapshot = PlayerSnapshot(
     streamBitrate = if (has("streamBitrate") && !isNull("streamBitrate")) optInt("streamBitrate") else null,
     streamMime = stringOrNull("streamMime"),
     streamSource = stringOrNull("streamSource"),
+    queueEntryId = stringOrNull("queueEntryId")?.takeIf(String::isNotBlank),
+    activePlayback = toActivePlayback(),
 )
 
 @Immutable
@@ -392,8 +446,38 @@ data class QueueItem(
     val entryId: String? = null,
     val sessionOnly: Boolean = false,
     val autoAdded: Boolean = false,
+    val artworkUrl: String? = null,
 ) {
     val isRemote: Boolean get() = path.startsWith("plugin://")
+}
+
+// A zero track ID means provider-owned playback, not a stable track identity.
+// Queue occurrence IDs are authoritative even when a remote row plays a verified
+// local copy. An absent/stale remote occurrence must never select another zero ID.
+internal fun matchingQueueIndex(player: PlayerSnapshot, queue: List<QueueItem>): Int {
+    val trackId = player.trackId ?: return -1
+    val entryId = player.queueEntryId
+    if (!entryId.isNullOrBlank()) {
+        val indexed = queue.getOrNull(player.queueIndex)
+        if (indexed?.entryId == entryId) return player.queueIndex
+        return queue.indexOfFirst { it.entryId == entryId }
+    }
+    // Backward compatibility with older local snapshots only.
+    if (trackId <= 0L) return -1
+    if (queue.getOrNull(player.queueIndex)?.trackId == trackId) return player.queueIndex
+    val candidates = queue.indices.filter { queue[it].trackId == trackId }
+    return candidates.singleOrNull() ?: -1
+}
+
+internal fun currentQueueItem(player: PlayerSnapshot, queue: List<QueueItem>): QueueItem? =
+    queue.getOrNull(matchingQueueIndex(player, queue))
+
+// Match the core's plugin URI contract without lossy decoding of the remote ID.
+internal fun QueueItem.remoteTrackIdentity(): Pair<String, String>? {
+    val rest = path.takeIf { isRemote }?.removePrefix("plugin://") ?: return null
+    val slash = rest.indexOf('/')
+    if (slash <= 0 || slash == rest.lastIndex) return null
+    return rest.substring(0, slash) to rest.substring(slash + 1)
 }
 
 // A track ID can appear more than once. Reject clicks from an obsolete list
@@ -418,6 +502,7 @@ fun parseQueue(json: String): List<QueueItem> {
                 artworkId = it.stringOrNull("artworkId"),
                 sessionOnly = it.optBoolean("sessionOnly"),
                 autoAdded = it.optBoolean("autoAdded"),
+                artworkUrl = it.stringOrNull("artworkUrl"),
             )
         }
     }
@@ -451,6 +536,7 @@ data class ProgressSnapshot(
     val stereoPan: Float,
     val kickImpulse: Float,
     val meters: AudioMeters,
+    val queueEntryId: String? = null,
 ) {
     companion object {
         val IDLE = ProgressSnapshot(
@@ -460,12 +546,20 @@ data class ProgressSnapshot(
     }
 }
 
+internal fun progressMatchesPlayer(progress: ProgressSnapshot, player: PlayerSnapshot): Boolean {
+    val trackId = player.trackId ?: return false
+    if (trackId != progress.trackId) return false
+    val entryId = player.queueEntryId
+    return if (!entryId.isNullOrBlank()) progress.queueEntryId == entryId else trackId > 0L
+}
+
 fun parseProgress(json: String): ProgressSnapshot = JSONObject(json).let { root ->
     val meters = root.optJSONObject("meters")
     ProgressSnapshot(
         isPlaying = root.optBoolean("isPlaying"),
         isPaused = root.optBoolean("isPaused"),
         trackId = root.longOrNull("trackId"),
+        queueEntryId = root.stringOrNull("queueEntryId")?.takeIf(String::isNotBlank),
         positionMs = root.optLong("positionMs"),
         durationMs = root.optLong("durationMs"),
         level = root.optDouble("level").toFloat(),
@@ -1632,6 +1726,41 @@ fun parseRegistryEntries(json: String): List<RegistryEntryUi> {
             homepage = obj.stringOrNull("homepage"),
         )
     }
+}
+
+@Immutable
+data class ProviderSearchUi(
+    val providerId: String,
+    val providerName: String,
+    val status: String,
+    val items: List<PluginSearchItemUi>,
+    val nextPage: Int?,
+    val truncated: Boolean,
+    val error: String?,
+)
+
+@Immutable
+data class FederatedSearchUi(val providers: List<ProviderSearchUi>, val done: Boolean) {
+    companion object { val EMPTY = FederatedSearchUi(emptyList(), true) }
+}
+
+fun parseFederatedSearch(json: String): FederatedSearchUi {
+    val root = JSONObject(json)
+    val array = root.optJSONArray("providers")
+    val providers = if (array == null) emptyList() else
+        (0 until array.length()).mapNotNull { index ->
+            val provider = array.optJSONObject(index) ?: return@mapNotNull null
+            ProviderSearchUi(
+                providerId = provider.optString("providerId"),
+                providerName = provider.optString("providerName"),
+                status = provider.optString("status"),
+                items = parsePluginSearchItems(provider.toString()),
+                nextPage = if (provider.has("nextPage") && !provider.isNull("nextPage")) provider.optInt("nextPage") else null,
+                truncated = provider.optBoolean("truncated"),
+                error = provider.stringOrNull("error"),
+            )
+        }
+    return FederatedSearchUi(providers, root.optBoolean("done"))
 }
 
 fun parsePluginSearchItems(json: String): List<PluginSearchItemUi> {

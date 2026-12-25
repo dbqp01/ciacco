@@ -19,6 +19,7 @@ public static class CiaccoMeasureNative {
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint mapType);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
@@ -80,6 +81,19 @@ function Send-Click([IntPtr]$hwnd, [int]$x, [int]$y) {
     Start-Sleep -Milliseconds 300
 }
 
+function Send-Hover([IntPtr]$hwnd, [int]$x, [int]$y) {
+    Ensure-Visible $hwnd
+    $scale = [CiaccoMeasureNative]::GetDpiForWindow($hwnd) / 96.0
+    $point = [CiaccoMeasureNative]::PackPoint(
+        [int][Math]::Round($x * $scale),
+        [int][Math]::Round($y * $scale)
+    )
+    $null = [CiaccoMeasureNative]::PostMessage($hwnd, 0x0200, [intptr]0, $point)
+    # Now Playing hides its transport in the resting state; hover starts the
+    # 210 ms reveal before the click arrives.
+    Start-Sleep -Milliseconds 380
+}
+
 function Send-Escape([IntPtr]$hwnd) {
     Ensure-Visible $hwnd
     $scan = [int][CiaccoMeasureNative]::MapVirtualKey(0x1B, 0)
@@ -88,6 +102,17 @@ function Send-Escape([IntPtr]$hwnd) {
     $null = [CiaccoMeasureNative]::PostMessage($hwnd, 0x0100, [intptr]0x1B, $down)
     Start-Sleep -Milliseconds 40
     $null = [CiaccoMeasureNative]::PostMessage($hwnd, 0x0101, [intptr]0x1B, $up)
+    Start-Sleep -Milliseconds 300
+}
+
+function Send-Space([IntPtr]$hwnd) {
+    Ensure-Visible $hwnd
+    $scan = [int][CiaccoMeasureNative]::MapVirtualKey(0x20, 0)
+    $down = [intptr](1 -bor (($scan -band 0xff) -shl 16))
+    $up = [intptr]([int64]$down -bor 0xc0000000)
+    $null = [CiaccoMeasureNative]::PostMessage($hwnd, 0x0100, [intptr]0x20, $down)
+    Start-Sleep -Milliseconds 40
+    $null = [CiaccoMeasureNative]::PostMessage($hwnd, 0x0101, [intptr]0x20, $up)
     Start-Sleep -Milliseconds 300
 }
 
@@ -161,9 +186,10 @@ function Invoke-Phase(
     [IntPtr]$hwnd,
     [string]$phase,
     [int]$durationMs,
-    [scriptblock]$onTick = $null
+    [scriptblock]$onTick = $null,
+    [switch]$KeepMinimized
 ) {
-    Ensure-Visible $hwnd
+    if (-not $KeepMinimized) { Ensure-Visible $hwnd }
     $samples = [Collections.Generic.List[object]]::new()
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $lastGpu = -10000
@@ -201,6 +227,7 @@ function Invoke-Phase(
     $elapsed = [double]$watch.ElapsedMilliseconds
     $gpuDedicated = @($samples | ForEach-Object gpuDedicatedMiB | Where-Object { $null -ne $_ })
     $gpuShared = @($samples | ForEach-Object gpuSharedMiB | Where-Object { $null -ne $_ })
+    $cpuOneCore = if ($elapsed -gt 0) { [math]::Round(100 * ($lastCpu - $firstCpu) / $elapsed, 2) } else { 0.0 }
     [pscustomobject]@{
         phase = $phase
         samples = $samples.Count
@@ -212,7 +239,8 @@ function Invoke-Phase(
         averageGpuDedicatedMiB = if ($gpuDedicated.Count) { [math]::Round(($gpuDedicated | Measure-Object -Average).Average, 2) } else { $null }
         peakGpuDedicatedMiB = if ($gpuDedicated.Count) { ($gpuDedicated | Measure-Object -Maximum).Maximum } else { $null }
         averageGpuSharedMiB = if ($gpuShared.Count) { [math]::Round(($gpuShared | Measure-Object -Average).Average, 2) } else { $null }
-        cpuOneCorePct = if ($elapsed -gt 0) { [math]::Round(100 * ($lastCpu - $firstCpu) / $elapsed, 2) } else { 0.0 }
+        cpuOneCorePct = $cpuOneCore
+        cpuTotalPct = [math]::Round($cpuOneCore / [math]::Max(1, [Environment]::ProcessorCount), 2)
     }
 }
 
@@ -223,6 +251,29 @@ function Get-Median($values) {
     $middle = [int][math]::Floor($sorted.Count / 2)
     if ($sorted.Count % 2 -eq 1) { return $sorted[$middle] }
     return [math]::Round(($sorted[$middle - 1] + $sorted[$middle]) / 2.0, 2)
+}
+
+function Remove-WorkProfile([string]$Path) {
+    if (-not $Path) { return }
+    $resolved = [IO.Path]::GetFullPath($Path)
+    if (-not $resolved.StartsWith($tempBase, [StringComparison]::OrdinalIgnoreCase) -or
+        (Split-Path $resolved -Leaf) -notlike 'ciacco-ui-measure-*') { return }
+    if (-not (Test-Path -LiteralPath $resolved)) { return }
+    Start-Sleep -Milliseconds 250
+    for ($attempt = 0; $attempt -lt 6; $attempt++) {
+        try {
+            Get-ChildItem -LiteralPath $resolved -File -Recurse -Force |
+                ForEach-Object { [IO.File]::Delete($_.FullName) }
+            Get-ChildItem -LiteralPath $resolved -Directory -Recurse -Force |
+                Sort-Object { $_.FullName.Length } -Descending |
+                ForEach-Object { [IO.Directory]::Delete($_.FullName, $false) }
+            [IO.Directory]::Delete($resolved, $false)
+            return
+        } catch {
+            if ($attempt -eq 5) { throw }
+            Start-Sleep -Milliseconds 200
+        }
+    }
 }
 
 try {
@@ -323,13 +374,23 @@ try {
         $phases.Add((Invoke-Phase $process $hwnd 'now-playing-queue' 2300))
 
         Send-Click $hwnd $letraX 67
-        Send-Click $hwnd $playX $playY
+        # Space pauses/resumes globally even when the immersive transport is
+        # hidden in the resting state; a click on play would race that reveal.
+        Send-Space $hwnd
         Start-Sleep -Milliseconds 650
         $phases.Add((Invoke-Phase $process $hwnd 'now-playing-paused' 2300))
 
         Send-Escape $hwnd
         Start-Sleep -Milliseconds 700
         $phases.Add((Invoke-Phase $process $hwnd 'home-paused' 2300))
+
+        Send-Space $hwnd
+        Start-Sleep -Milliseconds 500
+        $null = [CiaccoMeasureNative]::ShowWindow($hwnd, 6)
+        Start-Sleep -Milliseconds 500
+        $phases.Add((Invoke-Phase $process $hwnd 'minimized-home-playing' 2300 -KeepMinimized))
+        $null = [CiaccoMeasureNative]::ShowWindow($hwnd, 9)
+        Start-Sleep -Milliseconds 500
 
         $null = [CiaccoMeasureNative]::PostMessage($hwnd, 0x0010, [intptr]0, [intptr]0)
         if (-not $process.WaitForExit(5000)) {
@@ -355,6 +416,8 @@ try {
             ($phases | Where-Object phase -eq 'home-idle').averagePrivateMiB,
             ($phases | Where-Object phase -eq 'now-playing').averagePrivateMiB,
             $roundPeakPrivate)
+        Remove-WorkProfile $workProfile
+        $workProfile = $null
     }
 
     $phaseNames = @($roundSummaries[0].phases | ForEach-Object phase)
@@ -364,6 +427,7 @@ try {
         $residentAvg = @($rows | ForEach-Object averageResidentMiB)
         $gpuAvg = @($rows | ForEach-Object averageGpuDedicatedMiB | Where-Object { $null -ne $_ })
         $cpuAvg = @($rows | ForEach-Object cpuOneCorePct)
+        $cpuTotalAvg = @($rows | ForEach-Object cpuTotalPct)
         [pscustomobject]@{
             phase = $name
             averagePrivateMiB = Get-Median $privateAvg
@@ -371,6 +435,7 @@ try {
             averageResidentMiB = Get-Median $residentAvg
             averageGpuDedicatedMiB = if ($gpuAvg.Count) { Get-Median $gpuAvg } else { $null }
             cpuOneCorePct = Get-Median $cpuAvg
+            cpuTotalPct = Get-Median $cpuTotalAvg
         }
     }
     $allPrivate = @($allSamples | ForEach-Object privateMiB)
@@ -400,32 +465,12 @@ try {
         roundSummaries = $roundSummaries.ToArray()
     }
     $result | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $output 'summary.json') -Encoding utf8
-    $medians | Format-Table phase, averagePrivateMiB, privateRangeMiB, averageResidentMiB, averageGpuDedicatedMiB, cpuOneCorePct -AutoSize
+    $medians | Format-Table phase, averagePrivateMiB, privateRangeMiB, averageResidentMiB, averageGpuDedicatedMiB, cpuOneCorePct, cpuTotalPct -AutoSize
 } finally {
     if ($null -ne $process -and -not $process.HasExited) {
         Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
         $null = $process.WaitForExit(3000)
     }
-    if ($workProfile -and (Test-Path -LiteralPath $workProfile)) {
-        $resolvedWork = [IO.Path]::GetFullPath($workProfile)
-        if ($resolvedWork.StartsWith($tempBase, [StringComparison]::OrdinalIgnoreCase) -and
-            (Split-Path $resolvedWork -Leaf) -like 'ciacco-ui-measure-*') {
-            Start-Sleep -Milliseconds 250
-            for ($attempt = 0; $attempt -lt 6; $attempt++) {
-                try {
-                    Get-ChildItem -LiteralPath $resolvedWork -File -Recurse -Force |
-                        ForEach-Object { [IO.File]::Delete($_.FullName) }
-                    Get-ChildItem -LiteralPath $resolvedWork -Directory -Recurse -Force |
-                        Sort-Object { $_.FullName.Length } -Descending |
-                        ForEach-Object { [IO.Directory]::Delete($_.FullName, $false) }
-                    [IO.Directory]::Delete($resolvedWork, $false)
-                    break
-                } catch {
-                    if ($attempt -eq 5) { throw }
-                    Start-Sleep -Milliseconds 200
-                }
-            }
-        }
-    }
+    if ($workProfile) { Remove-WorkProfile $workProfile }
     $null = [CiaccoMeasureNative]::SetThreadDpiAwarenessContext($oldDpi)
 }

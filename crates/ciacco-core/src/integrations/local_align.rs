@@ -508,6 +508,24 @@ fn model_spec(id: &str) -> Option<&'static WhisperModelSpec> {
     WHISPER_MODELS.iter().find(|spec| spec.id == id)
 }
 
+pub fn known_model_ids() -> Vec<&'static str> {
+    WHISPER_MODELS.iter().map(|spec| spec.id).collect()
+}
+
+/// Models that can actually take effect for the selected local plan. Lite
+/// restricts transcription to compact models, while Medium forces its model.
+pub fn selectable_model_ids(plan: LocalSyncPlan) -> Vec<&'static str> {
+    WHISPER_MODELS
+        .iter()
+        .filter(|spec| match plan {
+            LocalSyncPlan::Medium => spec.id == MEDIUM_MODEL_FILE,
+            LocalSyncPlan::Lite => spec.bytes <= MAX_SMALL_MODEL_BYTES as u64,
+            LocalSyncPlan::Basic | LocalSyncPlan::Auto => true,
+        })
+        .map(|spec| spec.id)
+        .collect()
+}
+
 fn is_quant_part(part: &str) -> bool {
     if matches!(part, "f16" | "f32") {
         return true;
@@ -1574,6 +1592,7 @@ pub(crate) async fn align_with_lrc(
             alignment_quality: output.quality,
             created_lyrics: output.created_lyrics,
             used_plan: Some(used_plan),
+            raw_lrc: Some(output.lrc.clone()),
         },
         output.lrc,
     ))
@@ -3011,6 +3030,20 @@ mod tests {
         assert_eq!(
             effective_model_file(LocalSyncPlan::Medium, TINY_MODEL_FILE, root),
             MEDIUM_MODEL_FILE
+        );
+        let lite = selectable_model_ids(LocalSyncPlan::Lite);
+        assert!(lite.contains(&TINY_MODEL_FILE));
+        assert!(lite.contains(&LITE_MODEL_FILE));
+        assert!(lite.contains(&SMALL_MODEL_FILE));
+        assert!(!lite.contains(&WHISPER_MODEL_FILE));
+        assert!(!lite.contains(&MEDIUM_MODEL_FILE));
+        assert_eq!(
+            selectable_model_ids(LocalSyncPlan::Medium),
+            vec![MEDIUM_MODEL_FILE]
+        );
+        assert_eq!(
+            selectable_model_ids(LocalSyncPlan::Basic),
+            known_model_ids()
         );
     }
 

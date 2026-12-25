@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::{
-    artist_identity::resolve_verified, is_url_allowed, PluginArtistDetail, PluginCapability,
-    PluginInfo, PluginManager,
+    artist_identity::{resolve_verified, ArtistResolution, Corroboration},
+    is_url_allowed, PluginArtistDetail, PluginCapability, PluginInfo, PluginManager,
 };
 use crate::contracts::{CoreError, CoreResult};
 use crate::db::{artist_source::SourceEntry, validate_cached_artwork_url, Database};
@@ -86,12 +86,10 @@ fn preview(detail: &mut PluginArtistDetail) {
     detail
         .tracks
         .retain(|t| !t.remote_id.is_empty() && seen.insert(t.remote_id.clone()));
-    detail.tracks.truncate(200);
     seen.clear();
     detail
         .albums
         .retain(|a| !a.remote_id.is_empty() && seen.insert(a.remote_id.clone()));
-    detail.albums.truncate(200);
     detail.playlists.truncate(24);
     detail.similar_artists.truncate(24);
 }
@@ -197,6 +195,11 @@ fn cancelled() -> CoreError {
     CoreError::Conflict("Consulta de artista reemplazada".into())
 }
 
+pub(super) struct SourceOptions {
+    pub force_refresh: bool,
+    pub corroboration: Corroboration,
+}
+
 pub(super) fn source(
     plugins: &PluginManager,
     db: &Database,
@@ -204,7 +207,12 @@ pub(super) fn source(
     name: &str,
     provider: &str,
     still_current: &dyn Fn() -> bool,
+    options: SourceOptions,
 ) -> CoreResult<Value> {
+    let SourceOptions {
+        force_refresh,
+        corroboration,
+    } = options;
     if !still_current() {
         return Err(cancelled());
     }
@@ -263,8 +271,9 @@ pub(super) fn source(
     if !allowed() {
         return Err(cancelled());
     }
-    if let Some((row, d, needs_portrait)) =
-        cached.as_ref().filter(|(r, _, _)| fresh(r.fetched_at, now))
+    if let Some((row, d, needs_portrait)) = cached
+        .as_ref()
+        .filter(|(r, _, _)| !force_refresh && fresh(r.fetched_at, now))
     {
         if !*needs_portrait {
             return Ok(from_cached("fresh", row, d));
@@ -294,7 +303,14 @@ pub(super) fn source(
         return Ok(from_cached("fresh", row, &display));
     }
 
-    let resolution = resolve_verified(plugins, provider, name, &origins.anchors, &allowed);
+    let resolution = resolve_verified(
+        plugins,
+        provider,
+        name,
+        &origins.anchors,
+        &allowed,
+        corroboration,
+    );
     // Revalidate and publish under the same short lock used for install, config
     // and disable. Never hold this lock while calling any provider.
     let _guard = plugins
@@ -319,14 +335,30 @@ pub(super) fn source(
             }
             Ok(from_cached("stale", row, detail))
         }
-        Ok(None) => {
+        Ok(ArtistResolution::Deferred) => {
+            // Budget/cold cache is not negative identity evidence. Preserve a
+            // previously verified, still-valid source as an explicitly stale
+            // preview; never invalidate it or persist an unverified candidate.
+            if db.artist_origins(name, provider)?.version != origins.version {
+                return Ok(empty("unverified"));
+            }
+            if !allowed() {
+                return Err(cancelled());
+            }
+            Ok(cached.as_ref().map_or_else(
+                || empty("deferred"),
+                |(row, detail, _)| from_cached("deferred", row, detail),
+            ))
+        }
+        Ok(ArtistResolution::Unverified) => {
             // A successful recheck that no longer proves identity is not an outage.
             if cached.is_some() {
                 db.invalidate_artist_link(name, provider, &origins.version, &namespace)?;
             }
             Ok(empty("unverified"))
         }
-        Ok(Some((mut detail, evidence))) => {
+        Ok(ArtistResolution::Verified(detail, evidence)) => {
+            let mut detail = *detail;
             preview(&mut detail);
             let written_at = current_time();
             let stored = can_cache.then(|| durable(&detail, &info)).flatten();

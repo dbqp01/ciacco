@@ -61,8 +61,12 @@ pub fn draw(renderer: &mut Renderer, model: &ViewModel<'_>) {
     );
     for (i, &(mode, label)) in OPTIONS.iter().enumerate() {
         let r = row(area, i);
-        if model.hover == Some(ControlId::SleepChoice(i)) {
+        let focused = model.ui.sleep_index.min(OPTIONS.len() - 1) == i;
+        if focused || model.hover == Some(ControlId::SleepChoice(i)) {
             renderer.draw_rect(r.x, r.y, r.w, r.h, 0.0, theme.hover);
+        }
+        if focused {
+            border(renderer, r, 0.0, theme.accent);
         }
         if model.player.sleep_timer_mode == mode {
             icon(

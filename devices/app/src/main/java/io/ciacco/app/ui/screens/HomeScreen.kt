@@ -1,5 +1,6 @@
 package io.ciacco.app.ui.screens
 
+import android.os.SystemClock
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -686,8 +687,9 @@ fun HomeScreen(
                                         width = 160.dp,
                                         badge = plugin.name.take(8).uppercase(),
                                         onClick = {
+                                            val tapStartedAtMs = SystemClock.elapsedRealtime()
                                             scope.launch {
-                                                repository.playPluginTrack(plugin.id, item)
+                                                repository.playPluginTrack(plugin.id, item, tapStartedAtMs = tapStartedAtMs)
                                                     .onFailure { repository.notify(it.message ?: "Error al reproducir") }
                                             }
                                         },

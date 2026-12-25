@@ -180,6 +180,17 @@ impl PluginEnricher {
         provider: &str,
         still_current: impl Fn() -> bool + Send + Sync + 'static,
     ) -> CoreResult<serde_json::Value> {
+        self.resolve_artist_source_with_refresh(name, provider, false, still_current)
+            .await
+    }
+
+    pub async fn resolve_artist_source_with_refresh(
+        &self,
+        name: &str,
+        provider: &str,
+        force_refresh: bool,
+        still_current: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> CoreResult<serde_json::Value> {
         let (db, settings) = (self.db.clone(), self.settings.clone());
         let (name, provider) = (name.to_owned(), provider.to_owned());
         self.plugins
@@ -191,8 +202,53 @@ impl PluginEnricher {
                     &name,
                     &provider,
                     current.as_ref(),
+                    super::unified_artist::SourceOptions {
+                        force_refresh,
+                        corroboration: super::artist_identity::Corroboration::Full,
+                    },
                 )
             })
+            .await
+    }
+
+    /// Local hybrid screen uses cache-only corroboration on initial open;
+    /// explicit refresh may verify at most the shared bounded album budget.
+    /// Both are speculative relative to a transport preparation.
+    pub(super) async fn resolve_hybrid_artist_source(
+        &self,
+        name: &str,
+        provider: &str,
+        force_refresh: bool,
+        foreground_epoch: u64,
+        still_current: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> CoreResult<serde_json::Value> {
+        use super::artist_identity::Corroboration;
+        let (db, settings) = (self.db.clone(), self.settings.clone());
+        let (name, provider) = (name.to_owned(), provider.to_owned());
+        let corroboration = if force_refresh {
+            Corroboration::BoundedRefresh
+        } else {
+            Corroboration::CachedOnly
+        };
+        self.plugins
+            .with_speculative_artist_budget(
+                foreground_epoch,
+                still_current,
+                move |plugins, current| {
+                    super::unified_artist::source(
+                        plugins,
+                        &db,
+                        &settings,
+                        &name,
+                        &provider,
+                        current.as_ref(),
+                        super::unified_artist::SourceOptions {
+                            force_refresh,
+                            corroboration,
+                        },
+                    )
+                },
+            )
             .await
     }
 
@@ -1051,6 +1107,262 @@ mod tests {
             .get_cached_artist_enrichment("secret artist")
             .unwrap()
             .is_some());
+    }
+
+    #[tokio::test]
+    async fn hybrid_album_corroboration_defers_cold_cache_and_play_preempts_global_budget() {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let album_requests = Arc::new(AtomicUsize::new(0));
+        let pause = Arc::new(AtomicBool::new(false));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = {
+            let (requests, album_requests, pause, entered, release) = (
+                requests.clone(),
+                album_requests.clone(),
+                pause.clone(),
+                entered.clone(),
+                release.clone(),
+            );
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let (requests, album_requests, pause, entered, release) = (
+                        requests.clone(),
+                        album_requests.clone(),
+                        pause.clone(),
+                        entered.clone(),
+                        release.clone(),
+                    );
+                    tokio::spawn(async move {
+                        let mut reader = BufReader::new(stream);
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let path = line.split_whitespace().nth(1).unwrap_or("");
+                        loop {
+                            let mut header = String::new();
+                            if reader.read_line(&mut header).await.unwrap_or(0) == 0
+                                || header.trim().is_empty()
+                            {
+                                break;
+                            }
+                        }
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        let body = if path.starts_with("/v1/search") {
+                            json!({"items":[
+                                {"kind":"artist","remoteId":"A","name":"Corroboration"},
+                                {"kind":"artist","remoteId":"B","name":"Corroboration"}]
+                            })
+                        } else if matches!(path, "/v1/artists/A" | "/v1/artists/B") {
+                            let id = path.rsplit('/').next().unwrap();
+                            let range = if id == "A" { 0..3 } else { 3..5 };
+                            let albums = range.map(|i| json!({
+                                "remoteId":format!("album-{i}"),"title":format!("Release {i}"),"artists":["Corroboration"]
+                            })).collect::<Vec<_>>();
+                            json!({"artist":{"remoteId":id,"name":"Corroboration"},"albums":albums,
+                                "tracks":[{"remoteId":"other","title":"Unrelated","artists":["Corroboration"]}]})
+                        } else if let Some(id) = path
+                            .strip_prefix("/v1/albums/album-")
+                            .and_then(|id| id.parse::<usize>().ok())
+                        {
+                            album_requests.fetch_add(1, Ordering::SeqCst);
+                            if pause.swap(false, Ordering::SeqCst) {
+                                entered.notify_one();
+                                release.notified().await;
+                            }
+                            json!({"album":{"remoteId":format!("album-{id}"),"title":format!("Release {id}"),"artists":["Corroboration"]},
+                                "tracks":[{"remoteId":format!("track-{id}"),"title":format!("Song {id}"),"artists":["Corroboration"],"album":format!("Release {id}")}]})
+                        } else {
+                            json!({"items":[]})
+                        };
+                        let bytes = serde_json::to_vec(&body).unwrap();
+                        let header = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
+                        let mut stream = reader.into_inner();
+                        let _ = stream.write_all(header.as_bytes()).await;
+                        let _ = stream.write_all(&bytes).await;
+                    });
+                }
+            })
+        };
+        let env = TestEnv::new("hybrid-corroboration-budget");
+        env.install_http_plugin("budget-provider", &format!("http://{addr}"), false);
+        for index in 0..5 {
+            env.db.lock_conn().unwrap().execute(
+                "INSERT INTO Track (TrackID, Artists, AlbumArtists, TrackTitle, AlbumTitle, Path, SafePath, IndexingSuccess)
+                 VALUES (?1, ';Corroboration;', ';Corroboration;', ?2, ?3, ?4, ?4, 1)",
+                rusqlite::params![index + 1, format!("Song {index}"), format!("Release {index}"), format!("fixture-{index}.wav")],
+            ).unwrap();
+        }
+        let enricher =
+            PluginEnricher::new(env.plugins.clone(), env.db.clone(), env.settings.clone());
+        let preview = enricher
+            .resolve_hybrid_artist_source(
+                "Corroboration",
+                "budget-provider",
+                false,
+                env.plugins.foreground_playback_epoch(),
+                || true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(preview["status"], "deferred");
+        assert!(preview["detail"].is_null());
+        assert_eq!(
+            album_requests.load(Ordering::SeqCst),
+            0,
+            "mere navigation makes no album requests"
+        );
+        let before_refresh = requests.load(Ordering::SeqCst);
+        let refresh = enricher
+            .resolve_hybrid_artist_source(
+                "Corroboration",
+                "budget-provider",
+                true,
+                env.plugins.foreground_playback_epoch(),
+                || true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            refresh["status"], "deferred",
+            "fifth unexamined release is not negative evidence against the second namesake"
+        );
+        assert!(refresh["detail"].is_null());
+        assert_eq!(
+            album_requests.load(Ordering::SeqCst),
+            4,
+            "one global budget across both namesakes"
+        );
+        assert!(requests.load(Ordering::SeqCst) > before_refresh);
+        let entries: i64 = env
+            .db
+            .lock_conn()
+            .unwrap()
+            .query_row("SELECT count(*) FROM ArtistSourceLink", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(entries, 0, "defer cannot certify or persist a source");
+        let cached_preview = enricher
+            .resolve_hybrid_artist_source(
+                "Corroboration",
+                "budget-provider",
+                false,
+                env.plugins.foreground_playback_epoch(),
+                || true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(cached_preview["status"], "deferred");
+        assert_eq!(
+            album_requests.load(Ordering::SeqCst),
+            4,
+            "cached proofs do not initiate the missing fifth request"
+        );
+
+        // Reconfigure the source to invalidate the album cache epoch. Pin the
+        // first explicit probe and invalidate its transport predicate via Play.
+        env.plugins.set_enabled("budget-provider", false).unwrap();
+        env.plugins.set_enabled("budget-provider", true).unwrap();
+        pause.store(true, Ordering::SeqCst);
+        let old_epoch = env.plugins.foreground_playback_epoch();
+        let (canceled, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(
+                enricher.resolve_hybrid_artist_source(
+                    "Corroboration",
+                    "budget-provider",
+                    true,
+                    old_epoch,
+                    || true
+                ),
+                async {
+                    entered.notified().await;
+                    let guard = env.plugins.foreground_playback();
+                    let nested = env.plugins.foreground_playback();
+                    drop(guard);
+                    assert!(
+                        env.plugins.foreground_preparing(),
+                        "nested foreground guard remains active"
+                    );
+                    let before = requests.load(Ordering::SeqCst);
+                    let denied = enricher
+                        .resolve_hybrid_artist_source(
+                            "Corroboration",
+                            "budget-provider",
+                            true,
+                            env.plugins.foreground_playback_epoch(),
+                            || true,
+                        )
+                        .await;
+                    assert!(denied.is_err());
+                    assert_eq!(
+                        requests.load(Ordering::SeqCst),
+                        before,
+                        "no new speculative HTTP while Play prepares"
+                    );
+                    drop(nested);
+                    assert!(!env.plugins.foreground_preparing());
+                    // Let a canceled server finish its synthetic response. It
+                    // cannot cause another request or durable write.
+                    release.notify_one();
+                }
+            )
+        })
+        .await
+        .expect("fixture first probe never reached transport");
+        assert!(canceled.is_err());
+        assert_eq!(
+            album_requests.load(Ordering::SeqCst),
+            5,
+            "Play cancels first probe; no subsequent album request"
+        );
+        let before = requests.load(Ordering::SeqCst);
+        assert!(enricher
+            .resolve_hybrid_artist_source(
+                "Corroboration",
+                "budget-provider",
+                true,
+                old_epoch,
+                || true,
+            )
+            .await
+            .is_err());
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            before,
+            "queued old browse remains canceled after Play completes"
+        );
+
+        // Leaving the view uses the same cancellable transport boundary.
+        pause.store(true, Ordering::SeqCst);
+        let live = Arc::new(AtomicBool::new(true));
+        let current = live.clone();
+        let (left, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(
+                enricher.resolve_hybrid_artist_source(
+                    "Corroboration",
+                    "budget-provider",
+                    true,
+                    env.plugins.foreground_playback_epoch(),
+                    move || current.load(Ordering::Acquire),
+                ),
+                async {
+                    entered.notified().await;
+                    live.store(false, Ordering::Release);
+                    release.notify_one();
+                }
+            )
+        })
+        .await
+        .expect("navigation cancellation fixture never reached first album");
+        assert!(left.is_err());
+        assert_eq!(
+            album_requests.load(Ordering::SeqCst),
+            6,
+            "leaving a view cancels its first probe and prevents later probes"
+        );
+        server.abort();
     }
 
     #[tokio::test]

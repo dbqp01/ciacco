@@ -81,7 +81,17 @@ pub(crate) async fn drain_body<R: AsyncBufRead + Unpin>(reader: &mut R) {
 
 /// Reads an HTTP response body in chunks so an oversized or chunked body
 /// cannot exhaust memory.
-pub(crate) async fn body_limited(mut resp: reqwest::Response, max_bytes: usize) -> Option<Vec<u8>> {
+pub(crate) async fn body_limited(resp: reqwest::Response, max_bytes: usize) -> Option<Vec<u8>> {
+    body_limited_observed(resp, max_bytes, || {}).await
+}
+
+/// The observer runs once on the first nonempty, in-budget body chunk. The
+/// same length and memory checks apply as in the ordinary reader.
+pub(crate) async fn body_limited_observed(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    first_chunk: impl FnOnce(),
+) -> Option<Vec<u8>> {
     if resp
         .content_length()
         .is_some_and(|len| len > max_bytes as u64)
@@ -89,9 +99,15 @@ pub(crate) async fn body_limited(mut resp: reqwest::Response, max_bytes: usize) 
         return None;
     }
     let mut body = Vec::new();
+    let mut first_chunk = Some(first_chunk);
     while let Some(chunk) = resp.chunk().await.ok()? {
         if body.len() + chunk.len() > max_bytes {
             return None;
+        }
+        if !chunk.is_empty() {
+            if let Some(ready) = first_chunk.take() {
+                ready();
+            }
         }
         body.extend_from_slice(&chunk);
     }

@@ -49,6 +49,28 @@ impl PluginManager {
         quality: Option<&str>,
         current: PluginWarmupCurrent,
     ) -> CoreResult<PluginWarmupOutcome> {
+        self.warmup_uri_inner(plugin_uri, quality, current, false)
+    }
+
+    /// An explicitly opened album may take the existing speculation slot
+    /// from a canceled next-track request. Retry the local slot only briefly;
+    /// foreground playback never waits for this worker or receipt.
+    pub(super) fn warmup_album_uri(
+        self: &Arc<Self>,
+        plugin_uri: &str,
+        quality: Option<&str>,
+        current: PluginWarmupCurrent,
+    ) -> CoreResult<PluginWarmupOutcome> {
+        self.warmup_uri_inner(plugin_uri, quality, current, true)
+    }
+
+    fn warmup_uri_inner(
+        self: &Arc<Self>,
+        plugin_uri: &str,
+        quality: Option<&str>,
+        current: PluginWarmupCurrent,
+        wait_for_speculative_slot: bool,
+    ) -> CoreResult<PluginWarmupOutcome> {
         if !current() {
             return Ok(PluginWarmupOutcome::Skipped);
         }
@@ -62,8 +84,20 @@ impl PluginManager {
                 "Invalid stream warmup metadata".into(),
             ));
         }
-        let Ok(_slot) = self.stream_warmup_slot.try_acquire() else {
-            return Ok(PluginWarmupOutcome::Skipped);
+        let started = std::time::Instant::now();
+        let _slot = loop {
+            if !current() {
+                return Ok(PluginWarmupOutcome::Skipped);
+            }
+            if let Ok(slot) = self.stream_warmup_slot.try_acquire() {
+                break slot;
+            }
+            if !wait_for_speculative_slot || started.elapsed() >= Duration::from_millis(350) {
+                return Ok(PluginWarmupOutcome::Skipped);
+            }
+            // This runs on a dedicated synchronous background worker. Only
+            // the user-selected preview retries; automated Next never queues.
+            std::thread::sleep(Duration::from_millis(25));
         };
         // Reuse the existing mutation revision, which becomes stale even after
         // a disable/enable or account/config change is immediately reversed.

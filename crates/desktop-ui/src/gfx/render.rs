@@ -7,22 +7,28 @@ use windows::core::{w, Interface, Result as WindowsResult, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::{
     Direct2D::{
+        CLSID_D2D1GaussianBlur,
         Common::{
-            D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW,
-            D2D1_FIGURE_END_OPEN, D2D1_FILL_MODE_ALTERNATE, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
-            D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
+            D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BORDER_MODE_HARD, D2D1_COLOR_F,
+            D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
+            D2D1_FILL_MODE_ALTERNATE, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F,
+            D2D_SIZE_F, D2D_SIZE_U,
         },
         D2D1CreateDevice, ID2D1Bitmap1, ID2D1BitmapBrush1, ID2D1Device, ID2D1DeviceContext,
-        ID2D1DeviceContext5, ID2D1Factory, ID2D1Geometry, ID2D1Image, ID2D1PathGeometry,
-        ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle, ID2D1SvgPathData,
+        ID2D1DeviceContext5, ID2D1Effect, ID2D1Factory, ID2D1Geometry, ID2D1Image,
+        ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RadialGradientBrush, ID2D1RenderTarget,
+        ID2D1SolidColorBrush, ID2D1StrokeStyle, ID2D1SvgDocument, ID2D1SvgPathData,
         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
         D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_OPTIONS, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
         D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
         D2D1_CAP_STYLE_ROUND, D2D1_CREATION_PROPERTIES, D2D1_DASH_STYLE_SOLID,
         D2D1_DEBUG_LEVEL_NONE, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-        D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_INTERPOLATION_MODE_LINEAR,
-        D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND,
-        D2D1_PRIMITIVE_BLEND_SOURCE_OVER, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+        D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+        D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE,
+        D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
+        D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+        D2D1_LINE_JOIN_ROUND, D2D1_PRIMITIVE_BLEND_SOURCE_OVER, D2D1_PROPERTY_TYPE_ENUM,
+        D2D1_PROPERTY_TYPE_FLOAT, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
         D2D1_STROKE_STYLE_PROPERTIES, D2D1_SVG_ATTRIBUTE_STRING_TYPE_SVG,
         D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_THREADING_MODE_SINGLE_THREADED,
     },
@@ -53,6 +59,7 @@ use windows::Win32::Graphics::{
         DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
     },
 };
+use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows_numerics::{Matrix3x2, Vector2};
 use winit::{
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
@@ -66,8 +73,10 @@ use super::effect::{EffectGpu, EffectKind, EffectUniforms};
 const DPI: f32 = 96.0;
 const BUFFER_COUNT: u32 = 2;
 const MAX_TEXT_LAYOUTS: usize = 256;
+const MAX_MEASURE_CACHE: usize = 256;
 type LayoutKey = (u64, FontFace, u32, u32, u32, u32, u8, bool, u32);
 type FormatKey = (FontFace, u32, u32, u8, bool);
+type MeasureKey = (u64, FontFace, u32, u32);
 
 #[derive(Clone, Copy, Debug)]
 pub enum Weight {
@@ -128,12 +137,40 @@ struct Layer {
     bitmap: ID2D1Bitmap1,
 }
 
+struct BlurScratch {
+    width: u32,
+    height: u32,
+    dpi: f32,
+    _texture: ID3D11Texture2D,
+    bitmap: ID2D1Bitmap1,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct LinearBrushKey {
+    vertical: bool,
+    geometry: [u32; 4],
+    start: [u32; 4],
+    end: [u32; 4],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct RadialBrushKey {
+    center: [u32; 2],
+    radius: [u32; 2],
+    inner: [u32; 4],
+    outer: [u32; 4],
+}
+
 pub struct Renderer {
     textures: HashMap<u64, Texture>,
     layers: HashMap<&'static str, Layer>,
+    linear_brushes: HashMap<LinearBrushKey, ID2D1LinearGradientBrush>,
+    radial_brushes: HashMap<RadialBrushKey, ID2D1RadialGradientBrush>,
     text_formats: HashMap<FormatKey, IDWriteTextFormat>,
     text_layouts: HashMap<LayoutKey, (String, IDWriteTextLayout)>,
     text_layout_order: VecDeque<LayoutKey>,
+    measure_widths: HashMap<MeasureKey, (String, f32)>,
+    measure_order: VecDeque<MeasureKey>,
     rect_brush: ID2D1SolidColorBrush,
     text_brush: ID2D1SolidColorBrush,
     round_stroke: ID2D1StrokeStyle,
@@ -149,6 +186,9 @@ pub struct Renderer {
     d3d_device: ID3D11Device,
     factory: IDXGIFactory2,
     effect: Option<EffectGpu>,
+    blur_scratch: Option<BlurScratch>,
+    blur_effect: Option<ID2D1Effect>,
+    svg_docs: HashMap<u64, (String, ID2D1SvgDocument)>,
     hwnd: HWND,
     _window: Arc<Window>,
     width: u32,
@@ -235,9 +275,13 @@ impl Renderer {
         let mut renderer = Self {
             textures: HashMap::new(),
             layers: HashMap::new(),
+            linear_brushes: HashMap::new(),
+            radial_brushes: HashMap::new(),
             text_formats: HashMap::new(),
             text_layouts: HashMap::new(),
             text_layout_order: VecDeque::new(),
+            measure_widths: HashMap::new(),
+            measure_order: VecDeque::new(),
             rect_brush,
             text_brush,
             round_stroke,
@@ -253,6 +297,9 @@ impl Renderer {
             d3d_device,
             factory,
             effect: None,
+            blur_scratch: None,
+            blur_effect: None,
+            svg_docs: HashMap::new(),
             hwnd,
             _window: window,
             width: 0,
@@ -296,6 +343,8 @@ impl Renderer {
         }
 
         self.layers.clear();
+        self.linear_brushes.clear();
+        self.radial_brushes.clear();
         self.release_target();
         let swap_chain = self
             .swap_chain
@@ -499,18 +548,21 @@ impl Renderer {
             1.8
         })
         .min(2.35);
-        // SAFETY: renderer-owned resources are live and the local transform is
-        // restored before any other draw. Stroke is in AppIcon's 24-unit grid.
+        let mut base = Matrix3x2::identity();
+        // SAFETY: renderer-owned resources are live and the base transform is
+        // queried and restored around this local drawing operation.
         unsafe {
+            self.d2d_context.GetTransform(&mut base);
+            let combined = compose_transform(transform, &base);
             self.rect_brush.SetColor(&d2d_color(color));
-            self.d2d_context.SetTransform(transform);
+            self.d2d_context.SetTransform(&combined);
             if filled {
                 self.d2d_context.FillGeometry(path, &self.rect_brush, None);
             } else {
                 self.d2d_context
                     .DrawGeometry(path, &self.rect_brush, stroke, &self.round_stroke);
             }
-            self.d2d_context.SetTransform(&Matrix3x2::identity());
+            self.d2d_context.SetTransform(&base);
         }
         true
     }
@@ -526,6 +578,12 @@ impl Renderer {
     ) -> f32 {
         if text.is_empty() || !size.is_finite() || size <= 0.0 {
             return 0.0;
+        }
+        let key: MeasureKey = (text_hash(text), face, weight_value(weight), size.to_bits());
+        if let Some((cached_text, width)) = self.measure_widths.get(&key) {
+            if cached_text == text {
+                return *width;
+            }
         }
         let wide: Vec<u16> = text.encode_utf16().collect();
         let format_key = text_format_key(face, weight, size, Align::Left, false);
@@ -553,11 +611,19 @@ impl Renderer {
         if unsafe { layout.GetMetrics(&mut metrics) }.is_err() {
             return 0.0;
         }
-        if metrics.widthIncludingTrailingWhitespace.is_finite() {
+        let width = if metrics.widthIncludingTrailingWhitespace.is_finite() {
             metrics.widthIncludingTrailingWhitespace.max(0.0)
         } else {
             0.0
+        };
+        if self.measure_widths.len() >= MAX_MEASURE_CACHE {
+            if let Some(oldest) = self.measure_order.pop_front() {
+                self.measure_widths.remove(&oldest);
+            }
         }
+        self.measure_widths.insert(key, (text.to_owned(), width));
+        self.measure_order.push_back(key);
+        width
     }
 
     pub fn draw_ellipse(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color) {
@@ -678,39 +744,24 @@ impl Renderer {
         let Some(rect) = rect_from_xywh(x, y, w, h) else {
             return;
         };
-        let stops = gradient_stops(top, bottom);
-        if stops[0].color.a <= 0.0 && stops[1].color.a <= 0.0 {
+        let Some((top, bottom, opacity)) = normalized_gradient_pair(top, bottom) else {
             return;
-        }
+        };
+        let stops = gradient_stops(top, bottom);
+        let key = LinearBrushKey {
+            vertical: true,
+            geometry: [x.to_bits(), y.to_bits(), w.to_bits(), h.to_bits()],
+            start: color_key(top),
+            end: color_key(bottom),
+        };
         let properties = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
             startPoint: Vector2 { X: x, Y: y },
             endPoint: Vector2 { X: x, Y: y + h },
         };
-        let render_target: &ID2D1RenderTarget = &self.d2d_context;
-        let collection = unsafe {
-            // SAFETY: render_target is a live Direct2D interface and stops remains valid for the call.
-            render_target.CreateGradientStopCollection(
-                &stops,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            )
-        }
-        .unwrap_or_else(|error| {
-            panic!(
-                "Renderer::draw_gradient_v: ID2D1RenderTarget::CreateGradientStopCollection failed: {error}"
-            )
-        });
-        let brush = unsafe {
-            // SAFETY: properties and collection live through the creation call.
-            render_target.CreateLinearGradientBrush(&properties, None, &collection)
-        }
-        .unwrap_or_else(|error| {
-            panic!(
-                "Renderer::draw_gradient_v: ID2D1RenderTarget::CreateLinearGradientBrush failed: {error}"
-            )
-        });
+        let brush = self.linear_gradient_brush(key, properties, &stops);
         unsafe {
             // SAFETY: the gradient brush belongs to this renderer's Direct2D device context.
+            brush.SetOpacity(opacity);
             if radius.is_finite() && radius > 0.0 {
                 let rounded = D2D1_ROUNDED_RECT {
                     rect,
@@ -739,39 +790,24 @@ impl Renderer {
         let Some(rect) = rect_from_xywh(x, y, w, h) else {
             return;
         };
-        let stops = gradient_stops(left, right);
-        if stops[0].color.a <= 0.0 && stops[1].color.a <= 0.0 {
+        let Some((left, right, opacity)) = normalized_gradient_pair(left, right) else {
             return;
-        }
+        };
+        let stops = gradient_stops(left, right);
+        let key = LinearBrushKey {
+            vertical: false,
+            geometry: [x.to_bits(), y.to_bits(), w.to_bits(), h.to_bits()],
+            start: color_key(left),
+            end: color_key(right),
+        };
         let properties = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
             startPoint: Vector2 { X: x, Y: y },
             endPoint: Vector2 { X: x + w, Y: y },
         };
-        let render_target: &ID2D1RenderTarget = &self.d2d_context;
-        let collection = unsafe {
-            // SAFETY: render_target is a live Direct2D interface and stops remains valid for the call.
-            render_target.CreateGradientStopCollection(
-                &stops,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            )
-        }
-        .unwrap_or_else(|error| {
-            panic!(
-                "Renderer::draw_gradient_h: ID2D1RenderTarget::CreateGradientStopCollection failed: {error}"
-            )
-        });
-        let brush = unsafe {
-            // SAFETY: properties and collection live through the creation call.
-            render_target.CreateLinearGradientBrush(&properties, None, &collection)
-        }
-        .unwrap_or_else(|error| {
-            panic!(
-                "Renderer::draw_gradient_h: ID2D1RenderTarget::CreateLinearGradientBrush failed: {error}"
-            )
-        });
+        let brush = self.linear_gradient_brush(key, properties, &stops);
         unsafe {
             // SAFETY: the gradient brush belongs to this renderer's Direct2D device context.
+            brush.SetOpacity(opacity);
             if radius.is_finite() && radius > 0.0 {
                 let rounded = D2D1_ROUNDED_RECT {
                     rect,
@@ -878,10 +914,16 @@ impl Renderer {
         if !radius_x.is_finite() || !radius_y.is_finite() || radius_x <= 0.0 || radius_y <= 0.0 {
             return;
         }
-        let stops = gradient_stops(inner, outer);
-        if stops[0].color.a <= 0.0 && stops[1].color.a <= 0.0 {
+        let Some((inner, outer, opacity)) = normalized_gradient_pair(inner, outer) else {
             return;
-        }
+        };
+        let stops = gradient_stops(inner, outer);
+        let key = RadialBrushKey {
+            center: [center_x.to_bits(), center_y.to_bits()],
+            radius: [radius_x.to_bits(), radius_y.to_bits()],
+            inner: color_key(inner),
+            outer: color_key(outer),
+        };
         let properties = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
             center: Vector2 {
                 X: center_x,
@@ -891,33 +933,82 @@ impl Renderer {
             radiusX: radius_x,
             radiusY: radius_y,
         };
+        let brush = self.radial_gradient_brush(key, properties, &stops);
+        unsafe {
+            // SAFETY: the gradient brush belongs to this renderer's Direct2D device context.
+            brush.SetOpacity(opacity);
+            self.d2d_context.FillRectangle(&rect, &brush);
+        }
+    }
+
+    fn linear_gradient_brush(
+        &mut self,
+        key: LinearBrushKey,
+        properties: D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+        stops: &[D2D1_GRADIENT_STOP; 2],
+    ) -> ID2D1LinearGradientBrush {
+        if let Some(brush) = self.linear_brushes.get(&key) {
+            return brush.clone();
+        }
+        if self.linear_brushes.len() >= 256 {
+            self.linear_brushes.clear();
+        }
         let render_target: &ID2D1RenderTarget = &self.d2d_context;
         let collection = unsafe {
-            // SAFETY: render_target is a live Direct2D interface and stops remains valid for the call.
+            // SAFETY: render_target is live and stops remains valid for the call.
             render_target.CreateGradientStopCollection(
-                &stops,
+                stops,
                 D2D1_GAMMA_2_2,
                 D2D1_EXTEND_MODE_CLAMP,
             )
         }
         .unwrap_or_else(|error| {
-            panic!(
-                "Renderer::draw_radial_glow: ID2D1RenderTarget::CreateGradientStopCollection failed: {error}"
+            panic!("Renderer::linear_gradient_brush: CreateGradientStopCollection failed: {error}")
+        });
+        let brush = unsafe {
+            // SAFETY: properties and collection live through the creation call.
+            render_target.CreateLinearGradientBrush(&properties, None, &collection)
+        }
+        .unwrap_or_else(|error| {
+            panic!("Renderer::linear_gradient_brush: CreateLinearGradientBrush failed: {error}")
+        });
+        self.linear_brushes.insert(key, brush.clone());
+        brush
+    }
+
+    fn radial_gradient_brush(
+        &mut self,
+        key: RadialBrushKey,
+        properties: D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
+        stops: &[D2D1_GRADIENT_STOP; 2],
+    ) -> ID2D1RadialGradientBrush {
+        if let Some(brush) = self.radial_brushes.get(&key) {
+            return brush.clone();
+        }
+        if self.radial_brushes.len() >= 128 {
+            self.radial_brushes.clear();
+        }
+        let render_target: &ID2D1RenderTarget = &self.d2d_context;
+        let collection = unsafe {
+            // SAFETY: render_target is live and stops remains valid for the call.
+            render_target.CreateGradientStopCollection(
+                stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
             )
+        }
+        .unwrap_or_else(|error| {
+            panic!("Renderer::radial_gradient_brush: CreateGradientStopCollection failed: {error}")
         });
         let brush = unsafe {
             // SAFETY: properties and collection live through the creation call.
             render_target.CreateRadialGradientBrush(&properties, None, &collection)
         }
         .unwrap_or_else(|error| {
-            panic!(
-                "Renderer::draw_radial_glow: ID2D1RenderTarget::CreateRadialGradientBrush failed: {error}"
-            )
+            panic!("Renderer::radial_gradient_brush: CreateRadialGradientBrush failed: {error}")
         });
-        unsafe {
-            // SAFETY: the gradient brush belongs to this renderer's Direct2D device context.
-            self.d2d_context.FillRectangle(&rect, &brush);
-        }
+        self.radial_brushes.insert(key, brush.clone());
+        brush
     }
 
     /// Draws a radial light with a calibrated power falloff. Qt's backdrop
@@ -1324,6 +1415,26 @@ impl Renderer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_rounded_effect(
+        &mut self,
+        kind: EffectKind,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        opacity: f32,
+    ) {
+        self.assert_in_frame("draw_rounded_effect");
+        let Some(rect) = rect_from_xywh(x, y, w, h) else {
+            return;
+        };
+        if let Some(effect) = &self.effect {
+            effect.draw_rounded(kind, rect, radius, opacity);
+        }
+    }
+
     pub fn effect_pass_size(&self, kind: EffectKind) -> Option<(u32, u32)> {
         self.effect
             .as_ref()
@@ -1387,6 +1498,78 @@ impl Renderer {
                 None,
             );
         }
+    }
+
+    /// Draws a small self-contained SVG (for example a pairing QR) into a
+    /// logical rectangle. Documents are parsed once per content hash.
+    pub fn draw_svg(&mut self, svg: &str, x: f32, y: f32, w: f32, h: f32) -> bool {
+        self.assert_in_frame("draw_svg");
+        if svg.trim().is_empty()
+            || !x.is_finite()
+            || !y.is_finite()
+            || !w.is_finite()
+            || !h.is_finite()
+            || w <= 0.0
+            || h <= 0.0
+        {
+            return false;
+        }
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        svg.hash(&mut hasher);
+        let key = hasher.finish();
+        let needs_parse = !self
+            .svg_docs
+            .get(&key)
+            .is_some_and(|(content, _)| content == svg);
+        if needs_parse {
+            let Some(stream) = (unsafe { SHCreateMemStream(Some(svg.as_bytes())) }) else {
+                return false;
+            };
+            let Ok(svg_context) = self.d2d_context.cast::<ID2D1DeviceContext5>() else {
+                return false;
+            };
+            let Ok(document) = (unsafe {
+                svg_context.CreateSvgDocument(
+                    &stream,
+                    D2D_SIZE_F {
+                        width: 200.0,
+                        height: 200.0,
+                    },
+                )
+            }) else {
+                return false;
+            };
+            if self.svg_docs.len() >= 4 {
+                self.svg_docs.clear();
+            }
+            self.svg_docs.insert(key, (svg.to_owned(), document));
+        }
+        let Some((_, document)) = self.svg_docs.get(&key).cloned() else {
+            return false;
+        };
+        let Ok(svg_context) = self.d2d_context.cast::<ID2D1DeviceContext5>() else {
+            return false;
+        };
+        let local = Matrix3x2 {
+            M11: w / 200.0,
+            M12: 0.0,
+            M21: 0.0,
+            M22: h / 200.0,
+            M31: x,
+            M32: y,
+        };
+        // SAFETY: the frame is active, the cached document belongs to this
+        // device, and the previous transform is restored before returning.
+        unsafe {
+            let mut base = Matrix3x2::identity();
+            self.d2d_context.GetTransform(&mut base);
+            self.d2d_context
+                .SetTransform(&compose_transform(&local, &base));
+            svg_context.DrawSvgDocument(&document);
+            self.d2d_context.SetTransform(&base);
+        }
+        true
     }
 
     /// Renders `draw` into a cached offscreen layer for `slot` when `key` or
@@ -1510,6 +1693,238 @@ impl Renderer {
         self.layers.insert(slot, layer);
     }
 
+    /// Renders `draw` into a padded offscreen surface, applies Direct2D's
+    /// hardware Gaussian blur once, and caches the blurred result for `slot`.
+    /// The caller must pad the bounds by at least three sigma so the hard
+    /// border only mirrors transparent pixels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ensure_blurred_layer<F>(
+        &mut self,
+        slot: &'static str,
+        key: u64,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        resolution: f32,
+        sigma: f32,
+        draw: F,
+    ) where
+        F: FnOnce(&mut Renderer),
+    {
+        assert!(
+            !self.in_frame,
+            "Renderer::ensure_blurred_layer must run outside begin_frame/end_frame"
+        );
+        if !x.is_finite()
+            || !y.is_finite()
+            || !w.is_finite()
+            || !h.is_finite()
+            || w <= 0.0
+            || h <= 0.0
+            || !sigma.is_finite()
+            || sigma <= 0.0
+        {
+            return;
+        }
+        let resolution = if resolution.is_finite() {
+            resolution.clamp(0.125, 1.0)
+        } else {
+            1.0
+        };
+        let dpi_scale = self.dpi_scale * resolution;
+        let px0 = (x * dpi_scale).floor() as i32;
+        let py0 = (y * dpi_scale).floor() as i32;
+        let px1 = ((x + w) * dpi_scale).ceil() as i32;
+        let py1 = ((y + h) * dpi_scale).ceil() as i32;
+        let width = (px1 - px0).max(1) as u32;
+        let height = (py1 - py0).max(1) as u32;
+        let layer = self.layers.remove(slot);
+        if let Some(existing) = layer.as_ref() {
+            if existing.key == key
+                && existing.pixel_x == px0
+                && existing.pixel_y == py0
+                && existing.width == width
+                && existing.height == height
+                && (existing.dpi_scale - dpi_scale).abs() < 0.0001
+            {
+                self.layers
+                    .insert(slot, layer.expect("layer was matched as present"));
+                return;
+            }
+        }
+        let target_dpi = DPI * dpi_scale;
+        let mut layer = match layer {
+            Some(existing)
+                if existing.width == width
+                    && existing.height == height
+                    && (existing.dpi_scale - dpi_scale).abs() < 0.0001 =>
+            {
+                existing
+            }
+            _ => self.create_layer_at_dpi(width, height, target_dpi),
+        };
+        layer.key = key;
+        layer.pixel_x = px0;
+        layer.pixel_y = py0;
+        layer.dpi_scale = dpi_scale;
+
+        let Some(main_target) = self.target_bitmap.clone() else {
+            self.layers.insert(slot, layer);
+            return;
+        };
+        let scratch = match self.blur_scratch.take() {
+            Some(existing)
+                if existing.width == width
+                    && existing.height == height
+                    && (existing.dpi - target_dpi).abs() < 0.001 =>
+            {
+                existing
+            }
+            _ => {
+                let (texture, bitmap) = self.create_layer_surface(width, height, target_dpi);
+                BlurScratch {
+                    width,
+                    height,
+                    dpi: target_dpi,
+                    _texture: texture,
+                    bitmap,
+                }
+            }
+        };
+        let transparent = D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        };
+        let translate = Matrix3x2 {
+            M11: 1.0,
+            M12: 0.0,
+            M21: 0.0,
+            M22: 1.0,
+            M31: -(px0 as f32) / dpi_scale,
+            M32: -(py0 as f32) / dpi_scale,
+        };
+        // SAFETY: the scratch bitmap belongs to this device context and no
+        // frame is active yet.
+        unsafe {
+            self.d2d_context.SetTarget(&scratch.bitmap);
+            self.d2d_context.SetDpi(target_dpi, target_dpi);
+            self.d2d_context
+                .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+            self.d2d_context.SetTransform(&translate);
+            self.d2d_context.BeginDraw();
+            self.d2d_context.Clear(Some(&transparent));
+        }
+        self.in_frame = true;
+        self.clip_depth = 0;
+        draw(self);
+        let dangling_clips = self.clip_depth;
+        self.in_frame = false;
+        self.clip_depth = 0;
+        // SAFETY: the closure is finished; balance any clip it left open.
+        for _ in 0..dangling_clips {
+            unsafe { self.d2d_context.PopAxisAlignedClip() };
+        }
+        // SAFETY: a matching BeginDraw was issued on the scratch target.
+        let source_end = unsafe { self.d2d_context.EndDraw(None, None) };
+
+        // SAFETY: the layer and scratch bitmaps belong to this device context
+        // and both live through the effect draw.
+        let blur_result = self.draw_gaussian_blur(
+            &layer.bitmap,
+            &scratch.bitmap,
+            target_dpi,
+            // `sigma` is expressed against the full-resolution surface; the
+            // effect interprets it in DIPs of the (possibly reduced) target.
+            sigma / resolution,
+            &transparent,
+        );
+        // SAFETY: a matching BeginDraw was issued on the layer target.
+        let end = unsafe { self.d2d_context.EndDraw(None, None) };
+        let restore_dpi = DPI * self.dpi_scale;
+        // SAFETY: restore the swap-chain target and identity transform before
+        // the next frame begins.
+        unsafe {
+            self.d2d_context.SetTransform(&Matrix3x2::identity());
+            self.d2d_context.SetTarget(&main_target);
+            self.d2d_context.SetDpi(restore_dpi, restore_dpi);
+        }
+        self.blur_scratch = Some(scratch);
+        if let Err(error) = source_end {
+            panic!("Renderer::ensure_blurred_layer({slot}): scratch EndDraw failed: {error}");
+        }
+        if let Err(error) = blur_result {
+            panic!("Renderer::ensure_blurred_layer({slot}): Gaussian blur failed: {error}");
+        }
+        if let Err(error) = end {
+            panic!("Renderer::ensure_blurred_layer({slot}): layer EndDraw failed: {error}");
+        }
+        self.layers.insert(slot, layer);
+    }
+
+    pub fn release_blur_scratch(&mut self) {
+        self.blur_scratch = None;
+        self.blur_effect = None;
+        self.svg_docs.clear();
+    }
+
+    fn draw_gaussian_blur(
+        &mut self,
+        target: &ID2D1Bitmap1,
+        source: &ID2D1Bitmap1,
+        target_dpi: f32,
+        sigma: f32,
+        transparent: &D2D1_COLOR_F,
+    ) -> WindowsResult<()> {
+        let effect = match &self.blur_effect {
+            Some(existing) => existing.clone(),
+            None => {
+                // SAFETY: the device context is live on this thread.
+                let created = unsafe { self.d2d_context.CreateEffect(&CLSID_D2D1GaussianBlur) }?;
+                self.blur_effect = Some(created.clone());
+                created
+            }
+        };
+        // SAFETY: target, source, and the native effect properties live
+        // through this Direct2D frame; EndDraw is issued by the caller.
+        unsafe {
+            self.d2d_context.SetTarget(target);
+            self.d2d_context.SetDpi(target_dpi, target_dpi);
+            self.d2d_context
+                .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+            self.d2d_context.SetTransform(&Matrix3x2::identity());
+            self.d2d_context.BeginDraw();
+            self.d2d_context.Clear(Some(transparent));
+            effect.SetValue(
+                D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
+                D2D1_PROPERTY_TYPE_FLOAT,
+                &sigma.to_ne_bytes(),
+            )?;
+            effect.SetValue(
+                D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION.0 as u32,
+                D2D1_PROPERTY_TYPE_ENUM,
+                &D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0.to_ne_bytes(),
+            )?;
+            effect.SetValue(
+                D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32,
+                D2D1_PROPERTY_TYPE_ENUM,
+                &D2D1_BORDER_MODE_HARD.0.to_ne_bytes(),
+            )?;
+            effect.SetInput(0, source, true);
+            let output = effect.GetOutput()?;
+            self.d2d_context.DrawImage(
+                &output,
+                None,
+                None,
+                D2D1_INTERPOLATION_MODE_LINEAR,
+                D2D1_COMPOSITE_MODE_SOURCE_OVER,
+            );
+            Ok(())
+        }
+    }
+
     /// Composites a cached layer at its device-pixel position. Returns false
     /// when the slot is absent or holds a different revision.
     pub fn draw_layer(&mut self, slot: &'static str, key: u64, opacity: f32) -> bool {
@@ -1544,7 +1959,44 @@ impl Renderer {
         true
     }
 
+    pub fn remove_layer(&mut self, slot: &'static str) {
+        assert!(
+            !self.in_frame,
+            "Renderer::remove_layer must run outside begin_frame/end_frame"
+        );
+        if self.layers.remove(slot).is_some() {
+            // SAFETY: the renderer is between frames and the layer bitmap was
+            // just detached; submitting pending work lets the device release it.
+            unsafe {
+                self.d3d_context.Flush();
+            }
+        }
+    }
+
     fn create_layer(&self, width: u32, height: u32) -> Layer {
+        self.create_layer_at_dpi(width, height, DPI)
+    }
+
+    fn create_layer_at_dpi(&self, width: u32, height: u32, dpi: f32) -> Layer {
+        let (texture, bitmap) = self.create_layer_surface(width, height, dpi);
+        Layer {
+            key: 0,
+            pixel_x: 0,
+            pixel_y: 0,
+            width,
+            height,
+            dpi_scale: self.dpi_scale,
+            _texture: texture,
+            bitmap,
+        }
+    }
+
+    fn create_layer_surface(
+        &self,
+        width: u32,
+        height: u32,
+        dpi: f32,
+    ) -> (ID3D11Texture2D, ID2D1Bitmap1) {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
@@ -1571,7 +2023,9 @@ impl Renderer {
         let surface: IDXGISurface = texture
             .cast()
             .expect("Renderer::create_layer: ID3D11Texture2D as IDXGISurface failed");
-        let properties = bitmap_properties(D2D1_BITMAP_OPTIONS_TARGET);
+        let mut properties = bitmap_properties(D2D1_BITMAP_OPTIONS_TARGET);
+        properties.dpiX = dpi;
+        properties.dpiY = dpi;
         // SAFETY: surface and properties are live through the creation call.
         let bitmap = unsafe {
             self.d2d_context
@@ -1580,16 +2034,7 @@ impl Renderer {
         .unwrap_or_else(|error| {
             panic!("Renderer::create_layer: CreateBitmapFromDxgiSurface failed: {error}")
         });
-        Layer {
-            key: 0,
-            pixel_x: 0,
-            pixel_y: 0,
-            width,
-            height,
-            dpi_scale: self.dpi_scale,
-            _texture: texture,
-            bitmap,
-        }
+        (texture, bitmap)
     }
 
     pub fn push_clip(&mut self, x: f32, y: f32, w: f32, h: f32) {
@@ -1631,13 +2076,16 @@ impl Renderer {
             "Renderer::end_frame called with unbalanced push_clip/pop_clip"
         );
         // SAFETY: a matching BeginDraw was issued and all clips were balanced.
+        let started = std::time::Instant::now();
         let end_result = unsafe { self.d2d_context.EndDraw(None, None) };
+        crate::profile::add(crate::profile::END_DRAW, started.elapsed());
         self.in_frame = false;
         self.clip_depth = 0;
         if let Err(error) = end_result {
             panic!("Renderer::end_frame: ID2D1DeviceContext::EndDraw failed: {error}");
         }
         // SAFETY: the swap chain is live and owns the presented frame.
+        let started = std::time::Instant::now();
         let present_result = unsafe {
             self.swap_chain
                 .as_ref()
@@ -1645,6 +2093,7 @@ impl Renderer {
                 .Present(1, DXGI_PRESENT(0))
         }
         .ok();
+        crate::profile::add(crate::profile::PRESENT, started.elapsed());
         if let Err(error) = present_result {
             panic!("Renderer::end_frame: IDXGISwapChain1::Present failed: {error}");
         }
@@ -1702,7 +2151,11 @@ impl Drop for Renderer {
         self.text_formats.clear();
         self.text_layouts.clear();
         self.text_layout_order.clear();
+        self.measure_widths.clear();
+        self.measure_order.clear();
         self.effect = None;
+        self.blur_scratch = None;
+        self.blur_effect = None;
     }
 }
 
@@ -1815,12 +2268,26 @@ fn draw_unit_arc(
         M32: center_y,
     };
     let geometry: &ID2D1Geometry = path;
+    let mut base = Matrix3x2::identity();
     // SAFETY: context, brush, stroke, and cached geometry are live within the frame.
     unsafe {
+        context.GetTransform(&mut base);
         brush.SetColor(&color);
-        context.SetTransform(&transform);
+        let combined = compose_transform(&transform, &base);
+        context.SetTransform(&combined);
         context.DrawGeometry(geometry, brush, width / radius, stroke);
-        context.SetTransform(&Matrix3x2::identity());
+        context.SetTransform(&base);
+    }
+}
+
+fn compose_transform(local: &Matrix3x2, base: &Matrix3x2) -> Matrix3x2 {
+    Matrix3x2 {
+        M11: local.M11 * base.M11 + local.M12 * base.M21,
+        M12: local.M11 * base.M12 + local.M12 * base.M22,
+        M21: local.M21 * base.M11 + local.M22 * base.M21,
+        M22: local.M21 * base.M12 + local.M22 * base.M22,
+        M31: local.M31 * base.M11 + local.M32 * base.M21 + base.M31,
+        M32: local.M31 * base.M12 + local.M32 * base.M22 + base.M32,
     }
 }
 
@@ -2011,6 +2478,33 @@ fn d2d_color(color: Color) -> D2D1_COLOR_F {
     }
 }
 
+fn color_key(color: Color) -> [u32; 4] {
+    [
+        color.r.to_bits(),
+        color.g.to_bits(),
+        color.b.to_bits(),
+        color.a.to_bits(),
+    ]
+}
+
+fn normalized_gradient_pair(first: Color, second: Color) -> Option<(Color, Color, f32)> {
+    let first = d2d_color(first);
+    let second = d2d_color(second);
+    let opacity = first.a.max(second.a);
+    if !opacity.is_finite() || opacity <= 0.0 {
+        return None;
+    }
+    let color = |value: D2D1_COLOR_F| {
+        Color::from_rgba_f32(
+            value.r,
+            value.g,
+            value.b,
+            (value.a / opacity).clamp(0.0, 1.0),
+        )
+    };
+    Some((color(first), color(second), opacity))
+}
+
 fn gradient_stops(top: Color, bottom: Color) -> [D2D1_GRADIENT_STOP; 2] {
     [
         D2D1_GRADIENT_STOP {
@@ -2135,6 +2629,45 @@ mod tests {
         assert_eq!(stops[0].color.a, 64.0 / 255.0);
         assert_eq!(stops[1].color.b, 1.0);
         assert_eq!(stops[1].color.a, 0.0);
+    }
+
+    #[test]
+    fn normalized_gradient_pair_factors_alpha_for_cached_brushes() {
+        let inner = Color::rgba(255, 128, 0, 64);
+        let outer = Color::rgba(0, 64, 255, 0);
+        let (normalized_inner, normalized_outer, opacity) =
+            normalized_gradient_pair(inner, outer).expect("inner stop is visible");
+        assert_eq!(opacity, 64.0 / 255.0);
+        assert_eq!(normalized_inner.a, 1.0);
+        assert_eq!(normalized_outer.a, 0.0);
+        assert_eq!(normalized_inner.r, 1.0);
+        assert_eq!(normalized_outer.b, 1.0);
+        assert!(normalized_gradient_pair(Color::TRANSPARENT, Color::TRANSPARENT).is_none());
+    }
+
+    #[test]
+    fn composing_glyph_transform_preserves_offscreen_layer_translation() {
+        let local = Matrix3x2 {
+            M11: 0.5,
+            M12: 0.0,
+            M21: 0.0,
+            M22: 0.5,
+            M31: 10.0,
+            M32: 20.0,
+        };
+        let layer = Matrix3x2 {
+            M11: 1.0,
+            M12: 0.0,
+            M21: 0.0,
+            M22: 1.0,
+            M31: -216.0,
+            M32: -50.0,
+        };
+        let combined = compose_transform(&local, &layer);
+        assert_eq!(combined.M11, 0.5);
+        assert_eq!(combined.M22, 0.5);
+        assert_eq!(combined.M31, -206.0);
+        assert_eq!(combined.M32, -30.0);
     }
 
     #[test]

@@ -3,6 +3,7 @@ package io.ciacco.app.core
 import android.content.Context
 import android.os.SystemClock
 import android.system.Os
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import org.json.JSONObject
@@ -108,7 +109,6 @@ internal class YtmSidecarManager(context: Context) {
             ProcessBuilder(executable.absolutePath)
                 .directory(serviceRoot)
                 .redirectErrorStream(true)
-                .redirectOutput(File("/dev/null"))
                 .apply {
                     environment().clear()
                     environment().putAll(mapOf(
@@ -121,7 +121,6 @@ internal class YtmSidecarManager(context: Context) {
                         "CIACCO_PLUGIN_DATA_DIR" to serviceRoot.absolutePath,
                         "YTM_BRIDGE_TOKEN_DIR" to run.absolutePath,
                         "YTM_BRIDGE_DISABLE_YT_DLP" to "1",
-                        "YTM_NO_WARMUP" to "1",
                     ))
                 }
                 .start()
@@ -130,6 +129,13 @@ internal class YtmSidecarManager(context: Context) {
             throw IllegalStateException("No se pudo iniciar YouTube Music local.")
         }
         runCatching { process.outputStream.close() }
+        // Drain the pipe without delaying readiness. Never forward arbitrary
+        // child output (which could contain credentials or signed URLs).
+        Thread({
+            runCatching {
+                process.inputStream.use { drainTimingLines(it) { line -> Log.i("YtmSidecar", line) } }
+            }
+        }, "CiaccoYtmTiming").apply { isDaemon = true; start() }
         val running = Child(process, run)
         child = running
         try {
@@ -293,6 +299,33 @@ internal class YtmSidecarManager(context: Context) {
         private const val HEALTH_TIMEOUT_MS = 450
         private const val STOP_GRACE_MS = 3200L
         private const val STOP_FORCE_MS = 1000L
+        private val TIMING_PATTERN = Regex(
+            "CIACCO_TIMING stage=(search|artist|artist_tracks|artist_catalog|artist_enrich|album|album_catalog|album_enrich|playlist|playlist_catalog|playlist_enrich|resolve|first_chunk|visitor|warmup|related|radio) ms=[0-9]{1,9} outcome=(ok|error)",
+        )
+
+        /** Bounded line parser; oversized or non-allowlisted lines are discarded. */
+        internal fun drainTimingLines(input: InputStream, emit: (String) -> Unit) {
+            val line = ByteArrayOutputStream(128)
+            var overflow = false
+            val chunk = ByteArray(2048)
+            while (true) {
+                val count = input.read(chunk)
+                if (count < 0) break
+                for (index in 0 until count) {
+                    val byte = chunk[index].toInt() and 0xff
+                    if (byte == 10) {
+                        if (!overflow) {
+                            val text = line.toString(Charsets.UTF_8.name()).removeSuffix("\r")
+                            if (TIMING_PATTERN.matches(text)) emit(text)
+                        }
+                        line.reset()
+                        overflow = false
+                    } else if (!overflow) {
+                        if (line.size() >= 128) overflow = true else line.write(byte)
+                    }
+                }
+            }
+        }
 
         internal fun readBounded(input: InputStream, limit: Int): ByteArray {
             val bytes = ByteArrayOutputStream()

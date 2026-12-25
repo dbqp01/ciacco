@@ -66,6 +66,7 @@ enum Proof {
     Verified(&'static str, usize),
     NoMatch,
     Inconclusive,
+    Deferred,
 }
 
 fn proof_score(reason: &str, count: usize) -> (u8, usize) {
@@ -81,6 +82,23 @@ enum MatchOutcome {
     Verified(Box<PluginArtistDetail>, &'static str),
     NoMatch,
     Ambiguous,
+    Deferred,
+}
+
+/// Hybrid opening never fetches unseen album catalogues as identity evidence.
+/// Explicit refresh gets a single shared probe budget across all namesakes and
+/// fallback searches; legacy resolution keeps its existing evidence behavior.
+#[derive(Clone, Copy)]
+pub(super) enum Corroboration {
+    Full,
+    CachedOnly,
+    BoundedRefresh,
+}
+
+pub(super) enum ArtistResolution {
+    Verified(Box<PluginArtistDetail>, &'static str),
+    Unverified,
+    Deferred,
 }
 
 fn check(allowed: &dyn Fn() -> bool) -> CoreResult<()> {
@@ -132,7 +150,8 @@ impl<'a> Evidence<'a> {
         &self,
         name_key: &str,
         detail: &PluginArtistDetail,
-        mut fetch_album: impl FnMut(&str) -> CoreResult<PluginAlbumDetail>,
+        corroboration: Corroboration,
+        mut fetch_album: impl FnMut(&str) -> CoreResult<Option<PluginAlbumDetail>>,
     ) -> CoreResult<Proof> {
         if detail
             .tracks
@@ -158,11 +177,16 @@ impl<'a> Evidence<'a> {
                     continue;
                 }
                 // An unexamined candidate is not a negative vote against a namesake.
-                if tested.len() > MAX_ALBUM_PROBES {
+                if matches!(corroboration, Corroboration::Full) && tested.len() > MAX_ALBUM_PROBES {
                     inconclusive = true;
                     break;
                 }
-                let fetched = fetch_album(&album.remote_id)?;
+                let Some(fetched) = fetch_album(&album.remote_id)? else {
+                    // Missing cache / exhausted global budget is unknown,
+                    // never a negative vote against this namesake or a reason
+                    // to fall back to weaker track evidence.
+                    return Ok(Proof::Deferred);
+                };
                 if fetched.album.remote_id != album.remote_id
                     || evidence_key(&fetched.album.title) != key
                     || !allows_release_owner(&fetched.album.artists, name_key)
@@ -274,8 +298,9 @@ fn unique_proof(
     ids: &[String],
     name_key: &str,
     evidence: &Evidence,
+    corroboration: Corroboration,
     mut artist: impl FnMut(&str) -> CoreResult<PluginArtistDetail>,
-    mut album: impl FnMut(&str) -> CoreResult<PluginAlbumDetail>,
+    mut album: impl FnMut(&str) -> CoreResult<Option<PluginAlbumDetail>>,
 ) -> CoreResult<MatchOutcome> {
     // Do not arbitrarily pick a subset when given more than MAX_NAMESAKES.
     if ids.len() > MAX_NAMESAKES {
@@ -284,13 +309,14 @@ fn unique_proof(
     let mut winner: Option<(PluginArtistDetail, &'static str)> = None;
     let mut best_score = (0u8, 0usize);
     let mut tied = false;
+    let mut deferred = false;
     for id in ids {
         let detail = artist(id)?;
         if detail.artist.remote_id != *id || evidence_key(&detail.artist.name) != name_key {
             // The endpoint returned a different identity: neither a positive nor a reliable negative.
             return Ok(MatchOutcome::Ambiguous);
         }
-        match evidence.proof(name_key, &detail, &mut album)? {
+        match evidence.proof(name_key, &detail, corroboration, &mut album)? {
             Proof::Verified(reason, count) => {
                 let score = proof_score(reason, count);
                 if score > best_score {
@@ -303,7 +329,15 @@ fn unique_proof(
             }
             Proof::NoMatch => (),
             Proof::Inconclusive => return Ok(MatchOutcome::Ambiguous),
+            Proof::Deferred => deferred = true,
         }
+    }
+    // An independently checked exact recording map outranks any release
+    // probe, even when those lower-priority probes are deferred. If no exact
+    // map won, missing release evidence must remain unknown, including ties
+    // in weaker evidence that a deferred release could resolve.
+    if deferred && best_score.0 < 3 {
+        return Ok(MatchOutcome::Deferred);
     }
     if tied {
         return Ok(MatchOutcome::Ambiguous);
@@ -320,11 +354,12 @@ pub(super) fn resolve_verified(
     name: &str,
     anchors: &[LocalArtistAnchor],
     allowed: &dyn Fn() -> bool,
-) -> CoreResult<Option<(PluginArtistDetail, &'static str)>> {
+    corroboration: Corroboration,
+) -> CoreResult<ArtistResolution> {
     let key = evidence_key(name);
     let evidence = Evidence::new(anchors);
     if key.is_empty() || !evidence.could_link() {
-        return Ok(None);
+        return Ok(ArtistResolution::Unverified);
     }
     check(allowed)?;
     let info = plugins.get_plugin(provider)?;
@@ -334,7 +369,7 @@ pub(super) fn resolve_verified(
             .capabilities
             .contains(&PluginCapability::Search)
     {
-        return Ok(None);
+        return Ok(ArtistResolution::Unverified);
     }
     let has_artist_tracks = info
         .manifest
@@ -356,9 +391,20 @@ pub(super) fn resolve_verified(
         }
         Ok(detail)
     };
+    let mut album_probes = 0;
     let mut fetch_album = |id: &str| {
         check(allowed)?;
-        plugins.get_album(provider, id)
+        if matches!(corroboration, Corroboration::Full) {
+            return plugins.get_album(provider, id).map(Some);
+        }
+        if let Some(cached) = plugins.cached_album_detail(provider, id)? {
+            return Ok(Some((*cached).clone()));
+        }
+        if matches!(corroboration, Corroboration::CachedOnly) || album_probes >= MAX_ALBUM_PROBES {
+            return Ok(None);
+        }
+        album_probes += 1;
+        plugins.get_album(provider, id).map(Some)
     };
     let search = |query: &str, kind: &str, page: u32| {
         check(allowed)?;
@@ -379,14 +425,25 @@ pub(super) fn resolve_verified(
         for id in &ids {
             tried.insert(id.clone());
         }
-        match unique_proof(&ids, &key, &evidence, &mut fetch_artist, &mut fetch_album)? {
+        match unique_proof(
+            &ids,
+            &key,
+            &evidence,
+            corroboration,
+            &mut fetch_artist,
+            &mut fetch_album,
+        )? {
             MatchOutcome::Verified(detail, reason) => {
                 check(allowed)?;
-                return Ok(Some((*detail, reason)));
+                return Ok(ArtistResolution::Verified(detail, reason));
             }
             MatchOutcome::Ambiguous => {
                 check(allowed)?;
-                return Ok(None);
+                return Ok(ArtistResolution::Unverified);
+            }
+            MatchOutcome::Deferred => {
+                check(allowed)?;
+                return Ok(ArtistResolution::Deferred);
             }
             MatchOutcome::NoMatch => (),
         }
@@ -406,22 +463,27 @@ pub(super) fn resolve_verified(
             &fallback_ids,
             &key,
             &evidence,
+            corroboration,
             &mut fetch_artist,
             &mut fetch_album,
         )? {
             MatchOutcome::Verified(detail, reason) => {
                 check(allowed)?;
-                return Ok(Some((*detail, reason)));
+                return Ok(ArtistResolution::Verified(detail, reason));
             }
             MatchOutcome::Ambiguous => {
                 check(allowed)?;
-                return Ok(None);
+                return Ok(ArtistResolution::Unverified);
+            }
+            MatchOutcome::Deferred => {
+                check(allowed)?;
+                return Ok(ArtistResolution::Deferred);
             }
             MatchOutcome::NoMatch => (),
         }
     }
     check(allowed)?;
-    Ok(None)
+    Ok(ArtistResolution::Unverified)
 }
 
 #[cfg(test)]
@@ -477,6 +539,7 @@ mod tests {
             &ids,
             &evidence_key(CREDIT),
             &Evidence::new(anchors),
+            Corroboration::Full,
             |id| {
                 Ok(artists
                     .iter()
@@ -492,13 +555,13 @@ mod tests {
                     .flat_map(|a| &a.albums)
                     .position(|a| a.remote_id == id)
                     .expect("expected album endpoint");
-                Ok(albums[index].clone())
+                Ok(Some(albums[index].clone()))
             },
         )
         .unwrap()
         {
             MatchOutcome::Verified(d, why) => Some((d.artist.remote_id, why)),
-            MatchOutcome::NoMatch | MatchOutcome::Ambiguous => None,
+            MatchOutcome::NoMatch | MatchOutcome::Ambiguous | MatchOutcome::Deferred => None,
         }
     }
 
@@ -522,6 +585,43 @@ mod tests {
         let mut homonym = second.clone();
         homonym.artist.remote_id = "Same".into();
         assert_eq!(run_candidates(&anchors, &[second, homonym], &[]), None);
+    }
+
+    #[test]
+    fn cached_only_missing_release_never_weakens_identity_even_with_track_match() {
+        let anchors = [anchor("Release")];
+        let mut uncertain = artist("a");
+        uncertain.albums = vec![release("release-a", "Release")];
+        uncertain.tracks = vec![song("vague-track", TRACK)];
+        let mut known = artist("b");
+        known.tracks = vec![song("exact", TRACK)];
+        let ids = vec!["a".into(), "b".into()];
+        let candidates = |anchors: &[LocalArtistAnchor]| {
+            unique_proof(
+                &ids,
+                &evidence_key(CREDIT),
+                &Evidence::new(anchors),
+                Corroboration::CachedOnly,
+                |id| {
+                    Ok(if id == "a" {
+                        uncertain.clone()
+                    } else {
+                        known.clone()
+                    })
+                },
+                |_| Ok(None),
+            )
+            .unwrap()
+        };
+        assert!(matches!(candidates(&anchors), MatchOutcome::Deferred));
+        let mapped = [LocalArtistAnchor {
+            mapped_remote_id: Some("exact".into()),
+            ..anchor("Release")
+        }];
+        match candidates(&mapped) {
+            MatchOutcome::Verified(detail, "exactMap") => assert_eq!(detail.artist.remote_id, "b"),
+            _ => panic!("a unique checked exact recording outranks unknown release evidence"),
+        }
     }
 
     #[test]
@@ -673,6 +773,7 @@ mod tests {
                 ids,
                 &evidence_key(CREDIT),
                 &Evidence::new(&anchors),
+                Corroboration::Full,
                 |id| {
                     if id == "A" {
                         Ok(matched.clone())

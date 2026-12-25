@@ -26,6 +26,12 @@ use super::{
     PluginSearchResult, PluginServiceArtifact, PluginServiceSpec, PluginServiceState,
 };
 
+#[path = "tests_federated_search.rs"]
+mod federated_search;
+
+#[path = "tests_album.rs"]
+mod album_transport;
+
 #[path = "tests_warmup.rs"]
 mod stream_warmup;
 

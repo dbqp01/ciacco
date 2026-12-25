@@ -1,11 +1,16 @@
 //! Sandboxed JS (`boa_engine`) and external HTTP (`HttpPluginAdapter`) plugin host.
 
+mod album;
 mod artist_identity;
 mod artist_work;
+pub(crate) mod artwork;
 pub mod bundled;
 pub mod downloader;
 pub mod enricher;
+pub mod federated_search;
+pub mod hybrid_detail;
 pub mod importer;
+pub mod install_preview;
 pub mod manifest;
 pub mod playlist_import_match;
 pub mod playlist_import_parse;
@@ -15,13 +20,17 @@ pub mod runtime_http;
 pub mod runtime_js;
 pub mod service;
 mod stream_warmup;
+mod ui_ops;
 pub(crate) mod unified_artist;
 
+pub(crate) use album::AlbumWarmupHandoff;
+pub(crate) use artist_work::ForegroundPlayback;
 pub use stream_warmup::{PluginWarmupCurrent, PluginWarmupOutcome};
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::future::Future;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -30,7 +39,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::contracts::{CoreError, CoreResult};
+use crate::contracts::{CoreError, CoreResult, SettingsPatch};
 use crate::db::{Database, PluginStateRow};
 use crate::settings::SettingsStore;
 
@@ -38,13 +47,19 @@ pub use enricher::{
     artist_keys_match, normalize_artist_key, PluginEnricher, ResolvedArtistCatalog,
     ARTIST_CACHE_MAX_ENTRIES, ARTIST_CACHE_TTL_SECS,
 };
+pub use install_preview::{PluginInstallPreview, PluginInstallSourceKind, PluginInstallUrlPreview};
 pub use manifest::{
     is_url_allowed, redact_config, validate_plugin_id, PluginAccountRequirements, PluginCapability,
     PluginConfigField, PluginManifest, PluginRuntimeKind, PluginServiceArtifact, PluginServiceSpec,
 };
 pub use registry::RegistryEntry;
-pub use registry_catalog::{normalize_registry_address, RegistryCatalogue, RegistryRefresh};
+pub use registry_catalog::{
+    add_registry_address, normalize_registry_address, remove_registry_address, RegistryCatalogue,
+    RegistryIssue, RegistryRefresh, RegistryReport, RegistryState, MAX_CONFIGURED_REPOSITORIES,
+};
 pub use service::{PluginServiceState, PluginServiceStatus};
+
+const MAX_LOCAL_PACKAGE_BYTES: u64 = 20 * 1024 * 1024;
 
 static PLUGIN_RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
 static PLUGIN_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
@@ -108,7 +123,7 @@ pub struct PluginArtist {
     pub subscriber_count: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PluginSearchItem {
     Track(PluginTrack),
@@ -187,6 +202,17 @@ fn catalog_artwork_for(
     let Some(raw) = artwork.as_deref() else {
         return;
     };
+    // A content-addressed bridge URL may predate a restart. The core cache
+    // can resolve it even offline; never give a stale origin to a renderer.
+    if manifest.id == "yt-music" && manifest.allow_localhost && artwork::bridge_route(raw).is_some()
+    {
+        if let Some(rebound) = allowed_public_origin(manifest, configured_base_url)
+            .and_then(|base| artwork::rebind_bridge_artwork(raw, &base))
+        {
+            *artwork = Some(rebound);
+            return;
+        }
+    }
     let permitted = reqwest::Url::parse(raw).is_ok_and(|url| {
         if !url.username().is_empty()
             || url.password().is_some()
@@ -576,7 +602,11 @@ pub struct PluginManager {
     artist_source_revision: AtomicU64,
     artist_source_writers: AtomicU64,
     artist_source_slots: Arc<tokio::sync::Semaphore>,
+    foreground_playback_epoch: AtomicU64,
+    foreground_playback_active: AtomicU64,
     stream_warmup_slot: tokio::sync::Semaphore,
+    album_cache: album::AlbumCache,
+    album_warmup: album::AlbumWarmup,
 }
 
 // Reads inside the final SQLite transaction must not re-enter the plugin DB or
@@ -641,7 +671,11 @@ impl PluginManager {
             artist_source_revision: AtomicU64::new(0),
             artist_source_writers: AtomicU64::new(0),
             artist_source_slots: Arc::new(tokio::sync::Semaphore::new(artist_work::SLOTS)),
+            foreground_playback_epoch: AtomicU64::new(0),
+            foreground_playback_active: AtomicU64::new(0),
             stream_warmup_slot: tokio::sync::Semaphore::new(1),
+            album_cache: album::AlbumCache::default(),
+            album_warmup: album::AlbumWarmup::default(),
         };
         manager.remember_installed_session_only();
         manager
@@ -805,11 +839,18 @@ impl PluginManager {
     }
 
     pub fn install_from_dir(&self, source_dir: &Path) -> CoreResult<PluginInfo> {
+        let snapshot = install_preview::read_directory_snapshot(source_dir)?;
+        self.install_directory_snapshot(snapshot)
+    }
+
+    fn install_directory_snapshot(
+        &self,
+        snapshot: install_preview::DirectorySnapshot,
+    ) -> CoreResult<PluginInfo> {
         fs::create_dir_all(&self.plugins_dir)?;
-        let manifest = load_manifest(source_dir)?;
-        let dest = self.plugins_dir.join(&manifest.id);
+        let manifest = snapshot.manifest.clone();
         let _guard = self.before_publish(&manifest)?;
-        copy_dir_atomic(source_dir, &dest, &self.plugins_dir, &manifest.id)?;
+        publish_directory_snapshot(&snapshot, &self.plugins_dir, &manifest.id)?;
         self.finish_install(&manifest)
     }
 
@@ -896,6 +937,23 @@ impl PluginManager {
         self.get_plugin(&manifest.id)
     }
 
+    /// Installs or updates a reviewed catalogue entry and, only after that
+    /// succeeds, enables/connects it.
+    ///
+    /// This does not bypass consent or permission checks: `install_catalogue_entry`
+    /// still requires the online catalogue, the pinned SHA-256 and a manifest
+    /// matching the reviewed scope. `connect_plugin` then verifies/downloads
+    /// declared service artifacts, starts the sidecar, waits for health and
+    /// enables the source. If connecting fails, the verified plugin remains
+    /// installed but disabled and the error is returned for a later retry.
+    pub fn install_catalogue_entry_and_connect(
+        &self,
+        entry: &RegistryEntry,
+    ) -> CoreResult<PluginInfo> {
+        let installed = self.install_catalogue_entry(entry)?;
+        self.connect_plugin(&installed.manifest.id)
+    }
+
     fn finish_install(&self, manifest: &PluginManifest) -> CoreResult<PluginInfo> {
         let _epoch = self.changing_artist_scope();
         let session_only = self.effective_session_only(manifest);
@@ -958,15 +1016,53 @@ impl PluginManager {
                 "No se encontró el plugin en esa ruta".into(),
             ));
         }
-        const MAX_LOCAL_PACKAGE_BYTES: u64 = 20 * 1024 * 1024;
-        if fs::metadata(path)?.len() > MAX_LOCAL_PACKAGE_BYTES {
+        let bytes = read_local_package(path)?;
+        self.install_local_zip_bytes(&bytes)
+    }
+
+    /// Installs a local folder or ZIP only if it still matches the SHA-256
+    /// returned by `install_preview::inspect_path`.
+    ///
+    /// The source is read once into an immutable in-memory snapshot, hashed,
+    /// and compared with `expected_sha256` before any publication. A changed
+    /// package fails with `CoreError::Conflict` and installs nothing; an
+    /// unchanged package is published from those already-read bytes, so no
+    /// second read of the original path can introduce other content.
+    pub fn install_from_path_verified(
+        &self,
+        path: &Path,
+        expected_sha256: &str,
+    ) -> CoreResult<PluginInfo> {
+        let expected = expected_sha256.trim();
+        if expected.len() != 64 || !expected.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(CoreError::InvalidArgument(
-                "El paquete del plugin supera el límite de 20 MiB".into(),
+                "El SHA-256 de la vista previa debe tener 64 caracteres hexadecimales".into(),
             ));
         }
-        let bytes = fs::read(path)?;
+        if path.is_dir() {
+            let snapshot = install_preview::read_directory_snapshot(path)?;
+            if !snapshot.sha256.eq_ignore_ascii_case(expected) {
+                return Err(content_changed_since_preview());
+            }
+            return self.install_directory_snapshot(snapshot);
+        }
+        if !path.is_file() {
+            return Err(CoreError::NotFound(
+                "No se encontró el plugin en esa ruta".into(),
+            ));
+        }
+        let bytes = read_local_package(path)?;
+        let actual = registry::sha256_hex(&bytes);
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(content_changed_since_preview());
+        }
+        self.install_local_zip_bytes(&bytes)
+    }
+
+    fn install_local_zip_bytes(&self, bytes: &[u8]) -> CoreResult<PluginInfo> {
+        install_preview::inspect_zip_bytes(bytes)?;
         let manifest =
-            registry::install_zip_bytes(&bytes, &self.plugins_dir, |new| self.before_publish(new))?;
+            registry::install_zip_bytes(bytes, &self.plugins_dir, |new| self.before_publish(new))?;
         self.finish_install(&manifest)
     }
 
@@ -1178,6 +1274,33 @@ impl PluginManager {
         self.get_plugin(plugin_id)
     }
 
+    /// Adds a validated repository address to persisted settings and returns
+    /// the canonical configured list. The caller can then query just that
+    /// source with `RegistryRefresh::One(address)`.
+    pub fn add_plugin_registry(&self, address: &str) -> CoreResult<Vec<String>> {
+        let next =
+            registry_catalog::add_registry_address(&self.settings.plugin_registries(), address)?;
+        self.settings.patch(SettingsPatch {
+            plugin_registries: Some(next.clone()),
+            ..Default::default()
+        })?;
+        Ok(next)
+    }
+
+    /// Removes a configured repository (accepting an alias that normalizes to
+    /// the stored address) and returns the canonical remaining list. Reload
+    /// with `RegistryRefresh::Cached` so the removed source disappears without
+    /// contacting the remaining repositories.
+    pub fn remove_plugin_registry(&self, address: &str) -> CoreResult<Vec<String>> {
+        let next =
+            registry_catalog::remove_registry_address(&self.settings.plugin_registries(), address)?;
+        self.settings.patch(SettingsPatch {
+            plugin_registries: Some(next.clone()),
+            ..Default::default()
+        })?;
+        Ok(next)
+    }
+
     pub fn fetch_marketplace(&self) -> CoreResult<Vec<RegistryEntry>> {
         self.fetch_marketplace_catalogue(RegistryRefresh::All)
             .map(|catalog| catalog.entries)
@@ -1192,6 +1315,10 @@ impl PluginManager {
         self.catalogue_with_default(refresh, None)
     }
 
+    /// Loads the desktop catalogue: the official source plus configured
+    /// repositories. `Cached` reads cache only; `Open` uses fresh cache and
+    /// contacts only missing/stale sources; `All` forces every source; `One`
+    /// forces one configured/official source.
     pub fn discover_plugin_catalogue(
         &self,
         refresh: RegistryRefresh,
@@ -1330,26 +1457,9 @@ impl PluginManager {
     }
 
     pub fn get_album(&self, plugin_id: &str, remote_id: &str) -> CoreResult<PluginAlbumDetail> {
-        let provider = self
-            .prepare_operation(plugin_id, PluginCapability::Search)?
-            .into_provider()?;
-        let mut detail = provider.get_album(remote_id)?;
-        if detail.album.remote_id != remote_id {
-            return Err(CoreError::Conflict(
-                "El álbum recibido no corresponde al solicitado".into(),
-            ));
-        }
-        catalog_artwork_for(
-            provider.manifest(),
-            provider.public_base_url(),
-            &mut detail.album.artwork_url,
-        );
-        catalog_track_artwork(
-            provider.manifest(),
-            provider.public_base_url(),
-            &mut detail.tracks,
-        );
-        Ok(detail)
+        let current = artist_work::transport_scope().unwrap_or_else(|| Arc::new(|| true));
+        self.album_detail(plugin_id, remote_id, current)
+            .map(|detail| (*detail).clone())
     }
 
     pub fn get_playlist(
@@ -1873,24 +1983,49 @@ pub(crate) fn load_manifest(dir: &Path) -> CoreResult<PluginManifest> {
     Ok(manifest)
 }
 
-fn copy_dir_atomic(src: &Path, dest: &Path, plugins_dir: &Path, id: &str) -> CoreResult<()> {
+fn publish_directory_snapshot(
+    snapshot: &install_preview::DirectorySnapshot,
+    plugins_dir: &Path,
+    id: &str,
+) -> CoreResult<()> {
     let seq = COPY_STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
     let staging = plugins_dir.join(format!(".staging-{id}-{}-{seq}", std::process::id()));
     if staging.exists() {
         let _ = fs::remove_dir_all(&staging);
     }
-    copy_dir_recursive(src, &staging)?;
+    let write_result = (|| -> CoreResult<()> {
+        fs::create_dir_all(&staging)?;
+        for directory in &snapshot.directories {
+            fs::create_dir_all(staging.join(directory))?;
+        }
+        for (relative, bytes) in &snapshot.files {
+            let target = staging.join(relative);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&target, bytes)?;
+        }
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(err);
+    }
+    let dest = plugins_dir.join(id);
     let backup = plugins_dir.join(format!(".backup-{id}-{}-{seq}", std::process::id()));
     if backup.exists() {
         let _ = fs::remove_dir_all(&backup);
     }
     let had_dest = dest.exists();
     if had_dest {
-        fs::rename(dest, &backup)?;
+        if let Err(err) = fs::rename(&dest, &backup) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(err.into());
+        }
     }
-    if let Err(err) = fs::rename(&staging, dest) {
+    if let Err(err) = fs::rename(&staging, &dest) {
         if had_dest && backup.exists() {
-            let _ = fs::rename(&backup, dest);
+            let _ = fs::rename(&backup, &dest);
         }
         let _ = fs::remove_dir_all(&staging);
         return Err(err.into());
@@ -1901,24 +2036,29 @@ fn copy_dir_atomic(src: &Path, dest: &Path, plugins_dir: &Path, id: &str) -> Cor
     Ok(())
 }
 
-fn copy_dir_recursive(src: &Path, dest: &Path) -> CoreResult<()> {
-    fs::create_dir_all(dest)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let file_type = entry.file_type()?;
-        if file_type.is_symlink() {
-            return Err(CoreError::InvalidArgument(
-                "Plugin directory cannot contain symlinks".into(),
-            ));
-        }
-        let target = dest.join(entry.file_name());
-        if file_type.is_dir() {
-            copy_dir_recursive(&entry.path(), &target)?;
-        } else if file_type.is_file() {
-            fs::copy(entry.path(), target)?;
-        }
+fn read_local_package(path: &Path) -> CoreResult<Vec<u8>> {
+    if fs::metadata(path)?.len() > MAX_LOCAL_PACKAGE_BYTES {
+        return Err(CoreError::InvalidArgument(
+            "El paquete del plugin supera el límite de 20 MiB".into(),
+        ));
     }
-    Ok(())
+    let file = fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_LOCAL_PACKAGE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_LOCAL_PACKAGE_BYTES {
+        return Err(CoreError::InvalidArgument(
+            "El paquete del plugin supera el límite de 20 MiB".into(),
+        ));
+    }
+    Ok(bytes)
+}
+
+fn content_changed_since_preview() -> CoreError {
+    CoreError::Conflict(
+        "El contenido del plugin cambió después de la vista previa; vuelve a revisarlo antes de instalar"
+            .into(),
+    )
 }
 
 fn raw_config_json(db: &Database, plugin_id: &str) -> CoreResult<String> {

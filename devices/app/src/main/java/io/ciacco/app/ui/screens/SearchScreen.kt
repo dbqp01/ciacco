@@ -1,5 +1,6 @@
 package io.ciacco.app.ui.screens
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -48,6 +50,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.ciacco.app.R
+import io.ciacco.app.core.FederatedSearchUi
+import io.ciacco.app.core.LibrarySnapshot
 import io.ciacco.app.core.PluginInfoUi
 import io.ciacco.app.core.PluginSearchItemUi
 import io.ciacco.app.core.Track
@@ -121,54 +125,94 @@ fun SearchScreen(
         filterChips.firstOrNull { it.id == activeFilterId } ?: filterChips.first()
     }
 
-    var pluginResults by remember { mutableStateOf<List<PluginSearchItemUi>>(emptyList()) }
-    var pluginLoading by remember { mutableStateOf(false) }
-    var pluginError by remember { mutableStateOf<String?>(null) }
+    // Presentation readiness is an additional restriction, never provider authorization.
+    val visibleProviders = remember(filterChips) { filterChips.mapNotNull { it.pluginId } }
+    var federated by remember(query, activeFilterId, visibleProviders, online) {
+        mutableStateOf(FederatedSearchUi.EMPTY)
+    }
+    var remoteLoading by remember(query, activeFilterId, visibleProviders, online) {
+        mutableStateOf(false)
+    }
+    var remoteFailure by remember(query, activeFilterId, visibleProviders, online) {
+        mutableStateOf<String?>(null)
+    }
+    val remoteTargets = federated.providers.map { provider ->
+        SearchFilterChip(
+            id = "plugin:${provider.providerId}",
+            label = provider.providerName,
+            pluginId = provider.providerId,
+        )
+    }
+    val remoteResults = federated.providers.associate { it.providerId to it.items }
+    val remoteErrors = federated.providers.mapNotNull {
+        it.error?.let { error -> it.providerId to error }
+    }.toMap()
+    var pendingRemoteKey by remember { mutableStateOf<String?>(null) }
     var contextTrack by remember { mutableStateOf<Track?>(null) }
 
-    // Instant local matching
-    val allTrackIds = remember(library.tracks) {
-        library.tracks.map(Track::id)
+    val onPlayRemote: (String, List<PluginSearchItemUi>, Int, String) -> Unit = { pluginId, items, index, rowKey ->
+        if (pendingRemoteKey != rowKey) {
+            pendingRemoteKey = rowKey
+            val tapStartedAtMs = SystemClock.elapsedRealtime()
+            scope.launch {
+                repository.playPluginQueue(pluginId, items, index, tapStartedAtMs = tapStartedAtMs)
+                    .onFailure { repository.notify(it.message ?: "Error al reproducir") }
+                if (pendingRemoteKey == rowKey) pendingRemoteKey = null
+            }
+        }
     }
-    val localTracks = remember(library.tracks, query) {
-        if (query.isBlank()) emptyList()
-        else filterAndSortTracks(library.tracks, query, favoritesOnly = false, sortMode = LibrarySortMode.PLAYS).take(40)
-    }
-    val localTrackIds = remember(localTracks) {
-        localTracks.map(Track::id)
-    }
-    val localAlbums = remember(library.albums, query) {
-        if (query.isBlank()) emptyList()
-        else filterAlbums(library.albums, query, LibrarySortMode.TITLE).take(16)
-    }
-    val localArtists = remember(library.artists, query) {
-        if (query.isBlank()) emptyList()
-        else filterArtists(library.artists, query).take(16)
-    }
-    val localGenres = remember(library.genres, query) {
-        if (query.isBlank()) emptyList()
-        else filterGenres(library.genres, query).take(12)
+    val onDownloadRemote: (String, PluginSearchItemUi) -> Unit = { pluginId, item ->
+        scope.launch {
+            repository.downloadPluginTrack(pluginId, item)
+                .onSuccess { reused ->
+                    repository.notify(
+                        if (reused) "Ya estaba en tu biblioteca"
+                        else "Descarga iniciada",
+                    )
+                }
+                .onFailure {
+                    repository.notify(it.message ?: "Error al descargar")
+                }
+        }
     }
 
-    // Debounced plugin search (strictly suppressed when offline)
-    LaunchedEffect(query, activeChip.pluginId, online) {
-        val pluginId = activeChip.pluginId
-        if (!online || pluginId == null || query.trim().length < 2) {
-            pluginResults = emptyList()
-            pluginLoading = false
-            pluginError = null
-            return@LaunchedEffect
-        }
-        delay(280)
-        pluginLoading = true
-        pluginError = null
-        repository.searchPlugin(pluginId, query.trim(), kind = "track", page = 0)
-            .onSuccess { pluginResults = it }
-            .onFailure {
-                pluginResults = emptyList()
-                pluginError = it.message ?: "El plugin no respondió"
+    val allTrackIds = remember(library.tracks) { library.tracks.map(Track::id) }
+    var localSearch by remember(query, library) { mutableStateOf(LibrarySnapshot.EMPTY) }
+    var localLoading by remember(query, library) { mutableStateOf(query.isNotBlank()) }
+    val localTracks = localSearch.tracks
+    val localTrackIds = remember(localTracks) { localTracks.map(Track::id) }
+    val localAlbums = localSearch.albums
+    val localArtists = localSearch.artists
+    val localGenres = localSearch.genres
+
+    // Local results are independent of the remote budget, and never wait for it.
+    LaunchedEffect(query, library) {
+        localLoading = query.isNotBlank()
+        try {
+            if (query.isNotBlank()) {
+                repository.federatedLocalSearch(query).onSuccess { localSearch = it }
             }
-        pluginLoading = false
+        } finally {
+            localLoading = false
+        }
+    }
+
+    // Debounce only the remote transport. The core selects active providers.
+    LaunchedEffect(query, activeFilterId, visibleProviders, online) {
+        val trimmed = query.trim()
+        if (!online || visibleProviders.isEmpty() || trimmed.length < 2) return@LaunchedEffect
+        remoteLoading = activeFilterId == SearchFilterKind.ALL.id || activeChip.isRemote
+        try {
+            delay(280)
+            repository.observeFederatedSearch(trimmed, activeFilterId, visibleProviders) {
+                federated = it
+                remoteLoading = !it.done
+            }.onFailure {
+                remoteFailure = "No se pudo completar la búsqueda remota."
+            }
+        } finally {
+            remoteLoading = false
+        }
     }
 
     Column(
@@ -274,11 +318,14 @@ fun SearchScreen(
                 }
             }
         } else if (activeChip.isRemote) {
+            val pluginId = activeChip.pluginId!!
+            val pluginResults = remoteResults[pluginId].orEmpty()
+            val pluginError = remoteErrors[pluginId] ?: remoteFailure
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 196.dp),
             ) {
-                if (pluginLoading) {
+                if (remoteLoading) {
                     item(key = "search:plugin_loading", contentType = "loading") {
                         Box(
                             modifier = Modifier
@@ -294,7 +341,7 @@ fun SearchScreen(
                         CiaccoEmptyState(
                             icon = Icons.Rounded.WifiOff,
                             title = "Error en ${activeChip.label}",
-                            body = pluginError.orEmpty(),
+                            body = pluginError,
                         )
                     }
                 } else if (pluginResults.isEmpty()) {
@@ -306,53 +353,17 @@ fun SearchScreen(
                         )
                     }
                 } else {
-                    itemsIndexed(
+                    remoteTrackRows(
+                        pluginId = pluginId,
+                        label = activeChip.label,
                         items = pluginResults,
-                        key = { i, item -> "${item.remoteId}:$i" },
-                        contentType = { _, _ -> "remote_track_row" },
-                    ) { index, item ->
-                        val pluginId = activeChip.pluginId!!
-                        TrackRow(
-                            title = item.title,
-                            subtitle = listOf(item.artistLine, item.album)
-                                .filter { it.isNotBlank() }
-                                .joinToString(" · "),
-                            artworkUrl = item.artworkUrl,
-                            durationMs = item.durationMs,
-                            badge = activeChip.label.take(6),
-                            onClick = {
-                                scope.launch {
-                                    repository.playPluginQueue(pluginId, pluginResults, index)
-                                        .onFailure { repository.notify(it.message ?: "Error al reproducir") }
-                                }
-                            },
-                            trailing = {
-                                CiaccoGlassIconButton(
-                                    icon = Icons.Rounded.Download,
-                                    contentDescription = stringResource(R.string.action_download),
-                                    onClick = {
-                                        scope.launch {
-                                            repository.downloadPluginTrack(pluginId, item)
-                                                .onSuccess { reused ->
-                                                    repository.notify(
-                                                        if (reused) "Ya estaba en tu biblioteca"
-                                                        else "Descarga iniciada",
-                                                    )
-                                                }
-                                                .onFailure {
-                                                    repository.notify(it.message ?: "Error al descargar")
-                                                }
-                                        }
-                                    },
-                                    size = 38.dp,
-                                    iconSize = 18.dp,
-                                    showSurface = false,
-                                    tint = tokens.inkSecondary,
-                                )
-                            },
-                            modifier = Modifier.padding(horizontal = 10.dp),
-                        )
-                    }
+                        pendingRemoteKey = pendingRemoteKey,
+                        accent = bloom.accent,
+                        secondaryTint = tokens.inkSecondary,
+                        downloadLabel = context.getString(R.string.action_download),
+                        onPlay = onPlayRemote,
+                        onDownload = onDownloadRemote,
+                    )
                 }
             }
         } else {
@@ -362,22 +373,36 @@ fun SearchScreen(
             val showArtists = showAll || activeFilterId == SearchFilterKind.ARTISTS.id
             val showGenres = showAll || activeFilterId == SearchFilterKind.GENRES.id
 
-            val nothingFound =
+            val localNothingFound =
                 (!showTracks || localTracks.isEmpty()) &&
                     (!showAlbums || localAlbums.isEmpty()) &&
                     (!showArtists || localArtists.isEmpty()) &&
                     (!showGenres || localGenres.isEmpty())
+            val hasRemoteResults = showAll && remoteTargets.any { !remoteResults[it.pluginId].isNullOrEmpty() }
+            val hasRemoteLoading = showAll && remoteLoading
+            val hasRemoteErrors = showAll && (remoteFailure != null || remoteTargets.any { remoteErrors[it.pluginId] != null })
+            val nothingFound = localNothingFound && !localLoading && !hasRemoteResults && !hasRemoteLoading && !hasRemoteErrors
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 196.dp),
             ) {
-                if (nothingFound) {
+                if (localLoading && localNothingFound) {
+                    item(key = "search:local_loading", contentType = "loading") {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = bloom.accent, strokeWidth = 2.dp)
+                        }
+                    }
+                } else if (nothingFound) {
                     item(key = "search:local_empty", contentType = "empty") {
                         CiaccoEmptyState(
                             icon = Icons.Rounded.Search,
                             title = stringResource(R.string.empty_search),
-                            body = "No encontramos coincidencias locales para «$query».",
+                            body = if (online && remoteTargets.isNotEmpty() && query.trim().length >= 2) {
+                                "No encontramos coincidencias locales ni en streaming para «$query»."
+                            } else {
+                                "No encontramos coincidencias locales para «$query»."
+                            },
                         )
                     }
                 } else {
@@ -498,6 +523,75 @@ fun SearchScreen(
                             }
                         }
                     }
+
+                    if (showAll && remoteFailure != null && localNothingFound && !hasRemoteResults) {
+                        item(key = "search:remote_failure", contentType = "empty") {
+                            CiaccoEmptyState(
+                                icon = Icons.Rounded.WifiOff,
+                                title = "Error de búsqueda",
+                                body = remoteFailure.orEmpty(),
+                            )
+                        }
+                    }
+                    if (showAll && (remoteTargets.isNotEmpty() || hasRemoteLoading)) {
+                        remoteTargets.forEach { chip ->
+                            val pid = chip.pluginId!!
+                            val items = remoteResults[pid].orEmpty()
+                            val err = remoteErrors[pid]
+                            if (items.isNotEmpty()) {
+                                item(key = "search:remote_header:$pid", contentType = "section_header") {
+                                    if (!localNothingFound) Spacer(Modifier.height(14.dp))
+                                    CiaccoSectionHeader(
+                                        title = "En ${chip.label}",
+                                        count = items.size,
+                                        modifier = Modifier.padding(horizontal = 20.dp),
+                                    )
+                                }
+                                remoteTrackRows(
+                                    pluginId = pid,
+                                    label = chip.label,
+                                    items = items,
+                                    pendingRemoteKey = pendingRemoteKey,
+                                    accent = bloom.accent,
+                                    secondaryTint = tokens.inkSecondary,
+                                    downloadLabel = context.getString(R.string.action_download),
+                                    onPlay = onPlayRemote,
+                                    onDownload = onDownloadRemote,
+                                )
+                            } else if (err != null && localNothingFound && !hasRemoteResults && !hasRemoteLoading) {
+                                item(key = "search:remote_error:$pid", contentType = "empty") {
+                                    CiaccoEmptyState(
+                                        icon = Icons.Rounded.WifiOff,
+                                        title = "Error en ${chip.label}",
+                                        body = err,
+                                    )
+                                }
+                            }
+                        }
+                        if (hasRemoteLoading) {
+                            item(key = "search:remote_loading", contentType = "loading") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp, vertical = 24.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = bloom.accent,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = if (remoteTargets.isEmpty()) "Buscando…" else "Buscando en ${remoteTargets.joinToString(", ") { it.label }}…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.inkSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -515,6 +609,63 @@ fun SearchScreen(
                 contextTrack = null
                 if (track.albumKey.isNotBlank()) onOpenAlbum(track.albumKey)
             },
+        )
+    }
+}
+
+private fun LazyListScope.remoteTrackRows(
+    pluginId: String,
+    label: String,
+    items: List<PluginSearchItemUi>,
+    pendingRemoteKey: String?,
+    accent: Color,
+    secondaryTint: Color,
+    downloadLabel: String,
+    onPlay: (String, List<PluginSearchItemUi>, Int, String) -> Unit,
+    onDownload: (String, PluginSearchItemUi) -> Unit,
+) {
+    itemsIndexed(
+        items = items,
+        key = { i, item -> "remote:$pluginId:${item.remoteId}:$i" },
+        contentType = { _, _ -> "remote_track_row" },
+    ) { index, item ->
+        val rowKey = "$pluginId:${item.remoteId}:$index"
+        val isPending = pendingRemoteKey == rowKey
+        TrackRow(
+            title = item.title,
+            subtitle = listOf(item.artistLine, item.album)
+                .filter { it.isNotBlank() }
+                .joinToString(" · "),
+            artworkUrl = item.artworkUrl,
+            durationMs = item.durationMs,
+            active = isPending,
+            badge = label.take(8),
+            onClick = { onPlay(pluginId, items, index, rowKey) },
+            trailing = {
+                if (isPending) {
+                    Box(
+                        modifier = Modifier.size(38.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            color = accent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                } else {
+                    CiaccoGlassIconButton(
+                        icon = Icons.Rounded.Download,
+                        contentDescription = downloadLabel,
+                        onClick = { onDownload(pluginId, item) },
+                        size = 38.dp,
+                        iconSize = 18.dp,
+                        showSurface = false,
+                        tint = secondaryTint,
+                    )
+                }
+            },
+            modifier = Modifier.padding(horizontal = 10.dp),
         )
     }
 }

@@ -212,7 +212,7 @@ pub(super) fn install_catalogue_from_url<G>(
             .ok_or_else(|| CoreError::InvalidArgument("El paquete supera 20 MiB".into()))
     }))?;
     if !sha256_hex(&bytes).eq_ignore_ascii_case(&entry.sha256) {
-        return Err(CoreError::InvalidArgument(
+        return Err(CoreError::Conflict(
             "El SHA-256 no coincide con el catálogo".into(),
         ));
     }
@@ -222,6 +222,10 @@ pub(super) fn install_catalogue_from_url<G>(
 /// Downloads a plugin `.zip` package, checks `expected_sha256` (if provided),
 /// safely extracts without zip-slip or symlinks, validates `manifest.json`, and
 /// installs atomically into `<plugins_dir>/<id>/`.
+///
+/// Passing the SHA-256 returned by `preview_plugin_from_url` makes acceptance
+/// exact: if the server now returns different bytes the call fails with
+/// `CoreError::Conflict` before anything is published.
 pub fn install_from_url(
     url: &str,
     expected_sha256: Option<&str>,
@@ -260,13 +264,51 @@ pub(super) fn install_from_url_checked<G>(
     if let Some(expected) = expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
         let actual = sha256_hex(&bytes);
         if !actual.eq_ignore_ascii_case(expected) {
-            return Err(CoreError::InvalidArgument(format!(
-                "Plugin package SHA-256 mismatch (expected {expected}, got {actual})"
+            return Err(CoreError::Conflict(format!(
+                "El paquete descargado cambió tras la vista previa: SHA-256 esperado {expected}, obtenido {actual}"
             )));
         }
     }
 
     install_zip_bytes(&bytes, plugins_dir, before_publish)
+}
+
+/// Downloads and strictly validates a plugin package without extracting or
+/// installing it, so a caller can show its manifest and permissions first.
+pub(super) fn preview_from_url(
+    url: &str,
+    expected_sha256: Option<&str>,
+    internet: Option<crate::network::InternetLease>,
+) -> CoreResult<(super::install_preview::PluginInstallPreview, String)> {
+    validate_http_url(url)?;
+    let url_owned = url.to_string();
+    let bytes = run_plugin_async(crate::network::run_optional(internet, async move {
+        let client = registry_http_client()?;
+        let resp = client
+            .get(&url_owned)
+            .send()
+            .await
+            .map_err(|err| CoreError::Internal(format!("Failed downloading plugin: {err}")))?;
+        if !resp.status().is_success() {
+            return Err(CoreError::Internal(format!(
+                "Plugin download failed with HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+        crate::http_util::body_limited(resp, MAX_PACKAGE_BYTES)
+            .await
+            .ok_or_else(|| CoreError::InvalidArgument("Plugin package exceeds 20 MiB limit".into()))
+    }))?;
+    let actual = sha256_hex(&bytes);
+    if let Some(expected) = expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(CoreError::Conflict(format!(
+                "El paquete descargado no coincide con el SHA-256 indicado (esperado {expected}, obtenido {actual})"
+            )));
+        }
+    }
+    let preview = super::install_preview::inspect_zip_bytes(&bytes)?;
+    Ok((preview, actual))
 }
 
 pub(super) fn install_zip_bytes<G>(

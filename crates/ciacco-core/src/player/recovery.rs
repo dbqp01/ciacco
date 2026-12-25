@@ -84,6 +84,21 @@ impl Player {
         first_entry: String,
         start: TransitionStart,
     ) -> CoreResult<PlayerSnapshot> {
+        // Automatic or manual remote transitions also take priority over
+        // speculative catalogue verification for the lifetime of their open.
+        let _foreground = {
+            let _guard = transition.guard(self)?;
+            let manager = self
+                .inner
+                .plugins
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            manager.map(|manager| {
+                manager.cancel_unrelated_album_warmup(transition.generation);
+                manager.foreground_playback()
+            })
+        };
         let wait_slot = transition.terminal || matches!(&start, TransitionStart::Feedback(_));
         let (mut failures, mut resume, mut already_failed, wrap, feedback) = match start {
             TransitionStart::Open => (0, None, false, true, None),
@@ -142,6 +157,16 @@ impl Player {
                     drop(transition.guard(self)?);
                     if fresh {
                         self.invalidate_prefetch_for(&item.path);
+                    }
+                    if remote {
+                        self.inner.audio.prepare_remote_output(
+                            transition.epoch,
+                            crate::playback_timing::start(),
+                            self.remote_output_prime_current(
+                                transition.generation,
+                                transition.cancellation.clone(),
+                            ),
+                        );
                     }
                     let opened = (|| {
                         let (track, options, quality) =
