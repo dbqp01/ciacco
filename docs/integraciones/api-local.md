@@ -72,7 +72,7 @@ La API v1 **no puede** (y el agente no debe intentarlo por fuera):
 8. No se implementan operaciones destructivas por fuera de la API (borrar
    archivos con shell, limpiar la DB, matar procesos de la app).
 9. Evita iniciar la app dos veces y no fuerces su cierre. En Windows, el
-   [escritorio Qt](../../desktop/src/main.cpp) puede reenviar un segundo arranque
+   [escritorio Qt](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/src/main.cpp) puede reenviar un segundo arranque
    a la instancia activa. Para reiniciarla, coordínalo con el usuario.
 
 ## 5. Reproducción y audio

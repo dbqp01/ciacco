@@ -1,5 +1,7 @@
 # Resultados por revisión
 
+Los ensayos se documentan por revisión. Los comandos Qt/CTest, QML, Astro y sus rutas corresponden al árbol histórico de cada ensayo; no son ejecutables como gates de la interfaz Rust actual. Consulta [verificación vigente](../verificacion-v5.md).
+
 Cada ensayo describe el binario indicado. Para actualizar la [aceptación](aceptacion.md), añade aquí la fecha, la revisión, el entorno, los pasos y los límites siguiendo la [plantilla](../verificacion-v5.md#plantilla-de-reporte).
 
 ## Paridad visual del shell Rust · 24 de diciembre de 2026
@@ -553,7 +555,7 @@ independiente de M1–M9. Binario Release `ciacco-mock.exe` con SHA-256
 |---|---|
 | Equipo | Windows 11 Pro 26300, i5-12450HX, RTX 3050 Laptop 6 GB, controlador 32.0.16.2140, 1920 × 1080 a 144 Hz. Escala aparente 125 % por el ancho de ventana. |
 | Maqueta | PowerShell 7.7, Rust y Cargo 1.99.1 GNU x64, rustfmt 1.10.0, Clippy 0.1.99, GCC/G++ WinLibs 16.2.0 en PATH, Macroquad 0.4.16. |
-| Herramientas adicionales | Qt 6.12.1 con MinGW 15.1.0 del kit, CMake 4.4.3, Ninja 1.13.2, Python 3.12.10 y FFmpeg 9.0.2. Para [Qt](../../desktop/README.md) anteponer su MinGW en la consola de compilación. Windows Kits 10 registrado sin Include/Lib verificables, MSVC sin confirmar. |
+| Herramientas adicionales | Qt 6.12.1 con MinGW 15.1.0 del kit, CMake 4.4.3, Ninja 1.13.2, Python 3.12.10 y FFmpeg 9.0.2. Para [Qt](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/README.md) anteponer su MinGW en la consola de compilación. Windows Kits 10 registrado sin Include/Lib verificables, MSVC sin confirmar. |
 | Móvil | En `C:\Android` hay JDK 21.0.13.1, SDK 37.1, build-tools 36.0.0 y NDK 30.0.16248370. ADB 37.0.1 en PATH, destinos Rust Android arm64 y x86_64 instalados. Configurar rutas por sesión según [Android](../../devices/README.md). |
 | Delegación | Magpie ofreció `opencode-go/deepseek-v4.1-flash` y la delegación integrada con ese ID devolvió `hasTimedLyrics`, `lyric` y el truncado en `FloatingPlayer.qml`, comprobados en líneas 32, 40 y 383. Sin variante Free ni sesión CLI adicional. |
 | Verificación | `check.ps1` pasó formato, Clippy, 4 pruebas, build y lectura de PNG. Inspección visual de 1120 × 700 y 420 × 820 en carpetas temporales distintas. |
@@ -601,15 +603,15 @@ offscreen por software salvo donde se indica lo contrario.
 
 | Comprobación | Resultado y límites |
 |---|---|
-| [M1 · Núcleo, puentes y CLI](../verificacion-v5.md#m1---core-rust-y-cli-workspace-completo) | Formato y Clippy aprobados. Dos avisos en la dependencia local `cpal`. Cargo registró **514 aprobadas, 0 fallidas, 3 ignoradas**. La [prueba de NTFS](../verificacion-v5.md#detección-de-archivos-en-windows) pasó aparte. Sin ejecutar la consulta pública de artistas ni la inferencia CLAP. |
+| [M1 · Núcleo, puentes y CLI](../verificacion-v5.md#m1---core-rust-y-cli-workspace-completo) | Formato y Clippy aprobados. Dos avisos en la dependencia local `cpal`. Cargo registró **514 aprobadas, 0 fallidas, 3 ignoradas**. La [prueba de NTFS](https://github.com/dbqp01/ciacco/blob/473bc137/docs/verificacion-v5.md#detección-de-archivos-en-windows) pasó aparte. Sin ejecutar la consulta pública de artistas ni la inferencia CLAP. |
 | Herramientas y controles | Pasaron las 8 pruebas de `scripts/tests/test_dev.py` y las 96 pruebas QML aisladas de `scripts/test-quick.py`. |
-| [M2 · CTest](../verificacion-v5.md#m2--escritorio-release-gate-local-de-qt) | **2 de 3 suites aprobadas**. `desktop_startup` pasó sus 7 casos y `desktop_smoke` completó el arranque con radio de prueba. `desktop_ui` registró **829 aprobadas, 6 fallidas y 3 omitidas**. CTest terminó con código 8. |
-| Casos omitidos | Pasaron **los tres por separado** con el mismo ejecutor. [Vigilancia](../verificacion-v5.md#detección-de-archivos-en-windows) con `CIACCO_TEST_LIBRARY_WATCH=1`, [álbum remoto y desenfoque](../verificacion-v5.md#álbum-remoto-y-desenfoque-de-la-letra) con proveedor temporal nuevo y escritorio privado de Windows respectivamente. Se pidió D3D11 sin identificar el adaptador. |
+| [M2 · CTest](https://github.com/dbqp01/ciacco/blob/473bc137/docs/verificacion-v5.md#m2--escritorio-release-gate-local-de-qt) | **2 de 3 suites aprobadas**. `desktop_startup` pasó sus 7 casos y `desktop_smoke` completó el arranque con radio de prueba. `desktop_ui` registró **829 aprobadas, 6 fallidas y 3 omitidas**. CTest terminó con código 8. |
+| Casos omitidos | Pasaron **los tres por separado** con el mismo ejecutor. [Vigilancia](https://github.com/dbqp01/ciacco/blob/473bc137/docs/verificacion-v5.md#detección-de-archivos-en-windows) con `CIACCO_TEST_LIBRARY_WATCH=1`, [álbum remoto y desenfoque](https://github.com/dbqp01/ciacco/blob/473bc137/docs/verificacion-v5.md#álbum-remoto-y-desenfoque-de-la-letra) con proveedor temporal nuevo y escritorio privado de Windows respectivamente. Se pidió D3D11 sin identificar el adaptador. |
 | [M4 · Capturas](../producto/diseno.md#capturas-de-referencia) | Diez FLAC silenciosos con LRC. Dos pasadas, con y sin portada sintética, en 1536 × 864 y 960 × 620. **104 capturas**, 26 por combinación. Los seis pasos de búsqueda, selección, letra, salto, retorno y tema claro con movimiento reducido pasaron en las cuatro ejecuciones. Sin salida física, medición de GPU, lector de pantalla ni DPI mixto. |
 | [M5 · Despliegue](../verificacion-v5.md#m5--empaquetado-windows-no-publica) | La comprobación de módulos Qt del CI pasó sobre 98 archivos y las importaciones del ejecutable. `package.py --verify-only` verificó el arranque aislado. `windeployqt` buscó bibliotecas en `PATH`, no encontró `dxcompiler.dll` ni `dxil.dll` y omitió traducciones por falta de `translations/catalogs.json`. Sin instalador ni firma. |
 | [M8 · Proveedor de ejemplo](../integraciones/proveedores.md#comprobar-el-ejemplo-sin-reproducir-audio) | La CLI de pruebas rechazó la búsqueda con `defaultEnabled: false`. En un segundo perfil con el ejemplo habilitado, devolvió `toma-1`, una página siguiente vacía y `audio/wav` al resolver. El ID desconocido falló. Sin peticiones de audio. |
-| Cuenta y cola | Pasaron la [lectura de cuenta](../../desktop/tests/quick/tst_native_account_library.qml) y las [pruebas de Anterior, inserción y descarga](../../desktop/tests/quick/tst_functional_regressions.qml). Se probaron denegación, reintento y respuesta tardía con servicios de prueba. Sin cuenta externa. |
-| Sitio independiente | `npm ci` y `npm run build` generaron la página estática. El [diagnóstico aislado](../../website/README.md#cómo-repetir-la-revisión-de-tipos-sin-tocar-el-proyecto) con `@astrojs/check` 0.9.12 y TypeScript 5.9.3 revisó 25 archivos sin errores, con dos sugerencias por parámetros sin usar en [Lyrics.astro](../../website/src/components/Lyrics.astro). Estas herramientas aún no forman parte del lockfile del sitio. |
+| Cuenta y cola | Pasaron la [lectura de cuenta](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_native_account_library.qml) y las [pruebas de Anterior, inserción y descarga](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_functional_regressions.qml). Se probaron denegación, reintento y respuesta tardía con servicios de prueba. Sin cuenta externa. |
+| Sitio independiente | `npm ci` y `npm run build` generaron la página estática. El [diagnóstico aislado](https://github.com/dbqp01/ciacco/blob/473bc137/website/README.md#cómo-repetir-la-revisión-de-tipos-sin-tocar-el-proyecto) con `@astrojs/check` 0.9.12 y TypeScript 5.9.3 revisó 25 archivos sin errores, con dos sugerencias por parámetros sin usar en [Lyrics.astro](https://github.com/dbqp01/ciacco/blob/473bc137/website/src/components/Lyrics.astro). Estas herramientas aún no forman parte del lockfile del sitio. |
 
 ### Fallos de la suite de interfaz
 
@@ -618,13 +620,13 @@ Sus resultados sirven para localizar el problema. **Ese pase falló en `32873af6
 
 | Recorrido | Qué se observó | Qué comprobar antes de cerrar |
 |---|---|---|
-| [Géneros y favoritas](../../desktop/tests/quick/tst_local_collections.qml) | La prueba activa «Ver canciones» en un estado transitorio. Al cargarse «Sin género», no aparece `songLove`. | En la copia pasó al elegir el grupo, comprobar el ID de la pista, entrar en Canciones por teclado y verificar la favorita al volver. |
-| [Cola y radio](../../desktop/tests/quick/tst_plugin_native_flow.qml) | La prueba espera tres filas. Hay cinco con la [radio simulada](../../desktop/tests/fixtures/native_music_source.py). | Pasó al comprobar las tres rutas originales en orden y esperar después `radio-a` y `radio-b`. Conservar las comprobaciones de cancelación, reintento y letras. |
-| [Barra lateral](../../desktop/tests/quick/tst_sidebar.qml) | La prueba de `sources` espera «Fuentes». La ventana se identifica como «Plugins». | Confirmar nombre y destino juntos. Al cambiar solo la expectativa de texto, la suite de la barra pasó. |
-| [Controles de plugins](../../desktop/tests/quick/tst_plugin_controls.qml) · **2 casos** | Ambos buscan «Reproducir Nube» y no llegan a activar el control. | Con «Reproducir ahora: Nube» pasaron la cancelación, la recuperación del foco y la espera de una operación ya confirmada. |
-| [Ajustes](../../desktop/tests/quick/tst_settings.qml) | En 960 × 620, `test_silent_samples_are_opt_in` falla al comprobar la posición de «Luz y movimiento». Por separado pasó. | Repetir tras recorrer las demás secciones. Comprobar que el encabezado llegue al borde superior y que la vista previa solo se active a petición. Mantener abierta la causa de la diferencia. |
+| [Géneros y favoritas](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_local_collections.qml) | La prueba activa «Ver canciones» en un estado transitorio. Al cargarse «Sin género», no aparece `songLove`. | En la copia pasó al elegir el grupo, comprobar el ID de la pista, entrar en Canciones por teclado y verificar la favorita al volver. |
+| [Cola y radio](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_plugin_native_flow.qml) | La prueba espera tres filas. Hay cinco con la [radio simulada](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/fixtures/native_music_source.py). | Pasó al comprobar las tres rutas originales en orden y esperar después `radio-a` y `radio-b`. Conservar las comprobaciones de cancelación, reintento y letras. |
+| [Barra lateral](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_sidebar.qml) | La prueba de `sources` espera «Fuentes». La ventana se identifica como «Plugins». | Confirmar nombre y destino juntos. Al cambiar solo la expectativa de texto, la suite de la barra pasó. |
+| [Controles de plugins](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_plugin_controls.qml) · **2 casos** | Ambos buscan «Reproducir Nube» y no llegan a activar el control. | Con «Reproducir ahora: Nube» pasaron la cancelación, la recuperación del foco y la espera de una operación ya confirmada. |
+| [Ajustes](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_settings.qml) | En 960 × 620, `test_silent_samples_are_opt_in` falla al comprobar la posición de «Luz y movimiento». Por separado pasó. | Repetir tras recorrer las demás secciones. Comprobar que el encabezado llegue al borde superior y que la vista previa solo se active a petición. Mantener abierta la causa de la diferencia. |
 
-Con [M2](../verificacion-v5.md#m2--escritorio-release-gate-local-de-qt) configurado,
+Con [M2](https://github.com/dbqp01/ciacco/blob/473bc137/docs/verificacion-v5.md#m2--escritorio-release-gate-local-de-qt) configurado,
 repite cada archivo desde la raíz y conserva el informe de la suite completa.
 
 ```powershell
@@ -636,11 +638,11 @@ python -I scripts/dev.py ui settings --build-dir target/qt-release
 ```
 
 **Otros diagnósticos.** Qt avisó de una dependencia circular en el texto
-del [asistente de letras](../../desktop/qml/components/LyricsAssistant.qml),
-enteros sin valor en la [bienvenida](../../desktop/qml/views/OnboardingJourney.qml)
+del [asistente de letras](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/qml/components/LyricsAssistant.qml),
+enteros sin valor en la [bienvenida](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/qml/views/OnboardingJourney.qml)
 y señales ausentes en dobles de prueba. En las cuatro ejecuciones M4 el
 adaptador offscreen solo indicó que no admite `raise()`. El
-[script histórico de Audius](../verificacion-v5.md#m8--plugins) falló con el
+[script histórico de Audius](https://github.com/dbqp01/ciacco/blob/473bc137/docs/verificacion-v5.md#m8--plugins) falló con el
 proveedor desactivado. Ese resultado es independiente de las seis pruebas
 de interfaz y de los casos de `sessionOnly` que pasaron en M1.
 

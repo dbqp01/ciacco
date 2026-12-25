@@ -55,14 +55,14 @@ Invoke-CheckedProcess $installer 90
 
 $installedExe = Join-Path $install 'ciacco_desktop.exe'
 $uninstaller = Join-Path $install 'Uninstall.exe'
-foreach ($path in $installedExe, $uninstaller, (Join-Path $install 'platforms\qwindows.dll'), $link) {
+foreach ($path in $installedExe, $uninstaller, $link) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing $path" }
 }
 $exeHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
 if ((Get-FileHash -LiteralPath $installedExe -Algorithm SHA256).Hash -ne $exeHash) {
     throw 'Installed executable differs from the build.'
 }
-$version = & python -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["package"]["version"])' "$PSScriptRoot/../../crates/desktop-ffi/Cargo.toml"
+$version = & python -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["package"]["version"])' "$PSScriptRoot/../../crates/ciacco-core/Cargo.toml"
 if ($LASTEXITCODE -ne 0) { throw 'Could not read the native app version.' }
 $registration = Get-ItemProperty -LiteralPath $key
 if ($registration.DisplayName -ne 'Ciacco v5' -or $registration.DisplayVersion -ne $version -or
@@ -72,25 +72,28 @@ if ($registration.DisplayName -ne 'Ciacco v5' -or $registration.DisplayVersion -
 $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
 if ($shortcut.TargetPath -ne $installedExe) { throw 'Unexpected Start Menu shortcut target.' }
 
-$appData = Join-Path $work 'profile'
+# Invoke the installed executable's argument parser without creating a window or
+# opening the user's profile. Actual D3D11 presentation is a separate local test.
 $launch = [Diagnostics.ProcessStartInfo]::new($installedExe)
+$launch.UseShellExecute = $false
+$launch.RedirectStandardError = $true
 $launch.WorkingDirectory = $install
-foreach ($name in @($launch.Environment.Keys)) {
-    if ($name -match '^(QT_|QML)') { $null = $launch.Environment.Remove($name) }
-}
 $launch.Environment['PATH'] = Join-Path $env:SystemRoot 'System32'
-$launch.Environment['QT_QPA_PLATFORM'] = 'windows'
-$launch.Environment['QT_QUICK_BACKEND'] = 'software'
-$launch.Environment['CIACCO_QA_STARTUP_TIMING'] = '1'
-foreach ($argument in '--smoke', '--no-audio', '--no-sync', '--no-agent-api', '--app-data', $appData) {
-    $launch.ArgumentList.Add($argument)
+$launch.ArgumentList.Add('--help')
+$process = [Diagnostics.Process]::Start($launch)
+try {
+    if (-not $process.WaitForExit(30000)) {
+        $process.Kill($true)
+        throw 'Installed executable loader timed out.'
+    }
+    $usage = $process.StandardError.ReadToEnd()
+    if ($process.ExitCode -ne 1 -or $usage -notmatch '--profile' -or $usage -notmatch '--smoke-ms') {
+        throw 'Native executable argument parser failed.'
+    }
+} finally {
+    $process.Dispose()
 }
-Invoke-CheckedProcess $launch 180
-
-$trace = Get-Content -LiteralPath (Join-Path $appData '.qa-startup-timing.log') -Raw
-if ($trace -notmatch '(?m)^first_frame (\d+)\r?$') { throw 'Installed app did not report a first frame.' }
-$firstFrame = $Matches[1]
-Write-Host "Native installer v$version first-frame smoke passed: ${firstFrame}ms"
+Write-Host "Native installer v$version payload and executable loader verified."
 Write-Host "Commit: $env:GITHUB_SHA"
 Write-Host "Installer SHA-256: $((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash)"
 Write-Host "Installed executable SHA-256: $exeHash"

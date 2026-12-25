@@ -1,5 +1,7 @@
 # Plugins, conectores y frontera de licencias
 
+Los contratos del host son compartidos. Los ejemplos de navegación y pruebas QML que aparecen como referencia histórica describen el escritorio Qt retirado, no evidencia de la interfaz Rust. La implementación vigente usa las operaciones del core directamente en Windows y UniFFI en Android; valida paridad por plataforma.
+
 Contrato operativo de v5. Para empezar, consulta la [guía de proveedores](proveedores.md).
 El [manifiesto](../../crates/ciacco-core/src/plugins/manifest.rs), el [host](../../crates/ciacco-core/src/plugins/mod.rs)
 y los adaptadores [JS](../../crates/ciacco-core/src/plugins/runtime_js.rs) y
@@ -128,7 +130,7 @@ que sí obtuvo con `incomplete: true` y el detalle de la lista lo indica.
 En Buscar, los archivos locales aparecen al escribir, ordenados por coincidencia
 exacta, prefijo, palabra y contenido, sin distinguir diacríticos. Tras 260 ms de
 pausa, «Todo» consulta automáticamente los catálogos activos sin pulsar Enter y
-funciona también con la biblioteca vacía. En **Todo**, la vista destaca un resultado principal aunque haya varias coincidencias; el resto se agrupa por tipo y conserva su procedencia. Consulta las [pruebas de búsqueda](../../desktop/tests/quick/tst_search_top_result.qml). Una pista remota que coincide con una local se marca «En tu
+funciona también con la biblioteca vacía. En **Todo**, la vista destaca un resultado principal aunque haya varias coincidencias; el resto se agrupa por tipo y conserva su procedencia. Consulta las [pruebas de búsqueda](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_search_top_result.qml). Una pista remota que coincide con una local se marca «En tu
 biblioteca» y al reproducirla usa el archivo local. Los chips de origen filtran
 la vista sin repetir la consulta; los filtros locales `artist:`, `album:`,
 `genre:` y los comandos no salen de Ciacco. Cada resultado en línea conserva su
@@ -154,11 +156,11 @@ pista, el reproductor calienta en segundo plano la siguiente pista remota de la
 cola pidiendo su primer bloque Range de 64 KiB, aunque el gapless esté
 desactivado. La precarga no modifica la pista ni la cola. La [radio automática](#continuidad-de-la-cola-remota) puede añadir recomendaciones por separado.
 
-En [Buscar](../../desktop/qml/views/SearchView.qml), elegir **una pista remota**
+En [Buscar](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/qml/views/SearchView.qml), elegir **una pista remota**
 conserva la cola. El reproductor prepara el medio y lo inserta después de la
 ocurrencia actual. Reproducir una colección prepara primero la pista elegida
 y después sustituye la cola. Una selección fallida mantiene la escucha y las
-filas originales. La [prueba de transporte](../../desktop/tests/quick/tst_functional_regressions.qml)
+filas originales. La [prueba de transporte](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_functional_regressions.qml)
 compara los identificadores de las ocurrencias, incluso si se repite una canción.
 
 **Anterior** y **Siguiente** preparan las pistas remotas de forma asíncrona.
@@ -198,12 +200,12 @@ biblioteca local; las letras externas no entran a la caché de alineación local
 
 ## Listas y reacciones locales
 
-Para [guardar una referencia o reaccionar](../producto/windows.md#listas-y-reacciones-de-invitado), el [puente de escritorio](../../crates/desktop-ffi/src/lib.rs) exige una fuente con `stream` y rechaza `sessionOnly`. La identidad incluye el proveedor y el ID remoto, que distingue mayúsculas. Estas operaciones se realizan en el dispositivo sin escribir en la cuenta externa.
+Para [guardar una referencia o reaccionar](../producto/windows.md#listas-y-reacciones-de-invitado), el [puente de escritorio](https://github.com/dbqp01/ciacco/blob/473bc137/crates/desktop-ffi/src/lib.rs) exige una fuente con `stream` y rechaza `sessionOnly`. La identidad incluye el proveedor y el ID remoto, que distingue mayúsculas. Estas operaciones se realizan en el dispositivo sin escribir en la cuenta externa.
 
 - La lista conserva la referencia. Descargar el archivo requiere `download` por separado.
 - La reacción positiva prioriza la pista y la negativa la excluye de próximas sugerencias automáticas. Quitarla restablece el comportamiento normal. Las filas programadas se conservan: solo se avanza si la pista rechazada es la que está sonando. Cuando existen metadatos corroborantes, el veto también se aplica a copias y remasterizaciones de la misma grabación.
 
-Ver las pruebas de [listas](../../desktop/tests/quick/tst_guest_playlist.qml) y [reacciones](../../desktop/tests/quick/tst_guest_reactions.qml).
+Ver las pruebas de [listas](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_guest_playlist.qml) y [reacciones](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_guest_reactions.qml).
 
 ## Guardar una pista
 
@@ -214,11 +216,11 @@ incluso si llega por otro control. Un fallo libera la reserva para reintentar.
 Dos proveedores con el mismo identificador de pista conservan copias distintas.
 
 Si `PluginTrackMap` apunta a una pista local cuyo archivo sigue presente,
-la operación reutiliza esa copia. El [puente](../../crates/desktop-ffi/src/lib.rs)
-expone `savedPluginTracks` y la [fila](../../desktop/qml/components/PluginEntry.qml)
+la operación reutiliza esa copia. El [puente](https://github.com/dbqp01/ciacco/blob/473bc137/crates/desktop-ffi/src/lib.rs)
+expone `savedPluginTracks` y la [fila](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/qml/components/PluginEntry.qml)
 distingue «Descargando…», «Guardada» y el reintento. Al pulsar el control de
 una copia guardada se muestra su ubicación. Comprobar con la
-[prueba de descarga y reintento](../../desktop/tests/quick/tst_functional_regressions.qml).
+[prueba de descarga y reintento](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_functional_regressions.qml).
 
 ## Continuidad de la cola remota
 
@@ -239,7 +241,7 @@ fuente. La longitud final por sí sola no acredita el recorrido.
 ## Lectura de la biblioteca de una cuenta
 
 Esta consulta alimenta **Listas → Mis listas** y **Favoritas → Me gusta de…**.
-Si solo hay una fuente compatible, el [panel](../../desktop/qml/components/PluginAccountCollection.qml)
+Si solo hay una fuente compatible, el [panel](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/qml/components/PluginAccountCollection.qml)
 muestra su nombre y estado. Para pedir la primera página se pulsa **Cargar**
 o el nombre. Con varias fuentes, elegir una inicia la consulta si hay acceso.
 Al cambiar de fuente o perder el permiso, se descartan las filas y respuestas
@@ -256,10 +258,10 @@ Inicio muestre estantes con `library: true`.
 3. Se pide una página desde cero. Solo se conserva `nextPage` si avanza. Al fallar una petición posterior, la pantalla mantiene las filas recibidas y permite reintentar. Ignorar respuestas de otra selección.
 4. La lectura no importa listas ni modifica favoritos o cola. El panel de listas privadas muestra resúmenes. En «Me gusta», reproducir exige una acción, `stream` y un identificador remoto válido.
 
-La [integración con proveedor simulado](../../desktop/tests/quick/tst_native_account_library.qml)
+La [integración con proveedor simulado](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_native_account_library.qml)
 cubre también una cuenta denegada. Las [pruebas Rust](../../crates/ciacco-core/src/plugins/tests.rs)
 comprueban rechazo antes de acceder a la red, autorización explícita y ausencia
-de escrituras. Ejecutar según [M2](../verificacion-v5.md#detección-de-archivos-en-windows) y M8.
+de escrituras. Ejecutar según [M2](https://github.com/dbqp01/ciacco/blob/473bc137/docs/verificacion-v5.md#detección-de-archivos-en-windows) y M8.
 
 ## Seguridad y sesión
 
@@ -296,7 +298,7 @@ de escrituras. Ejecutar según [M2](../verificacion-v5.md#detección-de-archivos
     `sessionOnly` para no restaurar referencias antiguas.
 - Los proveedores de terceros y sus servicios se distribuyen por separado. Sus requisitos pueden cambiar. Confirma versión del paquete, servicio, permisos y resultado por operación antes de incorporarlos al [registro de cambios](../cambios.md). El [registro de ensayos externos](#antecedentes-de-proveedores-externos) conserva las observaciones de otras revisiones.
 - UI escritorio:
-  - [**Plugins → Servicios**](../../desktop/qml/views/SourcesView.qml) reúne conectores incluidos, instalados y disponibles del catálogo conocido en las secciones **Instalados** y **Disponibles**. La ruta interna es `sources` y la pestaña se identifica como `installed`. El estado de la fila indica si está disponible, instalado, conectado o pendiente de revisión.
+  - [**Plugins → Servicios**](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/qml/views/SourcesView.qml) reúne conectores incluidos, instalados y disponibles del catálogo conocido en las secciones **Instalados** y **Disponibles**. La ruta interna es `sources` y la pestaña se identifica como `installed`. El estado de la fila indica si está disponible, instalado, conectado o pendiente de revisión.
   - El nombre abre los detalles, permisos, configuración y licencia. **Volver a Plugins** recupera el inventario. El paso entre páginas conserva el acceso por teclado. La búsqueda y la importación dependen de las capacidades de cada fuente.
   - **Avanzado** dentro de Plugins: instalar `.zip` local, URL + SHA-256 y registros
     comunitarios con catálogo cacheado.
@@ -308,7 +310,7 @@ de escrituras. Ejecutar según [M2](../verificacion-v5.md#detección-de-archivos
     Las pistas usan la cola nativa y los álbumes, artistas y listas abren su
     ficha en Ciacco. Los estantes con `library: false` se quedan en Inicio.
     Para estantes sin ese campo se aplica la [regla de compatibilidad](#contrato-común).
-  - **Bienvenida e Inicio.** La [visita](../producto/windows.md#bienvenida) separa la demostración del gestor real. En [Inicio](../../desktop/qml/views/HomeView.qml) la acción principal de la colección vacía depende de las fuentes y de Internet. Con pistas locales y sin plugins activos puede mostrarse un [aviso semanal](../producto/windows.md#reconocer-inicio).
+  - **Bienvenida e Inicio.** La [visita](../producto/windows.md#bienvenida) separa la demostración del gestor real. En [Inicio](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/qml/views/HomeView.qml) la acción principal de la colección vacía depende de las fuentes y de Internet. Con pistas locales y sin plugins activos puede mostrarse un [aviso semanal](../producto/windows.md#reconocer-inicio).
 - CLI: `ciacco plugin list|marketplace|install|install-catalogue|connect|disconnect|uninstall|search|resolve|download|import-playlist|import-likes|import-subscriptions`. `install-catalogue <id> --connect` instala el paquete verificado y arranca su servicio gestionado en un solo paso.
 - SQLite conserva, entre otras tablas, el estado del plugin (`PluginState`), los vínculos a copias locales (`PluginTrackMap`) y las preferencias por pista (`PluginTrackReaction`).
 

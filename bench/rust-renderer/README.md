@@ -86,7 +86,7 @@ Sus límites funcionales se describen en los [contratos del renderer](../../docs
   Release; usar la misma máquina, GPU, controlador, energía, resolución, escala,
   refresco y estado de efectos. Ventanas visibles y expuestas, sin cargas rivales.
 - Usar entradas y recorrido equivalentes: fixture sintético `art` del
-  [banco de Windows](../README.md#medir-la-memoria-del-escritorio-real-en-windows),
+  [banco de Windows](https://github.com/dbqp01/ciacco/blob/473bc137/bench/README.md#medir-la-memoria-del-escritorio-real-en-windows),
   416 pistas y 104 portadas; perfiles temporales separados y nuevos por proceso.
   Igualar tamaño visible, contenido, orden, animación y tratamiento de imágenes.
 - Definir antes de medir inicio y fin de cada fase, calentamiento, duración,
@@ -140,7 +140,7 @@ ante robo de foco, bloqueo de entrada o regresión de reproducción.
 
 ### Referencias y límites
 
-El [arnés de biblioteca](../README.md#scroll-y-latencia-del-escritorio-visible-sin-audio)
+El [arnés de biblioteca](https://github.com/dbqp01/ciacco/blob/473bc137/bench/README.md#scroll-y-latencia-del-escritorio-visible-sin-audio)
 mide el ejecutable Qt real y su p95 entre cuadros completados por Qt, no la
 cadencia física. `windows-memory.ps1` usa escritorio privado y mide rutas y
 memoria; no acredita fluidez visible ni sonido. El [banco nativo](../native/README.md)

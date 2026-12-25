@@ -1,6 +1,8 @@
 # Primeros pasos con Ciacco v5 en Windows
 
-Para instalar o usar el ZIP portable, consulta la [descarga publicada](../verificacion/distribucion.md#descarga-publicada). Para desarrollo, empieza por [compilar el escritorio](../../desktop/README.md).
+> Referencia histórica del escritorio Qt publicado en v5.0.1. El árbol actual usa el [shell Rust](../../crates/desktop-ui/README.md); estas acciones son objetivos de paridad, no una lista de funciones verificadas del shell actual. Consulta [aceptación](../verificacion/aceptacion.md).
+
+Para instalar o usar el ZIP portable, consulta la [descarga publicada](../verificacion/distribucion.md#descarga-publicada). Para desarrollo, empieza por [compilar el escritorio Rust](../../crates/desktop-ui/README.md).
 La instalación 4.6.2 usa otro cliente. v5 no importa automáticamente su biblioteca.
 
 ## Bienvenida
@@ -97,7 +99,7 @@ Una letra con marcas en un archivo compatible, como `.lrc` o `.ttml`, puede segu
 | **Studio** | Usa Large v3 y requiere NVIDIA con CUDA y al menos 5 GiB de memoria de vídeo. |
 | **Smart** | Elige una ruta según la letra disponible, el equipo y los motores preparados. |
 
-El [selector de Letras](../../desktop/qml/views/LyricsAiView.qml) muestra el plan,
+El [selector de Letras](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/qml/views/LyricsAiView.qml) muestra el plan,
 los modelos compatibles y el tamaño estimado. Las cifras del recorrido de
 ejemplo pueden variar según la selección y los componentes ya descargados.
 El **editor Studio** sirve para corregir marcas manualmente incluso sin instalar

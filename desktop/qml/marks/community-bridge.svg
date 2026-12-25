@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <title>Puente comunitario — marca propia de Ciacco</title>
-  <rect width="64" height="64" rx="14" fill="#D8F0E5"/>
-  <g fill="none" stroke="#215044" stroke-width="3.25" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M13 43h38M18 43V31C22 19 42 19 46 31v12M26 43V27m12 16V27"/>
-    <path d="M14 34h4m28 0h4"/>
-  </g>
-</svg>

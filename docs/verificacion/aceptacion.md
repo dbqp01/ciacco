@@ -2,9 +2,9 @@
 
 Consulta la [hoja de ruta](../../ROADMAP.md) y los [resultados por revisión](resultados.md). En filas compartidas, registra Windows y Android por separado.
 
-Estados: `[ ]` **no verificado end-to-end** (puede haber código ya implementado), `[x]` verificado con evidencia ejecutada. Plataformas: **C** = `ciacco-core` / `cli`, **D** = `ciacco-desktop` (Windows Qt/QML), **M** = `ciacco-devices` (Android Compose).
+Estados: `[ ]` **no verificado end-to-end** (puede haber código ya implementado), `[x]` verificado con evidencia ejecutada. Plataformas: **C** = `ciacco-core` / `cli`, **D** = `ciacco-desktop-ui` (Windows Rust nativo), **M** = `ciacco-devices` (Android Compose).
 
-Anota fecha, commit, entorno, [modo de verificación](../verificacion-v5.md), evidencia y límites. Mantén abierta una fila si solo se ha comprobado una parte. Una marca histórica debe volver a contrastarse con el corte que se va a distribuir.
+Anota fecha, commit, entorno, [modo de verificación](../verificacion-v5.md), evidencia y límites. Mantén abierta una fila si solo se ha comprobado una parte. Qt se retiró del árbol; toda prueba que menciona ese renderer constituye evidencia histórica exclusivamente. Una marca histórica debe volver a contrastarse con el corte que se va a distribuir.
 
 ## Qué volver a comprobar
 
@@ -39,15 +39,15 @@ En ambos pases la sesión del PID mostró señal en la salida predeterminada, la
 
 | | Función | Plat. | Criterio |
 |---|---|---|---|
-| [ ] | Arranque y single-instance | D | Segunda instancia enfoca la primera y encola archivos; un solo proceso (`QLocalServer`) y un solo lock de DB/audio. |
-| [ ] | Ventana y titlebar | D | Min/max/cerrar, arrastre (`startSystemMove`), doble clic para maximizar y DPI 100–200 % correctos en Windows 10/11. |
-| [ ] | Bandeja del sistema | D | `QSystemTrayIcon`: cerrar a bandeja, menú con reproducir/pausar/siguiente/salir y restauración al hacer clic. |
+| [ ] | Arranque y single-instance | D | Segunda instancia enfoca la primera y encola archivos; un solo proceso  y un solo lock de DB/audio. |
+| [ ] | Ventana y titlebar | D | Min/max/cerrar, arrastre , doble clic para maximizar y DPI 100–200 % correctos en Windows 10/11. |
+| [ ] | Bandeja del sistema | D | cerrar a bandeja, menú con reproducir/pausar/siguiente/salir y restauración al hacer clic. |
 | [ ] | Navegación desktop | D | Barra amplia y compacta con Buscar, Inicio, Destacados, Plugins, colección, Letras y Ajustes. Volver conserva vista, selección y foco. |
 | [ ] | Búsqueda en Ajustes | D | Comprobar consultas sin tildes, flechas, activación y Esc. Abrir un destino sin conceder permisos, iniciar descargas ni buscar actualizaciones. |
 | [ ] | Navegación móvil | M | Barra inferior `Inicio · Biblioteca · Buscar · Ajustes`; Artistas y Géneros como pestañas de Biblioteca. |
 | [ ] | Onboarding | D/M | Tour de primera ejecución con la navegación v5; no reaparece tras actualizar. |
 | [ ] | Búsqueda global | D/M | Resultados de biblioteca y comandos desde cualquier vista, con teclado y lector de pantalla. |
-| [ ] | Atajos y controles multimedia | D/M | En la ventana principal Windows, Tab y Mayús+Tab no seleccionan controles; Espacio tras clicar Letra/Cola pausa o reanuda una vez y en Buscar escribe un espacio. Contrastar la [regresión Qt](../../desktop/tests/quick/tst_shortcuts.qml) con la ventana visible y la tecla física de reproducir/pausar (SMTC). En Android probar MediaSession por separado. |
+| [ ] | Atajos y controles multimedia | D/M | En la ventana principal Windows, Tab y Mayús+Tab no seleccionan controles; Espacio tras clicar Letra/Cola pausa o reanuda una vez y en Buscar escribe un espacio. Contrastar la [regresión Qt](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_shortcuts.qml) con la ventana visible y la tecla física de reproducir/pausar (SMTC). En Android probar MediaSession por separado. |
 | [ ] | Archivos abiertos | D/M | Asociación de audio, allowlist en el core (`ensure_library_path` + `opened_paths`), cola de archivos pendientes y `--tray`. |
 | [ ] | Diálogos nativos | D | Selector de carpetas, revelar en Explorer y abrir enlace externo sin WebView. |
 | [ ] | Ventana flotante | D | Ventana transparente frameless always-on-top en Windows; bounds persistidos, transporte y cierre que no mata la app. |
@@ -63,7 +63,7 @@ En ambos pases la sesión del PID mostró señal en la salida predeterminada, la
 | [ ] | Carpetas | D/M | Archivos locales y Ajustes permiten añadir, navegar, filtrar y reescanear carpetas en Windows. Comprobar `/Music` + `READ_MEDIA_AUDIO` en Android. |
 | [ ] | Inicio | D/M | En escritorio, probar recientes, Destacados y los estados sin colección, con fuentes y sin Internet. Revisar también el inicio móvil. |
 | [ ] | Biblioteca | D/M | Canciones, Álbumes, Favoritas, Listas y Archivos locales en Windows. Búsqueda, orden y filtros conservan contexto en cada interfaz. |
-| [ ] | Artistas | D/M | El [banco Windows de Artistas](rendimiento-ola5.md#flujo-de-artista) comprobó que se ve la portada en el mosaico y abre la ficha local con fuente lenta, con fallo y sin conexión; con la fuente lenta comprobó además biografía y paginación. Cotejar también una [identidad híbrida](../../desktop/tests/quick/tst_artist_hybrid.qml) y un homónimo sin corroborar al abrir desde Buscar y Biblioteca. Distinguir portada de álbum de foto del artista. En móvil, comprobar la pestaña de Biblioteca. |
+| [ ] | Artistas | D/M | El [banco Windows de Artistas](rendimiento-ola5.md#flujo-de-artista) comprobó que se ve la portada en el mosaico y abre la ficha local con fuente lenta, con fallo y sin conexión; con la fuente lenta comprobó además biografía y paginación. Cotejar también una [identidad híbrida](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_artist_hybrid.qml) y un homónimo sin corroborar al abrir desde Buscar y Biblioteca. Distinguir portada de álbum de foto del artista. En móvil, comprobar la pestaña de Biblioteca. |
 | [ ] | Géneros | D/M | En Windows, filtrar álbumes y pistas, distinguir «Sin género» de la etiqueta literal y volver del detalle. En móvil, revisar la pestaña de Biblioteca. |
 | [x] | Metadatos de uso | C | Ola 10, 23 dic 2026, Windows, base `93f77cba` + parche. En `cargo test --workspace --locked -j 1`, `db::tests` y `sync::tests` ejercitaron `records_plays_skips`, `full_scan_rereads_sidecars_without_resetting_usage`, `keeps_tracks_of_missing_folder_and_restores_stats_on_reinsert`, `stats_follow_the_audio_hash_when_a_folder_is_renamed` y `sync_stats_merge_keeps_local_progress`: rating, love, reproducciones y skips sobreviven a reindexado, renombrado de carpeta, reinserción y mezcla de sync. Son pruebas de core; no cubren la interfaz ni Android. |
 | [ ] | Artistas: info externa | D/M | Biografía y fotos con caché, refresco configurable y opción de desactivar; sin bloquear la vista. |
@@ -75,16 +75,16 @@ En ambos pases la sesión del PID mostró señal en la salida predeterminada, la
 | | Función | Plat. | Criterio |
 |---|---|---|---|
 | [x] | Player en el core | C | Ola 10, 23 dic 2026, Windows, base `93f77cba` + parche. En `cargo test --workspace --locked -j 1`, `player::tests` y `audio::tests` ejercitaron `eof_advances_queue_and_records_play_stats`, `repeat_one_all_and_off_behave_accurately_on_eof`, `sleep_timer_end_of_track_stops_on_eof_and_resets`, `session_save_and_missing_file_restore_guard`, cola, shuffle, reordenado y promoción gapless/crossfade. Son pruebas del core; no acreditan la salida física ni los shells Android/Qt. |
-| [ ] | Transporte | C | Play/pause/resume/stop/seek/volumen desde Qt (`cxx`), Android (`UniFFI`) y API agéntica con estado único. |
+| [ ] | Transporte | C | Play/pause/resume/stop/seek/volumen desde el shell Rust, Android (`UniFFI`) y API agéntica con estado único. |
 | [ ] | Now Playing | D/M | Vista completa en desktop; en móvil safe areas y controles táctiles; sin regresiones de fps. |
-| [ ] | Cola | D/M | Reordenar, quitar y limpiar desde el player. En Windows verificar que la pista suelta desde Biblioteca o Buscar puede continuar sin perder inserciones manuales; «solo esta pista» no activa la radio. Comparar con la [prueba local](../../desktop/tests/quick/tst_local_queue_continuation.qml); validar el proveedor por separado. |
+| [ ] | Cola | D/M | Reordenar, quitar y limpiar desde el player. En Windows verificar que la pista suelta desde Biblioteca o Buscar puede continuar sin perder inserciones manuales; «solo esta pista» no activa la radio. Comparar con la [prueba local](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_local_queue_continuation.qml); validar el proveedor por separado. |
 | [ ] | Sleep timer | D/M | Menú del player, duración restante visible y parada suave al terminar. |
 | [ ] | Controles configurables | D/M | El usuario elige qué controles ve; la elección persiste en `SettingsStore` y se sincroniza. |
 | [ ] | Letras | D/M | Heurística: palabra si hay alineación, línea si no; scroll, tamaño y contraste AA. |
 | [ ] | Lyrics Studio | D/M | Se abre desde Letras/Now Playing, no desde la barra; editar y guardar tiempos sin perder la pista. |
 | [ ] | Motores de letras | D | Probar [Lite, Turbo y Studio](../producto/windows.md#qué-significa-cada-ejemplo-de-letra). Distinguir alineación con wav2vec2 de la transcripción con Whisper. Comprobar descarga bajo demanda, compatibilidad, cancelación y reparación. |
 | [ ] | Alineado en móvil | M | Sin ONNX en el APK: `.lrc`/LRCLIB local y delegación de Lite/Turbo/Studio al desktop por LAN. |
-| [ ] | Gapless y crossfade audibles | C/D | Las [tres pruebas obligatorias en Windows](../../scripts/windows/test-ci-rust.py) verifican la transición y la reanudación de seek sobre PCM en memoria. Escuchar dos pistas distinguibles en salida física, con y sin crossfade, al cambiar de app y mientras carga la cola. |
+| [ ] | Gapless y crossfade audibles | C/D | Las [tres pruebas obligatorias en Windows](https://github.com/dbqp01/ciacco/blob/473bc137/scripts/windows/test-ci-rust.py) verifican la transición y la reanudación de seek sobre PCM en memoria. Escuchar dos pistas distinguibles en salida física, con y sin crossfade, al cambiar de app y mientras carga la cola. |
 | [ ] | ReplayGain y loudness | C | Modos track/album/off y loudness ISO 226 dependiente de volumen, sin bombear. |
 | [ ] | Salida de audio | D | Selección de dispositivo, persistencia en `SettingsStore` y fallback al predeterminado si desaparece. |
 | [ ] | Medidores y modo ambiente | D/M | Medidores lock-free y modo ambiente con volumen persistido en `SettingsStore`. |
@@ -116,7 +116,7 @@ En ambos pases la sesión del PID mostró señal en la salida predeterminada, la
 | [ ] | Continuidad de radio | C/D | Pasar entre dos tandas, intercalar una pista manual, cambiar de fuente y descartar respuestas tardías. Probar pista suelta con Repetir todo. |
 | [ ] | Consulta de cuenta | C/D | Mostrar la única fuente sin pedir sus listas. Elegir fuente, denegar acceso, fallar la segunda página, reintentar y revocar. Confirmar que consultar no importa ni sobrescribe datos locales. |
 | [ ] | Cola de búsqueda | C/D | Elegir un resultado entre dos ocurrencias repetidas. Verificar orden e identidad, fallo de Anterior y pausa durante una respuesta pendiente. Probar la radio por separado. |
-| [ ] | Ediciones locales y de proveedores | C/D | Ola 6, sobre `4116cbfe` + parche. La [prueba Qt con biblioteca y dos fuentes](../../desktop/tests/quick/tst_unified_library.qml) ejercitó reproducción mixta con prioridad por copia exacta, duplicados de la lista, años conocidos, resultados parciales y funcionamiento sin conexión. El guardado se inició explícitamente. Son fixtures locales; queda comprobar catálogos cambiantes de proveedores reales y persistencia en un perfil de uso prolongado. |
+| [ ] | Ediciones locales y de proveedores | C/D | Ola 6, sobre `4116cbfe` + parche. La [prueba Qt con biblioteca y dos fuentes](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_unified_library.qml) ejercitó reproducción mixta con prioridad por copia exacta, duplicados de la lista, años conocidos, resultados parciales y funcionamiento sin conexión. El guardado se inició explícitamente. Son fixtures locales; queda comprobar catálogos cambiantes de proveedores reales y persistencia en un perfil de uso prolongado. |
 | [ ] | Descarga de una pista | C/D | Rechazar la misma transferencia simultánea, reintentar tras error, localizar la copia y distinguir el mismo ID en dos fuentes. |
 | [ ] | Escucha integrada | C/D | Verificar una fuente autorizada con su origen, calidad, avance, salto y cola mixta. Probar caída del servicio y recuperación local. |
 | [ ] | Importación | C/D | Distinguir referencias y audio, conservar orden y repetidos, reintentar sin duplicar y rechazar persistencia en `sessionOnly`. |
@@ -126,8 +126,8 @@ En ambos pases la sesión del PID mostró señal en la salida predeterminada, la
 | | Función | Plat. | Criterio |
 |---|---|---|---|
 | [x] | EQ paramétrico | C | Ola 10, 23 dic 2026, Windows, base `93f77cba` + parche. En `audio::tests` (`cargo test --workspace --locked -j 1`), `parametric_32_bands_support_all_five_filter_kinds` y `biquad_flushes_denormals_and_smooths_parameter_jumps` cubren los cinco tipos, 32 bandas, denormales y saltos suavizados. No mide respuesta audible con micrófono ni prueba los editores de interfaz. |
-| [ ] | Editor de bandas | D/M | Ajustar las 10 bandas en [Windows](../../desktop/qml/views/EqualizerView.qml). En [Android](../../devices/app/src/main/java/io/ciacco/app/ui/Sheets.kt), editar las 8 visibles y comprobar que se conservan las otras dos. |
-| [ ] | Editor avanzado | D | 32 bandas, tipos de filtro y valores numéricos en Qt/QML conservando el lenguaje visual de Ciacco. |
+| [ ] | Editor de bandas | D/M | Ajustar las 10 bandas en [Windows](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/qml/views/EqualizerView.qml). En Android, editar las bandas visibles y comprobar que se conservan las otras dos. |
+| [ ] | Editor avanzado | D | 32 bandas, tipos de filtro y valores numéricos en el shell Rust conservando el lenguaje visual de Ciacco. |
 | [x] | Perfiles por salida | C | Ola 10, 23 dic 2026, Windows, base `93f77cba` + parche. `eq_patches_target_default_and_active_device_profiles` y `device_eq_profiles_fall_back_to_default` pasaron en `cargo test --workspace --locked -j 1`: cada dispositivo conserva su curva, el parche por defecto se aplica donde falta perfil y la curva activa no se mezcla. No prueba cambio de dispositivo WASAPI real. |
 | [x] | Override por pista | C | Ola 10, 23 dic 2026, Windows, base `93f77cba` + parche. `eq_device_profiles_and_track_overrides_roundtrip`, `per_track_override_survives_unrelated_settings_sync` y `recycled_queue_id_cannot_apply_another_recording_equalizer` pasaron en `cargo test --workspace --locked -j 1`: el ajuste manual por pista no contamina el perfil del dispositivo y no se reaplica a otra grabación. Son pruebas de core, no de la interfaz. |
 | [ ] | AutoEQ | C | Importar perfiles locales y buscar perfiles bajo demanda con red (el árbol de resultados no se empaqueta); previsualizar y aplicar. |
@@ -164,7 +164,7 @@ En ambos pases la sesión del PID mostró señal en la salida predeterminada, la
 
 | | Función | Plat. | Criterio |
 |---|---|---|---|
-| [ ] | Discord | D | Rich Presence desde `desktop-ffi` con portada, técnica, botones y estado idle según `SettingsStore`. |
+| [ ] | Discord | D | Rich Presence desde la integración del escritorio Rust (pendiente de conectar/verificar) con portada, técnica, botones y estado idle según `SettingsStore`. |
 | [ ] | Updater e instalador Windows | D | Despliegue Qt y NSIS firmado en Windows limpio. Comprobar aviso de actualización manual, coexistencia con v4, salto real entre versiones, desinstalación y retorno con datos intactos. |
 | [ ] | Licencia Qt LGPLv3 | D | Solo módulos LGPLv3 (check CI contra GPLv3-only), DLLs dinámicas reemplazables y avisos/oferta en About. |
 | [ ] | MediaSession y FGS Android | M | `Media3 1.11.1` + `PlaybackForegroundService` (`mediaPlayback`) + `SyncForegroundService` (`dataSync`) estables. |

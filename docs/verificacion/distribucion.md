@@ -27,12 +27,6 @@ Usar Windows limpio en VM, sin Qt ni herramientas de desarrollo, con instantáne
 
 Contrastar las notas de entrega con evidencia del corte. Lectura de TTML no acredita exportación; no anunciar WMA ni conectores sin pruebas reales. La firma, Windows limpio, escucha humana y actualización entre versiones siguen pendientes salvo evidencia nueva documentada.
 
-## Errores frecuentes en builds aisladas o portables
+## Ejecutable Rust actual
 
-### `No se encontró Qt6Network.dll` (u otras `Qt6*.dll`)
-
-Ocurre cuando se ejecuta `target/qt-release/ciacco_desktop.exe` directamente desde el Explorador, o al armar una carpeta portable/aislada sin desplegar las bibliotecas dinámicas de Qt y el runtime de MinGW junto al ejecutable.
-
-- **Causa:** Este build enlaza Qt dinámicamente y no copia `Qt6Core.dll`, `Qt6Gui.dll`, `Qt6Network.dll`, `Qt6Qml.dll`, `Qt6Quick.dll`, `Qt6Widgets.dll`, `Qt6Svg.dll`, los plugins de plataforma/QML ni `libgcc_s_seh-1.dll` / `libstdc++-6.dll` / `libwinpthread-1.dll` en `target/qt-release/`.
-- **Solución para desarrollo:** lanzar desde PowerShell con `C:\Qt\Tools\mingw1510_64\bin` y `C:\Qt\6.12.1\mingw_64\bin` al inicio de `PATH`.
-- **Solución para distribución:** [M5](../verificacion-v5.md#m5--empaquetado-windows-no-publica) documenta `package.py --verify-only` sobre un despliegue temporal y el modo que produce el instalador NSIS. El ZIP portable se crea en un paso separado del [workflow de tags](../../.github/workflows/ci.yml), con las DLL, plugins y licencias, no comprimiendo el `.exe` suelto.
+Compila desde la raíz con `cargo build --release -p ciacco-desktop-ui --locked`. El shell Rust no requiere DLL de Qt. El [empaquetador nativo](../verificacion-v5.md#m5--empaquetado-windows-no-publica) verifica el cargador en un directorio aislado y opcionalmente genera NSIS y ZIP con sus licencias; conserva el nombre instalado `ciacco_desktop.exe`. No reutilices el despliegue Qt anterior. Los errores de Qt6*.dll descritos en cortes previos solo aplican a esos binarios históricos.

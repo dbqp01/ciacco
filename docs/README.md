@@ -1,6 +1,6 @@
 # Ciacco v5
 
-**En desarrollo.** La prioridad es Windows x64. Android comparte el núcleo y se valida por separado.
+**En desarrollo.** Windows x64 usa el shell nativo Rust. Android comparte el núcleo y se valida por separado. El árbol Qt y el sitio Astro se retiraron; las mediciones y capturas de ese corte se conservan únicamente como antecedentes.
 
 [Qué cambió](cambios.md) · [Qué falta](../ROADMAP.md) · [Qué se ha comprobado](verificacion/aceptacion.md)
 
@@ -10,14 +10,15 @@
 |---|---|
 | Usar el reproductor o editar una letra | [Windows y Studio](producto/windows.md) · [Diseño y accesibilidad](producto/diseno.md) |
 | Encontrar código y depurar un cambio | [MCP de desarrollo e iteración local](desarrollo/flujo.md) · [Arquitectura](desarrollo/arquitectura.md) |
-| Compilar | [Windows](../desktop/README.md) · [Android](../devices/README.md) · [CLI](../cli/README.md) |
+| Completar los recorridos de la interfaz Rust | [Plan de paridad funcional y responsabilidades del core](desarrollo/plan-ui-rust.md) |
+| Compilar | [Windows](../crates/desktop-ui/README.md) · [Android](../devices/README.md) · [CLI](../cli/README.md) |
 | Integrar un servicio | [Plugins](integraciones/plugins.md) · [Proveedores instalables](integraciones/proveedores.md) |
 | Entender la ficha de artista híbrida | [Ola 3: biblioteca y fuentes](desarrollo/biblioteca-y-fuentes.md) |
 | Automatizar el reproductor | [API local, CLI y MCP del reproductor](integraciones/api-local.md) |
 | Investigar la reproducción compartida | [Sala experimental](desarrollo/sala-lan.md) |
 | Verificar un cambio | [Comandos por tipo de cambio](verificacion-v5.md) · [Resultados por revisión](verificacion/resultados.md) |
 | Medir o distribuir | [Rendimiento](verificacion/rendimiento.md) · [Distribución en Windows](verificacion/distribucion.md) |
-| Evaluar una interfaz propia en Rust | [Contratos propuestos](desarrollo/contratos-renderer.md) · [Shell nativo Rust](../crates/desktop-ui/README.md) · [Resultados del corte](verificacion/resultados.md#shell-nativo-rust--23-de-diciembre-de-2026) |
+| Entender la migración histórica a Rust | [Contratos de renderizado](desarrollo/contratos-renderer.md) · [Shell nativo Rust](../crates/desktop-ui/README.md) · [Resultados del corte](verificacion/resultados.md#shell-nativo-rust--23-de-diciembre-de-2026) |
 
 ## Qué documentar
 
@@ -35,7 +36,7 @@ un permiso nuevo para actualizar un plugin sí la requiere.
 
 ## Identificar una compilación
 
-El [núcleo](../crates/ciacco-core/Cargo.toml), los puentes, [Android](../devices/app/build.gradle.kts) y [CMake](../desktop/CMakeLists.txt) declaran `5.0.1`. La [distribución de Windows](verificacion/distribucion.md) identifica la descarga publicada. Que `main` conserve ese número no significa que sus cambios ya estén en el instalador.
+Consulta las versiones del [núcleo](../crates/ciacco-core/Cargo.toml), [escritorio Rust](../crates/desktop-ui/Cargo.toml) y [Android](../devices/app/build.gradle.kts); son versiones de componentes, no necesariamente la versión de distribución. La [distribución de Windows](verificacion/distribucion.md) identifica la descarga publicada. Que `main` conserve ese número no significa que sus cambios ya estén en el instalador.
 
 Desde la raíz, usa `git status -sb` y `git log -1 --oneline`. Para un ensayo
 registra los cambios locales y el SHA-256 del ejecutable en la [plantilla](verificacion-v5.md#plantilla-de-reporte).

@@ -11,15 +11,13 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 NAV = ROOT / "graphify-out/navigation"
 DATABASE = NAV / "v5.db"
-SHADERS = (".frag", ".vert")
 sys.dont_write_bytecode = True
 SNAPSHOT = ROOT / "graphify-out/v5"
 INVENTORY = SNAPSHOT / ".sources"
 GRAPH = SNAPSHOT / "graphify-out/graph.json"
 SOURCES = (
-    "crates/*/src/*.rs", "cli/src/*.rs", "desktop/src/*.cpp", "desktop/src/*.h",
-    "desktop/qml/*.js", "desktop/qml/*.qml", "devices/app/src/main/*.kt", "plugins/internet-radio/index.js",
-    "desktop/qml/effects/shaders/*.frag", "desktop/qml/effects/shaders/*.vert",
+    "crates/*/src/*.rs", "cli/src/*.rs",
+    "devices/app/src/main/*.kt", "plugins/internet-radio/index.js",
 )
 EXCLUDE = re.compile(
     r"(^|/)(tests?|fixtures|benches|examples)/|(^|/)(\w+_)?tests?\.rs$"
@@ -79,9 +77,6 @@ def update_native(files, previous):
             data = production_rust(data, parser)
             if re.search(rb"(?m)^\s*#\[(?:tokio::)?test\]", data):
                 sys.exit(f"Unfiltered Rust test in {path}")
-        elif path.endswith(".js"):
-            # QML's JS directives aren't ECMAScript. Keep the line breaks.
-            data = re.sub(rb"(?m)^\.(?:pragma|import) [^\r\n]*", b"", data)
         if not dst.exists() or dst.read_bytes() != data:
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(data)
@@ -90,24 +85,21 @@ def update_native(files, previous):
         stale = SNAPSHOT / path
         if stale.resolve() == stale and stale.is_relative_to(SNAPSHOT):
             stale.unlink(missing_ok=True)
-    (SNAPSHOT / ".graphifyrc").write_text("language.h=cpp\nquery_budget=500\nquery_depth=1\n", encoding="ascii")
+    (SNAPSHOT / ".graphifyrc").write_text("query_budget=500\nquery_depth=1\n", encoding="ascii")
     subprocess.run([sys.executable, "-m", "graphify", "update", ".", "--no-cluster"],
                    cwd=SNAPSHOT, check=True)
 
 
 def update(files, previous, built):
-    from v5_qml import qml_records
     from v5_navigation import build_index
 
     started = time.time_ns()
-    qml = qml_records(ROOT, [p for p in files if p.endswith(".qml")], NAV / "qml")
-    shaders = {p for p in files if p.endswith(SHADERS)}
-    native = files - qml.keys() - shaders
-    old_native = {p for p in previous if not p.endswith((".qml", *SHADERS))}
-    if (native != old_native or Path(__file__).stat().st_mtime_ns > built
-            or any((ROOT / p).stat().st_mtime_ns > built for p in native)):
-        update_native(native, old_native)
-    build_index(DATABASE, GRAPH, SNAPSHOT, native, qml, ROOT, shaders)
+    # Previous inventories may include retired paths. All current source files
+    # are supported directly; retain no stale source in the generated snapshot.
+    if (files != previous or Path(__file__).stat().st_mtime_ns > built
+            or any((ROOT / p).stat().st_mtime_ns > built for p in files)):
+        update_native(files, previous)
+    build_index(DATABASE, GRAPH, SNAPSHOT, files)
     INVENTORY.write_text("\n".join(sorted(files)), encoding="utf8")
     # Edits made during extraction must still trigger the stale warning.
     os.utime(INVENTORY, ns=(started, started))
@@ -119,7 +111,7 @@ def index_state():
     ready = GRAPH.is_file() and INVENTORY.is_file() and DATABASE.is_file()
     built = INVENTORY.stat().st_mtime_ns if ready else 0
     stale = (not ready or files != previous or any(p.stat().st_mtime_ns > built for p in
-             [Path(__file__), ROOT / "scripts/v5_qml.py", ROOT / "scripts/v5_navigation.py"])
+             [Path(__file__), ROOT / "scripts/v5_navigation.py"])
              or any((ROOT / p).stat().st_mtime_ns > built for p in files))
     return files, previous, built, stale
 
@@ -160,12 +152,12 @@ def serve():
 
     @server.tool(annotations=read, structured_output=False)
     def refs(name: str) -> str:
-        """List v5 references to a symbol, e.g. Store.playQueueIndex, with file and line."""
+        """List v5 references to a symbol, e.g. Player.play_queue_index, with file and line."""
         return search("refs", name)
 
     @server.tool(annotations=read, structured_output=False)
     def trace(source: str, target: str) -> str:
-        """Show one static v5 path across QML, C++, Rust or Kotlin. Verify runtime branches."""
+        """Show one static v5 path across Rust or Kotlin. Verify runtime branches."""
         return search("trace", source, target)
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
@@ -176,7 +168,7 @@ def serve():
         if not refreshing.acquire(blocking=False):
             raise ToolError("Refresh already in progress.")
         try:
-            # Isolate Graphify and Qt diagnostics from the stdio protocol.
+            # Isolate Graphify diagnostics from the stdio protocol.
             result = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()), "update"],
                                     cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True)
         finally:

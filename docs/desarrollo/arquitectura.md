@@ -2,24 +2,20 @@
 
 ## Principio rector
 
-Un solo core Rust, puro y multiplataforma, es dueño del estado y de las reglas.
-Los shells (Qt/QML en escritorio, Jetpack Compose en Android, CLI/MCP) son delgados:
-traducen gestos a comandos y dibujan snapshots/eventos. No duplican cola, biblioteca,
-DSP, sesiones ni lógica de proveedores.
+El core Rust conserva reglas, estado, SQLite, reproducción, fuentes y trabajos. Los shells presentan los datos y envían intenciones; ni la red ni la E/S pesada deben ejecutarse en el hilo de dibujo o callback de audio.
 
 ```mermaid
-flowchart LR
-    QML["Qt / QML"] --> Bridge["CoreBridge · C++"] --> FFI["desktop-ffi · cxx"]
-    UI["Android · Compose"] --> Kotlin["android-ffi · UniFFI"]
-    CLI["CLI o MCP"] --> API["API local · HTTP"]
-    CLI -->|CLI sin servicio, comandos compatibles| Core["CiaccoCore"]
-    FFI --> Core
-    Kotlin --> Core
-    API --> Core
-    Core --> Audio["Reproductor y DSP"]
-    Core --> Datos["SQLite, listas y preferencias"]
-    Core --> Servicios["Plugins, modelos y LAN"]
+graph TD
+    Desktop["Windows · desktop-ui (Rust)"] --> Core["ciacco-core"]
+    Compose["Android · Compose"] --> FFI["android-ffi · UniFFI"] --> Core
+    CLI["CLI / MCP"] --> API["API HTTP local"] --> Core
+    Core --> SQLite["SQLite"]
+    Core --> Audio["Audio / DSP"]
+    Core --> Host["Host de plugins"]
+    Host --> Sidecar["Procesos HTTP externos"]
 ```
+
+El escritorio usa winit, Direct3D 11/DXGI y Direct2D/DirectWrite. No enlaza Qt ni necesita un puente C++. Android traduce contratos por UniFFI y gestiona permisos, MediaSession y lifecycle. El bridge GPL-3.0 se ejecuta como proceso OS separado; el core MIT no enlaza su código.
 
 ## Mapa de módulos (`crates/ciacco-core/src/`)
 
@@ -45,106 +41,31 @@ flowchart LR
 
 ### Escritorio
 
-```text
-QML (Store.qml / vistas)
-  → CoreBridge (desktop/src/core_bridge.cpp, Q_INVOKABLE + señales)
-  → desktop-ffi (crates/desktop-ffi/src/lib.rs, cxx)
-  → CiaccoCore → player/audio/db/plugins
-  ← eventos drenados y snapshots JSON
-```
-
-Para seguir una acción usa el [índice de desarrollo](flujo.md#navegar-el-código-con-ciacco_v5).
-Por ejemplo, al pulsar una fila de [Cola](../../desktop/qml/QueuePanel.qml),
-`Store.playQueueIndex` distingue una pista de plugin de la selección local.
-
-- **Fila local.** `CoreBridge::playQueueIndex` llama a `queue_play_index_json` y este a `Player::play_queue_index`. El puente aplica la respuesta de cola y actualiza el progreso.
-- **Fila de plugin.** La solicitud conserva el `entryId` para distinguir dos apariciones de la misma pista. El puente entrega el resultado de la preparación asíncrona. Ver [reproducción remota](#reproducción-remota-plugins).
-- **Actualización de la interfaz.** El [puente](../../desktop/src/core_bridge.cpp) agrupa las lecturas de cola pendientes en cada sondeo. [Store](../../desktop/qml/Store.qml) conserva la pista actual cuando solo cambian las recomendaciones posteriores.
+`crates/desktop-ui/src/app.rs` coordina intenciones y resultados del core. `state.rs` proyecta el estado para `views/`; `gfx/` dibuja y administra recursos gráficos. `CiaccoCore` es la fuente de player, ajustes y biblioteca. Comprueba la implementación y sus límites en el [README](../../crates/desktop-ui/README.md) y el [plan funcional](plan-ui-rust.md); no presupongas una prestación por haber existido en Qt.
 
 ### Buscar artistas
 
-La [búsqueda](../../desktop/qml/views/SearchView.qml) combina coincidencias locales
-y resultados de las fuentes habilitadas. Una fuente que declara `artist_tracks`
-puede entregar páginas de canciones por ID de artista. El [host](../../crates/ciacco-core/src/plugins/mod.rs)
-comprueba la capacidad antes de pedirlas. La [cobertura de la respuesta](../integraciones/plugins.md#contrato-común)
-determina qué puede afirmarse sobre la discografía.
-
-En la [ficha del artista](../../desktop/qml/views/ArtistsView.qml) se distingue
-una descarga mapeada de una coincidencia por catálogo. Con evidencia de dos
-o más lanzamientos propios, la ruta de corroboración comprueba créditos y
-pistas. Con menos evidencia, el modo catálogo puede mostrar al candidato
-mejor puntuado: ver una foto o canciones no demuestra que se haya resuelto un homónimo.
+El [contrato de identidad y catálogo híbrido](biblioteca-y-fuentes.md) distingue resultados locales de identidades remotas. El core lleva caché, corroboración y cancelación (`plugins/{federated_search,hybrid_detail,unified_artist,artist_identity}.rs`). Las interfaces conservan procedencia, estados de cobertura y resultados parciales. No fusionan por nombre solamente.
 
 ### Detección de cambios en Windows
 
-1. [Ajustes](../../desktop/qml/views/SettingsView.qml) muestra el estado recibido. [Store](../../desktop/qml/Store.qml) llama a `setLibraryWatchPreference` del [puente C++](../../desktop/src/core_bridge.cpp).
-2. [desktop-ffi](../../crates/desktop-ffi/src/lib.rs) valida disponibilidad y guarda la elección mediante [`SettingsStore::set_library_auto_watch`](../../crates/ciacco-core/src/settings/mod.rs). Se exige esta operación explícita. Un parche genérico de preferencias no habilita la vigilancia.
-3. En el arranque normal, `prepareLibraryWatch` restaura la elección. La [fuente de eventos](../../crates/desktop-ffi/src/library_watch_source.rs) y el [trabajador](../../crates/desktop-ffi/src/library_watch_worker.rs) coordinan las carpetas con el [indexador](../../crates/ciacco-core/src/db/indexer.rs). El escaneo vigilado distingue una ausencia confirmada de un error de acceso.
-4. `libraryWatchStatusChanged` actualiza la interfaz. `preferred` expresa la elección guardada, `active` la actividad y `watching` el número de carpetas vigiladas. El escaneo manual sigue disponible. El análisis automático depende de otra preferencia, `autoAnalyzeLibrary`.
+El indexador y los ajustes de vigilancia viven en el core. La anterior fuente de eventos Qt/C++ se retira; no dar por acreditada la integración nativa de Windows hasta su prueba explícita de aceptación.
 
 ### Colecciones privadas de una fuente
 
-[PluginAccountCollection](../../desktop/qml/components/PluginAccountCollection.qml)
-puede identificar una única fuente sin leer sus listas. Al pedir **Cargar**
-o elegir la fuente, [Store](../../desktop/qml/Store.qml) comprueba el acceso y
-envía `requestPluginUserLibrary`. El puente asíncrono entrega a
-`plugin_user_library_request` la fuente, `playlists` o `likes` y la página
-(`u32` desde cero). [`get_user_library_page`](../../crates/ciacco-core/src/plugins/mod.rs)
-vuelve a validar la operación y el permiso de la cuenta. La respuesta incluye
-identificador de solicitud, fuente, tipo y página. El panel conserva lo ya
-cargado ante un fallo de paginación. Al cambiar de fuente o perder el permiso,
-limpia los datos y descarta las respuestas anteriores. Este recorrido no
-escribe en la biblioteca.
-La [importación](../../crates/ciacco-core/src/plugins/importer.rs) es otra operación.
-Consulta el [contrato de cuenta](../integraciones/plugins.md#lectura-de-la-biblioteca-de-una-cuenta).
+Consulta [contrato de plugins](../integraciones/plugins.md). El host aplica capacidades y permisos, valida identidad y ámbito por proveedor. La consulta no muta una cuenta externa; una acción explícita decide importar o guardar. El renderer no debe repetir estas reglas.
 
 ### Android
 
-`devices/` (Kotlin + Compose) consume `android-ffi` por UniFFI y servicios Kotlin
-(`PlaybackForegroundService`, `SyncForegroundService`, Media3). Los bindings Kotlin
-generados se versionan. No hay ONNX en el APK: el móvil usa DSP/.lrc local y puede
-delegar trabajos al desktop por LAN.
-
-Al elegir una fila, `CoreRepository.playQueueIndex` envía el índice y el
-identificador de ocurrencia. `dispatch_command_json` de [android-ffi](../../crates/android-ffi/src/lib.rs)
-rechaza la selección si la fila ya no coincide antes de llamar al reproductor.
+Compose → [CoreRepository](../../devices/app/src/main/java/io/ciacco/app/core/CoreRepository.kt) → [UniFFI](../../crates/android-ffi/src/lib.rs) → core. El gestor de sidecar Android arranca el ejecutable empaquetado en loopback cuando se habilita el plugin, sin token ni URL manual. Tras cambiar un contrato UniFFI, regenera bindings y prueba Android con el [runbook](../../devices/README.md).
 
 ### Reproducción remota (plugins)
 
-```text
-Búsqueda → resultados con remoteId y proveedor
-Selección → solicitud plugin:// → resolución por PluginManager
-  → JsPluginProvider (boa_engine) o HttpPluginAdapter (servicio HTTP autorizado)
-  → ResolvedStream { url, headers, mime }
-  → SymphoniaDecoder sobre HttpRangeSource
-  → misma cadena DSP (EQ, loudness, medidores, gapless/crossfade)
-```
-
-[Buscar](../../desktop/qml/views/SearchView.qml) pide conservar la cola al
-elegir un resultado. El [puente](../../crates/desktop-ffi/src/lib.rs) acepta
-`preserve_queue` únicamente con una fila. El [reproductor](../../crates/ciacco-core/src/player/mod.rs)
-usa `begin_plugin_play_now` para insertarla, o `begin_plugin_queue` para
-sustituir la cola de una colección. En ambos casos el cambio se confirma
-tras preparar el medio. Una operación posterior puede invalidar el resultado.
-Las [descargas](../integraciones/plugins.md#guardar-una-pista) se identifican por proveedor
-y pista. La respuesta de biblioteca enlaza cada URI guardada con su ID local.
-
-Una fuente `sessionOnly` no se descarga, no se importa y no persiste filas ni URLs;
-el búfer de audio vive en memoria. La [continuidad de la cola](../integraciones/plugins.md#continuidad-de-la-cola-remota)
-se decide en el reproductor, independientemente de la precarga del audio.
+El player prepara la URI `plugin://` a través del host. El core gestiona identidad de ocurrencia, continuidad, reintento acotado, sustitución de copia local exacta y warmup cancelable. La portada se resuelve con una clave estable y se sirve como ruta de caché local desde `plugins/artwork.rs`. Una respuesta obsoleta no debe modificar otra pista ni la cola.
 
 ### CLI, MCP y daemon
 
-Esta sección describe el MCP del reproductor. Para consultar el código usa [`ciacco_v5`](flujo.md#navegar-el-código-con-ciacco_v5).
-
-La [CLI](../../cli/src/main.rs) comprueba el servicio del perfil. Si no responde,
-`is_headless_capable` permite ejecutar comandos de datos y plugins en un proceso
-temporal sin audio. Para transporte y MCP intenta conectar con el escritorio o
-lanzarlo en bandeja, salvo `--no-launch`. `ciacco daemon` ofrece un proceso
-persistente sin ventana. En escritorio, [el bloqueo de perfil](../../crates/ciacco-core/src/lib.rs)
-es exclusivo para la app o el daemon; las invocaciones one-shot usan un bloqueo
-compartido entre ellas, no una exclusión mutua global.
-Ver [ejemplos y opciones](../../cli/README.md).
+La [CLI](../../cli/README.md) usa la API HTTP autenticada local o modo one-shot cuando corresponde. El [contrato](../integraciones/api-local.md) distingue lectura de perfil, controles de transporte y credenciales. No reutilizar un token de agente para otros consumidores ni exponerlo en registros.
 
 ## Modelos y datos
 
@@ -169,12 +90,12 @@ resuelve `ciacco-v5.db`, `v5-settings.json`, `v5-session.json`, `models/`,
 `plugins/` y `downloads/`. `agent.json` contiene una credencial efímera de
 la API local. Exclúyelo de informes, ejemplos y perfiles reutilizados.
 
-- **SQLite v5** ([`CURRENT_SCHEMA_VERSION = 7`](../../crates/ciacco-core/src/db/schema.rs)): `Folder`, `Track`, `Artist`, `Genre`, `Album`,
+- **SQLite v5** ([`CURRENT_SCHEMA_VERSION = 10`](../../crates/ciacco-core/src/db/schema.rs)): `Folder`, `Track`, `Artist`, `Genre`, `Album`,
   `AlbumArtwork`, `ArtistArtwork`, `FolderTrack`, `RemovedTrack`, `TrackStatistic`,
   `PlaylistSession*`, `Lyrics`, `TrackAnalysis`, `EqDeviceProfile`,
   `TrackEqOverride`, `PluginState`, `PluginTrackMap` y `PluginTrackReaction`.
 - **Pistas remotas.** Las [reacciones locales](../integraciones/plugins.md#listas-y-reacciones-locales) se identifican por proveedor e ID remoto. Se aplican al generar sugerencias futuras.
-- **Listas.** [El directorio predeterminado](../../crates/ciacco-core/src/db/playlists.rs) es `<Música>/Ciacco/Playlists`, con alternativa `<perfil>/Playlists`. Las listas propias viven en la subcarpeta `Ciacco`. Se distinguen de archivos `.m3u` y `.m3u8` escaneados. Al iniciar Qt con `--app-data`, las listas quedan en `<perfil>/Playlists` salvo que se indique `--playlists`.
+- **Listas.** [El directorio predeterminado](../../crates/ciacco-core/src/db/playlists.rs) es `<Música>/Ciacco/Playlists`, con alternativa `<perfil>/Playlists`. Las listas propias viven en la subcarpeta `Ciacco`. Se distinguen de archivos `.m3u` y `.m3u8` escaneados. Al iniciar el shell Rust con `--profile`, las listas quedan en `<perfil>/Playlists` salvo que se indique `--playlists`.
 - **Settings** por campo en `SettingsStore`; los secretos de plugin se redactan en
   salida y nunca se registran en logs.
 - **Sesión de reproducción** persistida en el perfil; no se restaura si la pista ya

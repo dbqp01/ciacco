@@ -11,7 +11,7 @@ cuánta CPU cuesta a 60 fps, después de que el bench de efectos aislados dejara
 la CPU sin medir.
 
 El mock y sus cifras no acreditan rendimiento ni funcionalidades del escritorio
-v5. Para medir el ejecutable actual usa el [protocolo del escritorio real](../README.md#medir-la-memoria-del-escritorio-real-en-windows).
+v5. Para medir el ejecutable actual usa el [protocolo del escritorio real](https://github.com/dbqp01/ciacco/blob/473bc137/bench/README.md#medir-la-memoria-del-escritorio-real-en-windows).
 
 ## Capturas
 

@@ -1,5 +1,7 @@
 # Rendimiento en Windows
 
+Las mediciones de Qt que siguen son líneas base históricas. Para el escritorio Rust actual, ejecutar [measure.ps1](../../crates/desktop-ui/measure.ps1) tal como se explica en su [README](../../crates/desktop-ui/README.md). No comparar perfiles, GPU, DPI o escenarios distintos como un delta controlado.
+
 Las mediciones son evidencia histórica, no garantías del estado actual. Para repetirlas y comparar variantes usa el [protocolo del banco](../../bench/README.md); registra commit, cambios locales, binario, perfil, backend, escala y condiciones. Usa Release y compara recorridos equivalentes. El banco no sustituye las [pruebas de correctitud](../verificacion-v5.md).
 
 [Línea base Release de la Ola 2](rendimiento-ola2.md) y [comparación con la Ola 5](rendimiento-ola5.md): tres rondas por corte, misma biblioteca de 416 pistas. En `b117be9a` el p95 del scroll siguió en 9 ms, pero la CPU del equipo dedicada a Ciacco pasó de 4,20 % a 5,10 % de mediana. Los rangos de CPU no se solapan; las rondas no aíslan la causa. Los tiempos de escritura de portadas no miden cuándo se ven en pantalla.

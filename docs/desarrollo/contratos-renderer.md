@@ -1,11 +1,11 @@
 # Contratos para una prueba de renderer Rust
 
-Este documento delimita una **propuesta de prueba**, no una decisión de migración ni una API ya implementada. El objetivo es conectar una UI Rust al core v5 actual y contrastar su recorrido con Qt; Android queda como consumidor futuro, con aceptación propia. El core conserva estado y reglas; la UI presenta datos y envía acciones. Véase [Arquitectura](arquitectura.md).
+Este documento conserva la **propuesta histórica de prueba** que guió el shell Rust, no una API actual. El escritorio Qt se retiró; para contratos vigentes usa el código Rust y Android. El objetivo es conectar una UI Rust al core v5 actual y contrastar su recorrido con Qt; Android queda como consumidor futuro, con aceptación propia. El core conserva estado y reglas; la UI presenta datos y envía acciones. Véase [Arquitectura](arquitectura.md).
 
 ## Superficie existente
 
 - [`CiaccoCore`](../../crates/ciacco-core/src/lib.rs) arranca con rutas, configuración y un `EventSink`; `dispatch(PlayerCommand)` devuelve `CoreResult<PlayerSnapshot>`. Los [contratos tipados](../../crates/ciacco-core/src/contracts.rs) definen comandos de transporte, snapshot, eventos, errores y `QueueItem`. Posición y duración están en milisegundos. Una ocurrencia de cola tiene `entry_id`, distinto del ID de pista.
-- Qt usa QML → [`CoreBridge`](../../desktop/src/core_bridge.cpp) → [`desktop-ffi`](../../crates/desktop-ffi/src/lib.rs) → core. `library_snapshot_json` obtiene el snapshot de biblioteca; `TracksView` usa `ListView` y reutiliza delegados. Eso virtualiza vistas, no demuestra paginación de datos: [`get_tracks`](../../crates/ciacco-core/src/db/mod.rs) devuelve un `Vec`. Android también expone snapshot; su búsqueda aplica `offset` y `limit` **después** de obtener los resultados, no es paginación SQL.
+- Qt usa QML → [`CoreBridge`](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/src/core_bridge.cpp) → [`desktop-ffi`](https://github.com/dbqp01/ciacco/blob/473bc137/crates/desktop-ffi/src/lib.rs) → core. `library_snapshot_json` obtiene el snapshot de biblioteca; `TracksView` usa `ListView` y reutiliza delegados. Eso virtualiza vistas, no demuestra paginación de datos: [`get_tracks`](../../crates/ciacco-core/src/db/mod.rs) devuelve un `Vec`. Android también expone snapshot; su búsqueda aplica `offset` y `limit` **después** de obtener los resultados, no es paginación SQL.
 - `PlayerCommand` cubre transporte, pero selección y edición de cola usan otras operaciones del player/puentes. Qt diferencia pistas locales y de plugin; la preparación remota puede ser asíncrona e invalidarse. Android comprueba índice y `entry_id` antes de reproducir una ocurrencia. No asumir que todas las garantías de un puente ya existen en otro.
 - `EventSink: Send + Sync` recibe `CoreEvent`, incluidos reproducción, biblioteca, ajustes, progreso y advertencias. Qt drena eventos en `poll_events_json`; agrupa estadísticas por pista y lee el estado más reciente. Es una cola drenada, no un registro durable ni garantía de entrega individual. El progreso también tiene lecturas específicas.
 - `shutdown` del core guarda sesión, cancela trabajos y servicios y es idempotente; el puente de escritorio además invalida lecturas, detiene vigilancia y cancela preparación remota. `Drop` llama a shutdown. El bloqueo del perfil y los recursos pertenecen al propietario del core.
@@ -59,7 +59,7 @@ con el mismo proveedor y modelo explícitos. Nunca usar Free ni cambiar ajustes 
 ## Letra superpuesta
 
 Primer ensayo independiente en Windows. Usar tiempos sintéticos y una aplicación
-que elija el usuario. Tomar como referencia [FloatingPlayer](../../desktop/qml/windows/FloatingPlayer.qml)
+que elija el usuario. Tomar como referencia [FloatingPlayer](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/qml/windows/FloatingPlayer.qml)
 para identidad, búsqueda y foco. Su ventana tiene controles interactivos, de modo
 que hay que verificar por separado el paso de clics. Conservar jerarquía tipográfica,
 contraste sobre fondos claros y oscuros, acento de portada y movimiento reducido.
@@ -85,8 +85,8 @@ ni garantía de pantalla completa exclusiva. Aplicar el [protocolo de coste incr
 
 ## Exploraciones posteriores e independientes
 
-- **Ambiente y luz.** Estudiar [visual_meters](../../crates/desktop-ffi/src/lib.rs),
-  [Store](../../desktop/qml/Store.qml) y [Sinestesia](../../desktop/qml/effects/SynesthesiaField.qml).
+- **Ambiente y luz.** Estudiar [visual_meters](https://github.com/dbqp01/ciacco/blob/473bc137/crates/desktop-ffi/src/lib.rs),
+  [Store](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/qml/Store.qml) y [Sinestesia](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/qml/effects/SynesthesiaField.qml).
   Reutilizar paleta y niveles por pista. Compartir la última muestra vigente,
   descartar atrasadas y suspender lecturas sin consumidores. Probar un sumidero
   simulado lento y desconectado sin esperas en audio. Después, un dispositivo

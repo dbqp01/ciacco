@@ -1,5 +1,7 @@
 # Dirección visual de Ciacco para Windows
 
+Las capturas y límites de Qt son referencias históricas del diseño. El renderer vigente es [Rust](../../crates/desktop-ui/README.md). Para un cambio visual usa el smoke vigente y registra evidencia de la revisión actual; no interpretes las pruebas Qt como gates del renderer Rust.
+
 **La portada aporta el color. La canción marca el ritmo. La palabra que se está
 cantando debe poder leerse en todo momento.** Al explorar, manda la colección.
 Al escuchar, la portada y el verso. Al corregir, la marca que se mueve y el
@@ -22,8 +24,8 @@ con los mismos datos en ambos tamaños.
 
 Estas capturas muestran Windows en `32873af6`. Inicio, Buscar y Plugins cambiaron después. Consulta la [guía de uso](windows.md) para los controles actuales. El [recorrido M4](../verificacion-v5.md#m4--smoke-visual-y-recorrido-con-capturas)
 usa diez FLAC silenciosos con marcas LRC y se repite con una
-[portada de prueba](../verificacion-v5.md#repetir-con-una-portada-de-prueba).
-El inventario de Plugins procede de [una prueba con conectores simulados](../verificacion-v5.md#capturas-de-una-vista-durante-las-pruebas).
+[portada de prueba](https://github.com/dbqp01/ciacco/blob/473bc137/docs/verificacion-v5.md#repetir-con-una-portada-de-prueba).
+El inventario de Plugins procede de [una prueba con conectores simulados](https://github.com/dbqp01/ciacco/blob/473bc137/docs/verificacion-v5.md#capturas-de-una-vista-durante-las-pruebas).
 Los nombres de sus servicios son datos del ensayo. Consulta el
 [registro de evidencia](../verificacion/resultados.md#evidencia-del-19-de-diciembre-de-2026)
 para distinguir composición, interacción y pruebas pendientes.
@@ -83,13 +85,13 @@ Consulta los [valores del tema](#interfaz-nativa) y las [metas de contraste](#co
 ## Cómo aprobar un cambio visual
 
 1. Compara antes y después con la misma pista sintética, portada, posición y escala. Registra vista, commit, backend y diferencia intencional.
-2. Revisa **1536 × 864** y **960 × 620** lógicos, tema claro y oscuro, teclado y movimiento reducido. Para cambios de geometría prueba también las escalas y pantallas de [M4](../verificacion-v5.md#verificación-manual-que-el-smoke-no-sustituye).
+2. Revisa **1536 × 864** y **960 × 620** lógicos, tema claro y oscuro, teclado y movimiento reducido. Para cambios de geometría prueba también las escalas y pantallas de [M4](https://github.com/dbqp01/ciacco/blob/473bc137/docs/verificacion-v5.md#verificación-manual-que-el-smoke-no-sustituye).
 3. Comprueba en la ventana nativa el primer clic, la última fila, el cierre con Esc y la vuelta tras minimizar. Valida D3D11 y software por separado. Una imagen estática sirve para revisar composición. El movimiento, la respuesta y el sonido exigen recorridos.
 4. Si cambió un efecto, repite la [medición en Release](../../bench/README.md) con él activo. Anota el coste y cualquier pérdida de legibilidad. No atribuyas al producto el ahorro de una variante con el efecto apagado.
 
 ## Interfaz nativa
 
-En Windows, [Theme.qml](../../desktop/qml/Theme.qml) centraliza los valores. Usa
+En Windows, [Theme.qml](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/qml/Theme.qml) centraliza los valores. Usa
 las propiedades en los componentes para que un cambio de tema se propague.
 
 | Uso | Referencia del tema |
@@ -111,12 +113,12 @@ del [recorrido de referencia](#capturas-de-referencia).
 
 | Vista | Distribución implementada | Qué comprobar |
 |---|---|---|
-| [Ajustes](../../desktop/qml/views/SettingsView.qml) | Por debajo de 720 disminuyen el margen y el tamaño del título. El contenido se centra hasta 1240. A partir de 1020 de **contenido** los grupos, salvo Apariencia, admiten dos columnas. | En ventana de 960, mantener una sola columna de secciones. Comprobar que el buscador lleva al control sin cambiar su valor. |
-| [Servicios](../../desktop/qml/views/SourcesView.qml) | El inventario se centra hasta 1240. Usa dos columnas si caben dos elementos de 349 y la separación adaptativa; la separación es 15 o 18 según el espacio disponible. La altura disponible determina las filas por página. | Al redimensionar o volver de los detalles, comprobar que el servicio seleccionado sigue visible y los controles de página responden al clic. Tab no debe recorrerlos. |
-| [Canciones](../../desktop/qml/views/TracksView.qml) | El filtro de origen aparece con varias opciones. La ruta y «Ver todas» ocupan el lugar de «Explorar catálogo» dentro de una carpeta. | El filtro activo y la primera canción se distinguen incluso con una ruta larga. La última fila queda por encima del transporte. |
+| [Ajustes](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/qml/views/SettingsView.qml) | Por debajo de 720 disminuyen el margen y el tamaño del título. El contenido se centra hasta 1240. A partir de 1020 de **contenido** los grupos, salvo Apariencia, admiten dos columnas. | En ventana de 960, mantener una sola columna de secciones. Comprobar que el buscador lleva al control sin cambiar su valor. |
+| [Servicios](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/qml/views/SourcesView.qml) | El inventario se centra hasta 1240. Usa dos columnas si caben dos elementos de 349 y la separación adaptativa; la separación es 15 o 18 según el espacio disponible. La altura disponible determina las filas por página. | Al redimensionar o volver de los detalles, comprobar que el servicio seleccionado sigue visible y los controles de página responden al clic. Tab no debe recorrerlos. |
+| [Canciones](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/qml/views/TracksView.qml) | El filtro de origen aparece con varias opciones. La ruta y «Ver todas» ocupan el lugar de «Explorar catálogo» dentro de una carpeta. | El filtro activo y la primera canción se distinguen incluso con una ruta larga. La última fila queda por encima del transporte. |
 
-Contrasta estos límites con las pruebas de [Ajustes](../../desktop/tests/quick/tst_settings.qml),
-[Servicios](../../desktop/tests/quick/tst_sources.qml) y [Canciones](../../desktop/tests/quick/tst_tracks.qml).
+Contrasta estos límites con las pruebas de [Ajustes](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_settings.qml),
+[Servicios](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_sources.qml) y [Canciones](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_tracks.qml).
 Los valores locales de una vista no son constantes globales del tema.
 
 ## Color y contraste
@@ -129,7 +131,7 @@ El anillo `focusRing` debe distinguirse también de la selección.
 
 Objetivos de contraste del proyecto: **4,5:1** para texto normal y **3:1** para
 texto grande, controles y contornos funcionales. Probar ambos temas, alto
-contraste, portada clara, oscura y ausente. Combinar [pruebas de la barra](../../desktop/tests/quick/tst_rail_contrast.qml)
-y [paleta de Ajustes](../../desktop/tests/quick/tst_settings_palette.qml) con la
+contraste, portada clara, oscura y ausente. Combinar [pruebas de la barra](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_rail_contrast.qml)
+y [paleta de Ajustes](https://github.com/dbqp01/ciacco/blob/473bc137/desktop/tests/quick/tst_settings_palette.qml) con la
 inspección de los fondos reales. Un par de colores aislado no representa una
 superficie translúcida sobre una imagen.

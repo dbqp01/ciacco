@@ -103,7 +103,7 @@ Carga total del equipo durante el scroll: 19,93–27,52 %. Temperatura GPU antes
 ## Reproducir los pares de Release
 
 Con PowerShell 7 y Qt/MinGW del Release en `PATH`, prepara el arte sintético
-como indica el [banco](../../bench/README.md#scroll-y-latencia-del-escritorio-visible-sin-audio).
+como indica el [banco](https://github.com/dbqp01/ciacco/blob/473bc137/bench/README.md#scroll-y-latencia-del-escritorio-visible-sin-audio).
 Usa dos ejecutables independientes: `$A` apunta a la referencia preservada y
 `$B` al candidato. `$fixture` es el directorio que contiene `art/` y sus 104
 JPEG sintéticos. No apuntes a una instalación ni a tu biblioteca personal.

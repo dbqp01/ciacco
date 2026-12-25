@@ -54,17 +54,9 @@ retirar ofertas, revocar invitados y cerrar la sala; vence tras una hora.
 
 ```powershell
 cargo test --locked -j 2 -p ciacco-core --features jam-loopback --lib jam_loopback_host
-cargo build --locked -j 2 -p desktop-ffi --features jam-loopback
 ```
 
-La segunda orden es una compilación **Debug**, úsala con un shell Qt Debug
-y un perfil de QA. Para la consola del anfitrión, ejecuta en este equipo
-`python -I scripts/windows/jam_loopback.py host <perfil-QA>`; para la del
-invitado, `python -I scripts/windows/jam_loopback.py guest <puerto>`. La
-consola solicita la credencial sin eco. No reutilices la credencial del
-agente ni publiques o pegues un código de laboratorio en otro equipo.
-El anfitrión tiene que tener una cola ya iniciada para aprobar una canción;
-la aprobación no puede iniciar el audio por sí sola.
+El test de core es el gate local vigente. La consola de laboratorio y los controles de Qt pertenecen al corte anterior; el shell Rust no tiene una aceptación equivalente acreditada. No reutilices credenciales del agente ni anuncies disponibilidad en LAN o WAN.
 
 La prueba HTTP usa audio sintético en un perfil temporal: abre la sala,
 admite un cliente, publica una pista, recibe la propuesta, verifica que
@@ -75,28 +67,9 @@ escenarios entre dispositivos siguen bloqueados hasta diseñar y verificar
 una pareja autenticada, con transporte cifrado y autorización explícita.
 
 
-## Moderación nativa en el laboratorio
+## Moderación nativa en el laboratorio (histórica)
 
-En la compilación Debug con la opción anterior, ejecuta el shell con
-`--jam-lab --no-sync --app-data <perfil-QA>` y deja activo el agente local.
-Solo en esta combinación aparece la tarjeta **Sala compartida · laboratorio**
-en Ajustes → Conexiones y Sistema. Abrir Ajustes no abre una sala. Usa
-«Abrir sala local» para iniciarla, «Ofrecer pista actual» para publicar una
-pista local, «Admitir invitado» para emitir su credencial y «Actualizar sala»
-para consultar propuestas sin un sondeo constante. El anfitrión conserva
-la decisión de aprobar, rechazar, retirar, revocar o cerrar. La consola
-de invitados usa el puerto de loopback que muestra la tarjeta. Copiar la
-invitación es una acción explícita; no hay QR, descubrimiento ni red.
-
-El puente Qt llama al moderador Rust de la misma instancia. No lee ni
-entrega la credencial del agente, ni agrega un listener. El código de
-invitado está oculto, se borra de la tarjeta al salir y no se guarda como
-ajuste. Solo el laboratorio, no el paquete normal, expone los controles.
-
-
-### Verificar el panel
-
-Desde el directorio Ninja de Debug, ejecuta la [prueba del panel](../../desktop/tests/quick/tst_jam_host_lab.qml) con el ejecutor Qt y `CIACCO_TEST_JAM_LAB=1`. Repite con `0` para comprobar que queda oculto. Verifica la aprobación única y la revocación con un perfil temporal.
+El panel Qt se retiró junto con su puente. No se presume que los mismos controles estén conectados en el escritorio Rust. Sigue pendiente revalidar abrir/cerrar, admisión, propuesta, aprobación, revocación y ocultación de secretos con perfil temporal.
 
 ## Cliente Android de laboratorio
 

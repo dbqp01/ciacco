@@ -26,130 +26,41 @@ jobs:
       - run: cargo test -p ciacco-core -p ciacco --locked
 
   windows:
+    name: Windows native Rust (clippy, test, build)
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
-      - uses: jurplel/install-qt-action@v4
-        with:
-          version: '6.12.1'
-          # Qt 6.11+ splits Windows metadata by toolchain; aqt 3.3.0 cannot read it.
-          aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@8c3695d4a4e1ceabf6a74dc6c79681656dc6b74b'
-          arch: win64_mingw
-          modules: qtshadertools qtimageformats
-          tools: tools_mingw1510
-          cache: true
-      - name: Match the Qt and Rust MinGW toolchains
-        shell: pwsh
+      - name: Prepare Windows Rust and MSVC toolchain
         run: |
-          $bin = Join-Path $env:QT_ROOT_DIR '../../Tools/mingw1510_64/bin' -Resolve
-          $bin >> $env:GITHUB_PATH
-          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component clippy,rustfmt
-          rustup override set stable-x86_64-pc-windows-gnu
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --component clippy,rustfmt
+          rustup override set stable-x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
         with:
-          key: win-gnu-v5
-          # Keep compiled dependencies after downstream test failures on main.
+          key: win-msvc-native-v5
           cache-on-failure: true
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - run: cargo clippy -p desktop-ffi --locked -- -D warnings
-      - name: Compile and run Windows Rust tests together
-        run: python -I scripts/windows/test-ci-rust.py
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --locked
+      - run: cargo test --workspace --locked
+      - run: python -I -m unittest discover -s scripts/tests
       - name: Install verified CLAP model and run inference
         if: startsWith(github.ref, 'refs/tags/v5')
         env:
           CIACCO_MODELS_DIR: ${{ runner.temp }}/clap-test
           CIACCO_TEST_INSTALL_CLAP: '1'
         run: cargo test -p ciacco-core --locked clap_onnx_smoke -- --ignored
-      - run: cargo build --locked --release -p desktop-ffi
-      - name: Configure the native desktop and Qt Test suites
-        run: cmake -S desktop -B desktop/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCIACCO_UI_TESTS=ON
-      - name: Build native desktop and test executables
-        id: native_build
-        run: cmake --build desktop/build --parallel
-      - name: Run native desktop integration tests
-        id: native_ui
-        shell: pwsh
-        run: |
-          $plan = ctest --test-dir desktop/build --show-only=json-v1
-          if ($LASTEXITCODE -ne 0) { throw 'Unable to enumerate native desktop tests' }
-          $tests = ($plan | ConvertFrom-Json).tests.name
-          foreach ($test in 'desktop_startup', 'desktop_ui', 'desktop_smoke') {
-            if ($test -notin $tests) { throw "Missing native desktop test: $test" }
-          }
-          ctest --test-dir desktop/build --output-on-failure --no-tests=error
-          $testExit = $LASTEXITCODE
-          if ($testExit -ne 0) {
-            foreach ($report in 'desktop-startup-results.txt', 'desktop-ui-results.txt') {
-              $path = Join-Path 'desktop/build' $report
-              Write-Host "Qt Test report: $report"
-              if (Test-Path -LiteralPath $path -PathType Leaf) {
-                $hits = Get-Content -LiteralPath $path | Select-String -Pattern '^FAIL!|^QFATAL|^Totals:|^\s*Loc:|^\s*(?:Actual|Expected)\s*\(|\bfailure location\b'
-                if ($hits) { $hits | ForEach-Object { Write-Host $_.Line } }
-                else { Write-Host 'No failure, location or summary lines; report may be incomplete.' }
-              } else {
-                Write-Host 'Report missing; Qt Test may have exited before writing it.'
-              }
-            }
-          }
-          exit $testExit
-      - name: Save Qt failure reports
-        if: failure() && steps.native_ui.outcome == 'failure'
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-qt-test-reports
-          path: |
-            desktop/build/desktop-startup-results.txt
-            desktop/build/desktop-ui-results.txt
-            desktop/build/Testing/Temporary/LastTest.log
-          if-no-files-found: warn
-          retention-days: 7
-      - name: Compare the Precision click using native qwindows
-        if: failure() && steps.native_ui.outcome == 'failure' && github.event_name == 'pull_request'
-        shell: pwsh
-        timeout-minutes: 6
-        run: |
-          $report = 'desktop/build/desktop-ui-results.txt'
-          if (-not (Test-Path -LiteralPath $report) -or
-              -not (Select-String -LiteralPath $report -Quiet -Pattern '^FAIL!.*CompactLyricsStudio::test_long_title_and_manual_controls_without_engine')) {
-            exit 0
-          }
-          $output = Join-Path $env:RUNNER_TEMP 'desktop-ui-qwindows-results.txt'
-          $env:QT_QPA_PLATFORM = 'windows'
-          $env:QT_QUICK_BACKEND = 'software'
-          python -I desktop/tests/fixtures/run_native_ui.py desktop/build/ciacco_ui_tests.exe `
-            CompactLyricsStudio::test_long_title_and_manual_controls_without_engine -o "$output,txt"
-          $probeExit = $LASTEXITCODE
-          Write-Host "Native qwindows comparison exit: $probeExit"
-          if (Test-Path -LiteralPath $output) {
-            Select-String -LiteralPath $output -Pattern '^(PASS|FAIL!|QFATAL|Totals:)|\bfailure location\b' |
-              ForEach-Object { Write-Host $_.Line }
-          }
-          # Offscreen CTest remains the required result.
-          exit 0
-      - run: python -I scripts/test-quick.py
-      - name: Audit linked Qt modules and QML imports
-        id: qt_audit
-        if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
-        shell: pwsh
-        run: |
-          $bad = 'Qt6?(::)?(CanvasPainter|Graphs|HttpServer|Quick3D|QuickTimeline|VirtualKeyboard)|QtQuick\.(Timeline|VirtualKeyboard)'
-          $sources = Get-ChildItem desktop/qml,desktop/src,desktop/CMakeLists.txt -Recurse -File -Include *.qml,*.cpp,*.h,CMakeLists.txt
-          if ($sources | Select-String -Pattern $bad) { throw 'Disallowed Qt dependency in sources' }
-          $linked = objdump -p desktop/build/ciacco_desktop.exe
-          if ($LASTEXITCODE -ne 0 -or $linked -match $bad) { throw 'Check Qt DLL imports' }
-      - name: Verify isolated Windows deployment without publishing
-        id: deployment
-        if: ${{ !cancelled() && steps.qt_audit.outcome == 'success' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v5')) }}
-        run: python -I scripts/windows/package.py desktop/build/ciacco_desktop.exe --verify-only
+      - run: cargo build --locked --release -p ciacco-desktop-ui
+      - name: Verify standalone Windows deployment
+        run: python -I scripts/windows/package.py target/release/ciacco-desktop-rs.exe --verify-only
       - name: Smoke-test an unsigned native installer
-        if: ${{ !cancelled() && steps.deployment.outcome == 'success' && github.event_name == 'pull_request' }}
+        if: github.event_name == 'pull_request'
         shell: pwsh
         timeout-minutes: 12
-        run: ./scripts/windows/test-install.ps1 -Executable desktop/build/ciacco_desktop.exe
+        run: ./scripts/windows/test-install.ps1 -Executable target/release/ciacco-desktop-rs.exe
       - name: Package Windows native installer and portable ZIP
         id: package_release
-        if: ${{ !cancelled() && steps.qt_audit.outcome == 'success' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v5') }}
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v5')
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -158,23 +69,15 @@ jobs:
           New-Item -ItemType Directory -Path $outDir -Force | Out-Null
           $makensis = & ./scripts/windows/get-ci-makensis.ps1 -Destination (Join-Path $env:RUNNER_TEMP 'ciacco-nsis')
           $setup = Join-Path $outDir "Ciacco_${ver}_x64-setup.exe"
-          python -I scripts/windows/package.py desktop/build/ciacco_desktop.exe --makensis $makensis --output $setup
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $stage = Join-Path $env:RUNNER_TEMP 'ciacco-portable-stage'
-          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
-          New-Item -ItemType Directory -Path $stage | Out-Null
-          Copy-Item 'desktop/build/ciacco_desktop.exe' (Join-Path $stage 'ciacco_desktop.exe')
-          Copy-Item 'scripts/windows/licenses' (Join-Path $stage 'licenses') -Recurse
-          windeployqt --release --qmldir desktop/qml (Join-Path $stage 'ciacco_desktop.exe')
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $zip = Join-Path $outDir "Ciacco_${ver}_x64-portable.zip"
-          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+          python -I scripts/windows/package.py target/release/ciacco-desktop-rs.exe --makensis $makensis --output $setup --portable $zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $lines = Get-ChildItem $outDir -File | Sort-Object Name | ForEach-Object {
             "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)"
           }
           $lines | Set-Content (Join-Path $outDir 'SHA256SUMS.txt') -Encoding ascii
       - name: Upload Windows release assets
-        if: ${{ !cancelled() && steps.package_release.outcome == 'success' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v5') }}
+        if: ${{ !cancelled() && steps.package_release.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: windows-release-assets
@@ -205,6 +108,7 @@ jobs:
           fi
 
   android:
+    name: Android core-only debug (no bundled sidecar)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -233,7 +137,11 @@ jobs:
           cargo install cargo-ndk --version 4.1.2 --locked
       - run: bash devices/tools/build-native.sh
       - run: gradle -p devices :app:testGithubDebugUnitTest :app:assembleGithubDebug
-      - name: Verify 16 KB ELF and APK alignment
+      - run: python3 -I devices/tools/test-check-apk.py
+      # Clean checkout does not include the separately built GPL sidecar.
+      # Standalone release candidates require a local or future sidecar build
+      # plus check-apk.py --require-ytm-bridge.
+      - name: Verify core-only 16 KB ELF and APK alignment
         run: |
           python3 -I scripts/check-apk.py devices/app/build/outputs/apk/github/debug/*.apk \
             --readelf "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \

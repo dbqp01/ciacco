@@ -101,7 +101,7 @@ def run(check_only):
     try:
         env = dict(os.environ, CIACCO_JAM_TLS_PYTHON=sys.executable, CIACCO_JAM_USB_QA_LEASE_DIR=str(path))
         env.pop("CIACCO_JAM_TLS_JAVA_HOME", None)
-        env["PATH"] = r"C:\Qt\Tools\mingw1510_64\bin" + os.pathsep + env.get("PATH", "")
+        # Use the caller-selected toolchain PATH, not a retired Qt installation.
         out_path, err_path = path / "test-out.txt", path / "test-err.txt"
         with out_path.open("wb") as output, err_path.open("wb") as errors:
             child = subprocess.Popen(

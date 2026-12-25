@@ -1,7 +1,7 @@
 # Biblioteca visible: línea base Release de la Ola 2
 
 Medición del ejecutable Windows completo, no del mock ni de un ejecutable de
-pruebas. Para repetirla, usa [el banco de biblioteca](../../bench/README.md#scroll-y-latencia-del-escritorio-visible-sin-audio).
+pruebas. Para repetirla, usa [el banco de biblioteca](https://github.com/dbqp01/ciacco/blob/473bc137/bench/README.md#scroll-y-latencia-del-escritorio-visible-sin-audio).
 
 Equipo de referencia: Intel Core i5-12450HX (12 procesadores lógicos), NVIDIA
 GeForce RTX 3050 6GB Laptop GPU, plan de energía Equilibrado. Qt 6.12.1,

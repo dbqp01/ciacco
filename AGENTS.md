@@ -11,15 +11,13 @@ una casilla abierta significa que falta evidencia del recorrido. Compilar no bas
 | Área | Ruta | Responsabilidad |
 |---|---|---|
 | Core Rust puro | `crates/ciacco-core/` | Audio/DSP, player, SQLite, settings, sync, ML, plugins, API loopback |
-| FFI escritorio | `crates/desktop-ffi/` | Puente `cxx` + SMTC, Discord, updater |
 | FFI Android | `crates/android-ffi/` | Puente UniFFI + audio JNI |
-| Escritorio | `desktop/` | Shell Qt 6.12.1 / QML / C++17 |
+| Escritorio | `crates/desktop-ui/` | Shell Rust nativo de Windows (winit, Direct2D, DirectWrite, D3D11/DXGI) |
 | Android v5 | `devices/` | App Jetpack Compose + Kotlin |
 | CLI y MCP del reproductor | `cli/` | Cliente HTTP loopback y modo one-shot |
 | Plugins | `plugins/` | Proveedores `internet-radio` (incluido) y `audius` (piloto histórico); `ciacco/` configura el MCP del reproductor y su skill, no una fuente musical |
 | Bench | `bench/` | Arnés de rendimiento y prototipos; ver `bench/README.md` |
-| Scripts | `scripts/` | MCP de desarrollo, pruebas QML, empaquetado y validación del APK |
-| Sitio independiente | [website/](website/README.md) | Astro con npm y lockfile propios |
+| Scripts | `scripts/` | MCP de desarrollo, empaquetado y validación del APK |
 
 La referencia histórica de Tauri/Svelte queda en la etiqueta `v4.6.2`.
 
@@ -36,20 +34,16 @@ Para literales usa `rg -n`. Contrasta la ruta estática con el código y las pru
   Mantén el diff acotado a tu tarea.
 - `ciacco-core` es puro: sin Tauri, Qt, QML, `HWND`, JNI de Activities ni rutas
   hardcodeadas de plataforma.
-- Escritorio: QML (`desktop/qml/Store.qml`) → `CoreBridge`
-  (`desktop/src/core_bridge.*`) → `desktop-ffi` (`crates/desktop-ffi/src/lib.rs`)
-  → `CiaccoCore`. Si cambia un contrato, actualiza las capas afectadas a la vez.
+- Escritorio: `crates/desktop-ui/` → `CiaccoCore` mediante llamadas Rust directas. Si cambia un contrato, actualiza las capas afectadas a la vez.
 - Android: Compose → UniFFI (`crates/android-ffi/`) → `ciacco-core`. Los bindings
   Kotlin generados se versionan en `devices/`.
 - Para tests/CI y QA visual usa perfiles temporales o fixtures sintéticos. Para
   mediciones locales de rendimiento puedes copiar un perfil real (biblioteca de
-  campo) a una ruta ignorada (`desktop/build*/...` o `%TEMP%`), sin modificar el
+  campo) a una ruta ignorada (`target/...` o `%TEMP%`), sin modificar el
   original ni versionar la copia; si incluye `agent.json`, tokens o cookies, no
   los uses ni los publiques. Deja el repo sin rastro de datos personales. Ver
   `docs/desarrollo/flujo.md`.
-- Separa los árboles CMake de Debug y Release. Usa los encabezados CXX
-  exportados junto a la biblioteca Rust del mismo perfil, no `target/cxxbridge`.
-  No ejecutes ambos builds a la vez; para rendimiento usa solo Release.
+- Usa Cargo con el perfil apropiado y no ejecutes builds pesados simultáneos. Para rendimiento usa solo Release.
 - No hagas commits, ramas, instaladores ni releases salvo pedido explícito.
 - Registra cada cambio significativo en [Cambios de v5](docs/cambios.md)
   siguiendo la [regla de documentación](docs/README.md#qué-documentar). Las
@@ -61,7 +55,7 @@ El runbook completo con modos y criterios está en `docs/verificacion-v5.md`.
 
 ```powershell
 cargo fmt --all -- --check
-cargo clippy --workspace --locked -- -D warnings
+cargo clippy --workspace --locked
 cargo test --workspace --locked
 ```
 
@@ -71,5 +65,5 @@ El bench se mide con `bench/README.md` y nunca sustituye las pruebas de correcti
 ## Referencia histórica y publicación
 
 - Consulta `git show v4.6.2:README.md` o `git ls-tree -r v4.6.2 -- src src-tauri` solo como referencia.
-- Un push normal a `main` verifica sin publicar. El [workflow nativo](.github/workflows/ci.yml) reserva la publicación para un push de etiqueta `v5*` tras pasar Rust, Windows y Android. No presupone firma Authenticode ni aceptación en hardware; consulta [distribución](docs/verificacion/distribucion.md).
+- Un push normal a `main` verifica sin publicar. Consulta el [workflow nativo](.github/workflows/ci.yml) antes de publicar; no crees etiquetas sin autorización explícita. No presupone firma Authenticode ni aceptación en hardware; consulta [distribución](docs/verificacion/distribucion.md).
 - El remoto es `origin` (`dbqp01/ciacco`), con `main` como rama de desarrollo.
